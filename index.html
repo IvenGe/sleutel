@@ -281,6 +281,13 @@ svg{display:block;flex:none}
 @keyframes turn{from{transform:rotate(-90deg);opacity:0}to{transform:none;opacity:1}}
 
 .scroll{flex:1;min-height:0;overflow-y:auto}
+.jump-down{position:absolute;left:50%;transform:translateX(-50%);bottom:var(--jump-bottom,150px);z-index:15;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:var(--surface);color:var(--text);border:1px solid var(--line);box-shadow:var(--shadow);cursor:pointer}
+.jump-down:hover{background:var(--bg)}
+.jump-down[hidden]{display:none}
+.main.is-home .jump-down{display:none}
+.kbd-list{display:grid;grid-template-columns:auto 1fr;gap:9px 18px;align-items:center;margin:4px 0 8px}
+.kbd-list kbd{font:500 12px var(--sans);padding:3px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface);white-space:nowrap;justify-self:start}
+.kbd-list span{color:var(--muted);font-size:14px}
 .thread{max-width:47rem;margin:0 auto;padding:12px 24px 32px;display:flex;flex-direction:column;gap:22px}
 
 .msg{display:flex;flex-direction:column;min-width:0}
@@ -562,6 +569,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
     <section class="home" id="home"><h1 class="greet"><span id="greetMark"></span><span id="greetText"></span></h1><p class="home-sub" id="homeSub">This chat is not saved in your history and is not synced to your other devices. It is gone as soon as you leave it.</p></section>
 
     <div class="scroll" id="scroll"><div class="thread" id="thread" aria-live="polite"></div></div>
+    <button class="jump-down" id="jumpDown" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 
     <div class="composer-wrap">
       <div class="composer" id="composer">
@@ -741,6 +749,7 @@ const I = {
   left: svg('<path d="m14 7-5 5 5 5"/>', 15, 2), right: svg('<path d="m10 7 5 5-5 5"/>', 15, 2),
   canvasIco: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M12.5 4.5v15M15 9h3M15 12h3"/>', 15),
   slashIco: svg('<path d="m15 4-6 16"/>', 17),
+  branch: svg('<circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7.5v9M18 10c0 4-6 3.5-11 7"/>', 15),
   cols: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15M14.5 4.5v15"/>', 17),
   brain: svg('<path d="M9 4.5a3 3 0 0 0-3 3 3 3 0 0 0-1.5 5.3A3 3 0 0 0 7 17.5a2.5 2.5 0 0 0 5 .5V6.5a2 2 0 0 0-3-2zM15 4.5a3 3 0 0 1 3 3 3 3 0 0 1 1.5 5.3 3 3 0 0 1-2.5 4.7 2.5 2.5 0 0 1-5 .5V6.5a2 2 0 0 1 3-2z"/>', 17),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', 17),
@@ -767,7 +776,7 @@ const ACCT = (() => { try { return localStorage.getItem('sleutel.account') || ''
 const LSK = n => ACCT ? `sleutel.u.${ACCT}.${n}` : `sleutel.${n}`;
 const LS_SET = LSK('settings.v1'), LS_CHATS = LSK('chats.v1'), LS_PROJ = LSK('projects.v1'), LS_SYNC = LSK('sync.v1');
 const PROVIDERS = {
-  anthropic: { name: 'Anthropic', host: 'api.anthropic.com', base: 'https://api.anthropic.com/v1', hint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, small: /haiku/,
+  anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, small: /haiku/,
     fallback: [{ id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }] },
   openai: { name: 'OpenAI', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys', prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
     fallback: [{ id: 'gpt-6-sol', name: 'gpt-6-sol' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }, { id: 'gpt-5.6-terra', name: 'gpt-5.6-terra' }, { id: 'gpt-6-astra', name: 'gpt-6-astra' }] },
@@ -786,8 +795,8 @@ const S = Object.assign({ keys: {}, localUrl: '', localKey: '', effort: 'medium'
 if (S.apiKey) { S.keys.anthropic = S.keys.anthropic || S.apiKey; }           // settings from the first version
 delete S.apiKey;
 if (Array.isArray(S.models)) S.models = { anthropic: S.models };
-const ready = p => p === 'local' ? !!S.localUrl : !!S.keys[p];
-const keyOf = p => p === 'local' ? S.localKey : S.keys[p];
+const ready = p => p === 'anthropic' ? true : p === 'local' ? !!S.localUrl : !!S.keys[p];
+const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (S.keys[p] || 'included') : S.keys[p];
 const baseOf = p => p === 'local' ? S.localUrl.replace(/\/+$/, '') : PROVIDERS[p].base;
 if (S.lock) { S.keys = {}; S.localKey = ''; S.connectors = []; }
 const hasAnyKey = () => ALL.some(ready);
@@ -1099,7 +1108,7 @@ function paintUser() {
   $('avatar').textContent = n ? n.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() : ACCT ? ACCT[0].toUpperCase() : '?';
   const st = $('userState');
   const on = ALL.filter(ready), nKeys = on.length;
-  st.textContent = !nKeys ? 'Add API key' : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
+  st.textContent = !nKeys ? 'Add API key' : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
   st.classList.toggle('is-missing', !nKeys);
   const sy = SYNC.state();
   if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }
@@ -1835,6 +1844,8 @@ function messageEl(chat, m, i) {
     const acts = el('div', 'msg-actions');
     if (text) { const cp = el('button', 'act', I.copy); cp.title = 'Copy message'; cp.setAttribute('aria-label', 'Copy message'); cp.addEventListener('click', () => copyText(text, cp)); acts.appendChild(cp); }
     if (!m.planStep) { const ed = el('button', 'act', I.pen); ed.title = 'Edit and send again'; ed.setAttribute('aria-label', 'Edit message'); ed.addEventListener('click', () => editMessage(chat, i, box)); acts.appendChild(ed); }
+    if (text) { const sv = el('button', 'act', I.slashIco); sv.title = 'Save as a / prompt'; sv.setAttribute('aria-label', 'Save as prompt'); sv.addEventListener('click', () => promptFromText(text)); acts.appendChild(sv); }
+    if (i > 0) { const br = el('button', 'act', I.branch); br.title = 'Branch: new chat with everything before this message, ready to edit'; br.setAttribute('aria-label', 'Branch from here'); br.addEventListener('click', () => branchChat(chat, i - 1, text)); acts.appendChild(br); }
     verSwitch(chat, m, i, acts);
     box.appendChild(acts);
     return box;
@@ -1882,6 +1893,7 @@ function messageEl(chat, m, i) {
     });
     acts.appendChild(dl);
   }
+  if (text) { const br = el('button', 'act', I.branch); br.title = 'Branch: continue from this reply in a new chat'; br.setAttribute('aria-label', 'Branch from here'); br.addEventListener('click', () => branchChat(chat, i)); acts.appendChild(br); }
   if (isLast) { const rt = el('button', 'act', I.retry + '<span>Retry</span>'); rt.addEventListener('click', () => retry(chat)); acts.appendChild(rt); }
   if (isLast && m.routed === 'local' && S.provider !== 'local' && ready(S.provider)) {
     const up = el('button', 'act', I.up.replace('width="18" height="18"', 'width="15" height="15"') + `<span>Ask ${modelName(S.provider, S.model)} instead</span>`); up.title = 'Not good enough? Send this question to the cloud model';
@@ -1892,7 +1904,31 @@ function messageEl(chat, m, i) {
   return box;
 }
 const nearBottom = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; };
-const toBottom = () => { const s = $('scroll'); s.scrollTop = s.scrollHeight; };
+const toBottom = () => { const s = $('scroll'); s.scrollTop = s.scrollHeight; paintJump(); };
+// Floating "jump to latest" button: shown when you have scrolled up in a chat.
+function paintJump() {
+  const c = current(), b = $('jumpDown'); if (!b) return;
+  b.hidden = !c || !c.messages.length || nearBottom();
+  if (!b.hidden) { const cw = document.querySelector('.composer-wrap'); b.style.setProperty('--jump-bottom', ((cw ? cw.offsetHeight : 130) + 14) + 'px'); }
+}
+
+/* ---- branch a chat: a new chat with the messages up to and including index i ---- */
+function branchChat(chat, i, draft) {
+  if (streaming && streaming.chatId === chat.id) { toast('Wait until the reply is finished'); return; }
+  const msgs = chat.messages.slice(0, i + 1).filter(m => !m.pending).map(m => { const c = JSON.parse(JSON.stringify(stripV(m))); delete c.compare; return c; });
+  const nc = { id: uid(), title: ('Branch of ' + String(chat.title || 'chat').replace(/^(Branch of )+/, '')).slice(0, 60), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: msgs, branchOf: chat.id };
+  ['projectId', 'private', 'labels'].forEach(k => { if (chat[k] != null) nc[k] = JSON.parse(JSON.stringify(chat[k])); });
+  if (chat.maskMap) nc.maskMap = { ...chat.maskMap };
+  chats.push(nc); saveChats(); openChat(nc.id);
+  if (draft) { const inp = $('input'); inp.value = draft; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  toast(draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat');
+}
+
+/* ---- turn a message you wrote into a / prompt ---- */
+function promptFromText(text) {
+  const name = (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24);
+  editPrompt(null, { name, text });
+}
 
 function openChat(id) { const oc = chats.find(x => x.id === id); if (oc && oc.unread) { delete oc.unread; saveChats(); } currentId = id; draftProject = null; pendingFiles = []; renderAll(); toBottom(); $('input').focus(); }
 function newChat() { currentId = null; draftProject = null; pendingFiles = []; privateNext = false; renderAll(); $('input').focus(); if (isSmall()) setSide(true); }
@@ -3132,6 +3168,9 @@ if (!Array.isArray(S.prompts)) S.prompts = [
 ];
 const SLASH_BUILTIN = [
   { name: 'new', note: 'start a new chat', run: () => newChat() },
+  { name: 'prompts', note: 'manage your saved prompts', run: () => openPromptsMenu() },
+  { name: 'branch', note: 'copy this chat into a new one and continue there', run: () => { const c = current(); if (c && c.messages.length) branchChat(c, c.messages.length - 1); else toast('Start a chat first'); } },
+  { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() },
   { name: 'private', note: 'start a private chat', run: () => { newChat(); privateNext = true; renderAll(); } },
   { name: 'plan', note: 'turn Work plan on or off', run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); toast(S.planMode ? 'Work plan on' : 'Work plan off'); } },
   { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } },
@@ -3171,8 +3210,8 @@ function slashPick(x) {
     fields: fields.map(f => ({ id: f.replace(/[^\p{L}\p{N}_-]/gu, '_'), label: f[0].toUpperCase() + f.slice(1), type: /text|code|notes/i.test(f) ? 'textarea' : 'text' })),
     onSave: v => { const by = {}; fields.forEach(f => { by[f] = v[f.replace(/[^\p{L}\p{N}_-]/gu, '_')]; }); inp.value = fill(by); autosize(); setTimeout(() => inp.focus()); } });
 }
-function editPrompt(p) {
-  openEditor({ title: p ? 'Edit prompt' : 'New prompt', saveLabel: p ? 'Save prompt' : 'Add prompt', values: p || {},
+function editPrompt(p, init) {
+  openEditor({ title: p ? 'Edit prompt' : 'New prompt', saveLabel: p ? 'Save prompt' : 'Add prompt', values: p || init || {},
     fields: [{ id: 'name', label: 'Command', placeholder: 'summarize', help: 'You start it by typing / and this word.' },
       { id: 'text', label: 'Text', type: 'textarea', placeholder: 'Summarize in 5 points:\n\n{{text}}', help: 'Words in {{double braces}} become boxes to fill in when you use the prompt.' }],
     onDelete: p ? () => { S.prompts = S.prompts.filter(x => x !== p); saveSettings(); toast('Prompt deleted'); } : null,
@@ -3181,7 +3220,7 @@ function editPrompt(p) {
 }
 function openPromptsMenu() {
   subMenu([...S.prompts.map(p => ({ label: '/' + p.name, sub: p.text.replace(/\s+/g, ' ').slice(0, 60), icon: I.pen, run: () => editPrompt(p) })), { label: 'New prompt', icon: I.plus, run: () => editPrompt(null) }],
-    { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share.' });
+    { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share, /prompts, /branch, /shortcuts. Tip: the / button under your own messages saves them as a prompt.' });
 }
 
 /* ================= canvas: a document or code next to the chat, edited together ================= */
@@ -4245,8 +4284,13 @@ function buildKeyBlocks() {
   const box = $('keyBlocks'); box.textContent = '';
   PIDS.forEach(p => {
     const P = PROVIDERS[p], blk = el('div', 'key-block');
-    blk.innerHTML = `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>
-      <div class="key-row"><input class="input" id="key-${p}" type="password" placeholder="${P.hint}" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-${p}">Check key</button></div>
+    const label = p === 'anthropic'
+      ? `<label for="key-${p}">${P.name}</label>`
+      : `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>`;
+    const extra = p === 'anthropic' ? `<p class="key-status">Included for everyone on this site. Leave this empty unless you want your own key.</p>` : '';
+    blk.innerHTML = `${label}
+      <div class="key-row"><input class="input" id="key-${p}" type="password" placeholder="${P.hint}" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-${p}">${p === 'anthropic' ? 'Check' : 'Check key'}</button></div>
+      ${extra}
       <p class="key-status" id="status-${p}" role="status"></p>`;
     box.appendChild(blk);
     blk.querySelector('button').addEventListener('click', () => checkKey(p));
@@ -4341,14 +4385,20 @@ async function checkLocal() {
 }
 async function checkKey(p) {
   const key = $('key-' + p).value.trim(), ks = $('status-' + p);
-  if (!key) { ks.textContent = 'Paste a key first.'; ks.className = 'key-status bad'; return; }
+  if (!key && p !== 'anthropic') { ks.textContent = 'Paste a key first.'; ks.className = 'key-status bad'; return; }
+  if (!key && p === 'anthropic') {
+    ks.textContent = 'Checking…'; ks.className = 'key-status';
+    try { const list = await fetchModels(p, 'included'); S.models[p] = list; ks.textContent = 'Included key works.'; ks.className = 'key-status ok'; }
+    catch (e) { ks.textContent = explain(e, p); ks.className = 'key-status bad'; }
+    return;
+  }
   ks.textContent = 'Checking…'; ks.className = 'key-status';
   try { const list = await fetchModels(p, key); S.models[p] = list; ks.textContent = `Key works. ${list.length} models available.`; ks.className = 'key-status ok'; }
   catch (e) { ks.textContent = explain(e, p); ks.className = 'key-status bad'; }
 }
 function saveSettingsForm() {
   let keyChanged = false;
-  PIDS.forEach(p => { const v = $('key-' + p).value.trim(); if (v !== (S.keys[p] || '')) keyChanged = true; if (v) S.keys[p] = v; else { delete S.keys[p]; delete S.models[p]; } });
+  PIDS.forEach(p => { const v = $('key-' + p).value.trim(); if (v !== (S.keys[p] || '')) keyChanged = true; if (v) S.keys[p] = v; else { delete S.keys[p]; if (p !== 'anthropic') delete S.models[p]; } });
   const lu = cleanLocal($('fLocal').value), lk = $('fLocalKey').value.trim();
   if (lu !== S.localUrl || lk !== S.localKey) { keyChanged = true; S.localUrl = lu; S.localKey = lk; if (!lu) delete S.models.local; }
   S.name = $('fName').value.trim(); S.theme = $('fTheme').value; S.system = $('fSystem').value;
@@ -4441,10 +4491,54 @@ $('modelBtn').addEventListener('click', () => {
   });
   openMenu($('modelBtn'), items, { alignRight: true, note: 'The model you pick answers your next message. You can switch in the middle of a chat.' });
 });
+/* ---- keyboard shortcuts ---- */
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
+const SHORTCUTS = [
+  ['Ctrl+Shift+O', 'New chat'],
+  ['Ctrl+K', 'Search chats'],
+  ['Ctrl+B', 'Show or hide the sidebar'],
+  ['Ctrl+U', 'Attach files'],
+  ['Ctrl+Shift+;', 'Copy the last reply'],
+  ['Ctrl+Shift+E', 'Edit your last message'],
+  ['Ctrl+End', 'Jump to the latest message'],
+  ['Esc', 'Stop the reply that is being written (in the message box)'],
+  ['Enter', 'Send'],
+  ['Shift+Enter', 'New line'],
+  ['/', 'Prompts and commands (at the start of the message box)'],
+  ['Ctrl+/  or  ?', 'This list'],
+];
+function openShortcuts() {
+  openPanel('Keyboard shortcuts', body => {
+    const g = el('div', 'kbd-list');
+    SHORTCUTS.forEach(([k, what]) => { const a = el('kbd'); a.textContent = kb(k); const b = el('span'); b.textContent = what; g.append(a, b); });
+    const p = el('p', 'help'); p.textContent = 'Hover over the buttons under a message for more: copy, edit, branch into a new chat, save as a / prompt, read aloud and download.';
+    body.append(g, p);
+  });
+}
+const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'u' && !document.querySelector('dialog[open]')) { e.preventDefault(); $('file').click(); }
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
+  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); newChat(); }
+  else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
+  else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }
+  else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }
+  else if (mod && e.shiftKey && (e.key === ';' || e.key === ':' || e.code === 'Semicolon') && !dlg) {
+    e.preventDefault(); const c = current(), m = c && [...c.messages].reverse().find(x => x.role === 'assistant' && !x.pending && answerOf(x));
+    if (m) copyText(answerOf(m)).then(() => toast('Last reply copied')); else toast('No reply to copy yet');
+  }
+  else if (mod && e.shiftKey && k === 'e' && !dlg) {
+    const c = current(); if (!c) return; let i = c.messages.length - 1; while (i >= 0 && (c.messages[i].role !== 'user' || c.messages[i].planStep)) i--;
+    if (i < 0) return; e.preventDefault(); const boxes = $('thread').children; if (boxes[i]) { boxes[i].scrollIntoView({ block: 'center' }); editMessage(c, i, boxes[i]); }
+  }
+  else if (mod && e.key === 'End' && !typing(e.target)) { e.preventDefault(); toBottom(); }
+  else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
+  else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
+  else if (e.key === 'Escape' && e.target === $('input') && streaming && $('slash').hidden && !dlg && !menuEl) { e.preventDefault(); streaming.controller.abort(); }
 });
+$('scroll').addEventListener('scroll', paintJump, { passive: true });
+$('jumpDown').addEventListener('click', () => { const s = $('scroll'); s.scrollTo({ top: s.scrollHeight, behavior: 'smooth' }); });
+if (window.ResizeObserver) new ResizeObserver(() => paintJump()).observe($('thread'));
 window.addEventListener('resize', closeMenu);
 
 /* ================= start ================= */

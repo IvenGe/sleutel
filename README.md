@@ -22,7 +22,7 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
 
 | Path | What it is |
 |---|---|
-| `index.html` | The whole front end in one file: chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool. |
+| `index.html` | The whole front end in one file (matches what is live): chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool. |
 | `web/` | PWA bits: `manifest.webmanifest`, service worker `sw.js`, icons. |
 | `api/server.js` | Sync API with no dependencies. It checks the Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) and stores data per e-mail under `/data`. |
 | `runner/runner.js` | Sandbox runner. It talks to the Docker Engine over the unix socket and runs the model's shell commands in throw-away containers. |
@@ -74,11 +74,22 @@ The script backs up the current page, nginx config and data volume to `/root/plu
 4. Writes the nginx vhost and copies in the front-end files.
 5. Runs smoke checks.
 
-> Note: `install.sh` does not pass `SITE_ANTHROPIC_KEY`. If the live container uses it, add `-e SITE_ANTHROPIC_KEY=...`
-> to the `docker run` for `sleutel_api` (never commit the key).
+> **Warning: the live server has drifted from `install.sh`.** Production runs an "Anthropic included" mode:
+> nginx has a `location /anthropic/` block that proxies to `api.anthropic.com` and adds a site-wide `x-api-key`,
+> and `sleutel_api` runs with `-e SITE_ANTHROPIC_KEY=...`. `install.sh` creates neither, so running it as-is
+> would overwrite the nginx config and drop the key. Add both by hand (never commit the key).
+>
+> Updating only the front end does not need `install.sh`; copy the page into the nginx container:
+> `docker exec -i nginx_schreiffaut_webserver sh -c 'cat > /usr/share/nginx/html/sleutel/index.html' < index.html`
 
 ## Local testing
 
 ```bash
 cd api && DEV_EMAIL=me@example.com DATA_DIR=./data node server.js
 ```
+
+## Keyboard shortcuts
+
+Press `?` or `Ctrl+/` in the app for the list: `Ctrl+Shift+O` new chat, `Ctrl+K` search, `Ctrl+B` sidebar,
+`Ctrl+U` attach, `Ctrl+Shift+;` copy last reply, `Ctrl+Shift+E` edit last message, `Ctrl+End` jump to latest,
+`Esc` (in the message box) stops a reply.
