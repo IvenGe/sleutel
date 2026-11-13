@@ -776,8 +776,8 @@ const ACCT = (() => { try { return localStorage.getItem('sleutel.account') || ''
 const LSK = n => ACCT ? `sleutel.u.${ACCT}.${n}` : `sleutel.${n}`;
 const LS_SET = LSK('settings.v1'), LS_CHATS = LSK('chats.v1'), LS_PROJ = LSK('projects.v1'), LS_SYNC = LSK('sync.v1');
 const PROVIDERS = {
-  anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, small: /haiku/,
-    fallback: [{ id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }] },
+  anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
+    fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }] },
   openai: { name: 'OpenAI', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys', prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
     fallback: [{ id: 'gpt-6-sol', name: 'gpt-6-sol' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }, { id: 'gpt-5.6-terra', name: 'gpt-5.6-terra' }, { id: 'gpt-6-astra', name: 'gpt-6-astra' }] },
   deepseek: { name: 'DeepSeek', host: 'api.deepseek.com', base: 'https://api.deepseek.com', hint: 'sk-…', keyUrl: 'https://platform.deepseek.com/api_keys', prefer: /flash/, small: /flash/,
@@ -1143,7 +1143,11 @@ function ensureModel() {
   if (!PROVIDERS[S.provider]) S.provider = 'anthropic';
   if (!ready(S.provider)) { const p = ALL.find(ready); if (p) { S.provider = p; S.model = ''; } }
   const list = modelList(S.provider);
-  if (!list.some(m => m.id === S.model)) S.model = ((list.find(m => PROVIDERS[S.provider].prefer.test(m.id)) || list[0]) || { id: '' }).id;
+  const P = PROVIDERS[S.provider], dflt = P.dflt && list.find(m => P.dflt.test(m.id));
+  // Default model (Claude Haiku 5.5) until the person picks one themselves. Older settings never stored whether the
+  // model was picked by hand, so an automatic Sonnet choice from before is treated as untouched; any other pick is kept.
+  if (dflt && !S.modelPicked && (!S.model || P.prefer.test(S.model))) S.model = dflt.id;
+  if (!list.some(m => m.id === S.model)) S.model = ((dflt || list.find(m => P.prefer.test(m.id)) || list[0]) || { id: '' }).id;
   $('modelName').textContent = S.model ? modelName(S.provider, S.model) : 'No model found';
   $('effortName').textContent = (EFFORTS.find(e => e.id === S.effort) || EFFORTS[1]).label;
   if (typeof renderModes === 'function') renderModes();
@@ -4485,7 +4489,7 @@ $('modelBtn').addEventListener('click', () => {
     if (!ready(p)) { items.push({ label: p === 'local' ? 'Connect a local model' : `Add ${/^[aeiou]/i.test(PROVIDERS[p].name) ? 'an' : 'a'} ${PROVIDERS[p].name} key`, icon: I.key(16, 1.8), run: () => { openSettings(); $(p === 'local' ? 'fLocal' : 'key-' + p).focus(); } }); return; }
     if (!modelList(p).length) { items.push({ label: 'No models found. Check the connection', run: () => { openSettings(); $('fLocal').focus(); } }); return; }
     modelList(p).forEach(m => items.push({ label: m.name, sub: m.name !== m.id ? m.id : '', checked: p === S.provider && m.id === S.model,
-      run: () => { S.provider = p; S.model = m.id; ensureModel(); saveSettings(); $('input').focus(); } }));
+      run: () => { S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
     const hidden = hiddenIds(p).size;
     if (hidden) items.push({ label: S.allModels ? 'Hide older and dated models' : `Show ${hidden} older and dated models`, icon: I.chev, keep: true, run: () => { S.allModels = !S.allModels; saveSettings(); closeMenu(); $('modelBtn').click(); } });
   });
