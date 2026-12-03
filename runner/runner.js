@@ -29,7 +29,6 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { parseRule, REGISTRIES } = require('./egress');
 
 const readConfig = require('./lib/config');
 const createDocker = require('./lib/docker');
@@ -40,6 +39,11 @@ const createEgressDir = require('./lib/egressdir');
 const createFreeSpace = require('./lib/freespace');
 const createImages = require('./lib/images');
 const createMemory = require('./lib/memory');
+const createNets = require('./lib/nets');
+const createStorage = require('./lib/storage');
+const createSpec = require('./lib/spec');
+const createContainer = require('./lib/container');
+const { MAX_PKGS, BUILD_SH, buildEnv } = require('./lib/packages');
 const { hash, fail, range, envList } = require('./lib/util');
 const { USER, MAX_OUT, BASE_ENV, BOX, boxName, nameOf, VOLS, volBox, TMP, KEEP, DISK_TMP, BUILT } = require('./lib/sandbox');
 const { gone, unframe } = createDocker;
@@ -56,90 +60,15 @@ const clock = () => Date.now();
 const { list, volumes, owned } = createInventory({ docker });
 const { queued, busy } = createQueue();
 const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock });
-const { up: egressUp, writePolicy, blockedSince } = egress;
 const freeMb = createFreeSpace({ PROBE });
 let images = createImages({ docker, IMAGE, clock });
 let memLimits = createMemory({ docker, MEM, MAX_MEM, TOTAL_MEM });
+const nets = createNets({ ALLOW_OPEN, NET, egress });
+const stores = createStorage({ docker, freeMb, makeVolumes, armDisk, MAX_DISK });
+const { normSpec, userEnv } = createSpec({ images: () => images(), memLimits: () => memLimits(), nets, stores, MEM, CPUS, MAX_CPUS, MAX_PIDS, IDLE_MIN, MAX_IDLE, MAX_BUILT, JOB_MAX_MIN });
+const boxConfig = createContainer({ nets, stores });
 
 /* ---------------- what this server offers ---------------- */
-const nets = () => ['none', ...(egressUp() ? ['limited'] : []), ...(ALLOW_OPEN ? ['open'] : [])];
-/* ---------------- environments ---------------- */
-const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, WORKDIR = /^\/(workspace|home\/sandbox)(\/[A-Za-z0-9._@+-]+)*$/;
-const RECIPE = 1, MAX_PKGS = 40;
-const PKG = {
-  apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
-  pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
-  npm: /^(?:@[a-z0-9][a-z0-9._~-]{0,62}\/)?[a-z0-9][a-z0-9._~-]{0,62}(?:@[A-Za-z0-9^~][A-Za-z0-9.^~*+-]{0,30})?$/,
-};
-const PKG_EXAMPLE = { apt: 'ffmpeg', pip: 'requests or requests==2.32.3', npm: 'typescript or typescript@5.6' };
-// Turns what the request asked for into a complete description, or throws a 400 the user can read.
-async function normSpec(raw, legacyInternet) {
-  const e = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const bad = m => fail(400, m);
-  const id = e.id == null || e.id === '' ? 'default' : String(e.id);
-  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw bad('The environment has no valid id.');
-  const imgs = await images(), image = imgs.get(e.image == null || e.image === '' ? 'base' : String(e.image));
-  if (!image) throw bad(`The image "${String(e.image).slice(0, 40)}" of this environment is not installed on the server.`);
-  if (image.missing) throw fail(503, 'The sandbox image is not installed on the server. Run install.sh again.');
-  const net = e.net == null ? (legacyInternet ? 'open' : 'none') : String(e.net);
-  if (!['none', 'limited', 'open'].includes(net)) throw bad('The network setting of this environment is not valid.');
-  if (net === 'open' && !ALLOW_OPEN) throw bad('Open internet access for sandboxes is turned off on this server.');
-  if (net === 'limited' && !egressUp()) throw bad(EGRESS_HOST ? 'Limited network access is not available right now: the network proxy on the server is not running.' : 'Limited network access is not installed on this server. Run install.sh again.');
-  const rules = [];
-  if (net === 'limited') {
-    for (const h of [...(e.registries ? REGISTRIES : []), ...(Array.isArray(e.hosts) ? e.hosts : [])].slice(0, 300)) {
-      const r = parseRule(h); if (!r) throw bad(`"${String(h).slice(0, 80)}" is not a host name the network list can use. Write it like example.com or *.example.com.`);
-      if (!rules.includes(r.text)) rules.push(r.text);
-    }
-  }
-  const scope = e.scope === 'shared' ? 'shared' : 'chat';
-  const storage = scope === 'shared' || e.storage === 'disk' ? 'disk' : 'ram';
-  if (storage === 'disk' && !diskOk()) throw bad(MAX_DISK > 0 ? 'Workspaces on disk are not installed on this server. Run install.sh again.' : 'Workspaces on disk are turned off on this server.');
-  const lim = await memLimits();
-  const setup = e.setup == null ? '' : String(e.setup).replace(/\r\n/g, '\n'), start = e.start == null ? '' : String(e.start).replace(/\r\n/g, '\n');
-  if (setup.length > 20000) throw bad('The setup script is longer than 20,000 characters.');
-  if (start.length > 4000) throw bad('The start script is longer than 4,000 characters.');
-  const vars = [];
-  for (const [k, v] of Object.entries(e.vars && typeof e.vars === 'object' && !Array.isArray(e.vars) ? e.vars : {}).slice(0, 50)) {
-    if (!VAR.test(k)) throw bad(`"${String(k).slice(0, 40)}" is not a valid name for a variable.`);
-    if (String(v).length > 8000 || /\0/.test(String(v))) throw bad(`The value of the variable ${k} is too long.`);
-    vars.push(`${k}=${v}`);
-  }
-  // Extra packages: names only, so that nothing else can end up in a command that runs as root (see "extra software").
-  const pk = {};
-  for (const kind of ['apt', 'pip', 'npm']) {
-    const names = [...new Set((Array.isArray(e[kind]) ? e[kind] : []).map(x => String(x).trim()).filter(Boolean))];
-    if (names.length > MAX_PKGS) throw bad(`An environment can have at most ${MAX_PKGS} ${kind} packages.`);
-    for (const x of names) if (!PKG[kind].test(x)) throw bad(`"${x.slice(0, 60)}" is not something ${kind} can install here. Give the name of a package, with a version if you like (${PKG_EXAMPLE[kind]}).`);
-    pk[kind] = names.sort();
-  }
-  const extra = pk.apt.length + pk.pip.length + pk.npm.length > 0;
-  if (extra && MAX_BUILT <= 0) throw bad('Extra packages for environments are turned off on this server.');
-  const workdir = e.workdir == null || e.workdir === '' ? '/workspace' : String(e.workdir).replace(/\/+$/, '');
-  if (workdir.length > 200 || !WORKDIR.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..')) throw bad('The start folder must be a folder in /workspace or /home/sandbox, with only letters, digits and . _ - + @ in its name.');
-  const spec = {
-    id, image: image.key, ref: image.ref, net, hosts: rules, scope, storage, workdir,
-    memMb: Math.round(range(e.memMb, 128, lim.one, Math.min(MEM, lim.one))), cpus: Math.round(range(e.cpus, 0.25, MAX_CPUS, CPUS) * 100) / 100,
-    pids: Math.round(range(e.pids, 64, MAX_PIDS, 256)), diskMb: storage === 'disk' ? Math.round(range(e.diskMb, 256, MAX_DISK, Math.min(2048, MAX_DISK))) : 0,
-    idleMin: Math.round(range(e.idleMin, 5, MAX_IDLE, IDLE_MIN)), setup, start, vars,
-  };
-  // With extra packages the sandbox starts from an image made for that list of packages on this base image.
-  if (extra) { spec.build = { ...pk, baseId: image.id, basePrint: image.print, hash: hash(JSON.stringify([RECIPE, image.print, pk.apt, pk.pip, pk.npm])).slice(0, 24) }; spec.ref = `${BUILT}:${spec.build.hash}`; }
-  // A sandbox is made again when one of these changes (or its image is built again with something else in it); its
-  // workspace on disk is kept.
-  spec.hash = hash(JSON.stringify([spec.ref, image.print, spec.net, spec.scope, spec.storage, spec.memMb, spec.cpus, spec.pids, spec.diskMb])).slice(0, 16);
-  return spec;
-}
-const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map(k => `${k}=http://127.0.0.1:3128`).concat('NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1');
-// What the user's commands and scripts see. The runner's own helper commands do not get the user's variables.
-// The environment's own variables may replace the defaults, but not what the runner sets here.
-// With a workspace on disk, temporary files go to the disk as well: /tmp is a small RAM disk. They get a volume of
-// their own at /var/tmp, which lives as long as the sandbox's container and counts towards the disk limit. It is a
-// real folder with a short name on purpose: a long TMPDIR breaks programs that make unix sockets in it, and one
-// that is a link breaks programs that compare paths.
-const userEnv = spec => envList(spec.vars, [...(spec.net === 'limited' ? PROXY_ENV : []), ...(spec.storage === 'disk' ? [`TMPDIR=${DISK_TMP}`] : []),
-  `SLEUTEL_ENV=${spec.id}`, `JOB_MAX_SEC=${JOB_MAX_MIN * 60}`]);
-
 /* ---------------- sandboxes ---------------- */
 const lastUse = new Map();                       // sandbox name -> time
 const idleMin = new Map();                       // sandbox name -> minutes without use after which it is removed
@@ -199,26 +128,6 @@ async function makeVolumes(name, owner, spec) {
   for (const s of VOLS) await docker('POST', '/volumes/create', { Name: `${name}-${s}`, Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': owner, 'sleutel.env': spec.id, 'sleutel.scope': spec.scope, 'sleutel.disk': String(spec.diskMb) } });
   return kept;
 }
-// In a sandbox with "limited" network, this turns the proxy socket into an HTTP proxy on 127.0.0.1:3128.
-const FORWARD = 'while :; do socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; sleep 1; done & exec sleep infinity';
-function boxConfig(name, owner, spec) {
-  const mb = 1048576, disk = spec.storage === 'disk', fsize = (disk ? Math.min(spec.diskMb, 4096) : 512) * mb;
-  return {
-    Image: spec.ref, Cmd: spec.net === 'limited' ? ['sh', '-c', FORWARD] : ['sleep', 'infinity'], User: USER, WorkingDir: '/workspace', Hostname: 'sandbox',
-    Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': owner, 'sleutel.env': spec.id, 'sleutel.scope': spec.scope, 'sleutel.spec': spec.hash, 'sleutel.net': spec.net,
-      'sleutel.image': spec.image, 'sleutel.mem': String(spec.memMb), 'sleutel.disk': String(spec.diskMb), 'sleutel.idle': String(spec.idleMin) },
-    HostConfig: {
-      NetworkMode: spec.net === 'open' ? NET : 'none', Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'],
-      Memory: spec.memMb * mb, MemorySwap: spec.memMb * mb, NanoCpus: Math.round(spec.cpus * 1e9), PidsLimit: spec.pids, OomScoreAdj: 500,
-      Ulimits: [{ Name: 'nofile', Soft: 4096, Hard: 8192 }, { Name: 'fsize', Soft: fsize, Hard: fsize }],
-      Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777', ...(disk ? {} : { '/workspace': 'rw,exec,size=1g,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=512m,uid=1000,gid=1000,mode=755' }) },
-      ...(disk ? { Mounts: [{ Type: 'volume', Source: `${name}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${name}-home`, Target: '/home/sandbox' },
-        { Type: 'volume', Target: DISK_TMP, VolumeOptions: { Labels: { 'sleutel.tmp': '1' } } }] } : {}),               // no name: removed with the container
-      ...(spec.net === 'limited' ? { Binds: [`${egress.hostPath(name)}:/run/egress:ro`] } : {}),
-      LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },
-    },
-  };
-}
 async function ensure(owner, session, spec) {
   const name = boxName(owner, spec, session);
   try { return await ensureOnce(name, owner, spec); }
@@ -230,6 +139,7 @@ async function ensure(owner, session, spec) {
   }
 }
 async function ensureOnce(name, owner, spec) {
+  const net = nets.get(spec.net), store = stores.get(spec.storage);
   let info = await docker('GET', `/containers/${name}/json`).catch(gone);
   // Something that needs a new container changed (image, network, limits): make it again. A workspace on disk stays.
   if (info && info.Config.Labels['sleutel.spec'] !== spec.hash) { await removeBox(name, { scope: 'shared' }); info = null; }
@@ -239,8 +149,8 @@ async function ensureOnce(name, owner, spec) {
     let kept = true;                                                     // never remove a workspace that was there before
     try {
       await makeRoom(owner, spec);
-      if (spec.net === 'limited') writePolicy(name, spec);
-      if (spec.storage === 'disk') kept = await makeVolumes(name, owner, spec);
+      net.use(name, spec);
+      kept = await store.make(name, owner, spec);
       await docker('POST', `/containers/create?name=${name}`, boxConfig(name, owner, spec));
       await docker('POST', `/containers/${name}/start`);
       info = await docker('GET', `/containers/${name}/json`);
@@ -248,29 +158,26 @@ async function ensureOnce(name, owner, spec) {
       await removeBox(name, { scope: kept ? 'shared' : spec.scope }).catch(() => {});
       throw e;
     } finally { making.delete(name); }
-  } else if (spec.net === 'limited') writePolicy(name, spec);          // the list of hosts may have changed
+  } else net.use(name, spec);
   lastUse.set(name, Date.now()); idleMin.set(name, spec.idleMin);
-  if (spec.storage === 'disk') await armDisk(name, owner, spec.diskMb);
+  await store.arm(name, owner, spec);
   let st = started.get(name);
   if (!st || st.at !== info.State.StartedAt) {
     await prepare(name, spec);
     // up changes when the processes in the sandbox are gone (a new start), gen when its files are gone too.
     const up = hash(info.Id + info.State.StartedAt).slice(0, 12);
-    const gen = spec.storage === 'disk' ? hash(name + ((await docker('GET', `/volumes/${name}-ws`)).CreatedAt || '')).slice(0, 12) : up;
+    const gen = await store.gen(name, up);
     started.set(name, st = { at: info.State.StartedAt, since: Date.parse(info.State.StartedAt) || Date.now(), booted: false, gen, up });
   }
   return { name, gen: st.gen, up: st.up };
 }
 // Runs once for every start of a sandbox's container (also after this runner restarted: every step can be repeated).
 async function prepare(name, spec) {
-  // With the limited network, also wait until the egress proxy has opened this sandbox's socket (it looks twice a second).
-  const door = spec.net === 'limited' ? ' && { command -v socat >/dev/null || exit 3; } && { n=0; until [ -S /run/egress/proxy.sock ]; do n=$((n+1)); [ $n -gt 80 ] && exit 4; sleep 0.1; done; }' : '';
-  const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${TMP}${door}`], { limit: 256 });
+  const net = nets.get(spec.net);
+  const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${TMP}${net.door}`], { limit: 256 });
   if (r.exit !== 0) {
     await removeBox(name, { scope: 'shared' });
-    throw r.exit === 3 ? fail(409, 'The image of this environment cannot use the limited network (it has no socat). Rebuild the sandbox images with install.sh.')
-      : r.exit === 4 ? fail(503, 'The network proxy on the server did not open up for this sandbox. Try again; if it keeps happening, look at the sleutel_egress container.')
-        : fail(500, 'The sandbox could not be prepared.');
+    throw net.doorError(r.exit) || fail(500, 'The sandbox could not be prepared.');
   }
   await boot(name, spec);
 }
@@ -334,7 +241,6 @@ async function waitBoot(name, ms) {
 // is soft: what can be written in a few seconds may still get through. A workspace that is already over its limit
 // can run commands, so that it can be cleaned up, as long as it does not grow further.
 const SLACK_MB = 64;
-const diskOk = () => MAX_DISK > 0 && freeMb() != null;
 // One measurement at a time per sandbox. The free space is read before du starts, so that what is written while du
 // runs counts as growth afterwards.
 function measure(w) {
@@ -399,29 +305,6 @@ async function diskReport(w) {
 // other, also when they have no network. The same list on the same base image gives the same image, whoever asks.
 // That container works as root, but without anybody's files, on the firewalled sandbox network, and with only the
 // rights a package manager needs. Of the request, only package names that were checked reach it.
-const BUILD_SH = `set -e
-export DEBIAN_FRONTEND=noninteractive PIP_ROOT_USER_ACTION=ignore PIP_PROGRESS_BAR=off PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-export NPM_CONFIG_PROGRESS=false NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false NO_COLOR=1
-show() { printf '%s' "$1" | tr '\\n' ' '; }
-if [ -n "$APT_PKGS" ]; then
-  echo "== System packages: $(show "$APT_PKGS")"
-  apt-get update -q
-  printf '%s\\n' "$APT_PKGS" | xargs -d '\\n' apt-get install -y -q --no-install-recommends
-  rm -rf /var/lib/apt/lists/*
-fi
-if [ -n "$PIP_PKGS" ]; then
-  echo "== Python packages: $(show "$PIP_PKGS")"
-  printf '%s\\n' "$PIP_PKGS" | xargs -d '\\n' pip install --no-input
-fi
-if [ -n "$NPM_PKGS" ]; then
-  echo "== npm packages: $(show "$NPM_PKGS")"
-  printf '%s\\n' "$NPM_PKGS" | xargs -d '\\n' npm install -g --prefix /usr/local
-fi
-rm -rf /root/.cache /root/.npm /tmp/* /var/tmp/* 2>/dev/null || true
-# Nothing in a sandbox may raise its rights: no file keeps a setuid or setgid bit.
-find / -xdev -type f -perm /6000 -exec chmod a-s {} +
-echo "== The software is installed"
-`;
 const BORN = Date.now(), INSTANCE = crypto.randomBytes(6).toString('hex');   // this start of the runner
 const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
 const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
@@ -453,7 +336,7 @@ async function build(spec, st) {
     const mem = Math.min((await memLimits()).one, 2048);
     await docker('POST', `/containers/create?name=${name}`, {
       Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
-      Env: [`APT_PKGS=${b.apt.join('\n')}`, `PIP_PKGS=${b.pip.join('\n')}`, `NPM_PKGS=${b.npm.join('\n')}`],
+      Env: buildEnv(b),
       Labels: { 'sleutel.sandbox.image': '', 'sleutel.runner': INSTANCE },   // the image made from this is not one to pick from the list
       HostConfig: {
         NetworkMode: NET, Init: true, CapDrop: ['ALL'], CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID', 'KILL', 'SYS_CHROOT', 'SETFCAP'], SecurityOpt: ['no-new-privileges'],
@@ -574,7 +457,7 @@ async function runOnce(b, spec, swept, ctl) {
   const st = started.get(name);
   if (st && !st.booted) {
     // What the scripts could not reach is the first thing to know when they fail.
-    const refused = () => { const hosts = spec.net === 'limited' ? blockedSince(name, st.since) : []; return hosts.length ? { blocked: hosts } : {}; };
+    const refused = () => { const hosts = nets.get(spec.net).refused(name, st.since); return hosts.length ? { blocked: hosts } : {}; };
     let bs = await bootState(name);
     if (bs.state === 'running') {
       bs = await waitBoot(name, 20000); lastUse.set(name, Date.now());
@@ -599,7 +482,7 @@ async function runOnce(b, spec, swept, ctl) {
   }
   lastUse.set(name, Date.now());
   const disk = w ? await diskReport(w) : null, killed = !!(w && w.killed);
-  const blocked = spec.net === 'limited' ? blockedSince(name, t0) : [];
+  const blocked = nets.get(spec.net).refused(name, t0);
   return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && (r.exit === 124 || r.late), cut: r.cut, ms: Date.now() - t0,
     files: killed ? [] : await outFiles(name).catch(() => []), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
 }
@@ -654,7 +537,7 @@ async function status({ owner, detail }) {
     const [setup, used] = await Promise.all([bootState(o.box).then(x => x.state, () => 'none'), memUse(o.box)]);
     o.setup = setup; if (used != null) o.usedMemMb = used;
   }));
-  return { ok: true, images: imgs, nets: nets(), storage: ['ram', ...(diskOk() ? ['disk'] : [])], sandboxes: [...out.values()],
+  return { ok: true, images: imgs, nets: [...nets].filter(([, n]) => !n.refusal()).map(([k]) => k), storage: [...stores].filter(([, x]) => !x.refusal()).map(([k]) => k), sandboxes: [...out.values()],
     features: ['workdir', 'usage', 'stop', ...(MAX_BUILT > 0 ? ['packages'] : [])],
     limits: { memMb: lim.one, cpus: MAX_CPUS, pids: MAX_PIDS, diskMb: MAX_DISK, userDiskMb: MAX_USER_DISK, workspaces: MAX_STORED, idleMin: MAX_IDLE, perUser: MAX_PER_USER, commandSec: 600, jobMin: JOB_MAX_MIN, setupMin: SETUP_MAX_MIN, packages: MAX_PKGS, buildMin: BUILD_MAX_MIN },
     defaults: { memMb: Math.min(MEM, lim.one), cpus: CPUS, pids: 256, diskMb: Math.min(2048, MAX_DISK), idleMin: IDLE_MIN } };
@@ -737,7 +620,7 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   setInterval(() => reap().catch(e => console.error('reap', e.message)), 60000);
   setInterval(watchDisks, 750);
-  server.listen(PORT, () => console.log(`sleutel-runner on ${PORT}, image ${IMAGE}, open network: ${ALLOW_OPEN ? 'yes' : 'off'}, limited network: ${EGRESS_HOST ? 'when the egress proxy runs' : 'not installed'}, workspaces on disk: ${diskOk() ? 'yes' : 'no'}`));
+  server.listen(PORT, () => console.log(`sleutel-runner on ${PORT}, image ${IMAGE}, open network: ${ALLOW_OPEN ? 'yes' : 'off'}, limited network: ${EGRESS_HOST ? 'when the egress proxy runs' : 'not installed'}, workspaces on disk: ${stores.get('disk').refusal() ? 'no' : 'yes'}`));
 }
 // For the tests: the checks on an environment, with the images and memory of a pretend server.
 module.exports = { normSpec, boxName, userEnv, boxConfig, pretend: o => { images = async () => new Map(o.images.map(i => [i.key, i])); memLimits = createMemory({ docker: async () => ({ MemTotal: o.memMb * 1048576 }), MEM, MAX_MEM, TOTAL_MEM }); } };
