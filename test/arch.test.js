@@ -57,12 +57,6 @@ ui/events.js -> features/voice.js
 ui/markdown.js -> features/canvas.js
 ui/markdown.js -> features/python.js
 ui/markdown.js -> features/visuals.js
-ui/settings-pages.js -> features/costs.js
-ui/settings-pages.js -> features/memory.js
-ui/settings-pages.js -> features/shares.js
-ui/settings-pages.js -> features/tasks.js
-ui/settings-pages.js -> features/voice.js
-ui/settings-pages.js -> sandbox/settings.js
 ui/sidebar.js -> features/projects.js
 ui/sidebar.js -> features/shares.js
 ui/steps.js -> sandbox/tool.js

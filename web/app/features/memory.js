@@ -45,6 +45,8 @@ function editMemory(x) {
 }
 export function openMemoryMenu() { openSettingsTab('memory'); }
 export const memoryCommand = { name: 'memory', note: 'what Sleutel remembers about you', run: () => openMemoryMenu() };
+// What this feature has in Settings: a box filled by fillMemory.
+export const memorySettings = { box: 'setMemory', fill: fillMemory };
 export function fillMemory(box) {
   box.textContent = '';
   const on = el('label', 'checkline'), cb = el('input'); cb.type = 'checkbox'; cb.checked = S.memory.on;

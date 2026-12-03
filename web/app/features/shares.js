@@ -32,6 +32,8 @@ export async function unshare(list) {
   toast('Sharing stopped. The link no longer works.');
 }
 export function openShares() { openSettingsTab('auto'); }
+// What this feature has in Settings: a box under its own heading, filled by fillShares.
+export const sharesSettings = { heading: 'Shared links', box: 'setShares', fill: fillShares };
 export async function fillShares(body) {
   body.textContent = '';
   if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }
