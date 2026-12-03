@@ -29,6 +29,7 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
 | `web/` | PWA bits: `manifest.webmanifest`, service worker `sw.js`, icons. |
 | `api/server.js` | Sync API with no dependencies. It checks the Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) and stores data per e-mail under `/data`. |
 | `runner/runner.js` | Sandbox runner. It talks to the Docker Engine over the unix socket and runs the model's shell commands in locked-down containers. It checks and caps everything an environment asks for. |
+| `runner/lib/` | The parts of the runner, one job per file: the Docker client, the checks on an environment, the kinds of network, storage and extra packages, the life of a sandbox, the disk limit, running a command, the clean-up, the status report and the HTTP layer. `runner/runner.js` only reads the settings and puts the parts together. |
 | `runner/egress.js` | Egress proxy for sandboxes with a limited network: it lets through only the hosts on the list of their environment. |
 | `runner/test/` | Tests of the runner and the proxy (see [Tests](#tests)). |
 | `sandbox/Dockerfile` | The "base" image, the computer the model gets: Debian + Python (numpy, pandas, matplotlib…), Node, pandoc, ImageMagick, etc. |
@@ -261,10 +262,12 @@ cd api && DEV_EMAIL=me@example.com DATA_DIR=./data node server.js
 
 ```bash
 node --test runner/test/egress.test.js runner/test/spec.test.js
+node --test runner/test/unit/*.test.js
 ```
 
-checks the host rules of the egress proxy and how the runner checks and caps an environment. They need nothing but
-Node.js.
+checks the host rules of the egress proxy and how the runner checks and caps an environment, and then every part of
+the runner on its own: with a Docker that only exists in memory (`runner/test/unit/fakes.js`), a clock that the test
+moves, and a folder that is gone afterwards. They need nothing but Node.js, and never touch a real Docker.
 
 ```bash
 SLEUTEL_E2E=1 node --test runner/test/e2e.test.js
