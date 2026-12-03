@@ -79,12 +79,6 @@ ui/settings-pages.js -> features/voice.js
 ui/settings-pages.js -> sandbox/settings.js
 ui/sidebar.js -> features/projects.js
 ui/sidebar.js -> features/shares.js
-ui/thread.js -> features/canvas.js
-ui/thread.js -> features/compare.js
-ui/thread.js -> features/mask.js
-ui/thread.js -> features/prompts.js
-ui/thread.js -> features/voice.js
-ui/thread.js -> sandbox/tool.js
 `.split('\n').map(s => s.trim()).filter(Boolean);
 
 function modules(dir = APP, out = []) {

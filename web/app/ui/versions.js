@@ -16,14 +16,15 @@ function switchVersion(chat, i, dir) {
   stepVersion(chat, i, dir);
   saveChats(); renderAll();
 }
-// Adds "< 2/3 >" to the row under a message that has more than one version.
-export function verSwitch(chat, m, i, acts) {
-  const v = versionsOf(m); if (!v) return;
+// "< 2/3 >" for the row under a message that has more than one version; nothing for a message that has one.
+export function versionSwitchEl(chat, m, i) {
+  const v = versionsOf(m); if (!v) return null;
   const w = el('span', 'ver'), a = el('button', '', I.left), b = el('button', '', I.right), t = el('span');
   a.setAttribute('aria-label', 'Previous version'); b.setAttribute('aria-label', 'Next version');
   t.textContent = v.label; a.disabled = v.first; b.disabled = v.last;
   a.addEventListener('click', () => switchVersion(chat, i, -1)); b.addEventListener('click', () => switchVersion(chat, i, 1));
-  w.append(a, t, b); acts.appendChild(w);
+  w.append(a, t, b);
+  return w;
 }
 // Puts a box to edit the question in the place of message i (box is that message on screen).
 export function editMessage(chat, i, box) {

@@ -85,13 +85,23 @@ SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or of
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk } from './ui/steps.js';
-import { sandboxAskEl } from './sandbox/tool.js';
 import { setBlockKinds } from './ui/markdown.js';
+import { setMessageActions, setReplyParts } from './ui/message.js';
+import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply, sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
-import { canvasBlock } from './features/canvas.js';
+import { speakButton } from './features/voice.js';
+import { promptButton } from './features/prompts.js';
+import { canvasBlock, canvasButton } from './features/canvas.js';
+import { comparePart } from './features/compare.js';
 import { pythonBlock } from './features/python.js';
+import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
+setMessageActions({                             // the row under a message, left to right
+  user: [copyMessage, editQuestion, promptButton, branchBefore, versionSwitch],
+  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
+});
+setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
 // ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();

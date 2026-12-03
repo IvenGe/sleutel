@@ -77,6 +77,10 @@ export function editPrompt(p, init) {
     onSave: v => { v.name = v.name.replace(/^\//, '').trim().toLowerCase().replace(/\s+/g, '-'); if (!v.name) return 'Give the prompt a command word.'; if (!v.text) return 'Write the text of the prompt.';
       if (S.prompts.some(x => x !== p && x.name === v.name)) return 'Another prompt already uses that word.'; if (p) Object.assign(p, v); else S.prompts.push({ id: uid(), ...v }); saveSettings(); toast('Prompt saved'); } });
 }
+// For the row under a question (a list that main.js gives to ui/message.js): keep what you wrote as a / prompt.
+// The command word proposed is made of its first two words.
+export const promptButton = ({ text }) => text && { icon: I.slashIco, title: 'Save as a / prompt', label: 'Save as prompt',
+  run: () => editPrompt(null, { name: (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24), text }) };
 export function openPromptsMenu() {
   subMenu([...S.prompts.map(p => ({ label: '/' + p.name, sub: p.text.replace(/\s+/g, ' ').slice(0, 60), icon: I.pen, run: () => editPrompt(p) })), { label: 'New prompt', icon: I.plus, run: () => editPrompt(null) }],
     { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share, /prompts, /branch, /shortcuts. Tip: the / button under your own messages saves them as a prompt.' });
