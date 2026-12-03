@@ -62,7 +62,10 @@ export function toggleDictation() {
     rec.start(); dictation = rec; $('mic').classList.add('is-on'); toast('Recording… tap the microphone again to stop');
   }).catch(() => toast('Allow the microphone for this site to speak.'));
 }
+export function wireMic() { $('mic').addEventListener('click', toggleDictation); }
 function openVoiceMenu() { openSettingsTab('general'); setTimeout(() => { const v = $('setVoice'); if (v) v.scrollIntoView({ block: 'center' }); }, 50); }
+// What this feature has on the General page of Settings: a box of its own, filled by fillVoice.
+export const voiceSettings = { box: 'setVoice', cls: 'field', fill: fillVoice };
 export function fillVoice(box) {
   box.textContent = '';
   const lab = el('span', 'label'); lab.textContent = 'Voice'; box.appendChild(lab);

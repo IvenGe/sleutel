@@ -1,16 +1,20 @@
 // Going from one chat to another, and painting the whole screen again after a change.
 import { $, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { current, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { setSide } from './theme.js';
-import { renderList } from './sidebar.js';
-import { renderThread, toBottom } from './thread.js';
-import { renderChips, syncSend } from './composer.js';
-import { dropPrivate, paintPrivate } from '../features/private.js';
-import { paintPlan } from '../features/plan.js';
-import { paintCanvas } from '../features/canvas.js';
-import { renderModes } from './modes.js';
+import { toBottom } from './thread.js';
+
+// What is open right now: the chat, and the project it is in. Without a chat that is the project the next chat goes to.
+// The + menu, the pills and the / commands hand this to the features, so that those need not work it out themselves.
+export function nowOpen() { const chat = current(); return { chat, project: projectById(chat ? chat.projectId : app.draftProject || app.filterProject) }; }
 
 export function openChat(id) { const oc = app.chats.find(x => x.id === id); if (oc && oc.unread) { delete oc.unread; saveChats(); } app.currentId = id; app.draftProject = null; app.pendingFiles = []; renderAll(); toBottom(); $('input').focus(); }
 export function newChat() { app.currentId = null; app.draftProject = null; app.pendingFiles = []; app.privateNext = false; renderAll(); $('input').focus(); if (isSmall()) setSide(true); }
-export function renderAll() { dropPrivate(); renderList(); renderThread(); renderChips(); renderModes(); syncSend(); paintPrivate(); paintPlan(); paintCanvas(); }
+export const newCommand = { name: 'new', note: 'start a new chat', run: () => newChat() };
+
+// Every part of the screen that shows the open chat has a painter. main.js hands them over, in the order they run.
+let painters = [];
+export function setPainters(list) { painters = list; }
+export function renderAll() { for (const paint of painters) paint(); }

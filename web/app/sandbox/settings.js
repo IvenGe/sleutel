@@ -11,7 +11,7 @@ import { sbxState } from './tool.js';
 import { pickEnv } from './menu.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal } from './terminal.js';
-import { refreshTab } from '../ui/settings-pages.js';
+import { openSettingsTab, refreshTab } from '../ui/settings-pages.js';
 import { renderModes } from '../ui/modes.js';
 
 /* ---- Settings › Automation ---- */
@@ -43,6 +43,10 @@ export function fillSandbox(box) {
   const h2 = el('div', 'set-sub'); h2.textContent = 'On the server'; box.appendChild(h2);
   const srv = el('div'); box.appendChild(srv); fillSandboxServer(srv);
 }
+// What the sandbox has in Settings: a box under its own heading, filled by fillSandbox.
+export const sandboxSettings = { heading: 'Sandbox computer', box: 'setSandbox', fill: fillSandbox };
+// The / command that opens the page this is on.
+export const environmentsCommand = { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') };
 async function fillSandboxServer(box) {
   const note = t => { const p = el('p', 'pn-note'); p.textContent = t; box.appendChild(p); return p; };
   box.textContent = ''; note('Loading…');

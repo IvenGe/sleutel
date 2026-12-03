@@ -17,7 +17,7 @@ export function openSaveMenu() {
       { note: 'Save tokens needs a model on your own computer, for example through LM Studio or Ollama. It reads each question first and only passes on what it cannot handle.' });
     return;
   }
-  const total = S.saved.local + S.saved.frontier, sel = S.provider !== 'local' ? { prov: S.provider, model: S.model } : null;
+  const total = S.saved.local + S.saved.frontier;
   subMenu([
     { label: 'Save tokens', sub: 'Easy questions stay on your computer', icon: I.leaf, checked: !!S.saveTokens, run: () => { S.saveTokens = !S.saveTokens; if (!S.saveTokens) S.saveExtreme = false; saveSettings(); renderModes(); openSaveMenu(); } },
     { label: 'Extreme saving', sub: 'Your local model also shortens what goes to the cloud, and answers are kept brief', icon: I.leaf, checked: !!S.saveExtreme, run: () => { S.saveExtreme = !S.saveExtreme; if (S.saveExtreme) S.saveTokens = true; saveSettings(); renderModes(); openSaveMenu(); } },
@@ -27,6 +27,16 @@ export function openSaveMenu() {
     ...modelList('local').map(m => ({ label: m.name, checked: m.id === routerModel(), run: () => { S.saveLocal = m.id; saveSettings(); openSaveMenu(); } })),
   ], { note: `The model next to the send button is used when you choose “Ask … instead”, and when no cloud model is allowed.${total ? ` So far ${S.saved.local} of ${total} questions stayed on your computer${S.saved.trimmed ? `, and shortening saved about ${S.saved.trimmed.toLocaleString()} tokens` : ''}.` : ''}` });
 }
+// The line of the + menu that opens the menu above.
+export const saveTokensEntry = () => ({ label: 'Save tokens', sub: 'Your local model answers first', icon: I.leaf, right: S.saveTokens ? 'On' : ' ', run: openSaveMenu });
+// Save tokens as a pill. It is greyed out, with the reason, as long as no local model can answer first.
+export const saveTokensPill = () => {
+  if (!S.saveTokens) return;
+  const can = ready('local') && S.provider !== 'local';
+  return { text: S.saveExtreme ? 'Extreme saving' : 'Save tokens', off: !can,
+    title: can ? 'Your local model answers first and passes on what it cannot handle' : S.provider === 'local' ? 'You already picked a local model, so everything stays on your computer' : 'Connect a local model in Settings to use this',
+    remove() { S.saveTokens = false; S.saveExtreme = false; saveSettings(); renderModes(); } };
+};
 function openAllowedMenu() {
   allowedOptions();
   const items = [{ label: 'Back', icon: I.back, run: openSaveMenu }];

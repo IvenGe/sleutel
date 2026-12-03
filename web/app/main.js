@@ -1,6 +1,6 @@
 // Starts Sleutel: loads every part, then paints the page and starts the sync.
 import { on } from './core/events.js';
-import './core/icons.js';
+import { I } from './core/icons.js';
 import { isSmall } from './core/dom.js';
 import './core/storage.js';
 import './core/providers.js';
@@ -31,61 +31,56 @@ import './files/pptx.js';
 import './files/xlsx.js';
 import './files/save.js';
 import './ui/markdown.js';
-import './ui/sidebar.js';
+import { renderList } from './ui/sidebar.js';
 import './ui/search.js';
-import './ui/thread.js';
-import { renderAll } from './ui/navigation.js';
-import './ui/attachments.js';
-import './ui/composer.js';
-import './features/private.js';
-import './features/projects.js';
-import './features/skills.js';
-import './features/connectors.js';
-import './features/save-tokens.js';
-import './features/screenshot.js';
-import './features/mask.js';
-import './features/council.js';
-import './features/plan.js';
-import './features/visuals.js';
-import './features/voice.js';
-import { SLASH_BUILTIN } from './features/prompts.js';
-import './features/canvas.js';
-import { openMemoryMenu } from './features/memory.js';
-import { openKnowledge } from './features/kb.js';
-import './features/links.js';
-import { openCompareMenu } from './features/compare.js';
+import { branchCommand, renderThread } from './ui/thread.js';
+import { newCommand, renderAll, setPainters } from './ui/navigation.js';
+import { filesEntry } from './ui/attachments.js';
+import { renderChips, syncSend } from './ui/composer.js';
+import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
+import { projectEntry, projectPill } from './features/projects.js';
+import { skillPills, skillsEntry } from './features/skills.js';
+import { connectorPills, connectorsEntry } from './features/connectors.js';
+import { saveTokensEntry, saveTokensPill } from './features/save-tokens.js';
+import { screenshotEntry } from './features/screenshot.js';
+import { maskEntry, maskPill } from './features/mask.js';
+import { agentsCommand, councilEntry, councilPill } from './features/council.js';
+import { paintPlan, planCommand, planEntry, planPill, wirePlanButton } from './features/plan.js';
+import { createEntry, diagramCommand, imageCommand, slidesCommand } from './features/visuals.js';
+import { voiceSettings, wireMic } from './features/voice.js';
+import { promptsCommand, promptsEntry, setSlashCommands, wireSlash } from './features/prompts.js';
+import { canvasCommand, paintCanvas } from './features/canvas.js';
+import { memoryCommand, memorySettings } from './features/memory.js';
+import { filesCommand, projectFilesEntry } from './features/kb.js';
+import { readLinksEntry } from './features/links.js';
+import { researchEntry, toolsNote, webPill, webSearchEntry } from './features/web.js';
+import { compareCommand, compareEntry, comparePill } from './features/compare.js';
 import './features/python.js';
-import './features/costs.js';
-import { openTasks } from './features/tasks.js';
-import { shareChat } from './features/shares.js';
+import { costsCommand, costsSettings } from './features/costs.js';
+import { tasksCommand, tasksSettings } from './features/tasks.js';
+import { shareCommand, sharesSettings } from './features/shares.js';
 import { envOfChat } from './sandbox/envs.js';
 import './sandbox/api.js';
 import './sandbox/risk.js';
 import './sandbox/tool.js';
-import { toggleSandbox } from './sandbox/menu.js';
+import { computerCommand, computerEntry, computerPill } from './sandbox/menu.js';
 import './sandbox/editor.js';
-import { openTerminal } from './sandbox/terminal.js';
-import './sandbox/settings.js';
-import './ui/appearance.js';
+import { terminalCommand } from './sandbox/terminal.js';
+import { environmentsCommand, sandboxSettings } from './sandbox/settings.js';
+import { appearanceSettings } from './ui/appearance.js';
 import './ui/install.js';
-import { openSettingsTab } from './ui/settings-pages.js';
+import { setSettingsPages } from './ui/settings-pages.js';
 import './ui/editor.js';
-import './ui/plusmenu.js';
-import { renderModes } from './ui/modes.js';
+import { setPlusMenu } from './ui/plusmenu.js';
+import { renderModes, setPills } from './ui/modes.js';
 import { showUnlock } from './ui/lock.js';
 import './ui/backup.js';
-import { buildKeyBlocks } from './ui/settings.js';
-import './ui/modelmenu.js';
-import './ui/shortcuts.js';
-import { input } from './ui/events.js';
+import { buildKeyBlocks, settingsEntry } from './ui/settings.js';
+import { wireModelButton } from './ui/modelmenu.js';
+import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
+import { input, wirePage } from './ui/events.js';
 import './testhook.js';
 
-SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', run: () => openMemoryMenu() },
-  { name: 'compare', note: 'turn Compare models on or off', run: () => { S.compare.on = !S.compare.on; saveSettings(); renderModes(); toast(S.compare.on ? 'Compare models on' : 'Compare models off'); if (S.compare.on && !(S.compare.models || []).length) openCompareMenu(); } },
-  { name: 'files', note: 'files of this project', run: () => { const c = current(), pr = projectById(c ? c.projectId : app.draftProject || app.filterProject); if (pr) openKnowledge(pr); else toast('Open a chat in a project first'); } });
-SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
-SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
-  { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
 // What the layers below say happened (core/events.js), and the parts of the screen that hear it, in the order they
 // are told. The listeners are in place before the app starts: nothing is said while the modules load.
 on('notice', toast);
@@ -97,6 +92,37 @@ on('chats-changed', renderAll);
 on('passphrase-needed', showUnlock);
 on('model-changed', paintModel);
 on('model-changed', renderModes);
+// The + menu: its lines, group by group, and the note under it.
+setPlusMenu({
+  top: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry],
+  tools: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry],
+  web: [researchEntry, readLinksEntry, webSearchEntry],
+  end: [settingsEntry],
+  note: toolsNote,
+});
+// The pills above the message box, in the order they stand in.
+setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comparePill, maskPill, webPill, skillPills, connectorPills]);
+// The / commands, in the order of the list that opens in the message box.
+setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, privateCommand, planCommand, agentsCommand, canvasCommand, diagramCommand, imageCommand, slidesCommand, costsCommand,
+  memoryCommand, compareCommand, filesCommand, tasksCommand, shareCommand, computerCommand, environmentsCommand, terminalCommand]);
+// The pages of Settings, in the order of their tabs, and what stands on each. What is changed on a live page is saved right away.
+setSettingsPages([
+  { id: 'general', label: 'General', icon: I.gear, intro: 'Your name, instructions for every chat, replies and voice.', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem', { row: 'fMax' }, 'fFiles', voiceSettings] },
+  { id: 'models', label: 'Models & keys', icon: I.key(16, 1.8), intro: 'The AI services you use and the model on your own computer.', parts: ['keyBlocks', 'fLocal'] },
+  // The old list of themes stays on its page, out of sight: saving the dialog still reads it.
+  { id: 'look', label: 'Appearance', icon: I.palette, intro: 'Theme, colour, text size and width.', live: true, parts: [appearanceSettings, { field: 'fTheme', hidden: true }] },
+  { id: 'memory', label: 'Memory', icon: I.brain, intro: 'What Sleutel remembers about you across chats.', live: true, parts: [memorySettings] },
+  { id: 'usage', label: 'Usage & costs', icon: I.coin, intro: 'What your use of the AI services costs.', live: true, parts: [costsSettings] },
+  { id: 'auto', label: 'Automation', icon: I.clock, intro: 'The sandbox computer and its environments, scheduled tasks and shared links.', live: true, parts: [sandboxSettings, tasksSettings, sharesSettings] },
+  { id: 'privacy', label: 'Privacy & data', icon: I.shield, intro: 'Encryption, backups and deleting your chats.', live: true, parts: ['lockRow', 'exportBtn'] },
+  { id: 'account', label: 'Account', icon: I.globe, intro: 'Your account and sync between devices.', live: true, when: () => SYNC.on(), parts: ['acctField'] },
+]);
+// What is painted again when another chat is opened or the open one changes, in this order.
+setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
+// The buttons, boxes and keys. A feature wires its own controls. The / list comes before the page: on the message box it
+// has to hear a key before the box grows and before Enter sends the message.
+wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
+wirePage(); wireModelButton(); wireShortcuts();
 
 applyTheme();
 paintChrome();

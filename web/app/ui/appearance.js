@@ -22,6 +22,8 @@ export function applyLook() {
 }
 applyLook();
 export function openAppearance() { openSettingsTab('look'); }
+// What stands on the Appearance page of Settings: a box filled by fillAppearance.
+export const appearanceSettings = { box: 'setLook', fill: fillAppearance };
 export function fillAppearance(body) {
   body.textContent = ''; {
     const L = S.look || (S.look = {});

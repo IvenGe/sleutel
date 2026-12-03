@@ -56,6 +56,9 @@ function editTask(t) {
     } });
 }
 export function openTasks() { openSettingsTab('auto'); }
+export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
+// What this feature has in Settings: a box under its own heading, filled by fillTasks.
+export const tasksSettings = { heading: 'Scheduled tasks', box: 'setTasks', fill: fillTasks };
 export async function fillTasks(box) {
   const blocked = tasksBlocked();
   box.textContent = ''; const p0 = el('p', 'pn-note'); p0.textContent = blocked || 'Loading…'; box.appendChild(p0);

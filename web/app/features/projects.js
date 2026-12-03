@@ -36,6 +36,11 @@ async function deleteProject(pr) {
   app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
   saveProjects(); saveChats(); renderAll(); toast('Project deleted'); return true;
 }
+// The line of the + menu that opens the list of projects. It names the project the open chat is in.
+export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I.folder, right: project ? project.name : '', run: openProjectMenu });
+// The project of the open chat as a pill. Its cross takes the chat out of the project, and everything is painted again
+// because the list at the side follows the project too.
+export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
 export function openProjectMenu() {
   const c = current(), activeId = c ? c.projectId : app.draftProject || app.filterProject;
   const assign = id => { if (c) { if (id) c.projectId = id; else delete c.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; } renderAll(); };

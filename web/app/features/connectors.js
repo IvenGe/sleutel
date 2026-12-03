@@ -8,6 +8,7 @@ import { hostOf } from '../ui/steps.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
+import { toolsWhy } from './web.js';
 
 function editConnector(c) {
   openEditor({ title: c ? 'Edit connector' : 'Add a connector', saveLabel: c ? 'Save connector' : 'Add connector', values: c || {},
@@ -21,6 +22,10 @@ function editConnector(c) {
       if (S.connectors.some(x => x !== c && x.name === v.name)) return 'Another connector already has this name.';
       if (c) Object.assign(c, v); else S.connectors.push({ id: uid(), on: true, ...v }); saveSettings(); renderModes(); toast('Connector saved'); } });
 }
+// The line of the + menu that opens the list of connectors. It says how many are on.
+export const connectorsEntry = () => { const n = S.connectors.filter(k => k.on).length; return { label: 'Connectors', icon: I.plug, right: n ? `${n} on` : ' ', run: openConnectorsMenu }; };
+// Every connector that is on has a pill of its own, greyed out with a model that cannot use tools.
+export const connectorPills = () => { const why = toolsWhy(); return S.connectors.filter(k => k.on).map(k => ({ text: k.name, off: !!why, title: why || 'Connector', remove() { k.on = false; saveSettings(); renderModes(); } })); };
 export function openConnectorsMenu() {
   subMenu([
     ...S.connectors.map(k => ({ label: k.name, sub: hostOf(k.url), icon: I.plug, checked: !!k.on, run: () => { k.on = !k.on; saveSettings(); renderModes(); openConnectorsMenu(); } })),

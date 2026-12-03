@@ -24,12 +24,16 @@ export async function shareChat(c) {
   try { const j = await SYNC.api('POST', '/share', { chat: snap }); shares.push({ id: j.id, title: c.title, chatId: c.id, at: Date.now() }); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
   catch { toast('The link could not be made. Try again.'); }
 }
+// The / command that shares the open chat. A private chat is never shared.
+export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
 export async function unshare(list) {
   for (const x of list) { try { await SYNC.api('DELETE', '/share/' + x.id, {}); shares = shares.filter(y => y.id !== x.id); } catch { toast('The server could not be reached.'); return; } }
   toast('Sharing stopped. The link no longer works.');
 }
 export function openShares() { openSettingsTab('auto'); }
+// What this feature has in Settings: a box under its own heading, filled by fillShares.
+export const sharesSettings = { heading: 'Shared links', box: 'setShares', fill: fillShares };
 export async function fillShares(body) {
   body.textContent = '';
   if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }

@@ -13,7 +13,7 @@ function openEffortMenu() {
     run: () => { S.effort = e.id; ensureModel(); saveSettings(); $('input').focus(); } })),
     { alignRight: true, intro: 'Higher effort means more thorough replies, but takes longer and costs more tokens.', note: 'Models that lack a level get the nearest one they support. Models without thinking ignore this.' });
 }
-$('modelBtn').addEventListener('click', () => {
+function openModelMenu() {
   const items = [{ label: 'Effort', right: (EFFORTS.find(e => e.id === S.effort) || EFFORTS[1]).label, keep: true, run: () => { closeMenu(); openEffortMenu(); } }];
   ALL.forEach(p => {
     items.push({ heading: PROVIDERS[p].name });
@@ -25,4 +25,5 @@ $('modelBtn').addEventListener('click', () => {
     if (hidden) items.push({ label: S.allModels ? 'Hide older and dated models' : `Show ${hidden} older and dated models`, icon: I.chev, keep: true, run: () => { S.allModels = !S.allModels; saveSettings(); closeMenu(); $('modelBtn').click(); } });
   });
   openMenu($('modelBtn'), items, { alignRight: true, note: 'The model you pick answers your next message. You can switch in the middle of a chat.' });
-});
+}
+export function wireModelButton() { $('modelBtn').addEventListener('click', openModelMenu); }
