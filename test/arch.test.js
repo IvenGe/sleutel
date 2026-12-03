@@ -17,7 +17,6 @@ const TOP = ['main.js', 'testhook.js'];                       // these two may i
 
 // Imports that still point up. This list may only get shorter: take a line out when the import is gone.
 const KNOWN_UPWARD = `
-chat/models.js -> ui/modes.js
 chat/send.js -> features/canvas.js
 chat/send.js -> features/compare.js
 chat/send.js -> features/costs.js
@@ -44,13 +43,6 @@ chat/system.js -> features/visuals.js
 chat/versions.js -> ui/navigation.js
 chat/versions.js -> ui/thread.js
 chat/versions.js -> ui/toast.js
-core/save.js -> ui/toast.js
-core/sync.js -> chat/models.js
-core/sync.js -> ui/lock.js
-core/sync.js -> ui/navigation.js
-core/sync.js -> ui/theme.js
-core/sync.js -> ui/toast.js
-core/vault.js -> ui/toast.js
 ui/events.js -> features/plan.js
 ui/events.js -> features/prompts.js
 ui/events.js -> features/voice.js

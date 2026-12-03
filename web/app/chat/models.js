@@ -1,10 +1,9 @@
 // Which models there are and which one is chosen.
-import { $ } from '../core/dom.js';
-import { ALL, EFFORTS, PROVIDERS } from '../core/providers.js';
+import { emit } from '../core/events.js';
+import { ALL, PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { apiError, headers } from './api.js';
-import { renderModes } from '../ui/modes.js';
 
 export const allModels = p => (S.models[p] && S.models[p].length ? S.models[p] : PROVIDERS[p].fallback);
 // Hide dated snapshots, live/realtime models, old "chat-latest" aliases and older generations of the same family (gpt-5.6-luna when gpt-6-luna exists).
@@ -30,9 +29,7 @@ export function ensureModel() {
   // model was picked by hand, so an automatic Sonnet choice from before is treated as untouched; any other pick is kept.
   if (dflt && !S.modelPicked && (!S.model || P.prefer.test(S.model))) S.model = dflt.id;
   if (!list.some(m => m.id === S.model)) S.model = ((dflt || list.find(m => P.prefer.test(m.id)) || list[0]) || { id: '' }).id;
-  $('modelName').textContent = S.model ? modelName(S.provider, S.model) : 'No model found';
-  $('effortName').textContent = (EFFORTS.find(e => e.id === S.effort) || EFFORTS[1]).label;
-  if (typeof renderModes === 'function') renderModes();
+  emit('model-changed');
 }
 const OPENAI_CHAT = /^(gpt-|o\d|chat)/, OPENAI_SKIP = /audio|image|tts|transcribe|whisper|embedding|moderation|codex|search|instruct|deep-research|-pro\b|computer-use/;
 export async function fetchModels(p, key, base) {

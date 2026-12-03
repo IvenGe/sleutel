@@ -1,4 +1,5 @@
 // Starts Sleutel: loads every part, then paints the page and starts the sync.
+import { on } from './core/events.js';
 import './core/icons.js';
 import { isSmall } from './core/dom.js';
 import './core/storage.js';
@@ -13,8 +14,10 @@ import { toast } from './ui/toast.js';
 import './ui/menu.js';
 import './ui/panel.js';
 import { applyTheme, paintChrome, paintUser, setSide } from './ui/theme.js';
+import { paintSyncState } from './ui/syncstate.js';
 import './ui/steps.js';
 import { ensureModel, refreshModels } from './chat/models.js';
+import { paintModel } from './ui/modelname.js';
 import './chat/api.js';
 import './chat/router.js';
 import './chat/formats.js';
@@ -83,6 +86,18 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
 SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
 SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
+// What the layers below say happened (core/events.js), and the parts of the screen that hear it, in the order they
+// are told. The listeners are in place before the app starts: nothing is said while the modules load.
+on('notice', toast);
+on('sync-state-changed', paintUser);
+on('sync-state-changed', paintSyncState);
+on('settings-replaced', applyTheme);
+on('settings-replaced', ensureModel);
+on('chats-changed', renderAll);
+on('passphrase-needed', showUnlock);
+on('model-changed', paintModel);
+on('model-changed', renderModes);
+
 applyTheme();
 paintChrome();
 buildKeyBlocks();

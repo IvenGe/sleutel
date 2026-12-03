@@ -1,15 +1,10 @@
 // Sync with the Sleutel server: chats, projects and settings are kept the same on every device of this person.
-import { $ } from './dom.js';
+import { emit } from './events.js';
 import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, read } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
 import { LS_VAULT, saveVault, seal, unseal, vaultTimer } from './vault.js';
 import { saveProjects, saveSettingsLocal, writeChatsLocal } from './save.js';
-import { toast } from '../ui/toast.js';
-import { applyTheme, paintUser } from '../ui/theme.js';
-import { ensureModel } from '../chat/models.js';
-import { renderAll } from '../ui/navigation.js';
-import { showUnlock } from '../ui/lock.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -39,15 +34,8 @@ export const SYNC = (() => {
     if (!ct.includes('application/json')) throw Object.assign(new Error('no api'), { noApi: true });
     return r.json();
   }
-  function paint(s) {
-    state = s;
-    if (typeof paintUser === 'function') paintUser();
-    const st = $('syncState'); if (!st) return;
-    const t = lastOk ? new Date(lastOk).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    st.textContent = s === 'ok' ? `Synced${t ? ' at ' + t : ''}${S.lock ? ', encrypted' : ''}` : s === 'syncing' || s === 'starting' ? 'Syncing…' : s === 'locked' ? 'Locked. Unlock to sync.'
-      : s === 'offline' ? 'Offline. Changes sync when the server can be reached.' : s === 'expired' ? 'Your session ended. Reload the page to sign in again.' : '';
-    st.className = 'sync-state' + (s === 'offline' || s === 'expired' ? ' bad' : '');
-  }
+  // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
+  function paint(s) { state = s; emit('sync-state-changed', s, lastOk); }
   function forget(email) { try { Object.keys(localStorage).filter(k => k.startsWith(`sleutel.u.${email}.`)).forEach(k => localStorage.removeItem(k)); } catch {} }
   function switchAccount(email) {
     try {
@@ -110,12 +98,12 @@ export const SYNC = (() => {
           app.vaultKey = null; clearTimeout(vaultTimer); app.chats = []; app.projects = []; app.currentId = null;
           try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ); localStorage.removeItem(LS_VAULT); } catch {}
           Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
-          busy = false; renderAll(); paint('locked'); showUnlock(); return;
+          busy = false; emit('chats-changed'); paint('locked'); emit('passphrase-needed'); return;
         }
         if (!dirty || first) {
           await applySettings(sv, first && dirty);
           if (!(first && dirty)) meta.set = setSig();
-          applyTheme(); ensureModel(); changed = true;
+          emit('settings-replaced'); changed = true;
         }
       }
       if (r.projects && r.projects.data !== undefined) {
@@ -149,7 +137,7 @@ export const SYNC = (() => {
       }
       if (carry.length) { carry.forEach(c => { if (!app.chats.some(x => x.id === c.id)) app.chats.push(c); }); carry = []; changed = true; }
       meta.since = r.now; saveMeta();
-      if (changed) { writeChatsLocal(); renderAll(); }
+      if (changed) { writeChatsLocal(); emit('chats-changed'); }
       lastOk = Date.now(); pulled = true; paint('ok');
     } catch (e) { paint(e.auth ? 'expired' : 'offline'); }
     finally { busy = false; }
@@ -175,7 +163,7 @@ export const SYNC = (() => {
       let batch = [], size = 0;
       for (const c of put) {
         const n = JSON.stringify(c).length;
-        if (n > 95e6) { if (!tooBig.has(c.id)) { tooBig.add(c.id); toast('One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.'); } continue; }   // Cloudflare limit: 100 MB per request
+        if (n > 95e6) { if (!tooBig.has(c.id)) { tooBig.add(c.id); emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.'); } continue; }   // Cloudflare limit: 100 MB per request
         if (batch.length && size + n > 8e6) { await send(batch, []); batch = []; size = 0; }
         batch.push(c); size += n;
       }

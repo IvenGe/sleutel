@@ -1,8 +1,8 @@
 // Encryption at rest: chats, projects and keys sealed with a passphrase (PBKDF2 + AES-GCM, WebCrypto).
+import { emit } from './events.js';
 import { LSK } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
-import { toast } from '../ui/toast.js';
 
 /* ---- Encryption at rest: chats, projects and keys sealed with a passphrase (PBKDF2 + AES-GCM, WebCrypto) ---- */
 export const LS_VAULT = LSK('vault.v1');
@@ -19,5 +19,5 @@ export function saveVault() {
   if (!app.vaultKey) return;
   clearTimeout(vaultTimer);
   vaultTimer = setTimeout(async () => { try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }, app.vaultKey))); }
-    catch { toast('Browser storage is full. Export and delete old chats to keep saving.'); } }, 150);
+    catch { emit('notice', 'Browser storage is full. Export and delete old chats to keep saving.'); } }, 150);
 }
