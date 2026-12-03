@@ -340,6 +340,14 @@ test('a new signing key of Cloudflare is taken without a restart', async () => {
   assert.equal((await me(access, sign({ email: 'ann@example.com' }))).status, 200);      // the key from before still counts
 });
 
+test('the keys of Cloudflare are kept for an hour and then fetched again', async () => {
+  const p = who(timed), start = setClock('2031-01-01T00:00:00Z');      // later than any other test sets this clock: the keys this API has are older than an hour, or it has none
+  await ok(p.get('/me'));
+  const asked = cf.asked;
+  setClock(start + 59 * 60000); await ok(p.get('/me')); assert.equal(cf.asked, asked, 'after 59 minutes');
+  setClock(start + 61 * 60000); await ok(p.get('/me')); assert.equal(cf.asked, asked + 1, 'after 61 minutes');
+});
+
 test('while the keys of Cloudflare cannot be fetched nobody gets in; once they can, people do', async () => {
   cf.down = true;
   try {
@@ -600,7 +608,7 @@ test('the moment a sync names is never before the newest change, so nothing come
 });
 
 test('a change in the same millisecond as a sync is in the next sync', { todo: 'it gets the revision the sync gave as "now", and the next sync asks for what is later than that' }, async () => {
-  const p = who(timed); setClock('2030-01-01T00:00:00Z');      // later than every other test on this API: its clock must be ahead of the last revision
+  const p = who(timed); setClock('2030-01-01T00:00:00Z');      // later than any change another test makes on this API: the clock must be ahead of the last revision
   const first = await p.sync();                                 // this device will ask for everything after first.now
   await ok(p.post('/batch', { put: [chat('chat-same-ms')] }));  // another device stores a chat before the clock ticks
   assert.deepEqual(ids(await p.sync(first.now)), ['chat-same-ms']);
