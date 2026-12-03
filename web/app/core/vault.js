@@ -5,6 +5,7 @@ import { LSK } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
 import { seal } from './seal.js';
+import { secretsIn } from './secrets.js';
 
 // The parts of the app that lock and unlock find the sealing here, next to the vault.
 export { b64, unb64, deriveKey, seal, unseal } from './seal.js';
@@ -16,6 +17,8 @@ export let vaultTimer = 0;
 export function saveVault() {
   if (!app.vaultKey) return;
   clearTimeout(vaultTimer);
-  vaultTimer = setTimeout(async () => { try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }, app.vaultKey))); }
-    catch { emit('notice', 'Browser storage is full. Export and delete old chats to keep saving.'); } }, 150);
+  vaultTimer = setTimeout(async () => {
+    try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) }, app.vaultKey))); }
+    catch { emit('notice', 'Browser storage is full. Export and delete old chats to keep saving.'); }
+  }, 150);
 }

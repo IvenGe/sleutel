@@ -3,9 +3,10 @@
 import { LS_CHATS, LS_PROJ, LS_SET } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
+import { withoutSecrets } from './secrets.js';
 import { LS_VAULT, saveVault, vaultTimer } from './vault.js';
 
-export function writeSettingsLocal() { try { const out = S.lock ? { ...S, keys: {}, localKey: '', connectors: [], memory: { on: S.memory.on, items: [] } } : S; localStorage.setItem(LS_SET, JSON.stringify(out)); if (S.lock) saveVault(); } catch {} }
+export function writeSettingsLocal() { try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? withoutSecrets(S) : S)); if (S.lock) saveVault(); } catch {} }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
 // A chat with a line of text in place of each attached image or document, marked as shortened (_slim).
 const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
