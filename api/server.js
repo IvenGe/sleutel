@@ -41,7 +41,7 @@ const log = (...a) => console.error(...a);
 const files = createFiles({ now, pid: process.pid });
 const revisions = createRevisions({ now });
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now });
-const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now });
+const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
 const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute

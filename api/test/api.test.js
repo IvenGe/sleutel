@@ -57,8 +57,9 @@ let over = false;      // set when everything is being stopped: nothing new is s
 async function cloudflare() {
   const pair = util.promisify(crypto.generateKeyPair);
   const keys = await Promise.all(['key-1', 'key-2'].map(async kid => { const k = await pair('rsa', { modulusLength: 2048 }); return { kid, privateKey: k.privateKey, publicKey: k.publicKey, jwk: { ...k.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } }; }));
-  const c = { keys, published: [keys[0]], asked: 0, down: false };
+  const c = { keys, published: [keys[0]], asked: 0, calls: 0, down: false };      // asked: how often the keys were given; calls: how often they were asked for
   const server = http.createServer((req, res) => {
+    c.calls++;
     if (req.url !== '/cdn-cgi/access/certs' || c.down) { res.writeHead(c.down ? 500 : 404); return res.end(); }
     c.asked++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ keys: [{ kid: 'key-0', kty: 'a-kind-of-the-future', use: 'sig' }, ...c.published.map(k => k.jwk)] }));
   });
@@ -342,12 +343,57 @@ test('only tokens signed with RS256 are taken', async () => {
   await refused(sign({ email }, { head: { alg: 'RS512' } }), 'alg');
 });
 
-test('a new signing key of Cloudflare is taken without a restart', async () => {
-  const token = sign({ email: 'ann@example.com' }, { key: cf.keys[1] });
-  await refused(token, 'unknown key');
-  cf.published.push(cf.keys[1]);
-  assert.deepEqual(await ok(me(access, token)), { email: 'ann@example.com' });
-  assert.equal((await me(access, sign({ email: 'ann@example.com' }))).status, 200);      // the key from before still counts
+// An API that checks tokens and has a clock of its own, for what depends on minutes and hours going by. Gives the
+// API and the function that sets its clock; tokens for it are signed with far: true.
+async function apiWithClock(name, start, env = {}) {
+  const file = path.join(tmp, 'clock-' + name), set = clockIn(file); set(start);
+  return { app: await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SLEUTEL_TEST_CLOCK: file, ...env }, { args: ['--require', clockScript] }), set };
+}
+
+test('a new signing key of Cloudflare is taken without a restart, within a minute', async () => {
+  cf.published = [cf.keys[0]];
+  const { app, set } = await apiWithClock('new-key', '2026-05-01T09:00:00Z');
+  try {
+    const email = 'ann@example.com', before = sign({ email }, { far: true }), fresh = sign({ email }, { key: cf.keys[1], far: true }), unknown = async token => { const r = await me(app, token); assert.equal(r.status, 401, r.text); assert.equal(r.json.detail, 'unknown key'); };
+    assert.equal((await me(app, before)).status, 200);
+    await unknown(fresh);
+    cf.published.push(cf.keys[1]);      // Cloudflare publishes a new key well before it signs with it; here it comes at the worst moment
+    const calls = cf.calls;
+    await unknown(fresh); assert.equal(cf.calls, calls, 'the keys were fetched a moment ago: not again within the minute');
+    set('2026-05-01T09:01:00Z');
+    assert.deepEqual(await ok(me(app, fresh)), { email }); assert.equal(cf.calls, calls + 1);
+    assert.equal((await me(app, before)).status, 200);      // the key from before still counts
+  } finally { await app.stop(); cf.published = [...cf.keys]; }
+});
+
+test('when the keys of Cloudflare cannot be fetched again, the ones the server has stay in use', async () => {
+  const { app, set } = await apiWithClock('keys-down', '2026-05-02T09:00:00Z');
+  try {
+    const email = 'ann@example.com', token = sign({ email }, { far: true });
+    assert.equal((await me(app, token)).status, 200);
+    cf.down = true; set('2026-05-02T10:01:00Z');      // an hour later the keys are due again, and Cloudflare does not answer
+    const calls = cf.calls;
+    for (let i = 0; i < 3; i++) assert.deepEqual(await ok(me(app, token)), { email });      // nobody is signed out for that
+    assert.equal(cf.calls, calls + 1, 'one try, not one for every request');
+    set('2026-05-02T10:02:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.calls, calls + 2, 'a minute later it tries again');
+    cf.down = false; const given = cf.asked;
+    set('2026-05-02T10:03:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.asked, given + 1, 'and once Cloudflare answers, the keys are new again');
+    assert.match(app.log.join(''), /the keys of Cloudflare Access could not be fetched, the ones from before stay in use: certs 500/);
+  } finally { cf.down = false; await app.stop(); }
+});
+
+test('tokens that name a key nobody knows do not make the server fetch the keys again and again', async () => {
+  const { app, set } = await apiWithClock('made-up', '2026-05-03T09:00:00Z');
+  try {
+    const email = 'ann@example.com';
+    assert.equal((await me(app, sign({ email }, { far: true }))).status, 200);
+    const calls = cf.calls, invented = k => me(app, sign({ email }, { key: { ...cf.keys[0], kid: 'made-up-' + k }, far: true }));
+    for (let k = 0; k < 25; k++) assert.equal((await invented(k)).json.detail, 'unknown key');
+    assert.equal(cf.calls, calls);
+    set('2026-05-03T09:01:00Z');
+    for (let k = 0; k < 25; k++) assert.equal((await invented(k)).json.detail, 'unknown key');
+    assert.equal(cf.calls, calls + 1, 'at most one look a minute');
+  } finally { await app.stop(); }
 });
 
 test('while the keys of Cloudflare cannot be fetched nobody gets in; once they can, people do', async () => {
