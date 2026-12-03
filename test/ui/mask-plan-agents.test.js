@@ -1,0 +1,1366 @@
+'use strict';
+// The features that change how a reply is made: the privacy mask, the discussion between agents, the work plan,
+// comparing models, and the token saver, in which a model on your own computer decides who answers.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const { stack, open, done } = require('./lib');
+
+let app, ui, start;
+const CDN = /^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdnDown = [];     // libraries the page could not fetch
+before(async () => {
+  app = await stack(); ui = await open(app);
+  // While its tab is in view the page asks the server for news every 30 seconds and then swaps its settings and
+  // chats for the server's copies, also under a menu that happens to be open. Here the tab says it is in the
+  // background, so that no test depends on where those 30 seconds fall. Saving to the server goes on as usual.
+  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  ui.page.on('requestfailed', r => { if (CDN.test(r.url())) cdnDown.push(r.url()); });
+  ui.page.on('response', r => { if (CDN.test(r.url()) && !r.ok()) cdnDown.push(r.url()); });
+  await ui.use('anthropic', 'claude-sonnet-5');
+  // No request for a name of the chat after the first answer, unless a test is about that name.
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ---- what left the page ---- */
+const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+const bodySys = b => typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+// What a request was for. Nothing in a request says so; the first words of its system text tell them apart.
+const kind = r => { const s = sysOf(r); return /^You name conversations/.test(s) ? 'title' : /^You are the router/.test(s) ? 'router' : /^You shorten a chat/.test(s) ? 'summary' : /^List the personal names/.test(s) ? 'names'
+  : /You plan work for a chat assistant/.test(s) ? 'plan' : /You are "[^"]+", one of \d+ AI agents/.test(s) ? 'agent' : r.stream ? 'chat' : 'second'; };
+const sent = what => app.model.requests.filter(r => kind(r) === what);
+const raw = r => JSON.stringify(r.body);
+// Where in these requests (or this one) something shows that should not be in them, with a little of what is around it.
+const leaks = (reqs, re) => [].concat(reqs).flatMap(r => { const m = new RegExp('.{0,40}(?:' + re.source + ').{0,40}', re.flags).exec(raw(r)); return m ? [`${r.provider}, ${kind(r)}: ${m[0]}`] : []; });
+const textOf = c => typeof c === 'string' ? c : (c || []).map(b => b.text || '').join('\n');
+const agentOf = r => (/You are "([^"]+)", one of/.exec(sysOf(r)) || [])[1] || '';
+const stepOf = r => +(/Do only step (\d+) now/.exec(sysOf(r)) || [])[1] || 0;
+const latest = r => r.said.split('Latest message:\n').pop();                         // the router also gets the conversation so far
+const asked = () => app.model.requests.map(r => stepOf(r) ? 'step ' + stepOf(r) : kind(r));
+
+/* ---- the screen ---- */
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const item = label => ui.page.locator('.menu button', { hasText: new RegExp('^' + esc(label)) });
+// Opens the + menu and goes down it: plus('Privacy mask', 'Words to always hide').
+async function plus(...labels) { await ui.page.click('#attach'); for (const l of labels) await item(l).click(); }
+const shut = () => ui.page.keyboard.press('Escape');
+const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
+const answer = () => ui.page.locator('.msg-assistant').last();
+// The steps above the last answer, each as 'label | detail'.
+const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+const toast = () => ui.page.locator('#toast').textContent();
+const problem = () => ui.page.locator('#editor [role="alert"]').innerText();
+async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
+const panel = () => ui.page.locator('#planPanel');
+const planLine = () => panel().locator('.plan-sub').innerText();
+const planSteps = () => panel().locator('.plan-step').evaluateAll(l => l.map(x => x.className.replace('plan-step ', '') + ': ' + x.textContent));
+const planButtons = () => panel().locator('.plan-actions button').allInnerTexts();
+const planButton = label => panel().locator('.plan-actions button', { hasText: label });
+// Waits until the line under "Progress" fits. A panel that is not shown still holds the plan of an earlier chat.
+const planIs = re => ui.page.waitForFunction(src => { const p = document.querySelector('#planPanel'); return !p.hidden && new RegExp(src).test((p.querySelector('.plan-sub') || {}).textContent || ''); }, re.source, { timeout: 20000 });
+
+/* ---- waiting, holding back, the server ---- */
+const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
+// The pretend models answer at once. To see the page while it waits for one, a request is held back in the browser:
+// hold(pick) keeps every request to a model whose body fits pick, until release() lets them go on. After the page
+// itself gave up on them (a reply that was stopped, a page that was loaded again) drop() throws them away: the
+// browser would still send such a request when it is let go.
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+const gates = [];
+async function hold(pick) {
+  const waiting = []; let open = false;
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (open || !b || !pick(b)) return route.fallback(); waiting.push(route); };
+  await ui.page.route(MODEL, handler);
+  const end = how => async () => { open = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await ui.page.unroute(MODEL, handler); };
+  const gate = { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
+  gates.push(gate); return gate;
+}
+// What the server holds, asked the way another device would ask.
+const server = () => new Promise((resolve, reject) => { http.get(app.url + 'api/sync?since=0', r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } }); }).on('error', reject); });
+// The server's copy of the open chat, once it fits. The page saves a moment after each change; here it is told to do it now.
+async function stored(fits) {
+  const id = await ui.sl(() => { window.__sl.sync.push(); return window.__sl.current().id; });
+  let chat = null;
+  await until(async () => { chat = ((await server()).chats || []).map(c => c.data).find(c => c && c.id === id); return chat && fits(chat); }, 'the chat on the server');
+  return chat;
+}
+
+// Every test starts from the same place: nothing running, the settings of a new account with Claude Sonnet 5 as the
+// chat model, an empty new chat, and no requests remembered. local: a model on this computer is connected too.
+// set: settings on top of that, the way the menus would have left them.
+async function fresh({ local = false, set = {} } = {}) {
+  for (const g of gates.splice(0)) await g.drop();
+  app.model.script(null); cdnDown.length = 0;
+  await shut();
+  await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(([was, more]) => {
+    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+    window.__sl.saveSettings();
+  }, [start, set]);
+  if (local) await ui.use('local', 'local-test-model');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+}
+
+/* ---- files to attach ---- */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+// A PDF of one page with these lines of text; without lines it is a page with nothing to read, like a scan.
+function pdf(lines) {
+  const stream = 'BT /F1 12 Tf 50 750 Td 14 TL ' + lines.map(l => `(${l.replace(/[\\()]/g, '\\$&')}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n'; const at = [];
+  objs.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+/* ================= the privacy mask ================= */
+
+test('the privacy mask is switched on in the + menu and off again with its pill', async () => {
+  await fresh();
+  await plus('Privacy mask');
+  assert.match(await item('Let your local model spot names').innerText(), /Needs a local model/);
+  await item('Privacy mask').click();
+  assert.equal(await item('Privacy mask').locator('.check').count(), 1);
+  await shut();
+  assert.deepEqual(await pills(), ['Privacy mask']);
+  await ui.say('say: Write to jan.peeters@voorbeeld.be today.');
+  await ui.reply(/Write to/);
+  await ui.page.click('#modes button[aria-label="Turn off Privacy mask"]');
+  assert.deepEqual(await pills(), []);
+  await ui.say('say: And to an.claes@voorbeeld.be.');
+  await ui.reply(/And to/);
+  assert.deepEqual(sent('chat').map(r => r.said), ['say: Write to ⟦EMAIL-1⟧ today.', 'say: And to an.claes@voorbeeld.be.']);
+});
+
+test('addresses, numbers and company names leave the page as placeholders and come back as themselves', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  const real = 'Mail jan.peeters@voorbeeld.be or call +32 475 12 34 56, pay to BE68 5390 0754 7034, server 192.168.1.20, the VAT number is BE 0123.456.789 and the company number 0456.789.123, for the people of Acme Holding NV.';
+  await ui.say('say: ' + real);
+  const text = await ui.reply(/Mail jan/);
+  assert.equal(app.model.requests.length, 1);
+  const [r] = sent('chat');
+  assert.equal(r.said, 'say: Mail ⟦EMAIL-1⟧ or call ⟦PHONE-1⟧, pay to ⟦IBAN-1⟧, server ⟦IP-1⟧, the VAT number is ⟦VAT-1⟧ and the company number ⟦COMPANYNR-1⟧, for the people of ⟦ORG-1⟧.');
+  for (const v of ['jan.peeters@voorbeeld.be', '+32 475 12 34 56', 'BE68 5390 0754 7034', '192.168.1.20', 'BE 0123.456.789', '0456.789.123', 'Acme Holding NV']) assert.ok(!raw(r).includes(v), v + ' left the page');
+  assert.match(sysOf(r), /Privacy: some values in this conversation are replaced by placeholders/);      // the model is told to copy them as they are
+  // on the screen and in the chat as it is kept, the real values are back
+  assert.ok(text.includes(real), text);
+  assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /⟦/);
+  assert.match(text, /^Masked 7 private values/);
+  assert.deepEqual(await steps(), ['Masked 7 private values | 7 new']);
+  assert.equal(await ui.sl(() => window.__sl.current().messages[1].content[0].text), real);
+  const theirs = await stored(c => c.messages.length === 2);
+  assert.equal(theirs.messages[1].content[0].text, real);
+  assert.equal(theirs.maskMap['⟦IBAN-1⟧'], 'BE68 5390 0754 7034');      // with this, another device goes on with the same placeholders
+});
+
+test('a value keeps its placeholder through the conversation, and earlier messages stay masked', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  await ui.say('say: Ask jan@voorbeeld.be.');
+  await ui.reply(/Ask jan/);
+  await ui.say('say: Now ask jan@voorbeeld.be and els@voorbeeld.be.');
+  await ui.reply(/Now ask/);
+  const r = sent('chat')[1];
+  assert.deepEqual(r.body.messages.map(m => textOf(m.content)), ['say: Ask ⟦EMAIL-1⟧.', 'Ask ⟦EMAIL-1⟧.', 'say: Now ask ⟦EMAIL-1⟧ and ⟦EMAIL-2⟧.']);
+  assert.deepEqual(leaks(r, /voorbeeld/), []);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 1 new']);
+});
+
+test('words to always hide are typed in once and masked however they are written', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  await plus('Privacy mask', 'Words to always hide');
+  assert.equal(await ui.page.locator('#edTitle').innerText(), 'Words to always hide');
+  await ui.page.fill('#ed-words', 'Numonix\nProject Falcon');
+  await ui.page.click('#edSave');
+  await plus('Privacy mask');
+  assert.match(await item('Words to always hide').innerText(), /Numonix, Project Falcon/);
+  await shut();
+  await ui.say('say: The numonix team shows PROJECT FALCON to Numonix.');
+  const text = await ui.reply(/team shows/);
+  const [r] = sent('chat');
+  assert.equal(r.said, 'say: The ⟦NAME-2⟧ team shows ⟦NAME-1⟧ to ⟦NAME-2⟧.');
+  assert.deepEqual(leaks(r, /numonix|falcon/i), []);
+  assert.match(text, /team shows Project Falcon to Numonix\./);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new']);
+});
+
+test('the mask also covers your instructions and what Sleutel remembers about you', async () => {
+  await fresh({ set: { mask: { on: true }, system: 'Sign every answer as kim@voorbeeld.be.', memory: { on: true, items: [{ id: 'm1', text: 'The user works for Bakkerij Janssens BV.', at: 1 }] } } });
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  const [r] = sent('chat');
+  assert.match(sysOf(r), /Sign every answer as ⟦EMAIL-1⟧\./);
+  assert.match(sysOf(r), /The user works for ⟦ORG-1⟧\./);
+  assert.deepEqual(leaks(r, /voorbeeld|Janssens/), []);
+});
+
+test('an attached text file is sent with its private values replaced', async () => {
+  await fresh({ set: { mask: { on: true, words: ['Falcon'] } } });
+  await attach('notes.txt', 'text/plain', Buffer.from('Meeting notes of project Falcon.\nContact: els@voorbeeld.be, phone 0475 12 34 56.\n'));
+  await ui.say('say: Summarise the notes for els@voorbeeld.be.');
+  assert.match(await ui.reply(/Summarise the notes/), /Summarise the notes for els@voorbeeld\.be\./);
+  const [r] = sent('chat'), [file, said] = r.body.messages[0].content.map(b => b.text);
+  assert.match(file, /^<file name="notes\.txt">\nMeeting notes of project ⟦NAME-1⟧\.\nContact: ⟦EMAIL-1⟧, phone ⟦PHONE-1⟧\.\s*<\/file>$/);
+  assert.equal(said, 'say: Summarise the notes for ⟦EMAIL-1⟧.');
+  assert.deepEqual(leaks(r, /Falcon|voorbeeld|0475/), []);
+  assert.deepEqual(await steps(), ['Masked 3 private values | 3 new']);
+  assert.deepEqual(await ui.page.locator('.msg-user .msg-files .chip').allInnerTexts(), ['notes.txt']);
+});
+
+test('a picture is not sent while the mask is on', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  await attach('photo.png', 'image/png', PNG);
+  await ui.say('say: What is on the photo?');
+  await ui.reply(/What is on the photo\?/);
+  const [r] = sent('chat');
+  assert.deepEqual(r.body.messages[0].content.map(b => b.text), ['[The image "photo.png" was not sent: the privacy mask is on and images can\'t be masked.]', 'say: What is on the photo?']);
+  assert.deepEqual(leaks(r, /"type":"image"|base64/), []);
+  assert.match((await steps())[0], /1 file not sent/);
+  assert.equal(await ui.page.locator('.msg-user .msg-files img').count(), 1);       // the picture itself stays in the chat
+});
+
+test('the step about the mask speaks of PDFs only when there is one', { todo: 'it says "PDFs read on your device" for a picture too' }, async () => {
+  await fresh({ set: { mask: { on: true } } });
+  await attach('photo.png', 'image/png', PNG);
+  await ui.say('say: What is on the photo?');
+  await ui.reply(/What is on the photo\?/);
+  assert.doesNotMatch((await steps())[0], /PDF/);
+});
+
+test('a PDF that cannot be read on this device is held back, not sent as it is', async () => {
+  await ui.reload();                                        // a page that has read no PDF yet: it fetches its PDF reader the first time
+  await fresh({ set: { mask: { on: true } } });
+  const reader = /\/pdf\.js\//, block = route => route.abort();
+  await ui.page.route(reader, block);
+  try {
+    await attach('contract.pdf', 'application/pdf', pdf(['Contract between Acme Holding NV and Jan.']));
+    await ui.say('say: Summarise the contract.');
+    await ui.reply(/Summarise the contract\./);
+  } finally { await ui.page.unroute(reader, block); }
+  const [r] = sent('chat');
+  assert.match(r.body.messages[0].content[0].text, /^\[The PDF "contract\.pdf" was not sent: the privacy mask is on/);
+  assert.deepEqual(leaks(r, /"type":"document"|base64|Acme/), []);
+  assert.match((await steps())[0], /1 file not sent/);
+});
+
+test('a PDF is read on this device and sent as text with its private values replaced; a scan is not sent', async t => {
+  await fresh({ set: { mask: { on: true } } });
+  await attach('contract.pdf', 'application/pdf', pdf(['Contract between Acme Holding NV and Jan.', 'Contact: jan@voorbeeld.be']));
+  await attach('scan.pdf', 'application/pdf', pdf([]));
+  await ui.say('say: Summarise the contract.');
+  await ui.reply(/Summarise the contract\./);
+  if (cdnDown.length) return t.skip('the PDF reader could not be fetched from its CDN: ' + cdnDown[0]);
+  const [r] = sent('chat');
+  assert.deepEqual(r.body.messages[0].content.map(b => b.text), [
+    '<file name="contract.pdf" note="PDF text read on the user\'s device; private values replaced">\n--- page 1 ---\nContract between ⟦ORG-1⟧ and Jan.\nContact: ⟦EMAIL-1⟧\n</file>',
+    '[The PDF "scan.pdf" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]',
+    'say: Summarise the contract.']);
+  assert.deepEqual(leaks(r, /"type":"document"|base64|Acme|voorbeeld/), []);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, PDFs read on your device, 1 file not sent']);
+  assert.deepEqual(await ui.page.locator('.msg-user .msg-files .chip').allInnerTexts(), ['contract.pdf', 'scan.pdf']);       // the files themselves stay in the chat
+});
+
+test('with a local model connected, the names it finds in the message and in a file are masked too', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) === 'names' ? { text: 'Sure: ["Sofie Janssens", "Bakkerij De Molen", "Piet Nowhere", "x"]' } : null);
+  await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n'));
+  await ui.say('say: Sofie Janssens works at Bakkerij De Molen.');
+  assert.match(await ui.reply(/works at/), /Sofie Janssens works at Bakkerij De Molen\./);
+  // the local model reads the real text: first the message, then the words of the file that could be names
+  const names = sent('names');
+  assert.deepEqual(names.map(r => [r.provider, r.stream]), [['local', false], ['local', false]]);
+  assert.equal(names[0].said, 'say: Sofie Janssens works at Bakkerij De Molen.');
+  assert.match(names[1].said, /^Candidate words and phrases found in a document, one per line:\n[\s\S]*\bSofie Janssens\n[\s\S]*\bBakkerij De Molen\n/);
+  // the cloud model gets placeholders for the names that are really there, and nothing for the one that is not
+  const [r] = sent('chat');
+  assert.equal(r.provider, 'anthropic');
+  assert.equal(r.said, 'say: ⟦NAME-2⟧ works at ⟦NAME-1⟧.');
+  assert.match(r.body.messages[0].content[0].text, /Present: ⟦NAME-2⟧ and Tom Maes of ⟦NAME-1⟧\./);
+  assert.deepEqual(leaks(r, /Sofie|Molen/), []);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new']);
+});
+
+test('the local model is not asked for names once that is switched off', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await plus('Privacy mask', 'Let your local model spot names');
+  await shut();
+  await ui.say('say: Sofie Janssens says hello to jan@voorbeeld.be.');
+  await ui.reply(/says hello/);
+  assert.deepEqual(app.model.requests.map(kind), ['chat']);
+  assert.equal(sent('chat')[0].said, 'say: Sofie Janssens says hello to ⟦EMAIL-1⟧.');     // a bare name is not found by the built-in patterns
+});
+
+test('when the local model cannot be reached, the built-in patterns still mask and the step says so', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  const down = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} return b && /^List the personal names/.test(bodySys(b)) ? route.abort() : route.fallback(); };
+  await ui.page.route(MODEL, down);
+  try {
+    await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes.\nMail: tom@voorbeeld.be\n'));
+    await ui.say('say: Sofie Janssens mails jan@voorbeeld.be.');
+    await ui.reply(/Sofie Janssens mails jan@voorbeeld\.be\./);
+  } finally { await ui.page.unroute(MODEL, down); }
+  const [r] = sent('chat');
+  assert.equal(r.said, 'say: Sofie Janssens mails ⟦EMAIL-1⟧.');                        // nobody looked for names; the addresses are hidden all the same
+  assert.deepEqual(leaks(r, /voorbeeld/), []);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, your local model was too slow, so only the built-in patterns were used']);
+});
+
+test('a chat with the local model itself is not masked', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await ui.use('local', 'local-test-model');
+  await ui.say('say: Mail jan@voorbeeld.be.');
+  const text = await ui.reply(/Mail jan@voorbeeld\.be\./);
+  assert.deepEqual(app.model.requests.map(r => [r.provider, kind(r), r.said]), [['local', 'chat', 'say: Mail jan@voorbeeld.be.']]);
+  assert.doesNotMatch(sysOf(app.model.requests[0]), /placeholders/);
+  assert.doesNotMatch(text, /Masked|Nothing private/);
+});
+
+test('the name of the chat is asked with placeholders and shown with the real values', async () => {
+  await fresh({ set: { mask: { on: true }, autoTitle: true } });
+  app.model.script(r => kind(r) === 'title' ? { text: 'Mail for ' + ((r.said.match(/⟦EMAIL-\d+⟧/) || [])[0] || 'nobody') } : null);
+  await ui.say('say: Write to jan@voorbeeld.be.');
+  await ui.reply(/Write to/);
+  await ui.page.waitForFunction(() => /Mail for jan@voorbeeld\.be/.test(document.querySelector('#chatList').innerText));
+  assert.equal(await ui.page.locator('#topTitle').innerText(), 'Mail for jan@voorbeeld.be');
+  const [title] = sent('title');
+  assert.match(title.said, /^User message:\nsay: Write to ⟦EMAIL-1⟧\.\n\nStart of the reply:\nWrite to ⟦EMAIL-1⟧\./);
+  assert.deepEqual(leaks(title, /voorbeeld/), []);
+});
+
+test('the thinking and the reply show the real values, also while the reply is being written', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  app.model.script(r => /^Write/.test(r.said) ? { think: 'The user wants a mail to ⟦EMAIL-1⟧.', text: 'I wrote to ⟦EMAIL-1⟧.' } : null);
+  await ui.say('Write to jan@voorbeeld.be.');
+  assert.match(await ui.reply(/I wrote to/), /^Masked 1 private value, thought it through\n\nI wrote to jan@voorbeeld\.be\./);
+  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new', 'The user wants a mail to jan@voorbeeld.be.']);
+  // a slow reply, stopped halfway: what is on the screen by then, and what is kept of it
+  await ui.say('slow: Then also tell jan@voorbeeld.be that ' + Array.from({ length: 40 }, (_, i) => 'word' + i).join(' '));
+  await ui.page.waitForFunction(() => /word3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  assert.match(await answer().innerText(), /Then also tell jan@voorbeeld\.be that word0/);
+  await ui.page.click('#send');
+  const text = await ui.reply(/You stopped this reply/);
+  assert.match(text, /Then also tell jan@voorbeeld\.be that word0/); assert.doesNotMatch(text, /⟦|word39/);
+  assert.match(await ui.sl(() => window.__sl.current().messages[3].content[0].text), /^Then also tell jan@voorbeeld\.be that word0/);
+});
+
+test('the mask works the same for OpenAI and DeepSeek, also when OpenAI searches the web', async () => {
+  for (const [provider, model, web, format] of [['openai', 'gpt-6-sol', false, 'chat'], ['deepseek', 'deepseek-flash', false, 'chat'], ['openai', 'gpt-6-sol', true, 'responses']]) {
+    await fresh({ set: { mask: { on: true }, system: 'Sign as an@voorbeeld.be.', webSearch: web } });
+    await ui.use(provider, model);
+    await ui.say('say: Write to kim@voorbeeld.be now.');
+    assert.match(await ui.reply(/Write to/), /Write to kim@voorbeeld\.be now\./);
+    await ui.say('say: And to bo@voorbeeld.be.');
+    assert.match(await ui.reply(/And to/), /And to bo@voorbeeld\.be\./);
+    const reqs = sent('chat');
+    assert.deepEqual(reqs.map(r => [r.provider, r.format]), [[provider, format], [provider, format]]);
+    assert.equal(reqs[1].said, 'say: And to ⟦EMAIL-3⟧.');
+    assert.match(sysOf(reqs[1]), /Sign as ⟦EMAIL-2⟧\./);
+    assert.deepEqual(leaks(reqs, /voorbeeld/), []);
+  }
+});
+
+test('the notes of the environment of the Computer are masked like everything else', { todo: 'they are added to the system text after the masking, and leave as they are' }, async () => {
+  const env = { id: 'env-test', name: 'Numonix code', image: 'base', net: 'none', notes: 'The code of Numonix is in /workspace/numonix; ask kim@numonix.example when stuck.' };
+  await fresh({ set: { mask: { on: true, words: ['Numonix'] }, sandbox: { on: true, env: env.id, envs: [env] } } });
+  await ui.say('say: Hello Numonix.');
+  await ui.reply(/Hello Numonix\./);
+  const [r] = sent('chat');
+  assert.equal(r.said, 'say: Hello ⟦NAME-1⟧.');
+  assert.deepEqual(leaks(r, /numonix/i), []);
+});
+
+test('a phone number written with a slash or after "tel:" is masked too', { todo: 'only numbers split by spaces, dots or dashes are found: 0475/12.34.56 and tel:0475123456 leave as they are' }, async () => {
+  await fresh({ set: { mask: { on: true } } });
+  await ui.say('say: Call 0475/12.34.56 or tel:0475123456 today.');
+  await ui.reply(/Call/);
+  assert.doesNotMatch(sent('chat')[0].said, /0475/);
+});
+
+test('under the mask the agents of a discussion get placeholders too, and what they said is shown with the real values', async () => {
+  await fresh({ set: { mask: { on: true }, council: { on: true, rounds: 1 } } });
+  app.model.script(r => agentOf(r) ? { text: 'I would mail ' + ((r.said.match(/⟦EMAIL-\d+⟧/) || [])[0] || 'nobody') + '.' } : r.stream ? { text: 'The panel says: mail ⟦EMAIL-1⟧.' } : null);
+  await ui.say('Should I mail jan@voorbeeld.be?');
+  assert.match(await ui.reply(/The panel says/), /The panel says: mail jan@voorbeeld\.be\./);
+  assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);
+  assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
+  assert.match(sysOf(sent('chat')[0]), /### Analyst, round 1\nI would mail ⟦EMAIL-1⟧\./);
+  assert.deepEqual(await answer().locator('.step .step-body').evaluateAll(l => l.map(x => x.textContent)), Array(3).fill('I would mail jan@voorbeeld.be.'));
+});
+
+test('under the mask a work plan is asked for with placeholders and shown with the real values', async () => {
+  await fresh({ set: { mask: { on: true }, planMode: true, planReview: true } });
+  app.model.script(r => kind(r) === 'plan' ? { text: '{"title":"Mails for ⟦EMAIL-1⟧","steps":[{"title":"Draft the mail to ⟦EMAIL-1⟧"},{"title":"Check the tone"}]}' } : r.stream ? { text: 'Done for ⟦EMAIL-1⟧.' } : null);
+  await ui.say('Prepare two mails for jan@voorbeeld.be.');
+  await planIs(/not started$/);
+  assert.equal(await planLine(), 'Mails for jan@voorbeeld.be · 0 of 2 done · not started');
+  assert.deepEqual(await planSteps(), ['todo: Draft the mail to jan@voorbeeld.be', 'todo: Check the tone']);
+  assert.equal(sent('plan')[0].said, 'Prepare two mails for ⟦EMAIL-1⟧.');
+  await planButton('Start').click();
+  await planIs(/2 of 2 done$/);
+  assert.match(await ui.reply(/Done for/), /Done for jan@voorbeeld\.be\./);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
+  assert.equal(sent('chat')[0].said, 'Step 1 of 2: Draft the mail to ⟦EMAIL-1⟧');
+  assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
+});
+
+test('with a work plan too, the names the local model finds are hidden from the cloud', { todo: 'the local model never reads the message itself, only the text of each step: its names leave as they are' }, async () => {
+  await fresh({ local: true, set: { mask: { on: true }, planMode: true } });
+  app.model.script(r => kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : kind(r) === 'plan' ? { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' } : r.stream ? { text: 'Done.' } : null);
+  await ui.say('Write two mails for Sofie Janssens.');
+  await planIs(/2 of 2 done$/);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie/), []);
+});
+
+test('under the mask only a model of the same service is asked for a second answer', async () => {
+  await fresh({ set: { mask: { on: true }, keys: { openai: 'sk-test-openai' }, compare: { on: true, models: ['openai::gpt-6-sol', 'anthropic::claude-haiku-5-5'] } } });
+  app.model.script(r => kind(r) === 'second' ? { text: 'Second: ' + r.said } : r.stream ? { text: 'First: ' + r.said } : null);
+  await ui.say('Compare for piet@voorbeeld.be please');
+  await ui.reply(/First: Compare for piet@voorbeeld\.be please/);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`).sort(), ['chat: anthropic, claude-sonnet-5', 'second: anthropic, claude-haiku-5-5']);
+  assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
+  assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['Claude Haiku 5.5']);
+  assert.equal(await ui.page.locator('.cmp-body').innerText(), 'Second: Compare for piet@voorbeeld.be please');
+});
+
+/* ================= multi-agent: several agents discuss, then one final answer ================= */
+// The pretend model as a panel: every agent says who it is and whether it has read the others; the chat model
+// writes the final answer.
+const panelists = r => agentOf(r) ? { text: `${agentOf(r)} thinks ${/This is round \d of \d/.test(sysOf(r)) ? 'again' : 'first'}.` } : r.stream ? { text: 'The final answer.' } : null;
+const PANEL = ['Analyst', 'Critic', 'Pragmatist'];
+
+test('in a discussion every agent answers in every round, and the final answer is written with all of it at hand', async () => {
+  await fresh();
+  await plus('Multi-agent', 'Multi-agent discussion');
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /one question costs about 7 requests/);
+  await shut();
+  assert.deepEqual(await pills(), ['3 agents']);
+  app.model.script(panelists);
+  await ui.say('Should we move the office?');
+  const text = await ui.reply(/The final answer\./);
+  assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'agent', 'agent', 'agent', 'chat']);
+  const agents = sent('agent'), [final] = sent('chat');
+  assert.ok(agents.every(r => !r.stream && r.body.model === 'claude-sonnet-5' && r.said === 'Should we move the office?'));
+  // round 1: each agent on its own, in its own role. Round 2: each one reads what all three said
+  const one = agents.slice(0, 3), two = agents.slice(3);
+  assert.deepEqual(one.map(agentOf).sort(), PANEL); assert.deepEqual(two.map(agentOf).sort(), PANEL);
+  for (const r of one) { assert.match(sysOf(r), /one of 3 AI agents \(Analyst, Critic, Pragmatist\) on a panel/); assert.match(sysOf(r), /Give your own answer to the user's latest message\./); assert.doesNotMatch(sysOf(r), /thinks first/); }
+  assert.match(sysOf(one.find(r => agentOf(r) === 'Critic')), /Be a sharp but fair critic\./);
+  for (const r of two) { assert.match(sysOf(r), /This is round 2 of 2\. What the panel said in the previous round:/); for (const who of PANEL) assert.ok(sysOf(r).includes(`### ${who}\n${who} thinks first.`), `${agentOf(r)} reads ${who}`); }
+  // the final answer: streamed, with the whole discussion in its instructions
+  assert.equal(final.said, 'Should we move the office?');
+  assert.match(sysOf(final), /Before you answer, a panel of AI agents \(Analyst, Critic, Pragmatist\) discussed the user's latest message\./);
+  for (const who of PANEL) { assert.ok(sysOf(final).includes(`### ${who}, round 1\n${who} thinks first.`)); assert.ok(sysOf(final).includes(`### ${who}, round 2\n${who} thinks again.`)); }
+  assert.match(sysOf(final), /Now write the final answer for the user\./);
+  // on the screen: the answer, and above it who said what
+  assert.match(text, /^3 agents discussed in 2 rounds\n\nThe final answer\./);
+  assert.deepEqual(await steps(), [1, 2].flatMap(n => PANEL.map(who => `${who}, round ${n} | Claude Sonnet 5 (Claude)`)));
+  const box = answer().locator('details.steps');
+  if (!await box.evaluate(d => d.open)) await box.locator('summary.steps-head').click();
+  await box.locator('summary.step-row', { hasText: 'Critic, round 2' }).click();
+  assert.equal(await box.locator('details.step[open] .step-body').innerText(), 'Critic thinks again.');
+});
+
+test('while the agents discuss the screen shows who is at work, and stopping ends the discussion without a final answer', async () => {
+  await fresh({ set: { council: { on: true } } });
+  app.model.script(panelists);
+  const gate = await hold(b => /This is round 2 of 2/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => gate.count() === 3, 'the three agents to start round 2');
+  assert.match(await answer().locator('.steps-head .step-label').innerText(), /^Agents discussing…/);
+  assert.deepEqual(await steps(), [1, 2].flatMap(n => PANEL.map(who => `${who}, round ${n} | Claude Sonnet 5 (Claude)`)));
+  assert.equal(await answer().locator('.waiting').count(), 1);                          // nothing of the answer yet
+  assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Stop reply');
+  await ui.page.click('#send');
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Send message');
+  assert.deepEqual(asked(), ['agent', 'agent', 'agent']);                               // round 2 and the final answer never left the page
+});
+
+test('an agent that fails is passed over', async () => {
+  await fresh({ set: { council: { on: true } } });
+  app.model.script(r => agentOf(r) === 'Critic' ? { error: { status: 500, message: 'The critic is out.' } } : panelists(r));
+  await ui.say('Should we paint the office?');
+  await ui.reply(/The final answer\./);
+  assert.equal(sent('agent').length, 6);                                                // the critic is asked again in round 2
+  assert.equal((await steps())[1], "Critic, round 1 | Claude Sonnet 5 could not answer: Anthropic's API had a problem. Choose Retry to send the message again.");
+  const sys = sysOf(sent('chat')[0]);
+  assert.match(sys, /### Analyst, round 2\nAnalyst thinks again\./); assert.match(sys, /### Pragmatist, round 1\nPragmatist thinks first\./);
+  assert.doesNotMatch(sys, /### Critic/);
+});
+
+test('when no agent answers, the reply is written without a discussion', async () => {
+  await fresh({ set: { council: { on: true } } });
+  app.model.script(r => agentOf(r) ? { error: { status: 500, message: 'Nobody home.' } } : r.stream ? { text: 'The answer alone.' } : null);
+  await ui.say('Should we sell the office?');
+  await ui.reply(/The answer alone\./);
+  assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);                       // no second round after a first one without answers
+  assert.doesNotMatch(sysOf(sent('chat')[0]), /a panel of AI agents/);
+});
+
+test('the number of rounds is set in the menu', async () => {
+  await fresh({ set: { council: { on: true } } });
+  await plus('Multi-agent');
+  assert.match(await item('Rounds of discussion').innerText(), /2$/);
+  await item('Rounds of discussion').click();                                           // 2, 3, then 1 again
+  assert.match(await item('Rounds of discussion').innerText(), /3$/);
+  await item('Rounds of discussion').click();
+  assert.match(await item('Multi-agent discussion').innerText(), /3 agents, 1 round, then one final answer/);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('One round, please.');
+  assert.match(await ui.reply(/The final answer\./), /^3 agents discussed\n/);
+  assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);
+});
+
+test('the agents do not search the web; the final answer can', async () => {
+  await fresh({ set: { webSearch: true, council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  await ui.say('What is new today?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => [kind(r), r.web]), [['agent', false], ['agent', false], ['agent', false], ['chat', true]]);
+});
+
+test('an agent of your own is added, gets its own model, and takes part in the discussion', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await ui.page.locator('#edTitle').innerText(), 'New agent');
+  await ui.page.click('#edSave');
+  assert.equal(await problem(), 'Give the agent a name.');
+  await ui.page.fill('#ed-name', 'Lawyer');
+  await ui.page.click('#edSave');
+  assert.equal(await problem(), 'Describe how this agent should think.');
+  await ui.page.fill('#ed-role', 'Look at everything as a lawyer would.');
+  await ui.page.click('#edSave');
+  assert.equal(await toast(), 'Agent saved');
+  assert.deepEqual(await pills(), ['4 agents']);
+  await plus('Multi-agent', 'Lawyer', 'Claude Haiku 5.5');
+  await item('Back').click();
+  assert.match(await item('Lawyer').innerText(), /Claude Haiku 5\.5 \(Claude\)/);
+  assert.match(await item('Analyst').innerText(), /Chat model: Claude Sonnet 5 \(Claude\)/);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('Can we sign this?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.body.model}`).sort(), ['Analyst: claude-sonnet-5', 'Critic: claude-sonnet-5', 'Lawyer: claude-haiku-5-5', 'Pragmatist: claude-sonnet-5']);
+  assert.match(sysOf(sent('agent').find(r => agentOf(r) === 'Lawyer')), /You are "Lawyer", one of 4 AI agents \(Analyst, Critic, Pragmatist, Lawyer\) on a panel[^\n]* Look at everything as a lawyer would\./);
+  assert.equal((await steps())[3], 'Lawyer, round 1 | Claude Haiku 5.5 (Claude)');
+  assert.match(sysOf(sent('chat')[0]), /### Lawyer, round 1\nLawyer thinks first\./);
+});
+
+test('an agent is removed in the menu', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Critic', 'Remove this agent');
+  assert.equal(await item('Critic').count(), 0);
+  assert.match(await item('Multi-agent discussion').innerText(), /2 agents, 1 round/);
+  // with two agents left, there is nothing to remove any more
+  await item('Analyst').click();
+  assert.equal(await item('Remove this agent').count(), 0);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('Who is left?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(agentOf).sort(), ['Analyst', 'Pragmatist']);
+  assert.deepEqual(await pills(), ['2 agents']);
+});
+
+test('the pill counts the agents that are left as soon as one is removed', { todo: 'it keeps the old number until something else redraws the pills' }, async () => {
+  await fresh({ set: { council: { on: true } } });
+  await plus('Multi-agent', 'Critic', 'Remove this agent');
+  await shut();
+  assert.deepEqual(await pills(), ['2 agents']);
+});
+
+test('an agent gets another name and role in the menu, and five agents is the most', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Critic', 'Edit name and role');
+  assert.equal(await ui.page.locator('#edTitle').innerText(), 'Edit agent');
+  assert.equal(await ui.page.inputValue('#ed-name'), 'Critic');
+  await ui.page.fill('#ed-name', 'Sceptic'); await ui.page.fill('#ed-role', 'Doubt everything.');
+  await ui.page.click('#edSave');
+  assert.equal(await toast(), 'Agent saved');
+  for (const who of ['Lawyer', 'Poet']) { await plus('Multi-agent', 'Add an agent'); await ui.page.fill('#ed-name', who); await ui.page.fill('#ed-role', `Think as a ${who.toLowerCase()} would.`); await ui.page.click('#edSave'); }
+  assert.deepEqual(await pills(), ['5 agents']);
+  await plus('Multi-agent');
+  assert.equal(await item('Add an agent').count(), 0);                                  // no room for a sixth
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /one question costs about 6 requests/);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('Five views, please.');
+  assert.match(await ui.reply(/The final answer\./), /^5 agents discussed\n/);
+  assert.deepEqual(sent('agent').map(agentOf).sort(), ['Analyst', 'Lawyer', 'Poet', 'Pragmatist', 'Sceptic']);
+  assert.match(sysOf(sent('agent').find(r => agentOf(r) === 'Sceptic')), /You are "Sceptic", one of 5 AI agents \(Analyst, Sceptic, Pragmatist, Lawyer, Poet\) on a panel[^\n]* Doubt everything\.\n/);
+});
+
+test('Mix AI services spreads the agents over the services you have a key for', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Mix AI services');
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Claude, ChatGPT, DeepSeek/);
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /your conversation goes to each of these companies/);
+  await shut();
+  assert.deepEqual(await pills(), ['3 agents, mixed']);
+  app.model.script(panelists);
+  await ui.say('A mixed question?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-sol', 'Pragmatist: deepseek, deepseek-flash']);
+  assert.deepEqual(await steps(), ['Analyst, round 1 | Claude Sonnet 5 (Claude)', 'Critic, round 1 | gpt-6-sol (ChatGPT)', 'Pragmatist, round 1 | deepseek-flash (DeepSeek)']);
+  assert.equal(sent('chat')[0].provider, 'anthropic');                                  // the final answer comes from the chat model
+  assert.match(sysOf(sent('chat')[0]), /### Critic, round 1\nCritic thinks first\./);
+});
+
+test('a service can be left out of the mix, or take part with a model you choose', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Multi-agent', 'DeepSeek', 'Use DeepSeek in the discussion');
+  await item('Back').click();
+  assert.match(await item('DeepSeek').innerText(), /Not used in the discussion/);
+  await item('ChatGPT').click(); await item('gpt-6-luna').click();
+  await item('Back').click();
+  assert.match(await item('ChatGPT').innerText(), /Takes part, with gpt-6-luna/);
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Claude, ChatGPT$/);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('A mixed question?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-luna', 'Pragmatist: anthropic, claude-sonnet-5']);
+});
+
+test('with a picture in the conversation the agents skip DeepSeek, which cannot look at it', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1, mix: true } } });
+  await attach('photo.png', 'image/png', PNG);
+  app.model.script(panelists);
+  await ui.say('What is on the photo?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}`).sort(), ['Analyst: anthropic', 'Critic: openai', 'Pragmatist: anthropic']);
+  assert.ok(sent('agent').every(r => /"type":"image(_url)?"/.test(raw(r))));           // and each of them gets the picture
+});
+
+test('mixing services is paused while the mask is on: the conversation stays with one company', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Privacy mask', 'Privacy mask');
+  await shut();
+  assert.deepEqual(await pills(), ['3 agents', 'Privacy mask']);
+  assert.match(await ui.page.locator('#modes .pill').first().getAttribute('title'), /Mixing AI services is paused while Privacy mask is on\./);
+  app.model.script(panelists);
+  await ui.say('A mixed question for jan@voorbeeld.be?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => r.provider), ['anthropic', 'anthropic', 'anthropic', 'anthropic']);
+});
+
+/* ================= the work plan ================= */
+const PLAN = { title: 'Three chapters', steps: [{ title: 'Write chapter one', detail: 'About the start' }, { title: 'Write chapter two' }, { title: 'Write chapter three' }] };
+// The pretend model as planner and as worker: it gives this plan, and does every step with 'Result of step n.'.
+// first: a function that may answer a request before that.
+const planner = (first, plan = PLAN) => r => (first && first(r)) || (kind(r) === 'plan' ? { text: 'Here is the plan: ' + JSON.stringify(plan) } : stepOf(r) && r.stream ? { text: `Result of step ${stepOf(r)}.` } : null);
+const breaks = (n, on) => r => stepOf(r) === n && on() ? { error: { status: 500, message: `Step ${n} broke.` } } : null;
+
+test('a big request becomes a work plan, and its steps are done one by one', async () => {
+  await fresh();
+  await plus('Work plan', 'Work plan');
+  await shut();
+  assert.deepEqual(await pills(), ['Work plan']);
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/3 of 3 done$/);
+  assert.equal(await toast(), 'Work plan finished: 3 steps');
+  assert.match(await ui.reply(/Result of step 3\./), /^Result of step 3\./);
+  // one request for the plan, then one per step, each with the plan and the conversation so far
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
+  const [plan] = sent('plan'), work = sent('chat');
+  assert.equal(plan.stream, false); assert.equal(plan.said, 'Write a book in three chapters.');
+  assert.ok(sysOf(work[1]).includes('You are working through a work plan for the user, one step per reply.\nPlan: Three chapters\n1. Write chapter one (About the start) [done]\n2. Write chapter two [now]\n3. Write chapter three\n\nDo only step 2 now'));
+  assert.doesNotMatch(sysOf(work[1]), /This is the last step\./); assert.match(sysOf(work[2]), /This is the last step\./);
+  assert.deepEqual(work[1].body.messages.map(m => [m.role, textOf(m.content)]), [['user', 'Write a book in three chapters.'],
+    ['assistant', '**Work plan: Three chapters**\n\n1. Write chapter one\n2. Write chapter two\n3. Write chapter three'],
+    ['user', 'Step 1 of 3: Write chapter one\nAbout the start'], ['assistant', 'Result of step 1.'], ['user', 'Step 2 of 3: Write chapter two']]);
+  // in the chat: the plan, then every step with its result. Next to it: the progress. (The plan is a numbered
+  // list; the page shows the numbers as text when its Markdown library could not be fetched.)
+  assert.match(await ui.page.locator('.msg-assistant').first().innerText(), /^Work plan: Three chapters\n\n(1\. )?Write chapter one\n(2\. )?Write chapter two\n(3\. )?Write chapter three\n/);
+  assert.deepEqual(await ui.page.locator('.msg-user.is-step').allInnerTexts(), ['Step 1 of 3: Write chapter one\nAbout the start', 'Step 2 of 3: Write chapter two', 'Step 3 of 3: Write chapter three']);
+  assert.deepEqual((await ui.page.locator('.msg-assistant .prose').allInnerTexts()).slice(1), ['Result of step 1.', 'Result of step 2.', 'Result of step 3.']);
+  assert.equal(await planLine(), 'Three chapters · 3 of 3 done');
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'done: Write chapter two', 'done: Write chapter three']);
+  assert.deepEqual(await planButtons(), ['Remove plan']);
+  assert.deepEqual((await stored(c => c.plan && c.plan.state === 'done')).plan.steps.map(s => s.status), ['done', 'done', 'done']);
+});
+
+test('the progress can be put away, brought back, and removed when the plan is done', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/3 of 3 done$/);
+  await panel().locator('button[aria-label="Hide the work plan"]').click();
+  assert.equal(await panel().isHidden(), true);
+  assert.equal(await ui.page.locator('#planBtn').innerText(), 'Progress 3/3');
+  await ui.page.click('#planBtn');
+  assert.equal(await panel().isVisible(), true);
+  assert.equal(await ui.page.locator('#planBtn').isHidden(), true);
+  await planButton('Remove plan').click();
+  assert.equal(await panel().isHidden(), true);
+  assert.equal(await ui.page.locator('#planBtn').isHidden(), true);
+  assert.equal(await ui.page.locator('.msg-user.is-step').count(), 3);                  // the work itself stays in the chat
+});
+
+test('with "Let me check the plan first" the plan waits until it is started, and can be changed before that', async () => {
+  await fresh({ set: { planMode: true } });
+  await plus('Work plan', 'Let me check the plan first');
+  await shut();
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/not started$/);
+  assert.equal(await planLine(), 'Three chapters · 0 of 3 done · not started');
+  assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three']);
+  assert.deepEqual(await planButtons(), ['Start', 'Edit steps', 'Cancel']);
+  assert.deepEqual(asked(), ['plan']);                                                  // no step is done yet
+  await planButton('Edit steps').click();
+  assert.equal(await ui.page.locator('#edTitle').innerText(), 'Edit work plan');
+  assert.equal(await ui.page.inputValue('#ed-title'), 'Three chapters');
+  assert.equal(await ui.page.inputValue('#ed-steps'), 'Write chapter one — About the start\nWrite chapter two\nWrite chapter three');
+  await ui.page.fill('#ed-steps', '');
+  await ui.page.click('#edSave');
+  assert.equal(await problem(), 'Give at least one step.');
+  await ui.page.fill('#ed-title', 'A short book');
+  await ui.page.fill('#ed-steps', 'Write chapter one — About the start\nWrite the epilogue — A short ending');
+  await ui.page.click('#edSave');
+  assert.equal(await planLine(), 'A short book · 0 of 2 done · not started');
+  assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write the epilogue']);
+  assert.match(await answer().innerText(), /^Work plan: A short book\n\n(1\. )?Write chapter one\n(2\. )?Write the epilogue\n/);     // the plan in the chat follows
+  await planButton('Start').click();
+  await planIs(/2 of 2 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
+  const last = sent('chat')[1];
+  assert.equal(last.said, 'Step 2 of 2: Write the epilogue\nA short ending');
+  assert.ok(sysOf(last).includes('Plan: A short book\n1. Write chapter one (About the start) [done]\n2. Write the epilogue (A short ending) [now]\n'));
+});
+
+test('a plan that is cancelled before it starts does nothing', async () => {
+  await fresh({ set: { planMode: true, planReview: true } });
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/not started$/);
+  await planButton('Cancel').click();
+  assert.equal(await panel().isHidden(), true);
+  assert.deepEqual(asked(), ['plan']);
+  assert.equal(await ui.page.locator('.msg-user.is-step').count(), 0);
+});
+
+test('a small request, or one for which no plan comes back, is simply answered', async () => {
+  for (const reply of [{ text: '{"title":"Greeting","steps":[{"title":"Say hello"}]}' }, { text: 'Sorry, I have no plan for this.' }, { error: { status: 500, message: 'No plan today.' } }]) {
+    await fresh({ set: { planMode: true } });
+    app.model.script(r => kind(r) === 'plan' ? reply : null);
+    await ui.say('say: Hello there.');
+    await ui.reply(/Hello there\./);
+    assert.deepEqual(asked(), ['plan', 'chat'], JSON.stringify(reply));
+    assert.doesNotMatch(sysOf(sent('chat')[0]), /work plan/);
+    assert.equal(await ui.page.locator('.msg-assistant').count(), 1);                   // no plan is left in the chat
+    assert.equal(await panel().isHidden(), true);
+  }
+});
+
+test('a chat that is not saved is answered without a plan', async () => {
+  await fresh({ set: { planMode: true } });
+  await ui.page.click('#privBtn');
+  await ui.say('say: A private question.');
+  await ui.reply(/A private question\./);
+  assert.deepEqual(asked(), ['chat']);
+  assert.equal(await panel().isHidden(), true);
+});
+
+test('while the plan is being made the screen says so, and stopping then leaves no plan', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  const gate = await hold(b => /You plan work for a chat assistant/.test(bodySys(b)));
+  await ui.say('Write a book in three chapters.');
+  await until(() => gate.count() === 1, 'the request for the plan');
+  assert.match(await answer().innerText(), /Making a work plan/);
+  await ui.page.click('#send');
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  assert.equal(await panel().isHidden(), true);
+  assert.equal(await ui.page.locator('.msg-user.is-step').count(), 0);
+  assert.deepEqual(asked(), []);                                                        // no step was asked for either
+});
+
+test('a step that fails pauses the plan, and Continue takes it up again at that step', async () => {
+  await fresh({ set: { planMode: true } });
+  let broken = true;
+  app.model.script(planner(breaks(2, () => broken)));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/paused$/);
+  assert.equal(await planLine(), 'Three chapters · 1 of 3 done · paused');
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'failed: Write chapter two', 'todo: Write chapter three']);
+  assert.deepEqual(await planButtons(), ['Continue', 'Edit steps', 'Stop plan']);
+  assert.match(await answer().locator('.msg-error').innerText(), /Anthropic's API had a problem/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
+  broken = false;
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 2', 'step 3']);
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'done: Write chapter two', 'done: Write chapter three']);
+});
+
+test('a failed step that works on Retry counts as done', { todo: 'Retry writes the reply but the step stays failed, so Continue does it a second time' }, async () => {
+  await fresh({ set: { planMode: true } });
+  let broken = true;
+  app.model.script(planner(breaks(2, () => broken)));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/paused$/);
+  broken = false;
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/Result of step 2\./);
+  assert.equal((await planSteps())[1], 'done: Write chapter two');
+});
+
+test('Retry under the reply of a step asks for that step again', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/3 of 3 done$/);
+  app.model.requests.length = 0;
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  assert.match(await ui.reply(/2\/2/), /^Result of step 3\./);
+  assert.deepEqual(asked(), ['step 3']);
+  assert.equal(app.model.requests[0].said, 'Step 3 of 3: Write chapter three');
+  assert.ok(sysOf(app.model.requests[0]).includes('3. Write chapter three [now]'));
+  assert.equal(await planLine(), 'Three chapters · 3 of 3 done');
+});
+
+test('the steps can be changed halfway: what is done stays done', async () => {
+  await fresh({ set: { planMode: true } });
+  let broken = true;
+  app.model.script(planner(breaks(2, () => broken)));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/paused$/);
+  broken = false;
+  await planButton('Edit steps').click();
+  await ui.page.fill('#ed-steps', 'Write chapter one — About the start\nWrite chapter two, but shorter\nWrite chapter three\nWrite the index');
+  await ui.page.click('#edSave');
+  assert.equal(await planLine(), 'Three chapters · 1 of 4 done · paused');
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'todo: Write chapter two, but shorter', 'todo: Write chapter three', 'todo: Write the index']);
+  app.model.requests.length = 0;
+  await planButton('Continue').click();
+  await planIs(/4 of 4 done$/);
+  assert.deepEqual(asked(), ['step 2', 'step 3', 'step 4']);
+  assert.equal(app.model.requests[0].said, 'Step 2 of 4: Write chapter two, but shorter');
+});
+
+test('the plan pauses after the step at hand when asked, and goes on with Keep going or Continue', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  const gate = await hold(b => /Do only step 1 now/.test(bodySys(b)));
+  await ui.say('Write a book in three chapters.');
+  await until(() => gate.count() === 1, 'step 1 to be asked');
+  assert.equal(await planLine(), 'Three chapters · 0 of 3 done');
+  assert.deepEqual(await planSteps(), ['running: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three']);
+  assert.deepEqual(await planButtons(), ['Pause after this step']);
+  await planButton('Pause after this step').click();
+  assert.equal(await toast(), 'The plan pauses when this step is finished');
+  assert.equal(await planLine(), 'Three chapters · 0 of 3 done · pausing after this step');
+  assert.deepEqual(await planButtons(), ['Keep going']);
+  await planButton('Keep going').click();                                               // changed my mind
+  assert.equal(await planLine(), 'Three chapters · 0 of 3 done');
+  await planButton('Pause after this step').click();
+  await gate.release();
+  await planIs(/1 of 3 done · paused$/);
+  assert.deepEqual(asked(), ['plan', 'step 1']);
+  assert.deepEqual(await planButtons(), ['Continue', 'Edit steps', 'Stop plan']);
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
+});
+
+test('stopping the reply of a step pauses the plan with that step still to do, and Stop plan ends it', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  const gate = await hold(b => /Do only step 2 now/.test(bodySys(b)));
+  await ui.say('Write a book in three chapters.');
+  await until(() => gate.count() === 1, 'step 2 to be asked');
+  await ui.page.click('#send');
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  await planIs(/1 of 3 done · paused$/);
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three']);
+  assert.deepEqual(asked(), ['plan', 'step 1']);
+  await planButton('Stop plan').click();
+  assert.equal(await panel().isHidden(), true);
+  assert.equal(await ui.sl(() => 'plan' in window.__sl.current()), false);
+});
+
+test('a paused plan is kept: it is on the server, and still there when the page is loaded again', async () => {
+  await fresh({ set: { planMode: true } });
+  let broken = true;
+  app.model.script(planner(breaks(2, () => broken)));
+  await ui.say('Write a saga in three chapters.');                                      // a chat with a name of its own, to find it again in the list
+  await planIs(/1 of 3 done · paused$/);
+  const theirs = await stored(c => c.plan && c.plan.state === 'paused');
+  assert.deepEqual(theirs.plan.steps.map(s => s.status), ['done', 'failed', 'todo']);
+  await ui.reload();
+  await ui.page.locator('#chatList .chat-item', { hasText: 'Write a saga in three chapters.' }).click();
+  await planIs(/1 of 3 done · paused$/);
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'failed: Write chapter two', 'todo: Write chapter three']);
+  broken = false;
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+});
+
+test('a finished step stays finished when the page is loaded again during the next one', { todo: 'a step is only kept as done when the next reply ends: after loading the page again it is done a second time' }, async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  const gate = await hold(b => /Do only step 3 now/.test(bodySys(b)));
+  await ui.say('Write a trilogy in three chapters.');
+  await until(() => gate.count() === 1, 'step 3 to be asked');
+  await ui.reload();
+  await gate.drop();
+  await ui.page.locator('#chatList .chat-item', { hasText: 'Write a trilogy in three chapters.' }).click();
+  await planIs(/paused$/);
+  assert.deepEqual((await planSteps()).slice(0, 2), ['done: Write chapter one', 'done: Write chapter two']);
+});
+
+test('a long plan folds the steps that are done', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner(null, { title: 'Six parts', steps: [1, 2, 3, 4, 5, 6].map(n => ({ title: 'Part ' + n })) }));
+  await ui.say('Write six parts.');
+  await planIs(/6 of 6 done$/);
+  assert.deepEqual(await planSteps(), ['done: Part 5', 'done: Part 6']);
+  const fold = panel().locator('.plan-more');
+  assert.equal(await fold.innerText(), '4 earlier steps');
+  await fold.click();
+  assert.deepEqual(await planSteps(), [1, 2, 3, 4, 5, 6].map(n => 'done: Part ' + n));
+  assert.equal(await fold.innerText(), 'Fold finished steps');
+  await fold.click();
+  assert.equal((await planSteps()).length, 2);
+});
+
+test('every step of a plan is discussed by the agents, and no second answer is asked for a step', async () => {
+  await fresh({ set: { planMode: true, council: { on: true, rounds: 1 }, compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(planner(r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : null));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', ...[1, 2, 3].flatMap(n => ['agent', 'agent', 'agent', 'step ' + n])]);
+  assert.equal(sent('agent')[3].said, 'Step 2 of 3: Write chapter two');               // the agents discuss the step at hand
+  assert.equal(await ui.page.locator('.cmp').count(), 0);
+});
+
+test('/plan, /agents and /compare in the message box switch those on and off', async () => {
+  await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
+  // The list of commands closes itself a moment after the message box lost the focus, which for a test can be
+  // just now: then the command is typed again.
+  const pick = word => ui.page.locator('#slash button', { hasText: '/' + word });
+  const slash = word => until(async () => { await ui.page.fill('#input', '/' + word); return pick(word).click({ timeout: 500 }).then(() => true, () => false); }, 'the list of commands with /' + word);
+  await slash('plan');
+  assert.equal(await toast(), 'Work plan on'); assert.deepEqual(await pills(), ['Work plan']);
+  await slash('agents');
+  assert.equal(await toast(), 'Multi-agent on'); assert.deepEqual(await pills(), ['Work plan', '3 agents']);
+  await slash('compare');
+  assert.equal(await toast(), 'Compare models on'); assert.deepEqual(await pills(), ['Work plan', '3 agents', 'Compare']);
+  await slash('plan'); await slash('agents'); await slash('compare');
+  assert.equal(await toast(), 'Compare models off'); assert.deepEqual(await pills(), []);
+  assert.equal(await ui.page.inputValue('#input'), '');
+});
+
+/* ================= comparing models ================= */
+const twice = r => /A or B/.test(r.said) ? (kind(r) === 'second' ? { text: 'Haiku says **B**.' } : r.stream ? { text: 'Sonnet says A.' } : null) : null;
+
+test('Compare models gives the same question to a second model and shows its answer next to the first', async () => {
+  await fresh();
+  await plus('Compare models');
+  assert.equal(await ui.page.locator('.menu .menu-head').innerText(), 'Compare Claude Sonnet 5 with (up to 2)');
+  await item('Claude Haiku 5.5').click();                                               // choosing a model also switches comparing on
+  assert.equal(await item('Compare models').locator('.check').count(), 1);
+  await shut();
+  assert.deepEqual(await pills(), ['Compare']);
+  app.model.script(twice);
+  await ui.say('Which is better, A or B?');
+  assert.match(await ui.reply(/Sonnet says A\./), /^Sonnet says A\./);
+  assert.deepEqual(asked().sort(), ['chat', 'second']);
+  const [first] = sent('chat'), [second] = sent('second');
+  assert.equal(first.body.model, 'claude-sonnet-5'); assert.equal(second.body.model, 'claude-haiku-5-5');
+  assert.equal(second.stream, false); assert.equal(second.body.max_tokens, 8000);
+  assert.equal(second.body.system, first.body.system); assert.deepEqual(second.body.messages, first.body.messages);      // the very same question
+  const cmp = answer().locator('.cmp');
+  assert.equal(await cmp.locator('.cmp-head').innerText(), 'Above: Claude Sonnet 5. The same question to another model; pick the best answer to continue with it.');
+  assert.equal(await cmp.locator('.cmp-name').innerText(), 'Claude Haiku 5.5');
+  assert.equal(await cmp.locator('.cmp-body').innerText(), 'Haiku says B.');
+  assert.equal(await cmp.locator('.cmp-body strong').innerText(), 'B');
+  assert.equal(await cmp.locator('.cmp-card button').innerText(), 'Use this answer');
+});
+
+test('the second answer shows "Writing…" until it is there', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  const gate = await hold(b => !b.stream && b.max_tokens === 8000);
+  await ui.say('Which is better, A or B?');
+  await ui.page.waitForFunction(() => /Writing…/.test((document.querySelector('.cmp-body') || {}).innerText || ''));
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');   // the first answer does not wait for the second
+  assert.equal(await ui.page.locator('.cmp-card button').count(), 0);                   // nothing to choose yet
+  await gate.release();
+  await ui.reply(/Haiku says B\./);
+  assert.equal(await ui.page.locator('.cmp-card button').count(), 1);
+});
+
+test('choosing the other answer swaps the two, and the conversation goes on with the chosen one', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  await ui.say('Which is better, A or B?');
+  await ui.reply(/Sonnet says A\./);
+  await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
+  assert.equal(await toast(), 'Continuing with Claude Haiku 5.5');
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
+  assert.equal(await answer().locator('.cmp-head').innerText(), 'Above: Claude Haiku 5.5. The same question to another model; pick the best answer to continue with it.');
+  assert.equal(await answer().locator('.cmp-name').innerText(), 'Claude Sonnet 5');
+  assert.equal(await answer().locator('.cmp-body').innerText(), 'Sonnet says A.');
+  const theirs = await stored(c => c.messages.length === 2 && c.messages[1].model === 'claude-haiku-5-5');
+  assert.equal(theirs.messages[1].content[0].text, 'Haiku says **B**.');
+  assert.deepEqual(theirs.messages[1].compare.map(c => [c.model, c.text]), [['claude-sonnet-5', 'Sonnet says A.']]);
+  await ui.page.click('#modes button[aria-label="Turn off Compare"]');
+  await ui.say('say: Thanks.');
+  await ui.reply(/Thanks\./);
+  assert.deepEqual(app.model.requests[app.model.requests.length - 1].body.messages.map(m => textOf(m.content)), ['Which is better, A or B?', 'Haiku says **B**.', 'say: Thanks.']);
+});
+
+test('a compared model that fails says what went wrong and cannot be chosen', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai' }, compare: { on: true, models: ['openai::gpt-6-sol', 'anthropic::claude-haiku-5-5'] } } });
+  app.model.script(r => kind(r) !== 'second' ? (r.stream ? { text: 'First answer.' } : null) : r.provider === 'openai' ? { error: { status: 429, message: 'Slow down.' } } : { text: 'Second answer.' });
+  await ui.say('Compare these.');
+  await ui.reply(/First answer\./);
+  assert.equal(await ui.page.locator('.cmp-head').innerText(), 'Above: Claude Sonnet 5. The same question to 2 other models; pick the best answer to continue with it.');
+  assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['gpt-6-sol · ChatGPT', 'Claude Haiku 5.5']);
+  const cards = ui.page.locator('.cmp-card');
+  assert.equal(await cards.nth(0).locator('.cmp-body.is-err').innerText(), 'Rate or spending limit reached. Slow down.');
+  assert.equal(await cards.nth(0).locator('button').count(), 0);
+  assert.equal(await cards.nth(1).locator('.cmp-body').innerText(), 'Second answer.');
+  assert.equal(await cards.nth(1).locator('button').innerText(), 'Use this answer');
+  // the other service is asked in its own way
+  const other = app.model.requests.find(r => r.provider === 'openai');
+  assert.deepEqual([other.format, other.body.model, other.stream, other.said], ['chat', 'gpt-6-sol', false, 'Compare these.']);
+});
+
+// The first model fails, the second one answers.
+const onlySecond = r => kind(r) === 'second' ? { text: 'Haiku says B.' } : r.stream && /A or B/.test(r.said) ? { error: { status: 500, message: 'Sonnet is out.' } } : null;
+
+test('when the first model fails, the second answer can still be chosen', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(onlySecond);
+  await ui.say('Which is better, A or B?');
+  assert.match(await answer().locator('.msg-error').innerText(), /Anthropic's API had a problem/);
+  await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
+  assert.equal(await toast(), 'Continuing with Claude Haiku 5.5');
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
+  assert.equal(await answer().locator('.msg-error').count(), 0);
+  await ui.page.click('#modes button[aria-label="Turn off Compare"]');
+  app.model.requests.length = 0;
+  await ui.say('say: Thanks.');
+  await ui.reply(/Thanks\./);
+  assert.deepEqual(app.model.requests[0].body.messages.map(m => textOf(m.content)), ['Which is better, A or B?', 'Haiku says B.', 'say: Thanks.']);
+});
+
+test('the answer of a model that failed is not offered as a choice', { todo: 'once the other answer is chosen, the failed one is an empty card with "Use this answer"' }, async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(onlySecond);
+  await ui.say('Which is better, A or B?');
+  await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
+  assert.deepEqual(await ui.page.locator('.cmp-card:has(button)').allInnerTexts(), []);
+});
+
+test('at most two models are compared: a third takes the place of the first', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai' } } });
+  const chosen = async () => (await ui.page.locator('.menu button:has(.check)').allInnerTexts()).map(t => t.split('\n')[0]);
+  await plus('Compare models');
+  await item('Compare models').click();
+  assert.equal(await toast(), 'Pick one or two models to compare with');
+  await item('Claude Haiku 5.5').click(); await item('gpt-6-sol').click();
+  assert.deepEqual(await chosen(), ['Compare models', 'Claude Haiku 5.5', 'gpt-6-sol']);
+  await item('gpt-6-luna').click();
+  assert.deepEqual(await chosen(), ['Compare models', 'gpt-6-sol', 'gpt-6-luna']);
+  await item('gpt-6-luna').click();
+  assert.deepEqual(await chosen(), ['Compare models', 'gpt-6-sol']);
+  await item('Compare models').click();
+  assert.deepEqual(await chosen(), ['gpt-6-sol']);
+  await shut();
+  assert.deepEqual(await pills(), []);
+});
+
+/* ================= saving tokens: a local model decides who answers ================= */
+const route = (model, reason, web = false) => ({ text: JSON.stringify({ model, web, reason }) });
+const LONG = 'say: ' + Array.from({ length: 150 }, (_, i) => `Tulip fact number ${i}.`).join(' ');
+
+test('Save tokens asks for a local model first', async () => {
+  await fresh();
+  await plus('Save tokens');
+  assert.deepEqual(await ui.page.locator('.menu button').allInnerTexts(), ['Back', 'Connect a local model first']);
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /Save tokens needs a model on your own computer/);
+  await shut();
+});
+
+test('with Save tokens on, an easy question is answered by the local model', async () => {
+  await fresh({ local: true });
+  await plus('Save tokens', 'Save tokens');
+  await shut();
+  assert.deepEqual(await pills(), ['Save tokens']);
+  app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple fact') : r.provider === 'local' && r.stream ? { text: 'Local says: Paris.' } : null);
+  await ui.say('What is the capital of France?');
+  const text = await ui.reply(/Local says: Paris\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['router: local', 'chat: local']);          // nothing went to the cloud
+  // the local model is asked who should answer, with the models it may choose from, cheapest first
+  const [router] = sent('router'), [chat] = sent('chat');
+  assert.equal(router.stream, false); assert.equal(router.body.temperature, 0);
+  const list = sysOf(router).split('\n\n')[0].split('\n');
+  assert.equal(list[0], 'You are the router of a chat app. The user allows only these models, listed from cheapest to most expensive:');
+  assert.match(list[1], /^1\. "local-test-model" — runs on the user's own computer/);
+  assert.deepEqual(list.slice(2), ['2. "claude-haiku-5-5" — Anthropic cloud model, small, cheap and fast, can search the web', '3. "claude-sonnet-5" — Anthropic cloud model, mid-sized, medium price, can search the web']);
+  assert.match(router.said, /^Today is \d{4}-\d\d-\d\d\.\n\nLatest message:\nUser: What is the capital of France\?$/);
+  assert.equal(chat.body.model, 'local-test-model'); assert.equal(chat.said, 'What is the capital of France?');
+  assert.deepEqual(await steps(), ['Answered by your local model | a simple fact']);
+  assert.match(text, /^Answered by your local model\n\nLocal says: Paris\./);
+  assert.match(text, /local-test-model, on your computer/);
+});
+
+test('"Ask … instead" sends the question to the chosen cloud model after all, without asking the router', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple fact') : r.stream ? { text: r.provider === 'local' ? 'Local says: Paris.' : 'Cloud says: Paris.' } : null);
+  await ui.say('What is the capital of France?');
+  await ui.reply(/Local says: Paris\./);
+  app.model.requests.length = 0;
+  await answer().locator('.msg-actions button', { hasText: 'Ask Claude Sonnet 5 instead' }).click();
+  const text = await ui.reply(/Cloud says: Paris\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`), ['chat: anthropic, claude-sonnet-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | because you asked for it']);
+  assert.match(text, /2\/2/);                                                           // the local answer is still there, as the first version
+  assert.equal(await answer().locator('.msg-actions button', { hasText: /^Ask / }).count(), 0);
+});
+
+test('a harder question goes to the cloud model the router picks, with no more effort than that model is worth', async () => {
+  await fresh({ local: true, set: { saveTokens: true, effort: 'high' } });
+  app.model.script(r => kind(r) !== 'router' ? null : /theorem/.test(latest(r)) ? route('claude-sonnet-5', 'needs careful reasoning') : route('claude-haiku-5-5', 'a short lookup'));
+  await ui.say('say: Prove this theorem.');
+  assert.match(await ui.reply(/Prove this theorem\./), /Claude Sonnet 5, medium effort/);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | needs careful reasoning']);
+  await ui.say('say: What is 2 + 2?');
+  assert.match(await ui.reply(/What is 2 \+ 2\?/), /Claude Haiku 5\.5, low effort/);
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | a short lookup']);
+  assert.deepEqual(sent('chat').map(r => [r.provider, r.body.model, r.body.output_config.effort]), [['anthropic', 'claude-sonnet-5', 'medium'], ['anthropic', 'claude-haiku-5-5', 'low']]);
+  // the router reads the conversation so far along with the new message
+  assert.match(sent('router')[1].said, /\n\nConversation so far:\nUser: say: Prove this theorem\.\nAssistant: Prove this theorem\.\n\nLatest message:\nUser: say: What is 2 \+ 2\?$/);
+});
+
+test('the router can ask for a web search, unless you switched that off', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'needs current prices', true) : null);
+  await ui.say('say: What is the price of gold today?');
+  await ui.reply(/price of gold/);
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5, with web search | needs current prices']);
+  assert.deepEqual(sent('chat')[0].body.tools.map(t => t.type), ['web_search_20250305']);
+  await plus('Save tokens', 'Search the web when needed');
+  await shut();
+  await ui.say('say: And the price of silver?');
+  await ui.reply(/price of silver/);
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | needs current prices']);
+  assert.equal(sent('chat')[1].web, false);
+});
+
+test('a picture, a PDF, research or a connector skips the router and goes to the strongest model that is allowed', async () => {
+  const cases = [['the message has an image', () => attach('photo.png', 'image/png', PNG)], ['the local model cannot read PDF files', () => attach('contract.pdf', 'application/pdf', pdf(['A contract.']))],
+    ['research needs the cloud model', () => plus('Research')], ['connectors need the cloud model', null, { connectors: [{ id: 'c1', name: 'notes', url: 'https://mcp.example.test/mcp', token: '', on: true }] }]];
+  for (const [reason, prepare, set = {}] of cases) {
+    await fresh({ local: true, set: { saveTokens: true, ...set } });
+    await ui.use('anthropic', 'claude-haiku-5-5');                                      // also when the small model is the one next to the send button
+    if (prepare) await prepare();
+    await ui.say('say: Look at this.');
+    await ui.reply(/Look at this\./);
+    assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`), ['chat: anthropic, claude-sonnet-5'], reason);
+    assert.equal((await steps())[0], `Sent to Claude Sonnet 5 | ${reason}`);
+  }
+});
+
+test('when the router fails or says something unclear, the strongest allowed model gets the question', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  await ui.use('anthropic', 'claude-haiku-5-5');
+  app.model.script(r => kind(r) !== 'router' ? null : /first/.test(latest(r)) ? { error: { status: 500, message: 'The local model crashed.' } } : { text: 'Hard to say, maybe the big one?' });
+  await ui.say('say: The first question.');
+  await ui.reply(/The first question\./);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | the local model did not respond']);
+  await ui.say('say: Another question.');
+  await ui.reply(/Another question\./);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5']);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-sonnet-5', 'claude-sonnet-5']);
+});
+
+test('the router may answer with JSON or in plain words', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  const cases = [['{"route":"claude-haiku-5-5"}', 'Sent to Claude Haiku 5.5'], ['I would use claude-haiku-5-5 for this.', 'Sent to Claude Haiku 5.5'], ['Keep it local, please.', 'Answered by your local model'],
+    ['<think>Or claude-sonnet-5?</think>{"model":"claude-haiku-5-5","web":false,"reason":"easy"}', 'Sent to Claude Haiku 5.5 | easy'], ['claude-haiku-5-5, and search the web', 'Sent to Claude Haiku 5.5, with web search']];
+  let now = 0;
+  app.model.script(r => kind(r) === 'router' ? { text: cases[now][0] } : null);
+  for (now = 0; now < cases.length; now++) {
+    await ui.say(`say: Question ${now}.`);
+    await ui.reply(new RegExp(`Question ${now}\\.`));
+    assert.deepEqual(await steps(), [cases[now][1]], cases[now][0]);
+  }
+});
+
+test('the router only chooses between the models you allow', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  const allowed = async () => (await ui.page.locator('.menu button:has(.check)').allInnerTexts()).map(t => t.split('\n')[0]);
+  await plus('Save tokens', 'Models the router may choose from');
+  assert.deepEqual(await allowed(), ['Claude Haiku 5.5', 'Claude Sonnet 5']);
+  await item('Claude Sonnet 5').click();
+  assert.deepEqual(await allowed(), ['Claude Haiku 5.5']);
+  await shut();
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'wants the big one') : null);
+  await ui.say('say: A hard question.');
+  await ui.reply(/A hard question\./);
+  assert.doesNotMatch(sysOf(sent('router')[0]), /claude-sonnet-5/);
+  assert.equal(sent('chat')[0].body.model, 'claude-haiku-5-5');                         // a model that is not on the list is not used
+  // with no cloud model allowed, the model next to the send button answers and the router is not asked
+  await plus('Save tokens', 'Models the router may choose from', 'Claude Haiku 5.5');
+  await item('Back').click();
+  assert.match(await item('Models the router may choose from').innerText(), /None yet, pick some/);
+  await shut();
+  app.model.requests.length = 0;
+  await ui.say('say: Another one.');
+  await ui.reply(/Another one\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.body.model}`), ['chat: claude-sonnet-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | no cloud models allowed, using your chosen model']);
+});
+
+test('the router may pick a model of another service once you allow it, and a question for the web goes to one that can search', async () => {
+  await fresh({ local: true, set: { saveTokens: true, keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' } } });
+  await plus('Save tokens', 'Models the router may choose from', 'gpt-6-luna');
+  await item('deepseek-flash').click();
+  await item('Back').click();
+  assert.match(await item('Models the router may choose from').innerText(), /deepseek-flash, gpt-6-luna, Claude Haiku 5\.5, Claude Sonnet 5$/);     // cheapest first
+  await shut();
+  app.model.script(r => kind(r) !== 'router' ? null : /gold/.test(latest(r)) ? route('deepseek-flash', 'a current price', true) : route('gpt-6-luna', 'cheap and good enough'));
+  await ui.say('say: A quick one.');
+  await ui.reply(/A quick one\./);
+  assert.match(sysOf(sent('router')[0]), /\n2\. "deepseek-flash" — DeepSeek cloud model, small, cheap and fast, no web search\n3\. "gpt-6-luna" — OpenAI cloud model, small, cheap and fast, can search the web\n4\. "claude-haiku-5-5" /);
+  assert.deepEqual(await steps(), ['Sent to gpt-6-luna (OpenAI) | cheap and good enough']);
+  assert.deepEqual(sent('chat').map(r => [r.provider, r.format, r.body.model]), [['openai', 'chat', 'gpt-6-luna']]);
+  // DeepSeek cannot search the web: a question that needs it goes to the cheapest allowed model that can
+  await ui.say('say: The price of gold?');
+  await ui.reply(/The price of gold\?/);
+  assert.deepEqual(await steps(), ['Sent to gpt-6-luna (OpenAI), with web search | a current price']);
+  const r = sent('chat')[1];
+  assert.deepEqual([r.provider, r.format, r.body.model, r.web], ['openai', 'responses', 'gpt-6-luna', true]);
+});
+
+test('with Extreme saving the local model shortens the conversation and the cloud model gets its notes', async () => {
+  await fresh({ local: true });
+  await plus('Save tokens', 'Extreme saving');                                          // switches Save tokens on as well
+  await shut();
+  assert.deepEqual(await pills(), ['Extreme saving']);
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'needs the big model') : kind(r) === 'summary' ? { text: 'NOTES: the user listed 150 facts about tulips.' } : null);
+  await ui.say(LONG);
+  await ui.reply(/Tulip fact number 149\./);
+  assert.deepEqual(asked(), ['router', 'chat']);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | needs the big model', 'Sent as it is | too short to shorten']);
+  assert.match(sysOf(sent('chat')[0]), /^Keep the answer as short as completeness allows\./);       // and the answer is asked to be brief
+  // from the second message on: the notes instead of the earlier conversation, and the last reply word for word
+  app.model.requests.length = 0;
+  await ui.say('say: And what about roses?');
+  await ui.reply(/And what about roses\?/);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['router: local', 'summary: local', 'chat: anthropic']);
+  assert.match(sent('summary')[0].said, /^Conversation:\nUser: say: Tulip fact number 0\. /);
+  assert.deepEqual(sent('chat')[0].body.messages.map(m => [m.role, textOf(m.content)]), [
+    ['user', 'Notes on our conversation so far (shortened to save tokens):\nNOTES: the user listed 150 facts about tulips.'], ['assistant', LONG.slice(5)], ['user', 'say: And what about roses?']]);
+  assert.match((await steps())[1], /^Shortened the conversation on your computer \| about [\d.,\s]+ → [\d.,\s]+ tokens$/);
+  // the next time the notes are brought up to date instead of made anew
+  app.model.requests.length = 0;
+  await ui.say('say: And daisies?');
+  await ui.reply(/And daisies\?/);
+  assert.match(sent('summary')[0].said, /^Summary so far:\nNOTES: the user listed 150 facts about tulips\.\n\nNew messages since then:\nAssistant: Tulip fact number 0\. [\s\S]*\nUser: say: And what about roses\?$/);
+  await plus('Save tokens');
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /So far 0 of 3 questions stayed on your computer, and shortening saved about [\d.,\s]+ tokens\./);
+  await shut();
+});
+
+test('a long last reply is only sent again when the new message points back at it', async () => {
+  const longer = 'say: ' + Array.from({ length: 320 }, (_, i) => `Tulip fact number ${i}.`).join(' '), notes = 'Notes on our conversation so far (shortened to save tokens):\nNOTES: many facts about tulips.';
+  for (const [next, messages] of [['And roses?', [['user', notes + '\n\nMy message now:\nAnd roses?']]], ['Make that shorter.', [['user', notes], ['assistant', longer.slice(5)], ['user', 'Make that shorter.']]]]) {
+    await fresh({ local: true, set: { saveTokens: true, saveExtreme: true } });
+    app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'needs the big model') : kind(r) === 'summary' ? { text: 'NOTES: many facts about tulips.' } : r.stream && !/^say:/.test(r.said) ? { text: 'Done.' } : null);
+    await ui.say(longer);
+    await ui.reply(/Tulip fact number 319\./);
+    await ui.say(next);
+    await ui.reply(/Done\./);
+    assert.deepEqual(sent('chat')[1].body.messages.map(m => [m.role, textOf(m.content)]), messages);
+  }
+});
+
+test('when the local model cannot shorten the conversation, or its notes are no shorter, it is sent in full', async () => {
+  for (const [notes, step] of [[() => ({ error: { status: 500, message: 'Out of memory.' } }), /^Sent in full \| the local model could not shorten it$/], [r => ({ text: r.said }), /^Sent /]]) {
+    await fresh({ local: true, set: { saveTokens: true, saveExtreme: true } });
+    app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'needs the big model') : kind(r) === 'summary' ? notes(r) : null);
+    await ui.say(LONG);
+    await ui.reply(/Tulip fact number 149\./);
+    await ui.say('say: And what about roses?');
+    await ui.reply(/And what about roses\?/);
+    assert.match((await steps())[1], step);
+    assert.deepEqual(sent('chat')[1].body.messages.map(m => textOf(m.content)), [LONG, LONG.slice(5), 'say: And what about roses?']);
+  }
+});
+
+test('the Save tokens menu counts the questions that stayed on your computer', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  app.model.script(r => kind(r) === 'router' ? route(/capital/.test(latest(r)) ? 'local-test-model' : 'claude-sonnet-5', 'because') : null);
+  for (const q of ['The capital of France is Paris.', 'Prove it.', 'Another capital.']) { await ui.say('say: ' + q); await ui.reply(new RegExp(esc(q))); }
+  assert.deepEqual(sent('chat').map(r => r.provider), ['local', 'anthropic', 'local']);
+  await plus('Save tokens');
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /So far 2 of 3 questions stayed on your computer\.$/);
+  await shut();
+});
+
+test('with a local model as the chat model there is nothing to route', async () => {
+  await fresh({ local: true, set: { saveTokens: true } });
+  await ui.use('local', 'local-test-model');
+  assert.equal(await ui.page.locator('#modes .pill.is-off .pill-text').innerText(), 'Save tokens');
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['chat: local']);
+});
+
+test('under the mask the local model reads the real text, and its notes are masked before they go to the cloud', async () => {
+  await fresh({ local: true, set: { saveTokens: true, saveExtreme: true, mask: { on: true, detect: false } } });
+  app.model.script(r => kind(r) === 'router' ? route(/local/.test(latest(r)) ? 'local-test-model' : 'claude-sonnet-5', 'because') : kind(r) === 'summary' ? { text: 'NOTES: a long text about tulips, with greetings to jan@voorbeeld.be.' } : null);
+  await ui.say(LONG + ' Greetings to jan@voorbeeld.be.');
+  await ui.reply(/Greetings to jan@voorbeeld\.be\./);
+  await ui.say('say: Write to els@voorbeeld.be about roses.');
+  await ui.reply(/Write to els@voorbeeld\.be about roses\./);
+  assert.match(sent('router')[1].said, /User: say: Write to els@voorbeeld\.be about roses\.$/);
+  assert.match(sent('summary')[0].said, /Greetings to jan@voorbeeld\.be\.$/);
+  const cloud = sent('chat')[1];
+  assert.deepEqual([textOf(cloud.body.messages[0].content), cloud.said], ['Notes on our conversation so far (shortened to save tokens):\nNOTES: a long text about tulips, with greetings to ⟦EMAIL-1⟧.', 'say: Write to ⟦EMAIL-2⟧ about roses.']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /voorbeeld/), []);
+  assert.deepEqual((await steps()).slice(1), ['Shortened the conversation on your computer | ' + (await steps())[1].split(' | ')[1], 'Masked 2 private values | 1 new']);
+  // a question the router keeps on this computer is answered there, with the real text
+  await ui.say('say: Stay local for an@voorbeeld.be.');
+  assert.match(await ui.reply(/Stay local/), /^Answered by your local model\n\nStay local for an@voorbeeld\.be\./);
+  const here = sent('chat')[2];
+  assert.equal(here.provider, 'local'); assert.equal(here.said, 'say: Stay local for an@voorbeeld.be.');
+  assert.deepEqual(leaks(here, /⟦/), []);
+});
+
+test('a question the router keeps on your computer is not sent to the cloud by the agents', { todo: 'with Multi-agent on every agent still asks the cloud model, while the step says "Answered by your local model"' }, async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple fact') : panelists(r));
+  await ui.say('What is the capital of France?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local').map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`), []);
+});
+
+test('under the mask a name that the local model would hide is not sent to the cloud by the agents', { todo: 'when the answer stays on your computer the names are not looked for, and the agents send them to the cloud' }, async () => {
+  await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
+  app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
+  await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|voorbeeld/), []);
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

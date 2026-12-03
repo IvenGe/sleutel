@@ -1,0 +1,1005 @@
+'use strict';
+// The sandbox computer as it is used from a chat: switching it on and off, the commands a model asks for and what
+// the reply shows of them, what goes back to the model in each request format, files into and out of the sandbox,
+// asking before a command runs, environments, the terminal, the activity log, and a server without a sandbox.
+// These tests need a sandbox runner:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:8788 SLEUTEL_RUNNER_TOKEN=... node --test test/ui/sandbox-chat.test.js
+// Without those two settings only the last two tests run: a server without a sandbox needs no runner.
+// SLEUTEL_SLOW=1 adds the one test that takes half a minute, a setup script that is still running.
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), net = require('net'), crypto = require('crypto');
+const { stack, open, done, sleep } = require('./lib');
+
+const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
+const slow = skip || (process.env.SLEUTEL_SLOW ? false : 'takes half a minute; set SLEUTEL_SLOW=1 to run it');
+let app, ui, page, again = null;
+const calls = [];      // what the page asked of the sandbox on the server: { what: 'run', body }
+
+// Two things the pretend model does here on top of its own rules: a message "answer: <json>" gets exactly that
+// answer, and while again is set every request gets what again() gives (a model that never stops asking).
+const script = req => {
+  if (!req.stream) return null;
+  if (again) return again(req);
+  const m = /^answer:\s*([\s\S]*)$/.exec(req.said);
+  return m && !req.results.length ? JSON.parse(m[1]) : null;
+};
+const tell = answer => 'answer: ' + JSON.stringify(answer);
+const run = (command, more) => ({ name: 'run_command', input: { command, ...more } });
+
+// A Sleutel with a tab on it; the helpers below work on app, ui and page. The tab writes dates and times the
+// American way, whatever the machine is set to.
+async function start(env) {
+  app = await stack(env ? { env } : {}); ui = await open(app, { context: { locale: 'en-US' } }); page = ui.page;
+  page.on('request', r => { const m = /\/api\/sandbox\/(\w+)/.exec(r.url()); if (m) calls.push({ what: m[1], body: r.postDataJSON() }); });
+  app.model.script(script);
+  // Chats keep their first words as their name, so that a test can find them in the list.
+  await ui.sl(() => { window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+}
+async function stop() { if (ui) await ui.close(); if (app) await app.stop(); app = ui = page = null; }
+before(async () => { if (!skip) await start(); });
+after(async () => { await stop(); await done(); });
+// A test that failed halfway must not take the rest with it: stop a reply that still runs, close what is open.
+beforeEach(async () => {
+  again = null;
+  if (page) await page.evaluate(() => {
+    const send = document.getElementById('send'); if (send.getAttribute('aria-label') === 'Stop reply') send.click();
+    for (const id of ['pnClose', 'setClose']) { const b = document.getElementById(id); if (b.closest('dialog').open) b.click(); }
+  });
+});
+
+const sent = () => app.model.requests.filter(r => r.stream);       // the requests for a reply, oldest first
+const results = () => sent().pop().results;                         // what the model got back from the last round of commands
+const runs = () => calls.filter(c => c.what === 'run');
+// What a request tells the model about its sandbox, wherever the format keeps the instructions.
+const told = r => {
+  const b = r.body, s = b.system || b.instructions || (b.messages && b.messages[0].role === 'system' ? b.messages[0].content : '');
+  const t = Array.isArray(s) ? s.map(x => x.text || '').join('\n') : String(s), i = t.indexOf('# Your sandbox computer');
+  return i < 0 ? '' : t.slice(i);
+};
+// Waits until the reply has ended, however it ended; gives its text. (ui.reply() returns before a reply began.)
+const ended = async (ms = 60000) => {
+  await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: ms, polling: 50 });
+  return ui.last();
+};
+// Sends a message and waits until its reply is on the page, still at work or not.
+const say = async text => { const n = await page.locator('.msg-assistant').count(); await ui.say(text); await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 }); };
+const ask = async (text, ms) => { await say(text); return ended(ms); };
+const reply = () => page.locator('.msg-assistant').last();
+// The command steps of the last reply, as the screen has them.
+const steps = () => reply().evaluate(m => {
+  const t = (e, s) => { const x = e.querySelector(s); return x ? x.textContent : ''; };
+  return [...m.querySelectorAll('.step')].filter(s => s.querySelector('.cmd-in')).map(s => ({ label: t(s, '.step-row .step-label'), sub: t(s, '.step-sub'), command: t(s, '.cmd-in'),
+    output: t(s, '.cmd-body pre:not(.cmd-in)'), exit: t(s, '.cmd-exit'), bad: !!s.querySelector('.cmd-exit.is-bad'), note: t(s, '.cmd-note') }));
+});
+const head = () => reply().locator('.steps-head .step-label').textContent();
+const offered = () => reply().locator('.sbx-files button');        // the files from the sandbox under the last reply
+const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
+// Opens the + menu and clicks through it: menu('Computer', 'Default').
+const menu = async (...labels) => {
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  await page.click('#attach');
+  for (const l of labels) await page.locator('.menu button', { hasText: l }).first().click();
+};
+const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
+const pill = () => page.locator('#modes .pill', { hasText: 'Computer' });
+const pillText = () => pill().locator('.pill-text').innerText();
+const button = (name, within = page) => within.getByRole('button', { name, exact: true });
+// Settings › Automation, the part about the sandbox; it has loaded when it says what runs on the server.
+const settings = async () => {
+  await menu('Computer', 'Environments, sandboxes and log');
+  await page.waitForFunction(() => /Limits of this server|could not be reached/.test(document.getElementById('setSandbox').innerText), null, { timeout: 20000, polling: 50 });
+  return page.locator('#setSandbox');
+};
+const approve = async mode => { await settings(); await page.selectOption('#sbxApprove', mode); await page.click('#setClose'); };
+const question = () => reply().locator('.cmd-ask');
+const openChat = async words => { await page.locator('#chatList .chat-item', { hasText: words }).click(); await page.locator('.msg-user', { hasText: words }).first().waitFor(); };
+const chatId = () => ui.sl(() => window.__sl.current().id);
+const download = async from => { const [d] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), from.click()]); return { name: d.suggestedFilename(), text: fs.readFileSync(await d.path(), 'utf8') }; };
+// The Sleutel server asked directly, as the person of this test (the test server takes every request as theirs).
+const server = async (method, route, body) => { const r = await fetch(app.url + 'api/' + route, { method, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json().catch(() => null) }; };
+// Waits until a file is in /workspace/out of the sandbox of a chat: that is how a test knows a command is under way.
+async function inSandbox(session, file) {
+  for (let i = 0; i < 400; i++) { if ((await server('POST', 'sandbox/file', { session, path: file })).status === 200) return; await sleep(50); }
+  throw new Error(`${file} did not appear in the sandbox`);
+}
+const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+const ok = out => `exit code: 0\n--- stdout ---\n${out}\n--- stderr ---\n`;      // what the model gets for a command that went well
+const main = result => result.split('\n--- files in /workspace/out ---\n')[0];     // a result without the list of what is in /workspace/out
+
+/* ---------------- on and off ---------------- */
+test('without the computer the model gets no command tool and hears nothing of a sandbox', { skip }, async () => {
+  assert.equal(await pill().count(), 0);
+  assert.match(await ask('run: echo not-offered'), /I have no run_command tool in this chat\./);
+  assert.equal(sent().pop().tools.includes('run_command'), false);
+  assert.equal(told(sent().pop()), '');
+  assert.equal(runs().length, 0);
+});
+
+test('the + menu has the computer, and switching it on puts a pill under the message box', { skip }, async () => {
+  await menu('Computer');
+  const rows = (await page.locator('.menu button').allInnerTexts()).map(lines);
+  for (const row of ['Computer | Sleutel runs commands in an isolated Linux sandbox', 'Default | A fresh sandbox per chat, in memory · open internet', 'Terminal | Run commands yourself in the sandbox of this chat',
+    'New environment', 'New environment from a Git repository', 'Environments, sandboxes and log']) assert.ok(rows.includes(row), `${row} is not in ${JSON.stringify(rows)}`);
+  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Environment', 'Manage']);
+  assert.equal(await page.locator('.menu .menu-note').innerText(), 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.');
+  assert.equal(await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).locator('.check').count(), 0);
+  await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).click();
+  await toast(/^Computer on: Sleutel can run commands in its sandbox$/);
+  assert.equal(await pillText(), 'Computer');
+  assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox');
+  await page.click('#attach');
+  assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | Default');
+  await page.locator('.menu button', { hasText: 'Computer' }).click();
+  assert.equal(await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).locator('.check').count(), 1);
+  await page.keyboard.press('Escape');
+});
+
+test('the cross on the pill switches the computer off, and /computer switches it on and off', { skip }, async () => {
+  await button('Turn off Computer').click();
+  assert.equal(await pill().count(), 0);
+  await page.fill('#input', '/computer');
+  assert.equal(lines(await page.locator('#slash button', { hasText: '/computer' }).innerText()), '/computer | turn the sandbox computer on or off');
+  await page.press('#input', 'Enter');
+  await pill().waitFor();
+  assert.equal(await page.inputValue('#input'), '');
+  await page.fill('#input', '/computer'); await page.press('#input', 'Enter');
+  await toast(/^Computer off$/);
+  assert.equal(await pill().count(), 0);
+});
+
+test('choosing an environment in the menu switches the computer on as well', { skip }, async () => {
+  await menu('Computer', 'Default');
+  await toast(/^Computer on, in the default environment$/);
+  assert.equal(await pillText(), 'Computer');
+});
+
+test('the switch in Settings shows that the computer is on, and switches it off and on', { skip }, async () => {
+  const use = (await settings()).getByLabel('Use the computer in chats');
+  assert.equal(await use.isChecked(), true);
+  await use.uncheck();
+  assert.equal(await pill().count(), 0);
+  await use.check();
+  assert.equal(await pillText(), 'Computer');
+  await page.click('#setClose');
+});
+
+/* ---------------- a command and what the reply shows of it ---------------- */
+test('a command the model asks for runs in the sandbox of the chat, and the reply shows it as a step', { skip }, async () => {
+  await page.click('#newChat');
+  const text = await ask('run: echo hello-from-the-sandbox; pwd; id -u');
+  assert.match(results()[0], /^exit code: 0\n--- stdout ---\nhello-from-the-sandbox\n\/workspace\n[1-9]\d*\n\n--- stderr ---\n$/, 'a command starts in /workspace and does not run as root');
+  assert.match(text, /Result: exit code: 0/);
+  assert.deepEqual(runs().pop().body, { session: await chatId(), command: 'echo hello-from-the-sandbox; pwd; id -u', timeout: 60, internet: true, files: [] });
+  assert.equal(await head(), 'Ran 1 command');
+  const all = await steps(), s = all[0];
+  assert.equal(all.length, 1);
+  assert.deepEqual([s.label, s.sub, s.command, s.bad], ['Ran a command', 'echo hello-from-the-sandbox; pwd; id -u', '$ echo hello-from-the-sandbox; pwd; id -u', false]);
+  assert.match(s.output, /^hello-from-the-sandbox\n\/workspace\n\d+\n$/);
+  assert.match(s.exit, /^exit code 0 · \d+\.\d s$/);
+});
+
+test('the steps of a reply are folded away until the user opens them', { skip }, async () => {
+  assert.equal(await reply().locator('.step-row').isVisible(), false);
+  await reply().locator('.steps-head').click();
+  assert.equal(await reply().locator('.step-row').isVisible(), true);
+  assert.equal(await reply().locator('.cmd-in').isVisible(), false);
+  await reply().locator('.step-row').click();
+  assert.equal(await reply().locator('.cmd-in').innerText(), '$ echo hello-from-the-sandbox; pwd; id -u');
+  assert.equal(await reply().locator('.cmd-exit').isVisible(), true);
+});
+
+const DOES = 'Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).';
+const TAKES = { type: 'object', properties: { command: { type: 'string', description: 'The bash command or script to run.' }, timeout_seconds: { type: 'integer', description: 'Time limit, 1 to 90 seconds (default 60).' } }, required: ['command'] };
+test('the model is told what its sandbox is and gets the run_command tool, in every round', { skip }, async () => {
+  const [first, second] = sent().slice(-2), t = told(first);
+  for (const line of ['# Your sandbox computer\nYou can run commands with the run_command tool in an isolated Linux sandbox that belongs to this chat.', 'You are a normal user without sudo',
+    '\n- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.',
+    '\n- It has internet access (public websites only).', '\n- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND”',
+    '\n- It cannot see the user\'s own computer or the server.', '\n- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing.']) assert.ok(t.includes(line), `${line} is not in ${t}`);
+  assert.match(t, /\n- The sandbox is deleted after \d+ minutes without use, with its files, which live in memory \(about 1 GB\)\./);
+  assert.match(t, /\n- It has \d+ MB of memory; a program that needs more is killed \(exit code 137\)\./);
+  assert.deepEqual(first.body.tools.find(x => x.name === 'run_command'), { name: 'run_command', description: DOES, input_schema: TAKES });
+  assert.equal(told(second), t);
+  assert.deepEqual(second.body.tools, first.body.tools);
+});
+
+test('two commands in one round run one after the other, each as a step of its own', { skip }, async () => {
+  const mark = sent().length;
+  const text = await ask('run2: echo first >> /workspace/order.txt; echo one ;; echo second >> /workspace/order.txt; cat /workspace/order.txt');
+  assert.equal(sent().length - mark, 2, 'one round with both commands, then the answer');
+  assert.deepEqual(results(), [ok('one\n'), ok('first\nsecond\n')]);
+  assert.match(text, /Result: exit code: 0[\s\S]*=====[\s\S]*first\s+second/);
+  assert.equal(await head(), 'Ran 2 commands');
+  assert.deepEqual((await steps()).map(s => [s.label, s.sub, s.output]), [['Ran a command', 'echo first >> /workspace/order.txt; echo one', 'one\n'], ['Ran a command', 'echo second >> /workspace/order.txt; cat /workspace/order.txt', 'first\nsecond\n']]);
+});
+
+test('a failing command shows its exit code and what it wrote to the error stream', { skip }, async () => {
+  await ask('run: echo to-out; echo to-err >&2; exit 3');
+  assert.deepEqual(results(), ['exit code: 3\n--- stdout ---\nto-out\n\n--- stderr ---\nto-err\n']);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.output, s.bad], ['Ran a command', 'to-out\n\nto-err\n', true]);
+  assert.match(s.exit, /^exit code 3 · \d+\.\d s$/);
+});
+
+test('letters outside ASCII come through in a command and in its output', { skip }, async () => {
+  await ask('run: echo "naïve café ✓ 日本"');
+  assert.deepEqual(results(), [ok('naïve café ✓ 日本\n')]);
+  const [s] = await steps();
+  assert.deepEqual([s.command, s.output], ['$ echo "naïve café ✓ 日本"', 'naïve café ✓ 日本\n']);
+});
+
+test('of long output the middle is left out, on the screen and for the model', { skip }, async () => {
+  await ask('run: seq 1 5000; seq 1 3000 >&2');          // 23893 characters to the output stream, 13893 to the error stream
+  const got = results()[0], [s] = await steps();
+  assert.match(got, /^exit code: 0\n--- stdout ---\n1\n2\n3\n[\s\S]*\n… \[7893 characters left out\] …\n[\s\S]*\n4999\n5000\n\n--- stderr ---\n1\n2\n[\s\S]*\n… \[5893 characters left out\] …\n[\s\S]*\n2999\n3000\n$/);
+  assert.match(s.output, /^1\n2\n3\n[\s\S]*\n… \[29787 characters left out\] …\n[\s\S]*\n2999\n3000\n$/);
+  assert.ok(s.output.length < 8100, `the step shows ${s.output.length} characters`);
+  assert.match(s.exit, /^exit code 0 · /);
+});
+
+test('output beyond what the server keeps is cut off, and the model is told so', { skip }, async () => {
+  await ask('run: head -c 600000 /dev/zero | tr "\\0" x; echo; echo the-last-line');
+  const got = results()[0];
+  assert.match(got, /^exit code: 0\n--- stdout ---\nx{8800}\n… \[\d+ characters left out\] …\nx{6400}\n--- stderr ---\n\n\[output was cut off\]$/);
+  assert.doesNotMatch(got, /the-last-line/);
+});
+
+test('a command that takes longer than its time limit is stopped, in the sandbox too', { skip }, async () => {
+  await ask(tell({ tools: [run('echo before; sleep 31; echo after', { timeout_seconds: 1 })] }));
+  assert.equal(runs().pop().body.timeout, 1);
+  assert.match(results()[0], /^exit code: 124 \(stopped because it took too long\)\n--- stdout ---\nbefore\n\n--- stderr ---\n/);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.output, s.bad], ['Ran a command', 'before\n', true]);
+  assert.match(s.exit, /^exit code 124 \(stopped: took too long\) · \d\.\d s$/);
+  await ask('run: ps -eo args | grep -c "^sleep 31"');
+  assert.match(results()[0], /\n--- stdout ---\n0\n/, 'the sleep of the stopped command is gone');
+});
+
+test('the time a model asks for is kept between one second and ninety', { skip }, async () => {
+  await ask(tell({ tools: [run('echo line-one\necho line-two', { timeout_seconds: 5000 }), run('echo b', { timeout_seconds: -5 }), run('echo c')] }));
+  assert.deepEqual(runs().slice(-3).map(c => c.body.timeout), [90, 1, 60]);
+  const [s] = await steps();
+  assert.deepEqual([s.sub, s.command, s.output], ['echo line-one', '$ echo line-one\necho line-two', 'line-one\nline-two\n']);
+});
+
+test('a tool the page does not have, or an empty command, is answered without running anything', { skip }, async () => {
+  const n = runs().length;
+  await ask(tell({ tools: [{ name: 'read_file', input: { path: '/etc/passwd' } }, run('   '), { name: 'run_command', input: {} }] }));
+  assert.equal(runs().length, n);
+  assert.deepEqual(results(), ['Unknown tool: read_file', 'The command was empty.', 'The command was empty.']);
+  assert.deepEqual((await steps()).map(s => [s.label, s.exit, s.bad]), [['Command failed', 'Unknown tool', true], ['Command failed', 'Empty command', true], ['Command failed', 'Empty command', true]]);
+});
+
+/* ---------------- the same round trip in every request format ---------------- */
+// The pretend model thinks, says a line and asks for two commands; back() checks what the next request carries of that.
+const SAID = 'Let me check.', THOUGHT = 'I should look first.';
+const chatBack = extra => (b, c, r) => {
+  const [a, ...got] = b.messages.slice(-3), ids = a.tool_calls.map(x => x.id);
+  assert.deepEqual(a, { role: 'assistant', content: SAID, tool_calls: c.map((command, i) => ({ id: ids[i], type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command }) } })), ...extra });
+  assert.deepEqual(got, r.map((content, i) => ({ role: 'tool', tool_call_id: ids[i], content })));
+  assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
+  assert.equal(b.messages[0].role, 'system');
+};
+const chatTool = b => b.tools.find(x => x.function && x.function.name === 'run_command');
+function claudeBack(b, c, r) {
+  const [a, got] = b.messages.slice(-2), uses = a.content.slice(2);
+  assert.equal(a.role, 'assistant');
+  assert.deepEqual(a.content.slice(0, 2), [{ type: 'thinking', thinking: THOUGHT, signature: 'sig-test' }, { type: 'text', text: SAID }]);
+  assert.deepEqual(uses, c.map((command, i) => ({ type: 'tool_use', id: uses[i].id, name: 'run_command', input: { command } })));
+  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content })) });
+  assert.ok(uses[0].id && uses[1].id && uses[0].id !== uses[1].id);
+  assert.equal(typeof b.system, 'string');
+}
+const FORMATS = [
+  { name: 'OpenAI (chat completions)', use: ['openai', 'gpt-6-sol'], format: 'chat', path: '/openai/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },
+  { name: 'OpenAI with web search (the Responses API)', use: ['openai', 'gpt-6-sol'], web: true, format: 'responses', path: '/openai/v1/responses', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { type: 'function', name: 'run_command', description: DOES, parameters: TAKES },
+    back(b, c, r) {
+      const got = b.input.slice(-5), ids = got.slice(1, 3).map(x => x.call_id);
+      assert.deepEqual(got, [{ role: 'assistant', content: SAID }, ...c.map((command, i) => ({ type: 'function_call', call_id: ids[i], name: 'run_command', arguments: JSON.stringify({ command }) })), ...r.map((output, i) => ({ type: 'function_call_output', call_id: ids[i], output }))]);
+      assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
+      assert.ok(b.tools.some(x => x.type === 'web_search'), 'web search stays on next to the command tool');
+      assert.equal(typeof b.instructions, 'string');
+    } },
+  { name: 'DeepSeek', use: ['deepseek', 'deepseek-flash'], format: 'chat', path: '/deepseek/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({ reasoning_content: THOUGHT }) },
+  { name: 'a local model', use: ['local', 'local-test-model'], format: 'chat', path: '/local/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },
+  { name: 'Claude with web search', use: ['anthropic', 'claude-sonnet-5'], web: true, format: 'anthropic', path: '/anthropic/v1/messages', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { name: 'run_command', description: DOES, input_schema: TAKES },
+    back(b, c, r) { claudeBack(b, c, r); assert.ok(b.tools.some(x => /^web_search/.test(x.type || '')), 'web search stays on next to the command tool'); } },
+  { name: 'Claude', use: ['anthropic', 'claude-sonnet-5'], format: 'anthropic', path: '/anthropic/v1/messages', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { name: 'run_command', description: DOES, input_schema: TAKES }, back: claudeBack },
+];
+const usage = {};      // the line under each of these replies: the model and what the reply used
+for (const f of FORMATS) test(`${f.name} gets the tool, the hint and the results of its commands in its own request format`, { skip }, async () => {
+  await ui.use(...f.use);
+  if (f.web) await menu('Web search');
+  const mark = sent().length, c = [`echo asked-by-${f.use[0]}`, 'echo to-the-error-stream >&2; exit 4'];
+  const r = [ok(`asked-by-${f.use[0]}\n`), 'exit code: 4\n--- stdout ---\n\n--- stderr ---\nto-the-error-stream\n'];
+  let text;
+  try { text = await ask(tell({ think: THOUGHT, text: SAID, tools: c.map(x => run(x)) })); }
+  finally { if (f.web) await button('Turn off Web search').click(); }
+  const [first, second, ...more] = sent().slice(mark);
+  assert.equal(more.length, 0, 'one round of commands, then the answer');
+  assert.deepEqual([first.provider, first.format, first.path], [f.use[0], f.format, f.path]);
+  assert.deepEqual(f.tool(first.body), f.offered);
+  assert.deepEqual(f.tool(second.body), f.offered);
+  assert.match(told(first), /^# Your sandbox computer\nYou can run commands with the run_command tool in an isolated Linux sandbox that belongs to this chat\./);
+  assert.equal(told(second), told(first));
+  f.back(second.body, c, r);
+  assert.match(text, /Let me check\.\s+Result: exit code: 0/);
+  assert.equal(await head(), 'Ran 2 commands, thought it through');
+  assert.deepEqual((await steps()).map(s => [s.label, s.exit.replace(/ · .*/, ''), s.bad]), [['Ran a command', 'exit code 0', false], ['Ran a command', 'exit code 4', true]]);
+  usage[f.name] = await reply().locator('.usage').innerText();
+});
+
+// Every request of the pretend model counts 10 tokens in and 5 out, and each of these replies took two requests.
+test('the line under a reply of Claude counts both rounds of the tool loop', { skip }, () => {
+  assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
+  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
+});
+test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip, todo: 'only the last round is counted for these services, in the line and in the costs' }, () => {
+  for (const f of FORMATS.slice(0, 4)) assert.match(usage[f.name], /20 tokens in, 10 out/, f.name);
+});
+
+/* ---------------- Stop, and a model that does not stop ---------------- */
+test('Stop while a command runs ends the reply at once', { skip }, async () => {
+  const chat = await chatId();
+  await say('run: echo begun > /workspace/out/begun.txt; sleep 47; echo done > /workspace/out/after-the-sleep.txt');
+  await inSandbox(chat, 'begun.txt');
+  assert.match(await head(), /^Running a command… \d+:\d\d$/);
+  assert.equal((await steps())[0].label, 'Running a command');
+  assert.equal(await page.getAttribute('#send', 'aria-label'), 'Stop reply');
+  await page.click('#send');
+  assert.match(await ended(), /You stopped this reply\./);
+});
+
+test('a command that was stopped is not shown as one that ran to its end', { skip, todo: 'the step reads "Ran a command" with "exit code undefined"' }, async () => {
+  const [s] = await steps();
+  assert.doesNotMatch(s.exit, /undefined/);
+  assert.notEqual(s.label, 'Ran a command');
+});
+
+test('the command that was stopped no longer runs in the sandbox', { skip }, async () => {
+  await ask('run: ps -eo args | grep -c "^sleep 47"; ls /workspace/out');
+  assert.match(results()[0], /\n--- stdout ---\n0\nbegun\.txt\n\n--- stderr ---\n\n--- files in \/workspace\/out ---\nbegun\.txt \(6 bytes\)$/);
+});
+
+test('a model that keeps asking for commands is cut short after thirty rounds', { skip }, async () => {
+  let n = 0;
+  const mark = sent().length, before = runs().length;
+  again = () => ({ tools: [run('echo round-' + (++n))] });
+  try { await ask('keep going', 120000); } finally { again = null; }
+  const mine = sent().slice(mark);
+  assert.equal(mine.length, 32);
+  assert.equal(runs().length - before, 30);
+  assert.deepEqual(mine[30].results.map(main), [ok('round-30\n')]);
+  assert.deepEqual(mine[31].results, ['Not run: the limit of 30 command rounds for one reply was reached. Give your answer now with what you have.']);
+});
+
+test('the commands past the limit are not shown as commands that ran', { skip, todo: 'both steps read "Ran a command" with "exit code undefined"' }, async () => {
+  const past = (await steps()).slice(30);
+  assert.equal(past.length, 2);
+  for (const s of past) { assert.doesNotMatch(s.exit, /undefined/); assert.notEqual(s.label, 'Ran a command'); }
+});
+
+test('when the service fails after a command ran, the reply keeps the step and shows the error', { skip }, async () => {
+  again = req => req.results.length ? { error: { status: 400, message: 'The pretend model gave up.' } } : { tools: [run('echo before-the-error')] };
+  try { await ask('fail after the command'); } finally { again = null; }
+  assert.match(await reply().locator('.msg-error').innerText(), /The pretend model gave up\./);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.output], ['Ran a command', 'before-the-error\n']);
+  assert.match(s.exit, /^exit code 0 · /);
+});
+
+test('with the privacy mask on the model gets a placeholder, the sandbox the real value, and the result is masked again', { skip }, async () => {
+  await menu('Privacy mask');
+  await page.locator('.menu button', { hasText: 'Hide names, companies' }).click();
+  await page.keyboard.press('Escape');
+  const mark = sent().length;
+  // The pretend model puts the placeholder it was given into its command.
+  again = req => req.results.length ? null : { tools: [run('echo to ' + (/⟦[A-Z]+-\d+⟧/.exec(req.said) || ['nobody'])[0])] };
+  let text;
+  try { text = await ask('write to anna@example.com'); } finally { again = null; await button('Turn off Privacy mask').click(); }
+  const mine = sent().slice(mark);
+  assert.equal(mine[0].said, 'write to ⟦EMAIL-1⟧');
+  assert.equal(JSON.stringify(mine.map(r => r.body)).includes('anna@example.com'), false, 'the address did not go to the model');
+  assert.equal(runs().pop().body.command, 'echo to anna@example.com');
+  assert.deepEqual(mine[1].results.map(main), [ok('to ⟦EMAIL-1⟧\n')]);
+  const [s] = await steps();
+  assert.deepEqual([s.command, s.output], ['$ echo to anna@example.com', 'to anna@example.com\n']);
+  assert.match(text, /Result: exit code: 0 --- stdout --- to anna@example\.com/);
+});
+
+/* ---------------- chats and their sandboxes ---------------- */
+test('the files of a chat are still there at its next message', { skip }, async () => {
+  await ask('run: cat /workspace/order.txt');
+  assert.match(results()[0], /^exit code: 0\n--- stdout ---\nfirst\nsecond\n/);
+});
+
+test('of an earlier reply the model gets the answer back, not its commands and their results once more', { skip }, () => {
+  // The first request of the reply above: the turns before it are plain text, also those of replies that ran commands.
+  const turns = sent().slice(-2)[0].body.messages, answers = turns.filter(m => m.role === 'assistant');
+  assert.match(JSON.stringify(answers.pop().content), /Result: exit code: 0\\n--- stdout ---\\nto anna@example\.com/);
+  assert.equal(/"type":"tool_(use|result)"/.test(JSON.stringify(turns)), false);
+});
+
+test('another chat gets a sandbox of its own', { skip }, async () => {
+  const first = await chatId();
+  await page.click('#newChat');
+  await ask('run: cat /workspace/order.txt; ls -A /workspace/out | wc -l');
+  assert.deepEqual(results(), ['exit code: 0\n--- stdout ---\n0\n\n--- stderr ---\ncat: /workspace/order.txt: No such file or directory\n']);
+  assert.notEqual(runs().pop().body.session, first);
+  assert.equal((await server('POST', 'sandbox/status', {})).json.sandboxes.length, 2);
+});
+
+test('back in the first chat its own files are still there', { skip }, async () => {
+  await openChat('hello-from-the-sandbox');
+  await ask('run: cat /workspace/order.txt');
+  assert.match(results()[0], /^exit code: 0\n--- stdout ---\nfirst\nsecond\n/);
+});
+
+test('with the internet turned off in Settings the sandbox has no network, and the model is told so', { skip }, async () => {
+  const row = (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' });
+  assert.equal(lines(await row.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Used for new chats | Terminal | Turn internet off');
+  await button('Turn internet off', row).click();
+  await button('Turn internet on', row).waitFor();
+  assert.match(await row.innerText(), /in memory · no network/);
+  await page.click('#setClose');
+  await ask('run: ls /sys/class/net');
+  assert.equal(runs().pop().body.internet, false);
+  assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('lo\n')]);
+  assert.ok(told(sent().pop()).includes('\n- It has NO internet access.\n'));
+  await button('Turn internet on', (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' })).click();
+  await button('Turn internet off', page.locator('#setSandbox')).waitFor();
+  await page.click('#setClose');
+});
+
+/* ---------------- files in and out ---------------- */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+test('files attached to a message are in /workspace/data when a command runs', { skip }, async () => {
+  await openChat('ls -A');
+  const files = [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('first line\nsecond line\n') }, { name: 'odd name (1) ü&é.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2\n') },
+    { name: 'dot.png', mimeType: 'image/png', buffer: PNG }, { name: 'blob.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 1, 2, 3, 0, 255, 254, 0, 0, 7]) }];
+  await page.setInputFiles('#file', files);
+  await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 4);
+  await ask('run: cd /workspace/data && ls && cat notes.txt "odd name (1) _.csv" && sha256sum dot.png');
+  // A name keeps its letters, digits, dots, dashes, spaces and brackets; anything else becomes an underscore.
+  assert.deepEqual(runs().pop().body.files.map(f => f.name), ['notes.txt', 'odd name (1) _.csv', 'dot.png', 'blob.bin']);
+  assert.deepEqual(results(), [ok(`blob.bin\ndot.png\nnotes.txt\nodd name (1) _.csv\nfirst line\nsecond line\na,b\n1,2\n${crypto.createHash('sha256').update(PNG).digest('hex')}  dot.png\n`)]);
+});
+
+test('attached files go to the sandbox once, not with every command', { skip }, async () => {
+  await ask('run: ls /workspace/data | wc -l');
+  const b = runs().pop().body;
+  assert.deepEqual([b.files, b.has, typeof b.gen], [[], 4, 'string']);
+  assert.deepEqual(results(), [ok('4\n')]);
+});
+
+test('a file attached later joins the ones that are already in the sandbox', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'later.txt', mimeType: 'text/plain', buffer: Buffer.from('added later\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  await ask('run: cat /workspace/data/later.txt; ls /workspace/data | wc -l');
+  const b = runs().pop().body;
+  assert.deepEqual([b.files.map(f => f.name), b.has], [['later.txt'], 4]);
+  assert.deepEqual(results(), [ok('added later\n5\n')]);
+});
+
+test('a file the model cannot read is in the sandbox with its own bytes', { skip, todo: 'the sandbox gets the line of text that stands in for the file, not the file' }, async () => {
+  await ask('run: wc -c < /workspace/data/blob.bin');
+  assert.deepEqual(results(), [ok('10\n')]);
+});
+
+test('files a command leaves in /workspace/out are offered under the reply', { skip }, async () => {
+  const command = `cd /workspace/out && printf "a,b\\n1,2\\n" > table.csv && mkdir -p "sub dir/deep" a/b/c/d && echo nested > "sub dir/deep/in side.txt" && echo odd > "odd 'name' (1) ü&é.txt" && echo dash > ./-dash.txt && head -c 1500000 /dev/zero > big.bin && echo hidden > .hidden && echo too-deep > a/b/c/d/x.txt`;
+  await ask('run: ' + command);
+  const [s] = await steps();
+  assert.deepEqual([s.sub, s.command], [command.slice(0, 90), '$ ' + command], 'the row of the step has the start of the command, the step itself all of it');
+  assert.equal(await reply().locator('.sbx-files span').first().innerText(), 'From the sandbox:');
+  assert.deepEqual((await offered().allInnerTexts()).map(t => t.trim()).sort(), ['-dash.txt (1 KB)', '.hidden (1 KB)', 'big.bin (1.5 MB)', 'odd \'name\' (1) ü&é.txt (1 KB)', 'sub dir/deep/in side.txt (1 KB)', 'table.csv (1 KB)']);
+  const list = results()[0].split('\n--- files in /workspace/out ---\n')[1].split('\n').sort();
+  assert.deepEqual(list, ['-dash.txt (5 bytes)', '.hidden (7 bytes)', 'big.bin (1500000 bytes)', 'odd \'name\' (1) ü&é.txt (4 bytes)', 'sub dir/deep/in side.txt (7 bytes)', 'table.csv (8 bytes)']);
+});
+
+test('a file from the sandbox downloads with its own name and content', { skip }, async () => {
+  assert.deepEqual(await download(offered().filter({ hasText: 'table.csv' })), { name: 'table.csv', text: 'a,b\n1,2\n' });
+  assert.deepEqual(await download(offered().filter({ hasText: 'in side.txt' })), { name: 'in side.txt', text: 'nested\n' });
+  assert.deepEqual(await download(offered().filter({ hasText: '-dash.txt' })), { name: '-dash.txt', text: 'dash\n' });
+  // With letters outside ASCII the name the browser proposes depends on the locale of the machine, so only the content counts here.
+  assert.equal((await download(offered().filter({ hasText: 'odd' }))).text, 'odd\n');
+  const asked = calls.filter(c => c.what === 'file').pop().body;
+  assert.deepEqual(asked, { box: asked.box, path: 'odd \'name\' (1) ü&é.txt' });
+  assert.match(asked.box, /\w/);
+});
+
+test('every reply that ran a command offers the whole folder again, a reply without one offers nothing', { skip }, async () => {
+  await ask('run: echo later');
+  assert.equal(await offered().count(), 6);
+  await ask('say: no command this time');
+  assert.equal(await offered().count(), 0);
+});
+
+test('a file that is gone from the sandbox gives a message instead of a download', { skip }, async () => {
+  await ask('run: rm /workspace/out/table.csv');
+  assert.equal(await offered().count(), 5);
+  await page.locator('.sbx-files button', { hasText: 'table.csv' }).first().click();          // under an earlier reply
+  await toast(/^This file is no longer in the sandbox \(it is cleaned up after a while without use\)\. Ask Sleutel to make it again\.$/);
+});
+
+test('of many files the reply offers thirty, and the model hears of fifty', { skip }, async () => {
+  await ask('run: cd /workspace/out && rm -rf ./* ./.hidden && for i in $(seq 101 160); do echo $i > n$i.txt; done');
+  assert.equal(await offered().count(), 30);
+  assert.equal(results()[0].split('\n--- files in /workspace/out ---\n')[1].split('\n').length, 50);
+});
+
+/* ---------------- asking before a command runs ---------------- */
+const REFUSED = 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.';
+test('with "always" in Settings a command waits for the user, and Run lets it go', { skip }, async () => {
+  await settings();
+  assert.deepEqual(await page.locator('#sbxApprove option').allInnerTexts(), ['Never: the model works on its own', 'For commands that send data out or throw kept work away', 'Always: you approve every command']);
+  assert.equal(await page.inputValue('#sbxApprove'), 'never');
+  await page.selectOption('#sbxApprove', 'always');
+  await page.click('#setClose');
+  const n = runs().length;
+  await say('run: echo needs-an-ok');
+  await question().waitFor();
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
+  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply']);
+  assert.match(await head(), /^Waiting for your OK… \d+:\d\d$/);
+  assert.equal((await steps())[0].label, 'Wants to run a command');
+  assert.equal(await reply().locator('.cmd-in').isVisible(), true, 'the command is there to read');
+  assert.equal(runs().length, n, 'nothing ran yet');
+  await button('Run', question()).click();
+  await ended();
+  assert.deepEqual(results().map(main), [ok('needs-an-ok\n')]);
+  assert.equal((await steps())[0].label, 'Ran a command');
+});
+
+test('Skip leaves the command out and tells the model that the user refused', { skip }, async () => {
+  const n = runs().length;
+  await say('run: echo never-runs > /workspace/out/skipped.txt');
+  await button('Skip', question()).click();
+  await ended();
+  assert.equal(runs().length, n);
+  assert.deepEqual(results(), [REFUSED]);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit, s.bad], ['Command not run', 'You chose not to run this command', false]);
+});
+
+test('a reply whose only command was skipped does not say that it ran a command', { skip, todo: 'the line above the steps reads "Ran 1 command"' }, async () => {
+  assert.doesNotMatch(await head(), /^Ran /);
+});
+
+test('"Run all in this reply" ends the questions for that reply', { skip }, async () => {
+  const n = runs().length;
+  await say('run2: echo one ;; ls /workspace/out/skipped.txt');
+  await question().waitFor();
+  assert.equal(await question().count(), 1, 'one question at a time');
+  await button('Run all in this reply', question()).click();
+  await ended();
+  assert.equal(runs().length - n, 2);
+  assert.match(results()[1], /^exit code: 2\n[\s\S]*No such file or directory/, 'the command that was skipped before did not run');
+});
+
+test('each command of a round gets its own question', { skip }, async () => {
+  await say('run2: echo first-of-two ;; echo second-of-two');
+  await button('Skip', question()).click();
+  await page.waitForFunction(() => { const q = [...document.querySelectorAll('.msg-assistant')].pop().querySelector('.cmd-ask'); return q && /second-of-two/.test(q.closest('.step').textContent); });
+  await button('Run', question()).click();
+  await ended();
+  assert.deepEqual(results().map(main), [REFUSED, ok('second-of-two\n')]);
+  assert.deepEqual((await steps()).map(s => s.label), ['Command not run', 'Ran a command']);
+});
+
+test('Stop while Sleutel waits for an answer ends the reply without running the command', { skip }, async () => {
+  const n = runs().length;
+  await say('run: echo waiting-for-an-answer');
+  await question().waitFor();
+  await page.click('#send');
+  assert.match(await ended(), /You stopped this reply\./);
+  assert.equal(runs().length, n);
+  assert.equal(await question().count(), 0);
+});
+
+test('a command that was never run because the reply was stopped is not shown as run', { skip, todo: 'the step reads "Ran a command" with "exit code undefined"' }, async () => {
+  const [s] = await steps();
+  assert.doesNotMatch(s.exit, /undefined/);
+  assert.notEqual(s.label, 'Ran a command');
+});
+
+test('with "risky" only a command that reaches out or throws kept work away is asked about', { skip }, async () => {
+  await approve('risky');
+  await ask('run: echo harmless');
+  assert.deepEqual(results().map(main), [ok('harmless\n')]);
+  await say('run: curl -s -m 2 -d secret=1 example.invalid; echo sent');
+  await question().waitFor();
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command sends data to a website.');
+  await button('Skip', question()).click();
+  await ended();
+  assert.deepEqual(results(), [REFUSED]);
+  await approve('never');
+});
+
+const RISKY = [['git push origin main', 'out', 'pushes to a git server'], ['curl -X POST example.com', 'out', 'sends data to a website'], ['wget --post-data=a example.com', 'out', 'sends data to a website'],
+  ['scp a b:', 'out', 'connects to another computer'], ['ssh host ls', 'out', 'connects to another computer'], ['npm publish', 'out', 'publishes or changes something online'], ['gh pr create', 'out', 'publishes or changes something online'],
+  ['rm -rf /workspace', 'kept', 'deletes a whole workspace or home folder'], ['rm -rf ~', 'kept', 'deletes a whole workspace or home folder'], ['rm -rf .', 'kept', 'deletes a whole workspace or home folder'],
+  ['git reset --hard', 'kept', 'throws work away that cannot be brought back'], ['git clean -fd', 'kept', 'throws work away that cannot be brought back'], ['dropdb x', 'kept', 'throws work away that cannot be brought back'],
+  ['psql -c "DROP TABLE x"', 'kept', 'throws work away that cannot be brought back'], ['curl example.com', '', ''], ['rm -rf /workspace/build', '', ''], ['ls', '', '']];
+test('what counts as risky depends on what the sandbox can reach and on what it keeps', { skip }, async () => {
+  // In turn: the default sandbox with internet, a limited network, a sandbox per chat without network, a shared workspace without network.
+  const got = await ui.sl(list => list.map(([c]) => [null, { net: 'limited' }, { net: 'none', scope: 'chat' }, { net: 'none', scope: 'shared' }].map(e => window.__sl.riskOf(c, e))), RISKY);
+  assert.deepEqual(got, RISKY.map(([, kind, why]) => [kind === 'out' ? why : '', kind === 'out' ? why : '', '', kind === 'kept' ? why : '']));
+});
+
+/* ---------------- the sandboxes on the server ---------------- */
+test('Settings lists the sandboxes that run and the limits of the server, and Stop all ends them', { skip }, async () => {
+  const box = await settings(), rows = box.locator('.pn-row', { hasText: 'sandbox of one chat' });
+  // Two chats ran commands; the first of them last did so while the internet was off.
+  const texts = (await rows.allInnerTexts()).map(lines).sort();
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · no network · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
+  assert.match(texts[1], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · open internet · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
+  assert.match(await box.innerText(), /Limits of this server: \d+ sandboxes at a time; per sandbox at most \d+ MB memory, [\d.]+ processors/);
+  await button('Stop all', box).click();
+  await toast(/^All your sandboxes were stopped\. Shared workspaces keep their files\.$/);
+  await box.locator('.pn-note', { hasText: 'No sandboxes right now. One is made when a command runs.' }).waitFor();
+  assert.equal(await rows.count(), 0);
+  await page.click('#setClose');
+});
+
+test('after that the next command of a chat gets a new sandbox, with the attached files in it again', { skip }, async () => {
+  const n = runs().length;
+  await ask('run: ls /workspace/data | wc -l; ls /workspace/out | wc -l');
+  assert.deepEqual(runs().slice(n).map(c => c.body.files.length), [5]);
+  assert.deepEqual(results(), [ok('5\n0\n')]);
+});
+
+test('when a sandbox was replaced behind the back of the page, the files are sent again and the model is told', { skip }, async () => {
+  assert.equal((await server('POST', 'sandbox/stop', { wipe: true })).status, 200);         // as another device of this person would do it
+  const n = runs().length;
+  await ask('run: ls /workspace/data | wc -l; echo made-again > /workspace/out/again.txt');
+  const mine = runs().slice(n).map(c => c.body);
+  assert.deepEqual(mine.map(b => [b.files.length, b.has]), [[0, 5], [5, undefined]], 'the server asked for the files, and the page sent the command once more with them');
+  assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('5\n') + '\n--- files in /workspace/out ---\nagain.txt (11 bytes)']);
+});
+
+test('a second device of the same person sees the steps of a reply and gets its files', { skip }, async () => {
+  // The page saves a chat on the server a moment after its reply has ended; the other device is opened after that.
+  const saved = page.waitForRequest(r => /\/api\/batch$/.test(r.url()) && (r.postData() || '').includes('for-another-device.txt ('), { timeout: 20000 });
+  await ask('run: echo seen-elsewhere > /workspace/out/for-another-device.txt');
+  await (await saved).response();
+  const other = await open(app);
+  try {
+    await other.page.locator('#chatList .chat-item', { hasText: 'ls -A' }).click();
+    const last = other.page.locator('.msg-assistant').last(), file = last.locator('.sbx-files button', { hasText: 'for-another-device.txt' });
+    await file.waitFor();
+    assert.equal(await other.page.locator('#modes .pill .pill-text').innerText(), 'Computer');
+    assert.equal(await last.locator('.steps-head .step-label').textContent(), 'Ran 1 command');
+    assert.equal(await last.locator('.cmd-in').textContent(), '$ echo seen-elsewhere > /workspace/out/for-another-device.txt');
+    const [d] = await Promise.all([other.page.waitForEvent('download', { timeout: 20000 }), file.click()]);
+    assert.equal(fs.readFileSync(await d.path(), 'utf8'), 'seen-elsewhere\n');
+    assert.deepEqual(other.errors, []);
+  } finally { await other.close(); }
+});
+
+test('after the page is loaded again the steps and the files of a reply are still there', { skip }, async () => {
+  await ui.reload();
+  await openChat('ls -A');
+  assert.equal(await pillText(), 'Computer');
+  assert.equal(await head(), 'Ran 1 command');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.command, s.output], ['Ran a command', '$ echo seen-elsewhere > /workspace/out/for-another-device.txt', '']);
+  assert.match(s.exit, /^exit code 0 · \d+\.\d s$/);
+  assert.deepEqual(await download(offered().filter({ hasText: 'again.txt' })), { name: 'again.txt', text: 'made-again\n' });
+});
+
+test('the terminal runs what the user types, in the sandbox of the chat that is open', { skip }, async () => {
+  const typed = 'cat /workspace/out/again.txt; echo typed-by-hand > /workspace/out/hand.txt; false';
+  await menu('Computer', 'Terminal');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await page.locator('#pnTitle').innerText(), 'Terminal · Default');
+  assert.match(await page.locator('#pnBody .pn-note').first().innerText(), /^You are in the sandbox of the chat that is open\. What you run is in the activity log, like the commands of the model\./);
+  await page.fill('#panel .term-in input', typed);
+  await page.press('#panel .term-in input', 'Enter');
+  await page.waitForFunction(() => /\[exit code 1\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 30000, polling: 50 });
+  assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent), `$ ${typed}\nmade-again\n[exit code 1]\n`);
+  assert.deepEqual((await page.locator('#pnBody .sbx-files button').allInnerTexts()).map(t => t.trim()).sort(), ['again.txt (1 KB)', 'for-another-device.txt (1 KB)', 'hand.txt (1 KB)']);
+  assert.deepEqual(runs().pop().body, { session: await chatId(), command: typed, timeout: 90, internet: true, files: [] });
+  await page.click('#pnClose');
+  await ask('run: cat /workspace/out/hand.txt');
+  assert.match(results()[0], /^exit code: 0\n--- stdout ---\ntyped-by-hand\n/);
+  assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries.slice(0, 2).map(e => e.cmd), ['cat /workspace/out/hand.txt', typed]);
+});
+
+test('Stop in the terminal stops the command in the sandbox, and the arrow keys bring earlier commands back', { skip }, async () => {
+  const typed = 'echo x > /workspace/out/typing.txt; sleep 43', input = '#panel .term-in input', chat = await chatId();
+  await page.fill('#input', '/terminal');                     // the other way to the terminal of this chat
+  await page.press('#input', 'Enter');
+  await page.fill(input, typed);
+  await page.press(input, 'Enter');
+  await inSandbox(chat, 'typing.txt');
+  assert.equal(await page.locator('#pnBody .term-state').innerText(), 'Running…');
+  await button('Stop', page.locator('#pnBody')).click();
+  await page.waitForFunction(() => /\[stopped\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 30000, polling: 50 });
+  assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent), `$ ${typed}\n[stopped]\n`);
+  await button('Run', page.locator('#pnBody')).waitFor();
+  await page.press(input, 'ArrowUp');
+  assert.equal(await page.inputValue(input), typed);
+  await page.press(input, 'ArrowUp');
+  assert.match(await page.inputValue(input), /^cat \/workspace\/out\/again\.txt; /);
+  await page.click('#pnClose');
+  await ask('run: ps -eo args | grep -c "^sleep 43"');
+  assert.match(results()[0], /^exit code: 1\n--- stdout ---\n0\n/, 'the sleep is gone');
+});
+
+test('/environments opens the settings of the sandbox', { skip }, async () => {
+  await page.fill('#input', '/environments');
+  assert.equal(lines(await page.locator('#slash button', { hasText: '/environments' }).innerText()), '/environments | sandbox environments and what runs on the server');
+  await page.press('#input', 'Enter');
+  await page.locator('#setSandbox #sbxApprove').waitFor();
+  await page.click('#setClose');
+});
+
+test('Remove in Settings takes a sandbox away with its files', { skip }, async () => {
+  const box = await settings(), row = box.locator('.pn-row', { hasText: 'sandbox of one chat' });
+  assert.equal(await row.count(), 1);
+  await button('Setup log', row).click();
+  await page.locator('#pnBody .pn-note', { hasText: 'This sandbox has no setup or start script, or they wrote nothing.' }).waitFor();
+  assert.equal(await page.locator('#pnTitle').innerText(), 'Setup log');
+  await page.click('#pnClose');
+  await button('Remove', row).click();
+  await toast(/^The sandbox was removed\.$/);
+  await box.locator('.pn-note', { hasText: 'No sandboxes right now.' }).waitFor();
+  await page.click('#setClose');
+  await offered().filter({ hasText: 'hand.txt' }).click();           // under the last reply
+  await toast(/^This file is no longer in the sandbox/);
+});
+
+/* ---------------- the activity log ---------------- */
+const openLog = async () => { await button('Activity log', await settings()).click(); await page.locator('#pnBody .pn-note', { hasText: 'What ran in your sandboxes' }).waitFor(); };
+test('the activity log lists what ran in the sandboxes, newest first', { skip }, async () => {
+  await openLog();
+  assert.equal(await page.locator('#pnTitle').innerText(), 'Sandbox activity');
+  assert.equal(await page.locator('#pnBody .pn-note').first().innerText(), 'What ran in your sandboxes, newest first. The server keeps the last few hundred lines.');
+  const rows = await page.locator('#pnBody .pn-row').evaluateAll(l => l.map(r => [r.querySelector('code').textContent, r.querySelector('span').textContent]));
+  const about = re => (rows.find(r => re.test(r[0])) || ['', 'no such line'])[1];
+  assert.equal(rows[0][0], 'Sandbox removed, with its files');
+  assert.equal(rows[1][0], 'ps -eo args | grep -c "^sleep 43"');
+  assert.match(about(/^echo x > \/workspace\/out\/typing\.txt; sleep 43$/), / · Default · cancelled before it ended$/, 'what the user ran in the terminal is in the log too');
+  assert.match(about(/^echo to-out; echo to-err >&2; exit 3$/), /^[A-Z][a-z]{2} \d{1,2}, \d\d:\d\d:\d\d\s[AP]M · Default · exit code 3, \d+\.\d s$/);
+  assert.match(about(/^echo before; sleep 31; echo after$/), / · Default · exit code 124 \(took too long\), \d\.\d s$/);
+  assert.match(about(/^echo begun > /), / · Default · cancelled before it ended$/);
+  assert.match(about(/^echo line-one …$/), / · Default · exit code 0, /);
+  assert.ok(rows.some(r => r[0] === 'Sandbox stopped'), 'Stop all is in the log');
+  assert.ok(!rows.some(r => /never-runs|needs-an-answer|round-31/.test(r[0])), 'what did not run is not in the log');
+  await page.click('#pnClose'); await page.click('#setClose');
+});
+
+test('clearing the activity log empties it on the server', { skip }, async () => {
+  await openLog();
+  await button('Clear the log', page.locator('#pnBody')).click();
+  await toast(/^The log was cleared\.$/);
+  await page.locator('#pnBody .pn-note', { hasText: 'Nothing yet.' }).waitFor();
+  assert.equal(await page.locator('#pnBody .pn-row').count(), 0);
+  assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries, []);
+  await page.click('#pnClose'); await page.click('#setClose');
+});
+
+/* ---------------- environments ---------------- */
+// Environments of this test, put straight into the settings: making one by hand is the subject of other tests.
+const ENVS = [
+  { id: 'etest1', name: 'Quiet room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: { GREETING: 'hello there' }, notes: 'The project is in /workspace/project.', approve: 'always', memMb: 512, idleMin: 30, setup: '', start: '' },
+  { id: 'etest2', name: 'Shared desk', image: 'base', scope: 'shared', storage: 'disk', diskMb: 512, net: 'none', hosts: [], vars: {}, notes: '', approve: 'risky', setup: 'echo prepared > /workspace/prepared.txt', start: '' },
+  { id: 'etest3', name: 'Broken setup', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: 'echo about-to-fail\nfalse\necho not-reached', start: '' },
+];
+const addEnvs = list => ui.sl(l => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push(...l); sl.saveSettings(); }, list);
+
+test('an environment picked in the menu shows in the pill and decides what the sandbox is', { skip }, async () => {
+  await addEnvs(ENVS);
+  await page.click('#newChat');
+  await menu('Computer');
+  assert.equal(lines(await page.locator('.menu button', { hasText: 'Quiet room' }).innerText()), 'Quiet room | Base image · no network · a sandbox per chat, in memory');
+  await page.locator('.menu button', { hasText: 'Quiet room' }).click();
+  await toast(/^Computer on, in the “Quiet room” environment$/);
+  assert.equal(await pillText(), 'Computer: Quiet room');
+  assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox (Base image · no network · a sandbox per chat, in memory)');
+  await say('run: echo "$GREETING"; ls /sys/class/net');
+  await question().waitFor();                                  // this environment asks before every command, whatever Settings says
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
+  await button('Run', question()).click();
+  await ended();
+  assert.deepEqual(results(), [ok('hello there\nlo\n')]);
+  const sentAlong = runs().pop().body;
+  assert.deepEqual(sentAlong.env, { id: 'etest1', image: 'base', net: 'none', hosts: [], registries: false, scope: 'chat', storage: 'ram', memMb: 512, idleMin: 30, setup: '', start: '', vars: { GREETING: 'hello there' } });
+  assert.equal(await ui.sl(() => window.__sl.current().envId), 'etest1');
+  const t = told(sent().pop());
+  for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in memory (about 1 GB).\n',
+    '\n- It has 512 MB of memory; a program that needs more is killed (exit code 137).\n', '\n- About this environment, from the user:\nThe project is in /workspace/project.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
+});
+
+test('on a server that only knows the default environment, a chat in another one runs nothing and says why', { skip }, async () => {
+  // An older server says nothing about what it offers when asked what runs on it.
+  await page.route('**/api/sandbox/status', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, sandboxes: [] }) }));
+  try {
+    await ui.sl(() => window.__sl.sbxLoad(true));
+    const n = runs().length;
+    await ask('run: echo on-an-older-server');
+    assert.equal(runs().length, n);
+    assert.deepEqual(results(), ['The command was not run: the environment “Quiet room” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.']);
+    const [s] = await steps();
+    assert.deepEqual([s.label, s.exit, s.bad], ['Command failed', 'This environment needs a newer Sleutel server', true]);
+  } finally { await page.unroute('**/api/sandbox/status'); await ui.sl(() => window.__sl.sbxLoad(true)); }
+});
+
+test('a chat stays in the environment it started in, and the last choice counts for new chats', { skip }, async () => {
+  await page.click('#newChat');
+  assert.equal(await pillText(), 'Computer: Quiet room');
+  await menu('Computer', 'Shared desk');
+  assert.equal(await pillText(), 'Computer: Shared desk');
+  await openChat('GREETING');
+  assert.equal(await pillText(), 'Computer: Quiet room');
+});
+
+test('when the environment of a chat is gone no command runs, until another one is picked for the chat', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'etest1'); sl.saveSettings(); sl.renderModes(); });
+  assert.equal(await pillText(), 'Computer: environment gone');
+  assert.equal(await pill().getAttribute('class'), 'pill is-off');
+  assert.equal(await pill().getAttribute('title'), 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.');
+  const n = runs().length;
+  await ask('run: echo after-the-environment-went');
+  assert.equal(runs().length, n);
+  assert.deepEqual(results(), ['The command was not run: the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).']);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit, s.bad], ['Command failed', 'The environment of this chat no longer exists', true]);
+  await page.click('#attach');
+  assert.match(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), / \| Pick an environment$/);
+  await page.locator('.menu button', { hasText: 'Computer' }).click();
+  await page.locator('.menu button', { hasText: 'Default' }).click();
+  await toast(/^Computer on, in the default environment$/);
+  assert.equal(await pillText(), 'Computer');
+  await ask('run: echo back-again');
+  assert.deepEqual(results(), [ok('back-again\n')]);
+  assert.equal(runs().pop().body.env, undefined);
+});
+
+test('chats in a shared environment work in one workspace, which the setup script prepared', { skip }, async () => {
+  await page.click('#newChat');
+  await menu('Computer', 'Shared desk');
+  assert.equal(await pillText(), 'Computer: Shared desk');
+  await ask('run: cat /workspace/prepared.txt; echo from-the-first-chat > /workspace/shared.txt', 120000);
+  assert.deepEqual(results(), [ok('prepared\n')]);
+  const first = runs().pop().body.session, t = told(sent().pop());
+  assert.ok(t.includes('in an isolated Linux sandbox that all chats of the user in the environment “Shared desk” share, so files and programs from their other chats can be there too.'), t);
+  assert.match(t, /\n- The workspace is kept on the server between chats: after \d+ minutes without use the programs in it stop, the files stay\. \/workspace and the home folder may hold 512 MB together; going over that stops everything that runs in the sandbox\.\n/);
+  assert.ok(t.includes('\n- The user\'s own scripts prepare this environment: a setup script ran when the workspace was made.\n'), t);
+  await page.click('#newChat');
+  assert.equal(await pillText(), 'Computer: Shared desk');
+  await ask('run: cat /workspace/shared.txt');
+  assert.deepEqual(results(), [ok('from-the-first-chat\n')]);
+  assert.notEqual(runs().pop().body.session, first);
+});
+
+test('an environment that asks about risky commands asks before the whole workspace is deleted', { skip }, async () => {
+  await ask('run: rm -rf /workspace/build; echo no-question');           // a folder in it is not the whole workspace
+  assert.deepEqual(results(), [ok('no-question\n')]);
+  await say('run: rm -rf /workspace');
+  await question().waitFor();
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command deletes a whole workspace or home folder.');
+  await button('Skip', question()).click();
+  await ended();
+  assert.deepEqual(results(), [REFUSED]);
+});
+
+test('when the setup script of an environment fails the reply shows its log, and the next command runs', { skip }, async () => {
+  await page.click('#newChat');
+  await menu('Computer', 'Broken setup');
+  await ask('run: echo first-try', 120000);
+  assert.match(results()[0], /^The command was not run, because the setup script of this sandbox environment failed with exit code 1\.\n--- end of the setup log ---\n[\s\S]*about-to-fail[\s\S]*\nThe sandbox itself works and your next commands will run, so you can look at what went wrong\./);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit, s.bad], ['Command failed', 'The setup script of this environment stopped with exit code 1', true]);
+  assert.match(s.output, /about-to-fail/);
+  assert.doesNotMatch(s.output, /not-reached|first-try/);
+  await ask('run: echo second-try');
+  assert.deepEqual(results(), [ok('second-try\n')]);
+  assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries.slice(0, 2).map(e => [e.cmd, e.env, e.error]), [['echo second-try', 'etest3', undefined], ['echo first-try', 'etest3', 'setup failed with exit code 1']]);
+});
+
+test('the hint follows the environment: a limited network, a start folder, a start script, files on disk', { skip }, async () => {
+  await addEnvs([{ id: 'etest5', name: 'Walled garden', image: 'base', scope: 'chat', storage: 'disk', diskMb: 256, net: 'limited', hosts: ['example.org', '*.example.net'], registries: true, vars: {}, notes: '', approve: '', setup: '', start: 'echo started', workdir: '/workspace/project' }]);
+  await page.click('#newChat');
+  await menu('Computer', 'Walled garden');
+  assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox (Base image · limited network · a sandbox per chat, on disk)');
+  await ask('say: nothing to run this time');                // the hint goes along with every message, also when no command follows
+  const t = told(sent().pop());
+  for (const line of ['\n- Your commands start in /workspace/project, or in /workspace as long as that folder does not exist. Files the user attached are in /workspace/data.',
+    '\n- Its network is limited to GitHub and the package registries of npm, PyPI, Go and Rust, and example.org, *.example.net, through a proxy that is already set up for curl, git, pip, npm and go (the HTTP_PROXY and HTTPS_PROXY variables). Every other host is refused with “Blocked by the network allowlist”.',
+    '\n- The user\'s own scripts prepare this environment: a start script runs every time the sandbox starts.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
+  assert.match(t, /\n- The sandbox and its files are deleted after \d+ minutes without use\. \/workspace and the home folder may hold 256 MB together; going over that stops everything that runs in the sandbox\.\n/);
+});
+
+// Answers a sandbox gives only when it is in trouble (out of memory, over its disk limit, a host that is refused),
+// played to the page here in place of the server: what the step shows of each, and what the model is told.
+const bare = (exit, more) => ({ exit, stdout: '', stderr: '', ...more }), plain = exit => `exit code: ${exit}\n--- stdout ---\n\n--- stderr ---\n`;
+const TROUBLE = [
+  ['a program that was killed', bare(137), 'exit code 137', '', 'Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.\n' + plain(137)],
+  ['hosts that the network list refused', bare(6, { blocked: ['example.org:443', 'example.org:443', 'npm.example:8080'] }), 'exit code 6', 'Refused by the network list: example.org, npm.example:8080',
+    'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).\n' + plain(6)],
+  ['a sandbox that ran out of processes', bare(0, { swept: true }), 'exit code 0', 'The sandbox was out of processes and was cleaned out', 'Note: the sandbox had run out of processes, so everything that was running in it was stopped.\n' + plain(0)],
+  ['a workspace that went over its disk limit', bare(1, { disk: { killed: 'quota', quotaMb: 512, usedMb: 530 } }), 'exit code 1', 'Stopped: the workspace went over its limit of 512 MB',
+    'Note: the sandbox was stopped, with everything running in it, because its workspace went over the disk limit of 512 MB. The files are kept (530 MB now). Remove what is not needed before you write more.\n' + plain(1)],
+  ['a server whose disk is nearly full', bare(1, { disk: { killed: 'server', quotaMb: 512, usedMb: 100 } }), 'exit code 1', 'Stopped: the disk of the server is nearly full',
+    'Note: the sandbox was stopped, with everything running in it, because the disk of the server is nearly full. The files are kept (100 MB now). Remove what is not needed before you write more.\n' + plain(1)],
+  ['a workspace that is nearly full', bare(0, { disk: { quotaMb: 512, usedMb: 450 } }), 'exit code 0', '', 'Note: the workspace holds 450 of the 512 MB it may use.\n' + plain(0)],
+  ['a workspace that is over its limit', bare(0, { disk: { quotaMb: 512, usedMb: 520 } }), 'exit code 0', '', 'Note: the workspace holds 520 MB, more than its limit of 512 MB. Remove files first: anything that makes it grow further is stopped.\n' + plain(0)],
+  ['extra packages that could not be installed', { setup: 'failed', step: 'image', log: 'E: Unable to locate package nope\n' }, 'The extra packages of this environment could not be installed', '',
+    'The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\nE: Unable to locate package nope\n\nNo command can run in this environment until that is solved, so do not try again. '
+    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.'],
+  ['a sandbox as it was', bare(0, { gen: 'g1', up: 'u1' }), 'exit code 0', '', plain(0)],
+  ['a sandbox that was started again since', bare(0, { gen: 'g1', up: 'u2' }), 'exit code 0', '', 'Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone.\n' + plain(0)],
+];
+test('what the server says of a sandbox in trouble reaches the model, and in short the step', { skip }, async () => {
+  let answer;
+  await page.click('#newChat');
+  await menu('Computer', 'Default');
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) }));
+  try {
+    for (const [what, says, exit, note, toModel] of TROUBLE) {
+      answer = says;
+      await ask('run: echo anything');
+      const [s] = await steps();
+      assert.deepEqual([s.exit, s.note, results()[0]], [exit, note, toModel], what);
+    }
+    // A file the server refuses to hand over, for another reason than that it is gone.
+    answer = bare(0, { box: 'nobody', files: [{ path: 'made-up.bin', size: 2500000 }] });
+    await ask('run: echo anything');
+    assert.deepEqual(await offered().allInnerTexts(), ['made-up.bin (2.5 MB)']);
+    await page.route('**/api/sandbox/file', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{}' }));
+    await offered().click();
+    await toast(/^The file could not be downloaded\.$/);
+  } finally { await page.unroute('**/api/sandbox/run'); await page.unroute('**/api/sandbox/file'); }
+});
+
+test('while the setup script of an environment runs, the reply shows how far it is', { skip: slow }, async () => {
+  await addEnvs([{ id: 'etest4', name: 'Slow start', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: 'echo step-one\nsleep 24\necho step-two > /workspace/ready.txt', start: '' }]);
+  await page.click('#newChat');
+  await menu('Computer', 'Slow start');
+  const n = runs().length;
+  await say('run: cat /workspace/ready.txt');
+  await page.waitForFunction(() => /^Setting up the environment… /.test(([...document.querySelectorAll('.msg-assistant')].pop().querySelector('.steps-head .step-label') || {}).textContent || ''), null, { timeout: 60000, polling: 100 });
+  const [s] = await steps();
+  assert.equal(s.label, 'Setting up the environment');
+  assert.match(s.output, /^The setup of “Slow start” is running\. The end of the log:\n[\s\S]*step-one/);
+  await ended(120000);
+  assert.deepEqual(results(), [ok('step-two\n')]);
+  assert.ok(runs().length - n >= 2, 'the page asked again until the setup was done');
+});
+
+test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
+
+/* ---------------- a server without a sandbox ---------------- */
+const NO_SANDBOX = [
+  ['a server without a sandbox', () => ({ RUNNER_URL: '' }), 'The sandbox is not installed on the server. Run install.sh again.'],
+  ['a server whose sandbox does not answer', async () => ({ RUNNER_URL: 'http://127.0.0.1:' + await freePort(), RUNNER_TOKEN: 'nobody-there' }), 'The sandbox service is not reachable.'],
+];
+for (const [where, env, reason] of NO_SANDBOX) test(`on ${where} the computer can be switched on, and a command fails with the reason`, async () => {
+  await stop();
+  await start(await env());
+  try {
+    await menu('Computer', 'Default');
+    await toast(/^Computer on, in the default environment$/);
+    assert.equal(await pill().getAttribute('class'), 'pill');
+    await ask('run: echo anyone-there');
+    assert.deepEqual(results(), ['The sandbox could not run the command: ' + reason]);
+    const [s] = await steps();
+    assert.deepEqual([s.label, s.output, s.exit, s.bad], ['Command failed', '', 'The sandbox could not run it: ' + reason, true]);
+    // The model is still offered the tool, with the short hint of a server that says nothing about itself.
+    assert.ok(sent()[0].tools.includes('run_command'));
+    assert.ok(told(sent()[0]).includes('\n- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.\n'), told(sent()[0]));
+    assert.match(await (await settings()).innerText(), /On the server\s+The sandbox on the server could not be reached\.$/);
+    await page.click('#setClose');
+    await menu('Computer', 'Terminal');
+    await page.fill('#panel .term-in input', 'echo hi');
+    await page.press('#panel .term-in input', 'Enter');
+    await page.waitForFunction(() => /\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 30000, polling: 50 });
+    assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent), `$ echo hi\n[${reason}]\n`);
+    await page.click('#pnClose');
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await stop(); }
+});
