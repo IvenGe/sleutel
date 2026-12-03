@@ -1,0 +1,50 @@
+'use strict';
+// Keeping the devices of one user the same: every device sends what changed and asks for what changed elsewhere
+// since the revision number it saw last. Here: the routes for that (/sync, /settings, /projects, /batch).
+// Chats are kept one record each; the settings and the list of projects are each kept whole.
+// Not here: where a user's records are (accounts.js) and how revision numbers are given out (revisions.js).
+const { ID } = require('./ids');
+
+// nextRev(): the next revision number. lastRev(): the last one that was given out.
+module.exports = function createStorage({ files, nextRev, lastRev, now }) {
+  const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
+  const routes = [
+    ['GET', '/sync', ({ account: a, query, reply }) => {
+      const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0);
+      const out = { now: Math.max(lastRev(), now()), chats: [], deleted: [] };
+      for (const name of WHOLE) {
+        const b = files.readJson(a.blob(name), null);
+        if (b && b.rev > since) out[name] = b;
+      }
+      for (const [id, rev] of Object.entries(a.idx.chats)) if (rev > since) { const c = files.readJson(a.chatFile(id), null); if (c) out.chats.push(c); }
+      for (const [id, rev] of Object.entries(a.idx.deleted)) if (rev > since) out.deleted.push(id);
+      return reply(200, out);
+    }],
+    ['PUT', new RegExp('^/(' + WHOLE.join('|') + ')$'), async ({ account: a, match, body, reply }) => {
+      const b = await body();
+      if (b.data === undefined) return reply(400, { error: 'data missing' });
+      const rec = { rev: nextRev(), data: b.data };
+      files.writeJson(a.blob(match[1]), rec);
+      return reply(200, { rev: rec.rev });
+    }],
+    // Chats that changed (put) and chats that were thrown away (del), in one request.
+    ['POST', '/batch', async ({ account: a, body, reply }) => {
+      const b = await body(), revs = {};
+      for (const c of Array.isArray(b.put) ? b.put : []) {
+        if (!c || !ID.test(c.id || '')) continue;
+        const rev = nextRev();
+        files.writeJson(a.chatFile(c.id), { rev, data: c });
+        a.idx.chats[c.id] = rev; delete a.idx.deleted[c.id]; revs[c.id] = rev;
+      }
+      for (const id of Array.isArray(b.del) ? b.del : []) {
+        if (!ID.test(id || '')) continue;
+        files.remove(a.chatFile(id));
+        const rev = nextRev();
+        delete a.idx.chats[id]; a.idx.deleted[id] = rev; revs[id] = rev;
+      }
+      a.saveIdx();
+      return reply(200, { revs, now: lastRev() });
+    }],
+  ];
+  return { routes };
+};

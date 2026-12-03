@@ -1,6 +1,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY server.js .
+COPY lib ./lib
 RUN mkdir -p /data && chown node:node /data
 USER node
 ENV PORT=8787 DATA_DIR=/data
