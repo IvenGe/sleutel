@@ -1,0 +1,603 @@
+{
+"texts": {
+ "e51e87a741": "The connection to Anthropic dropped while the reply was being written (after «n» s), also after trying again twice. This mostly happens with very long thinking at Max effort or on an unstable connection. Choose Retry, or pick a lower effort under the message box."
+},
+"scenes": {
+"anthropic: thinking with a signature, text in pieces, tokens read from the cache": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Hello, world."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [{"t":"think","text":"First, the plan.","done":true}],
+   "usage": {"in":127,"out":12},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: frames with other line ends, a comment, a frame that is no JSON, data on two lines, no empty line at the end": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Two lines. One line."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":6},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: web searches with results, with an error and with citations; another tool of the service; tools of a connector": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Tall trees are tall."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {
+     "t": "search",
+     "query": "tall trees",
+     "results": [{"title":"Trees","url":"https://a.example/trees"},{"title":"https://b.example/","url":"https://b.example/"}],
+     "done": true
+    },
+    {"t":"search","query":"more trees","results":[],"error":"max_uses_exceeded","done":true},
+    {"t":"tool","server":"","name":"web_fetch","input":"{\n  \"url\": \"https://a.example/trees\"\n}","done":true},
+    {"t":"tool","server":"github","name":"list_issues","input":"{\n  \"repo\": \"a/b\"\n}","output":"3 issues\nnone urgent","error":"","done":true},
+    {"t":"tool","server":"","name":"gone","input":"{}","output":"No such tool","error":"error","done":true}
+   ],
+   "sources": [{"url":"https://a.example/trees","title":"Trees"},{"url":"https://c.example/","title":"https://c.example/"}],
+   "usage": {"in":10,"out":30},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: a long turn that pauses twice and is taken up again": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [
+     {"type":"server_tool_use","id":"srvtoolu_«1»","name":"web_search","input":{"query":"rivers"}},
+     {
+      "type": "web_search_tool_result",
+      "tool_use_id": "srvtoolu_«1»",
+      "content": [{"type":"web_search_result","url":"https://a.example/rivers","title":"Rivers","encrypted_content":"enc"}]
+     }
+    ]
+   }
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [
+     {"type":"server_tool_use","id":"srvtoolu_«1»","name":"web_search","input":{"query":"rivers"}},
+     {
+      "type": "web_search_tool_result",
+      "tool_use_id": "srvtoolu_«1»",
+      "content": [{"type":"web_search_result","url":"https://a.example/rivers","title":"Rivers","encrypted_content":"enc"}]
+     },
+     {"type":"text","text":"Part one. "},
+     {"type":"thinking","thinking":"Nearly there.","signature":"sig-2"}
+    ]
+   }
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Part one. Part two."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"search","query":"rivers","results":[{"title":"Rivers","url":"https://a.example/rivers"}],"done":true},
+    {"t":"think","text":"Nearly there.","done":true}
+   ],
+   "usage": {"in":60,"out":15},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: a reply cut off at the limit, a reply that was refused": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"One."}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"text","text":"Cut"}]},
+   {"role":"user","content":[{"type":"text","text":"Two."}]}
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Cut"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":4},
+   "effort": "medium",
+   "stopReason": "max_tokens"
+  },
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"No."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":2},
+   "effort": "medium",
+   "stopReason": "refusal"
+  }
+ ]
+},
+
+"anthropic: an error halfway: busy servers, something else, nothing said": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"One."}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"text","text":"Half a"}]},
+   {"role":"user","content":[{"type":"text","text":"Two."}]}
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"text","text":"Half a"}]},
+   {"role":"user","content":[{"type":"text","text":"Two."}]},
+   {"role":"user","content":[{"type":"text","text":"Three."}]}
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Half a"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":0},
+   "effort": "medium",
+   "error": "Anthropic's servers are busy right now. Wait a moment, then choose Retry."
+  },
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":""}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":0},
+   "effort": "medium",
+   "error": "Something broke inside."
+  },
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":""}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":0},
+   "effort": "medium",
+   "error": "The reply was interrupted."
+  }
+ ]
+},
+
+"anthropic: an error that reads like a lost connection is tried again": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}],[{"role":"user","content":[{"type":"text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Whole."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [{"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true}],
+   "usage": {"in":20,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: a request that never arrives, then the reply": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}],[{"role":"user","content":[{"type":"text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Here now."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [{"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true}],
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: a stream that breaks off three times": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Lost again"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true},
+    {"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 3 of 3","done":true},
+    {"t":"think","text":"Third time.","done":true}
+   ],
+   "usage": {"in":30,"out":0},
+   "effort": "medium",
+   "error": "«text e51e87a741»"
+  }
+ ]
+},
+
+"anthropic: commands: input in pieces, input that is no JSON, a tool that does not exist, a call without the stop reason for it": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [{"type":"text","text":"Let me look."},{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo a","timeout_seconds":5}}]
+   },
+   {
+    "role": "user",
+    "content": [{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"}]
+   }
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [{"type":"text","text":"Let me look."},{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo a","timeout_seconds":5}}]
+   },
+   {
+    "role": "user",
+    "content": [{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"}]
+   },
+   {
+    "role": "assistant",
+    "content": [{"type":"tool_use","id":"toolu_«2»","name":"run_command","input":{}},{"type":"tool_use","id":"toolu_«3»","name":"other_tool","input":{"x":1}}]
+   },
+   {
+    "role": "user",
+    "content": [
+     {"type":"tool_result","tool_use_id":"toolu_«2»","content":"The command was empty."},
+     {"type":"tool_result","tool_use_id":"toolu_«3»","content":"Unknown tool: other_tool"}
+    ]
+   }
+  ]
+ ],
+ "ran": [{"command":"echo a","timeout":5}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Let me look.\n\n"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""},
+    {"t":"cmd","command":"","done":true,"error":"Empty command"},
+    {"t":"cmd","command":"","done":true,"error":"Unknown tool"},
+    {"t":"cmd","command":"echo never","done":true}
+   ],
+   "usage": {"in":30,"out":15},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"deepseek: reasoning before and after text, the tokens in a chunk of their own": {
+ "asked": [[{"role":"user","content":"Go."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Hi there."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "steps": [{"t":"think","text":"Let me think.","done":true},{"t":"think","text":"One more thought.","done":true}],
+   "usage": {"in":9,"out":4},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ]
+},
+
+"local: reasoning under another name, thinking inside the text, a reply that ends without a finish reason or tokens": {
+ "asked": [[{"role":"user","content":"Go."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"<think>inner</think>Answer"}],
+   "provider": "local",
+   "model": "local-test-model",
+   "steps": [{"t":"think","text":"Hm.","done":true}],
+   "effort": "medium"
+  }
+ ]
+},
+
+"openai: a reply that ends without a finish reason is asked for again": {
+ "asked": [[{"role":"user","content":"Go."}],[{"role":"user","content":"Go."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Whole."}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "steps": [{"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true}],
+   "usage": {"in":3,"out":2},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ]
+},
+
+"deepseek: a reply cut off at the limit, a reply held back by a filter": {
+ "asked": [[{"role":"user","content":"One."}],[{"role":"user","content":"One."},{"role":"assistant","content":"Cut"},{"role":"user","content":"Two."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Cut"}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "usage": {"in":4,"out":4},
+   "effort": "medium",
+   "stopReason": "max_tokens"
+  },
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"No."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "effort": "medium",
+   "stopReason": "refusal"
+  }
+ ]
+},
+
+"openai: an error halfway, with and without words": {
+ "asked": [[{"role":"user","content":"One."}],[{"role":"user","content":"One."},{"role":"assistant","content":"Half"},{"role":"user","content":"Two."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Half"}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "effort": "medium",
+   "error": "The model is overloaded."
+  },
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":""}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "effort": "medium",
+   "error": "The reply was interrupted."
+  }
+ ]
+},
+
+"deepseek: commands: a call in pieces, a gap between the numbers of two calls, arguments that are no JSON, reasoning handed back": {
+ "asked": [
+  [{"role":"user","content":"Go."}],
+  [
+   {"role":"user","content":"Go."},
+   {
+    "role": "assistant",
+    "content": "Checking.",
+    "tool_calls": [
+     {"id":"call_«1»","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"echo a\"}"}},
+     {"id":"call_«2»","type":"function","function":{"name":"run_command","arguments":"no json"}}
+    ],
+    "reasoning_content": "Need to look."
+   },
+   {"role":"tool","tool_call_id":"call_«1»","content":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"},
+   {"role":"tool","tool_call_id":"call_«2»","content":"The command was empty."}
+  ],
+  [
+   {"role":"user","content":"Go."},
+   {
+    "role": "assistant",
+    "content": "Checking.",
+    "tool_calls": [
+     {"id":"call_«1»","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"echo a\"}"}},
+     {"id":"call_«2»","type":"function","function":{"name":"run_command","arguments":"no json"}}
+    ],
+    "reasoning_content": "Need to look."
+   },
+   {"role":"tool","tool_call_id":"call_«1»","content":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"},
+   {"role":"tool","tool_call_id":"call_«2»","content":"The command was empty."},
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [{"id":"call_«3»","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"echo b\"}"}}]
+   },
+   {"role":"tool","tool_call_id":"call_«3»","content":"exit code: 0\n--- stdout ---\nran: echo b\n\n--- stderr ---\n"}
+  ]
+ ],
+ "ran": [{"command":"echo a","timeout":60},{"command":"echo b","timeout":60}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Checking.\n\nDone."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "steps": [
+    {"t":"think","text":"Need to look.","done":true},
+    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""},
+    {"t":"cmd","command":"","done":true,"error":"Empty command"},
+    {"t":"cmd","command":"echo b","done":true,"output":"ran: echo b\n","exit":0,"ms":12,"note":""}
+   ],
+   "usage": {"in":40,"out":2},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ]
+},
+
+"local: commands: reasoning is not handed back": {
+ "asked": [
+  [{"role":"user","content":"Go."}],
+  [
+   {"role":"user","content":"Go."},
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [{"id":"call_«1»","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"echo a\"}"}}]
+   },
+   {"role":"tool","tool_call_id":"call_«1»","content":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"}
+  ]
+ ],
+ "ran": [{"command":"echo a","timeout":60}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Done."}],
+   "provider": "local",
+   "model": "local-test-model",
+   "steps": [
+    {"t":"think","text":"Need to look.And now?","done":true},
+    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""}
+   ],
+   "effort": "medium"
+  }
+ ]
+},
+
+"openai responses: reasoning in two parts, searches, text with a refusal and citations": {
+ "asked": [[{"role":"user","content":[{"type":"input_text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Trees are tall. (No more.)"}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "steps": [
+    {"t":"think","text":"Plan A.","done":true},
+    {"t":"think","text":"Plan B.","done":true},
+    {
+     "t": "search",
+     "query": "tall trees",
+     "results": [{"url":"https://a.example/trees","title":"Trees"},{"url":"https://b.example/","title":"https://b.example/"}],
+     "done": true
+    },
+    {"t":"search","query":"oak, pine","results":[],"done":true},
+    {"t":"search","query":"https://a.example/trees","results":[],"done":true}
+   ],
+   "sources": [{"url":"https://a.example/trees","title":"Trees"},{"url":"https://c.example/","title":"https://c.example/"}],
+   "usage": {"in":30,"out":8},
+   "effort": "medium"
+  }
+ ]
+},
+
+"openai responses: tools of a connector, one of which fails": {
+ "asked": [[{"role":"user","content":[{"type":"input_text","text":"Go."}]}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Three issues."}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "steps": [
+    {"t":"tool","server":"github","name":"list_issues","input":"{\n  \"repo\": \"a/b\"\n}","output":"3 issues","error":"","done":true},
+    {"t":"tool","server":"","name":"","input":"no json","output":"","error":"error","done":true}
+   ],
+   "usage": {"in":12,"out":3},
+   "effort": "medium"
+  }
+ ]
+},
+
+"openai responses: a reply cut off at the limit, a reply held back": {
+ "asked": [
+  [{"role":"user","content":[{"type":"input_text","text":"One."}]}],
+  [
+   {"role":"user","content":[{"type":"input_text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"output_text","text":"Cut"}]},
+   {"role":"user","content":[{"type":"input_text","text":"Two."}]}
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Cut"}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "usage": {"in":5,"out":9},
+   "effort": "medium",
+   "stopReason": "max_tokens"
+  },
+  {"role":"assistant","content":[{"type":"text","text":"No."}],"provider":"openai","model":"gpt-6-sol","effort":"medium","stopReason":"refusal"}
+ ]
+},
+
+"openai responses: a reply that failed, an error, a stream that just ends": {
+ "asked": [
+  [{"role":"user","content":[{"type":"input_text","text":"One."}]}],
+  [
+   {"role":"user","content":[{"type":"input_text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
+   {"role":"user","content":[{"type":"input_text","text":"Two."}]}
+  ],
+  [
+   {"role":"user","content":[{"type":"input_text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
+   {"role":"user","content":[{"type":"input_text","text":"Two."}]},
+   {"role":"user","content":[{"type":"input_text","text":"Three."}]}
+  ]
+ ],
+ "replies": [
+  {"role":"assistant","content":[{"type":"text","text":"Half"}],"provider":"openai","model":"gpt-6-sol","effort":"medium","error":"The model broke."},
+  {"role":"assistant","content":[{"type":"text","text":""}],"provider":"openai","model":"gpt-6-sol","effort":"medium","error":"A bad request."},
+  {"role":"assistant","content":[{"type":"text","text":"It just ends"}],"provider":"openai","model":"gpt-6-sol","effort":"medium"}
+ ]
+},
+
+"openai responses: commands, with text before them; a call that was not announced and has no arguments": {
+ "asked": [
+  [{"role":"user","content":[{"type":"input_text","text":"Go."}]}],
+  [
+   {"role":"user","content":[{"type":"input_text","text":"Go."}]},
+   {"role":"assistant","content":"Looking."},
+   {"type":"function_call","call_id":"call_«1»","name":"run_command","arguments":"{\"command\":\"echo a\"}"},
+   {"type":"function_call","call_id":"call_«2»","name":"run_command","arguments":"{}"},
+   {"type":"function_call_output","call_id":"call_«1»","output":"exit code: 0\n--- stdout ---\nran: echo a\n\n--- stderr ---\n"},
+   {"type":"function_call_output","call_id":"call_«2»","output":"The command was empty."}
+  ]
+ ],
+ "ran": [{"command":"echo a","timeout":60}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Looking.\n\nDone."}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "steps": [
+    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""},
+    {"t":"cmd","command":"","done":true,"error":"Empty command"}
+   ],
+   "usage": {"in":25,"out":2},
+   "effort": "medium"
+  }
+ ]
+}
+}
+}
