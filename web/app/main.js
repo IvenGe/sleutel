@@ -28,13 +28,13 @@ import './files/pptx.js';
 import './files/xlsx.js';
 import './files/save.js';
 import './ui/markdown.js';
-import './ui/sidebar.js';
+import { renderList } from './ui/sidebar.js';
 import './ui/search.js';
-import './ui/thread.js';
-import { renderAll } from './ui/navigation.js';
+import { renderThread } from './ui/thread.js';
+import { renderAll, setPainters } from './ui/navigation.js';
 import './ui/attachments.js';
-import './ui/composer.js';
-import './features/private.js';
+import { renderChips, syncSend } from './ui/composer.js';
+import { dropPrivate, paintPrivate } from './features/private.js';
 import './features/projects.js';
 import './features/skills.js';
 import './features/connectors.js';
@@ -42,11 +42,11 @@ import './features/save-tokens.js';
 import './features/screenshot.js';
 import './features/mask.js';
 import './features/council.js';
-import './features/plan.js';
+import { paintPlan } from './features/plan.js';
 import './features/visuals.js';
 import './features/voice.js';
 import { SLASH_BUILTIN } from './features/prompts.js';
-import './features/canvas.js';
+import { paintCanvas } from './features/canvas.js';
 import { openMemoryMenu } from './features/memory.js';
 import { openKnowledge } from './features/kb.js';
 import './features/links.js';
@@ -83,6 +83,9 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
 SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
 SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
+// What is painted again when another chat is opened or the open one changes, in this order.
+setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
+
 applyTheme();
 paintChrome();
 buildKeyBlocks();

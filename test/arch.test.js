@@ -60,9 +60,6 @@ ui/markdown.js -> features/visuals.js
 ui/modes.js -> features/council.js
 ui/modes.js -> sandbox/api.js
 ui/modes.js -> sandbox/envs.js
-ui/navigation.js -> features/canvas.js
-ui/navigation.js -> features/plan.js
-ui/navigation.js -> features/private.js
 ui/plusmenu.js -> features/compare.js
 ui/plusmenu.js -> features/connectors.js
 ui/plusmenu.js -> features/council.js
