@@ -47,6 +47,13 @@ const FORMATS = {
 const SPEAKS = { anthropic: { plain: 'messages', web: 'messages' }, openai: { plain: 'chat', web: 'responses' } };
 const formatOf = (service, web) => FORMATS[(Object.hasOwn(SPEAKS, service) ? SPEAKS[service] : { plain: 'chat', web: 'chat' })[web ? 'web' : 'plain']];
 
+// Why a service said no, in its own words, when it gave any: { error: { message } } is what the services send, and
+// { error: 'text' } what some programs that speak for a model send. Nothing when there is no such text.
+function reasonOf(j) {
+  const e = j && j.error, said = e && typeof e === 'object' ? e.message : e;
+  return typeof said === 'string' ? said.trim() : '';
+}
+
 // fetch: what makes the request. bases: the address of every service that can be asked. siteKeys: the keys of the
 // site itself, per service, for users who saved none.
 function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
@@ -61,10 +68,15 @@ function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
       // What goes wrong on the way is said in words for the user: the network's own are "fetch failed" and "This operation was aborted".
       let r; try { r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) }); }
       catch { throw new Error(ctl.signal.aborted ? 'The model took too long to answer.' : `The ${service} service could not be reached.`); }
-      const j = await r.json().catch(() => ({}));
+      // What the service sent back, when that is a JSON object. Anything else says nothing: the page of a gateway, null, a text.
+      const got = await r.json().catch(() => null), j = got && typeof got === 'object' && !Array.isArray(got) ? got : null;
       if (ctl.signal.aborted) throw new Error('The model took too long to answer.');      // cut off while the answer came in: half an answer is no answer
-      if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
-      return own ? format.answer(j) : { ...format.answer(j), site: true };
+      if (!r.ok) throw new Error(reasonOf(j) || `The ${service} service answered with error ${r.status} and gave no reason.`);
+      // An answer that cannot be read is a failure, not an empty answer: the task would say "done" with nothing to show
+      // for it. And whatever is wrong with it, the user never gets the words of this program ("Cannot read properties of null").
+      let answer = null; try { if (j) answer = format.answer(j); } catch {}
+      if (!answer) throw new Error(`The ${service} service gave an answer that could not be read.`);
+      return own ? answer : { ...answer, site: true };
     } finally { clearTimeout(timer); }
   }
   return { ask, services: Object.keys(bases) };

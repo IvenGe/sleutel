@@ -1117,7 +1117,7 @@ test('an error of the model is kept as the result of the task and shown in its c
   assert.equal(answer.error, 'The scheduled task could not run: Overloaded for the test of ' + p.email); assert.equal(answer.content[0].text, ''); assert.equal(answer.usage, undefined);
   model.script(r => r.said === silent ? { error: { status: 500, message: '' } } : r.said === wordy ? { error: { status: 500, message: 'w'.repeat(1000) } } : null);
   try {
-    assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: HTTP 500');                 // an error that says nothing
+    assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: The anthropic service answered with error 500 and gave no reason.');      // an error that says nothing; it used to read "HTTP 500"
     assert.equal((await runNow(p, 'task-wordy')).lastResult, 'error: ' + 'w'.repeat(400));      // and one that says too much
   } finally { model.script(null); }
 });
@@ -1131,6 +1131,28 @@ test('a model service that cannot be reached is told in plain words, in the task
     assert.equal((await runNow(p, 'task-offline')).lastResult, 'error: The anthropic service could not be reached.');      // it used to say "fetch failed"
     assert.equal((await chatOf(p, 'tasktask-offline')).messages[1].error, 'The scheduled task could not run: The anthropic service could not be reached.');
     assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  } finally { await app.stop(); }
+});
+
+test('a model service that answers with something that is no answer ends the task as failed, in plain words', async () => {
+  // A service that sends back what the question tells it to: "answer: <body>" with a 200, "refuse: <body>" with a 500.
+  const odd = http.createServer((req, res) => {
+    const chunks = []; req.on('data', c => chunks.push(c));
+    req.on('end', () => { const said = JSON.parse(Buffer.concat(chunks)).messages[0].content, cut = said.indexOf(': '); res.writeHead(said.startsWith('refuse') ? 500 : 200, { 'content-type': 'application/json' }); res.end(said.slice(cut + 2)); });
+  });
+  const app = await api({ DEV_EMAIL: 'odd@example.com', SITE_ANTHROPIC_KEY: 'site-key-for-tests', BASE_ANTHROPIC: `http://127.0.0.1:${await listen(odd)}/v1` });
+  try {
+    const p = who(app), unreadable = 'error: The anthropic service gave an answer that could not be read.';
+    const cases = [['task-null', 'answer: null', unreadable],                                               // it used to say "Cannot read properties of null (reading 'content')"
+      ['task-page', 'answer: <html>Sign in to the gateway</html>', unreadable],                             // it used to be "ok", with an empty answer in the chat
+      ['task-shape', 'answer: {"content":"Just a text."}', unreadable],                                     // it used to say "(j.content || []).filter is not a function"
+      ['task-no', 'refuse: null', 'error: The anthropic service answered with error 500 and gave no reason.'],
+      ['task-why', 'refuse: {"error":"The model is not there."}', 'error: The model is not there.'],     // the reason as a text; it used to be lost
+      ['task-fine', 'answer: {"content":[{"type":"text","text":"All is well."}],"usage":{"input_tokens":2,"output_tokens":3}}', 'ok']];
+    await save(p, cases.map(([id, prompt]) => task(id, { prompt, web: false })));
+    for (const [id, , result] of cases) assert.equal((await runNow(p, id)).lastResult, result, id);
+    assert.equal((await chatOf(p, 'tasktask-page')).messages[1].error, 'The scheduled task could not run: The anthropic service gave an answer that could not be read.');
+    assert.equal((await chatOf(p, 'tasktask-fine')).messages[1].content[0].text, 'All is well.');
   } finally { await app.stop(); }
 });
 
