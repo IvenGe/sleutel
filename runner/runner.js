@@ -138,19 +138,24 @@ const put = (id, file, text) => exec(id, ['sh', '-c', 'umask 022; cat > "$1"', '
 
 /* ---------------- what this server offers ---------------- */
 // Images: the configured base image, plus every local image that carries the label sleutel.sandbox.image=<key>.
+// What tells one image from another here is what is in it (its layers and its configuration), not its ID: Docker's
+// containerd image store gives an image that was built again without any change a new ID.
+const imagePrint = info => info && info.RootFS && Array.isArray(info.RootFS.Layers)
+  ? hash(JSON.stringify([info.RootFS.Layers, info.Config || null, info.Architecture || '', info.Os || ''])).slice(0, 32) : (info && info.Id) || '';
 let imageCache = { at: 0, map: null };
 async function images() {
   if (imageCache.map && Date.now() - imageCache.at < 30000) return imageCache.map;
   const map = new Map(), text = (L, k) => String((L || {})[k] || '').slice(0, 2000);
   const base = await docker('GET', `/images/${IMAGE.split('/').map(encodeURIComponent).join('/')}/json`).catch(() => null);
   const bl = base && base.Config && base.Config.Labels;
-  map.set('base', { key: 'base', ref: IMAGE, id: base ? base.Id : '', title: text(bl, 'sleutel.sandbox.title') || 'Base', about: text(bl, 'sleutel.sandbox.about'), hint: text(bl, 'sleutel.sandbox.hint'), missing: !base });
+  map.set('base', { key: 'base', ref: IMAGE, id: base ? base.Id : '', print: imagePrint(base), title: text(bl, 'sleutel.sandbox.title') || 'Base', about: text(bl, 'sleutel.sandbox.about'), hint: text(bl, 'sleutel.sandbox.hint'), missing: !base });
   const f = encodeURIComponent(JSON.stringify({ label: ['sleutel.sandbox.image'] }));
   const all = await docker('GET', `/images/json?filters=${f}`).catch(() => []);
   for (const im of all.sort((x, y) => x.Created - y.Created)) {            // of two images with one key, the newest wins
     const key = text(im.Labels, 'sleutel.sandbox.image'), ref = (im.RepoTags || []).find(t => t && !t.startsWith('<none>'));
     if (!/^[a-z0-9][a-z0-9_-]{0,30}$/.test(key) || key === 'base' || !ref) continue;
-    map.set(key, { key, ref, id: im.Id, title: text(im.Labels, 'sleutel.sandbox.title') || key, about: text(im.Labels, 'sleutel.sandbox.about'), hint: text(im.Labels, 'sleutel.sandbox.hint') });
+    const info = await docker('GET', `/images/${im.Id}/json`).catch(() => null);
+    map.set(key, { key, ref, id: im.Id, print: imagePrint(info) || im.Id, title: text(im.Labels, 'sleutel.sandbox.title') || key, about: text(im.Labels, 'sleutel.sandbox.about'), hint: text(im.Labels, 'sleutel.sandbox.hint') });
   }
   imageCache = { at: Date.now(), map };
   return map;
@@ -232,9 +237,10 @@ async function normSpec(raw, legacyInternet) {
     idleMin: Math.round(range(e.idleMin, 5, MAX_IDLE, IDLE_MIN)), setup, start, vars,
   };
   // With extra packages the sandbox starts from an image made for that list of packages on this base image.
-  if (extra) { spec.build = { ...pk, baseId: image.id, hash: hash(JSON.stringify([RECIPE, image.id, pk.apt, pk.pip, pk.npm])).slice(0, 24) }; spec.ref = `${BUILT}:${spec.build.hash}`; }
-  // A sandbox is made again when one of these changes (or its image is rebuilt); its workspace on disk is kept.
-  spec.hash = hash(JSON.stringify([spec.ref, image.id, spec.net, spec.scope, spec.storage, spec.memMb, spec.cpus, spec.pids, spec.diskMb])).slice(0, 16);
+  if (extra) { spec.build = { ...pk, baseId: image.id, basePrint: image.print, hash: hash(JSON.stringify([RECIPE, image.print, pk.apt, pk.pip, pk.npm])).slice(0, 24) }; spec.ref = `${BUILT}:${spec.build.hash}`; }
+  // A sandbox is made again when one of these changes (or its image is built again with something else in it); its
+  // workspace on disk is kept.
+  spec.hash = hash(JSON.stringify([spec.ref, image.print, spec.net, spec.scope, spec.storage, spec.memMb, spec.cpus, spec.pids, spec.diskMb])).slice(0, 16);
   return spec;
 }
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map(k => `${k}=http://127.0.0.1:3128`).concat('NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1');
@@ -557,13 +563,13 @@ function unframe(buf) {
   return Buffer.concat(out).toString('utf8');
 }
 const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
-// Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or was
-// rebuilt (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room is
-// needed, the ones unused longest. Returns how many are left.
+// Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or has
+// changed since (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room
+// is needed, the ones unused longest. Returns how many are left.
 async function cleanBuilt(need = 0) {
   const all = await docker('GET', `/images/json?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.built=1'] }))}`);
   const used = new Set((await docker('GET', '/containers/json?all=1')).map(c => c.ImageID));
-  const bases = new Set([...(await images()).values()].map(x => x.id).filter(Boolean));
+  const bases = new Set([...(await images()).values()].map(x => x.print).filter(Boolean));
   const orphan = im => { const base = (im.Labels || {})['sleutel.base']; return !!base && bases.size > 0 && !bases.has(base); };
   const tagOf = im => ((im.RepoTags || []).find(t => t.startsWith(BUILT + ':')) || '').slice(BUILT.length + 1);
   const last = im => builtUse.get(tagOf(im)) || Math.max(BORN, im.Created * 1000);   // unknown after a restart: counted from then
@@ -604,7 +610,7 @@ async function build(spec, st) {
       if (why) { await docker('POST', `/containers/${name}/kill`).catch(() => {}); throw fail(500, `Stopped, because ${why}.`); }
     }
     if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: Date.now() }); return; }
-    const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.baseId}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
+    const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.basePrint}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
     await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
     builds.delete(b.hash);
   } catch (e) {

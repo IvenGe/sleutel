@@ -138,7 +138,9 @@ For a few extra packages no image has to be written: list them in the environmen
 image `sleutel-sandbox-built:<hash>` from the chosen image plus those packages, the first time a command needs
 it; that command waits (the chat shows the log) and later sandboxes start from it at once, also without network.
 The same list on the same image gives the same image for every user. Such images are removed when their base
-image was rebuilt, when nobody used them for `BUILT_KEEP_DAYS`, or when there are more than `MAX_BUILT_IMAGES`.
+image has changed, when nobody used them for `BUILT_KEEP_DAYS`, or when there are more than `MAX_BUILT_IMAGES`.
+An image counts as changed when its layers or its configuration differ, not when it was merely built again:
+running `install.sh` again does not make every environment install its packages again.
 
 ### Safeguards
 
@@ -221,16 +223,20 @@ The script backs up the current page, nginx config and data volume to `/root/plu
    the last one). Nothing that runs is touched before the builds have succeeded.
 2. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
    and the limited sandboxes share, and the runner token in `/root/.sleutel-runner-token`.
-3. Restarts `sleutel_egress`, `sleutel_runner` and `sleutel_api`. Sandboxes that run are stopped when their image
-   was rebuilt; workspaces on disk stay.
-4. Copies in the front-end files, and writes the nginx vhost when there is none yet.
+3. Restarts `sleutel_egress`, `sleutel_runner` and `sleutel_api`. Sandboxes keep running, and their next command
+   starts a new one when their image has changed; workspaces on disk stay.
+4. Copies in the front-end files, and writes the nginx vhost when there is none yet. nginx is only asked to load a
+   configuration that passes `nginx -t`: a new vhost that it refuses is taken away again (or the one from before
+   is put back), so the other sites on that nginx are not at risk. On a server without IPv6 the vhost listens on
+   IPv4 only.
 5. Runs smoke checks, among them a command in a sandbox of each kind (no network, limited network, on disk).
 
 What was added by hand on the server stays:
 
 - `sleutel_api` is started again with the settings the running one has (for example `-e SITE_ANTHROPIC_KEY=...`),
   and with those in `/etc/sleutel/api.env` when that file exists (one `NAME=value` per line; make it readable for
-  root only when it holds a key). Never commit a key.
+  root only when it holds a key). Never commit a key. To take a setting away that the running container has, give
+  it an empty value in that file (`NAME=`).
 - An existing nginx vhost is left alone, so a `location /anthropic/` block that proxies to `api.anthropic.com` with
   a site-wide `x-api-key` ("Anthropic included") stays. `--nginx` writes the vhost of this repository over it; the
   old one is in the backup.

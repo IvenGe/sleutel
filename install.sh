@@ -42,7 +42,9 @@ SBXNET=sleutel_sandbox; SBXSUB=172.31.250.0/24
 KEPT=$(mktemp); chmod 600 "$KEPT"; trap 'rm -f "$KEPT"' EXIT
 if docker inspect sleutel_api >/dev/null 2>&1; then
   envs() { docker inspect "$1" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep -E '^[A-Za-z_][A-Za-z0-9_]*=' || true; }
-  envs sleutel_api | grep -vxF -f <(envs "$(docker inspect sleutel_api --format '{{.Image}}')"; echo 'PATH=') \
+  # A name that was given twice has its last value, and one that was made empty (NAME= in api.env) is not kept.
+  last() { awk -F= '{ if (!($1 in v)) order[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) if (v[order[i]] != order[i] "=") print v[order[i]] }'; }
+  envs sleutel_api | last | grep -vxF -f <(envs "$(docker inspect sleutel_api --format '{{.Image}}')"; echo 'PATH=') \
     | grep -vE '^(PATH|HOSTNAME|HOME|NODE_VERSION|YARN_VERSION|RUNNER_URL|RUNNER_TOKEN)=' > "$KEPT" || true
 fi
 kept() { sed -n "s/^$1=//p" "$KEPT" | head -n 1; }
@@ -73,6 +75,9 @@ echo "backup:     $BACKUP"
 
 # Everything is built before a running container is touched: a build that fails leaves the old version running.
 echo "== building the images (the sandbox images take several minutes the first time)"
+# No build attestations: with them, Docker's containerd image store gives an image that is built again without a
+# change a new ID every time, and stores the layers of the image that is built on top of it again.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 docker build -q -t sleutel-api "$HERE/api" >/dev/null
 docker build -q -t sleutel-runner "$HERE/runner" >/dev/null
 docker build -q -t sleutel-sandbox "$HERE/sandbox" >/dev/null
@@ -185,10 +190,12 @@ sleep 2
 docker logs --tail 5 sleutel_api
 
 echo "== nginx: page + /api/ route"
+WROTE=0
 if [ -f "$CONF/sleutel.conf" ] && [ $WRITE_VHOST = 0 ]; then
   echo "vhost: $CONF/sleutel.conf is kept as it is (--nginx writes it again)"
   grep -q 'location /api/' "$CONF/sleutel.conf" || echo "!! That vhost has no /api/ route: the page cannot reach sleutel_api."
 else
+WROTE=1
 cat > "$CONF/sleutel.conf" <<'NGX'
 server {
     listen 80;
@@ -241,8 +248,36 @@ install -m 644 "$HERE/index.html" "$HTML/sleutel/index.html"
 install -m 644 "$HERE/web/manifest.webmanifest" "$HTML/sleutel/manifest.webmanifest"
 install -m 644 "$HERE/web/sw.js" "$HTML/sleutel/sw.js"
 install -m 644 "$HERE"/web/icons/*.png "$HTML/sleutel/icons/"
-docker exec "$NGINX" nginx -t
-docker exec "$NGINX" nginx -s reload
+# nginx is only asked to load a configuration that passes its own test. A vhost of this run that it refuses does
+# not stay behind: it would keep nginx, and every site on it, from starting the next time.
+ngx_test() { NGOUT=$(docker exec "$NGINX" nginx -t 2>&1) && NGOK=1 || NGOK=0; }
+ngx_test
+if [ $NGOK = 0 ] && [ $WROTE = 1 ] && grep -qF 'socket() [::]:80 failed' <<<"$NGOUT"; then
+  echo "vhost: this server has no IPv6, so the vhost listens on IPv4 only"
+  sed -i '/listen \[::\]:80;/d' "$CONF/sleutel.conf"
+  ngx_test
+fi
+echo "$NGOUT"
+if [ $NGOK = 1 ]; then
+  docker exec "$NGINX" nginx -s reload
+elif [ $WROTE = 0 ]; then
+  echo "!! nginx does not accept its configuration (see above) and was not asked to load it again. This script did not"
+  echo "   change that configuration; the new page is in place."
+else
+  cp -a "$CONF/sleutel.conf" "$BACKUP/sleutel.conf.refused"
+  if [ -f "$BACKUP/sleutel.conf" ]; then
+    cp -a "$BACKUP/sleutel.conf" "$CONF/sleutel.conf"
+    echo "!! nginx does not accept its configuration with the new vhost in it (see above). The vhost from before this"
+    echo "   run was put back; the new one is in $BACKUP/sleutel.conf.refused"
+  else
+    rm -f "$CONF/sleutel.conf"
+    echo "nginx does not accept its configuration with the vhost in it (see above), so the vhost was taken away again;"
+    echo "a copy is in $BACKUP/sleutel.conf.refused"
+    echo "The containers run and the page is in place, but nginx does not serve it yet. Run this script again when what"
+    echo "nginx names is solved."
+    exit 1
+  fi
+fi
 
 echo "== checks"
 NGIP=$(docker inspect "$NGINX" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')
@@ -251,6 +286,10 @@ printf 'health: '; curl -s -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/api/h
 printf 'manifest: '; curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/manifest.webmanifest" || true
 printf 'share route (404 = ok, no such link): '; curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/share/aaaaaaaaaaaaaaaaaaaa" || true
 printf 'no login must give 401: '; curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/api/me" || true
+if [ -n "$(docker exec sleutel_api printenv DEV_EMAIL 2>/dev/null || true)" ]; then
+  echo "!! sleutel_api runs with DEV_EMAIL: it takes everyone who reaches it for that user, without a login. That is for"
+  echo "   testing on your own computer. To take it away, put the line DEV_EMAIL= in $ETC/api.env and run this script again."
+fi
 # The sandbox, the way the app uses it: through sleutel_api's connection to the runner, as a user of its own.
 echo 'sandbox runner:'
 docker exec -i sleutel_api node - <<'JS' || echo "  !! the sandbox runner does not work; see: docker logs sleutel_runner"

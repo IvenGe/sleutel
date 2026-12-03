@@ -12,7 +12,8 @@ fs.writeFileSync(path.join(dir, '.alive'), '');                       // the egr
 Object.assign(process.env, { RUNNER_TOKEN: 'test', EGRESS_DIR: dir, EGRESS_HOST_DIR: '/srv/egress', DISK_PROBE: dir,
   SANDBOX_MEM_MB: '768', MAX_MEM_MB: '4096', MAX_DISK_MB: '10240', IDLE_MIN: '60' });
 const { normSpec, boxName, userEnv, boxConfig, pretend } = require('../runner');
-pretend({ memMb: 16000, images: [{ key: 'base', ref: 'sleutel-sandbox', id: 'sha256:aaa' }, { key: 'dev', ref: 'sleutel-sandbox-dev:latest', id: 'sha256:bbb' }] });
+const IMAGES = [{ key: 'base', ref: 'sleutel-sandbox', id: 'sha256:aaa', print: 'p-base' }, { key: 'dev', ref: 'sleutel-sandbox-dev:latest', id: 'sha256:bbb', print: 'p-dev' }];
+pretend({ memMb: 16000, images: IMAGES });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const refuses = (raw, re) => assert.rejects(() => normSpec(raw), e => { assert.strictEqual(e.code, 400, e.message); assert.match(e.message, re); return true; });
@@ -98,6 +99,16 @@ test('extra packages: names only, and one image per list', async () => {
   assert.notStrictEqual((await normSpec({ image: 'dev', apt: ['ffmpeg'] })).hash, (await normSpec({ image: 'dev' })).hash, 'the sandbox is made again when the list changes');
   const plain = await normSpec({ image: 'dev' });
   assert.ok(!plain.build); assert.strictEqual(plain.ref, 'sleutel-sandbox-dev:latest');
+  // An image that was built again: what counts is what is in it, not the ID Docker gives it.
+  try {
+    pretend({ memMb: 16000, images: [IMAGES[0], { ...IMAGES[1], id: 'sha256:ccc' }] });
+    const same = await normSpec({ image: 'dev', apt: ['ffmpeg', 'libxml2-dev'], pip: a.build.pip, npm: a.build.npm });
+    assert.strictEqual(same.ref, a.ref, 'built again without a change: the packages are not installed again'); assert.strictEqual(same.hash, a.hash, 'and the sandbox stays');
+    assert.strictEqual(same.build.baseId, 'sha256:ccc'); assert.strictEqual((await normSpec({ image: 'dev' })).hash, plain.hash);
+    pretend({ memMb: 16000, images: [IMAGES[0], { ...IMAGES[1], id: 'sha256:ddd', print: 'p-dev-2' }] });
+    const other = await normSpec({ image: 'dev', apt: ['ffmpeg', 'libxml2-dev'], pip: a.build.pip, npm: a.build.npm });
+    assert.notStrictEqual(other.ref, a.ref, 'built again with something else in it: the packages are installed on the new one'); assert.notStrictEqual((await normSpec({ image: 'dev' })).hash, plain.hash);
+  } finally { pretend({ memMb: 16000, images: IMAGES }); }
   // What could smuggle an option, a command, a file or another source into the installation is refused.
   const bad = { apt: ['-o=x', 'ffmpeg;id', 'ffmpeg id', 'FFmpeg', '$(id)', 'a/b', 'x=1.0', 'a', '`id`'],
     pip: ['--index-url=http://x', 'git+https://x/y', 'https://x/y.whl', './pkg', 'requests; id', 'requests @ file:///x', '-r', 'a b', 'requests==', '../x'],
