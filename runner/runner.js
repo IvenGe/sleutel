@@ -26,158 +26,46 @@
 // or remove it.
 
 const http = require('http');
-const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { parseRule, REGISTRIES } = require('./egress');
 
-const envNum = (name, dflt) => { const v = process.env[name]; const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? n : dflt; };
-const PORT = envNum('PORT', 8790);
-const SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
-const TOKEN = process.env.RUNNER_TOKEN || '';
-const IMAGE = process.env.SANDBOX_IMAGE || 'sleutel-sandbox';          // the "base" image
-const NET = process.env.SANDBOX_NETWORK || 'sleutel_sandbox';          // network for "open"
-const ALLOW_OPEN = process.env.ALLOW_OPEN_NET !== '0';
-const EGRESS_DIR = process.env.EGRESS_DIR || '/egress';                 // shared with the egress proxy
-const EGRESS_HOST = process.env.EGRESS_HOST_DIR || '';                  // the same folder as the host sees it; empty: no "limited"
-const IDLE_MIN = envNum('IDLE_MIN', 60), MAX_IDLE = Math.max(IDLE_MIN, envNum('MAX_IDLE_MIN', 720));
-const MAX_PER_USER = envNum('MAX_PER_USER', 3);
-const MEM = envNum('SANDBOX_MEM_MB', 1024), CPUS = envNum('SANDBOX_CPUS', 1);
-const MAX_CPUS = Math.max(CPUS, envNum('MAX_CPUS', 2)), MAX_PIDS = envNum('MAX_PIDS', 1024);
-const MAX_DISK = envNum('MAX_DISK_MB', 10240);                          // per sandbox; 0 turns disk storage off
-const MAX_USER_DISK = envNum('MAX_USER_DISK_MB', MAX_DISK * 3);         // all workspaces of one user together
-const MAX_STORED = envNum('MAX_WORKSPACES', 8);                          // workspaces on disk per user
-const MIN_FREE = envNum('MIN_FREE_MB', 5120);                           // the server's disk must keep this much free
-const PROBE = process.env.DISK_PROBE || '/probe';                       // any folder on the disk that holds Docker's volumes
-const SETUP_MAX_MIN = envNum('SETUP_MAX_MIN', 30), JOB_MAX_MIN = envNum('JOB_MAX_MIN', 120);
-// Images with the extra packages of environments: how many the server keeps (0 turns extra packages off), how long
-// installing may take, and after how many days without use one is removed.
-const MAX_BUILT = envNum('MAX_BUILT_IMAGES', 12), BUILD_MAX_MIN = envNum('BUILD_MAX_MIN', 20), BUILT_KEEP_DAYS = envNum('BUILT_KEEP_DAYS', 30);
-const MAX_OUT = 512 * 1024, USER = '1000:1000';
+const readConfig = require('./lib/config');
+const createDocker = require('./lib/docker');
+const createExec = require('./lib/exec');
+const createInventory = require('./lib/inventory');
+const createQueue = require('./lib/queue');
+const createEgressDir = require('./lib/egressdir');
+const createFreeSpace = require('./lib/freespace');
+const createImages = require('./lib/images');
+const createMemory = require('./lib/memory');
+const { hash, fail, range, envList } = require('./lib/util');
+const { USER, MAX_OUT, BASE_ENV, BOX, boxName, nameOf, VOLS, volBox, TMP, KEEP, DISK_TMP, BUILT } = require('./lib/sandbox');
+const { gone, unframe } = createDocker;
+
+const cfg = readConfig(process.env);
+const { PORT, SOCK, TOKEN, IMAGE, NET, ALLOW_OPEN, EGRESS_DIR, EGRESS_HOST, IDLE_MIN, MAX_IDLE, MAX_PER_USER, MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_MEM, TOTAL_MEM,
+  MAX_DISK, MAX_USER_DISK, MAX_STORED, MIN_FREE, PROBE, SETUP_MAX_MIN, JOB_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS } = cfg;
 if (!TOKEN && require.main === module) { console.error('RUNNER_TOKEN is required'); process.exit(1); }
 
-const hash = s => crypto.createHash('sha256').update(s).digest('hex');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const fail = (code, message) => Object.assign(new Error(message), { code });
-
-/* ---------------- Docker Engine API over the unix socket ---------------- */
-function call(method, fullPath, body, raw) {
-  return new Promise((resolve, reject) => {
-    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-    const req = http.request({ socketPath: SOCK, method, path: fullPath, headers: { host: 'docker', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, res => {
-      const chunks = []; res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        const buf = Buffer.concat(chunks);
-        if (res.statusCode >= 400) return reject(Object.assign(new Error(`docker ${method} ${fullPath.replace(/\?.*/, '')}: ${res.statusCode} ${buf.toString().slice(0, 300)}`), { status: res.statusCode }));
-        if (raw) return resolve(buf);
-        try { resolve(buf.length ? JSON.parse(buf) : {}); } catch { resolve({}); }
-      });
-    });
-    req.on('error', reject); if (data) req.write(data); req.end();
-  });
-}
-// Speak the API version of the Docker that is installed: newer ones refuse old versions.
-let ver = null;
-function version() {
-  if (!ver) ver = call('GET', '/version').then(v => '/v' + (/^\d+\.\d+$/.test(v.ApiVersion || '') ? v.ApiVersion : '1.41'), e => { ver = null; throw e; });
-  return ver;
-}
-const docker = async (method, p, body, raw) => call(method, (await version()) + p, body, raw);
-const gone = e => { if (e.status !== 404) throw e; return null; };
-
-// Attaches to a started exec and returns { stdout, stderr } (Buffers). stdin (Buffer) is written and closed.
-function execStream(v, id, stdin, limit, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const s = net.connect({ path: SOCK, allowHalfOpen: true });
-    const body = JSON.stringify({ Detach: false, Tty: false });
-    let head = Buffer.alloc(0), headDone = false, rest = Buffer.alloc(0), done = false, poll = null, late = false;
-    const out = [[], []], size = [0, 0]; let cut = false;
-    const finish = () => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); s.destroy(); resolve({ stdout: Buffer.concat(out[0]), stderr: Buffer.concat(out[1]), cut, late }); };
-    const timer = setTimeout(() => { late = true; finish(); }, timeoutMs);
-    s.on('connect', () => {
-      s.write(`POST ${v}/exec/${id}/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
-    });
-    const frames = () => {
-      while (rest.length >= 8) {
-        const n = rest.readUInt32BE(4); if (rest.length < 8 + n) break;
-        const k = rest[0] === 2 ? 1 : 0, part = rest.subarray(8, 8 + n);
-        if (size[k] < limit) { const take = part.subarray(0, limit - size[k]); out[k].push(Buffer.from(take)); size[k] += take.length; if (take.length < part.length) cut = true; } else cut = true;
-        rest = rest.subarray(8 + n);
-      }
-    };
-    s.on('data', d => {
-      if (!headDone) {
-        head = Buffer.concat([head, d]); const i = head.indexOf('\r\n\r\n'); if (i < 0) return;
-        const status = +(/^HTTP\/1\.1 (\d+)/.exec(head.toString('latin1')) || [])[1];
-        if (status >= 400) { done = true; clearTimeout(timer); s.destroy(); return reject(new Error('exec start failed ' + status + ' ' + head.toString().slice(0, 200))); }
-        headDone = true; rest = head.subarray(i + 4);
-        if (stdin && stdin.length) s.write(stdin); s.end();   // EOF for the command's stdin
-        // A background process that keeps the output open would hold this stream open long after the command
-        // itself has ended, so also watch the command.
-        poll = setInterval(() => { call('GET', `${v}/exec/${id}/json`).then(i => { if (i.Running === false && i.Pid) setTimeout(finish, 300); }).catch(() => {}); }, 1000);
-        frames(); return;
-      }
-      rest = Buffer.concat([rest, d]); frames();
-    });
-    s.on('end', finish); s.on('close', finish); s.on('error', e => { if (!done) { done = true; clearTimeout(timer); clearInterval(poll); reject(e); } });
-  });
-}
-const BASE_ENV = ['HOME=/home/sandbox', 'LANG=C.UTF-8', 'PYTHONUNBUFFERED=1', 'PIP_USER=1', 'MPLBACKEND=Agg'];
-// Lists of NAME=value joined into one, where a later list wins over an earlier one.
-function envList(...lists) { const m = new Map(); for (const l of lists) for (const kv of l || []) { const i = kv.indexOf('='); m.set(i < 0 ? kv : kv.slice(0, i), kv); } return [...m.values()]; }
-async function exec(id, cmd, { stdin, user = USER, timeoutMs = 120000, limit = MAX_OUT, env, detach } = {}) {
-  const v = await version();
-  const e = await docker('POST', `/containers/${id}/exec`, { AttachStdin: !!stdin && !detach, AttachStdout: !detach, AttachStderr: !detach, Tty: false, Cmd: cmd, User: user, WorkingDir: '/workspace', Env: envList(BASE_ENV, env) });
-  if (detach) { await docker('POST', `/exec/${e.Id}/start`, { Detach: true, Tty: false }); return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 }; }
-  const r = await execStream(v, e.Id, stdin, limit, timeoutMs);
-  const info = await docker('GET', `/exec/${e.Id}/json`).catch(() => ({}));
-  return { ...r, exit: info.ExitCode };
-}
-const put = (id, file, text) => exec(id, ['sh', '-c', 'umask 022; cat > "$1"', '_', file], { stdin: Buffer.from(String(text)) });
+const { docker, exec: dockerExec } = createDocker({ SOCK });
+const { exec, put } = createExec({ dockerExec });
+const clock = () => Date.now();
+const { list, volumes, owned } = createInventory({ docker });
+const { queued, busy } = createQueue();
+const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock });
+const { up: egressUp, writePolicy, blockedSince } = egress;
+const freeMb = createFreeSpace({ PROBE });
+let images = createImages({ docker, IMAGE, clock });
+let memLimits = createMemory({ docker, MEM, MAX_MEM, TOTAL_MEM });
 
 /* ---------------- what this server offers ---------------- */
-// Images: the configured base image, plus every local image that carries the label sleutel.sandbox.image=<key>.
-// What tells one image from another here is what is in it (its layers and its configuration), not its ID: Docker's
-// containerd image store gives an image that was built again without any change a new ID.
-const imagePrint = info => info && info.RootFS && Array.isArray(info.RootFS.Layers)
-  ? hash(JSON.stringify([info.RootFS.Layers, info.Config || null, info.Architecture || '', info.Os || ''])).slice(0, 32) : (info && info.Id) || '';
-let imageCache = { at: 0, map: null };
-async function images() {
-  if (imageCache.map && Date.now() - imageCache.at < 30000) return imageCache.map;
-  const map = new Map(), text = (L, k) => String((L || {})[k] || '').slice(0, 2000);
-  const base = await docker('GET', `/images/${IMAGE.split('/').map(encodeURIComponent).join('/')}/json`).catch(() => null);
-  const bl = base && base.Config && base.Config.Labels;
-  map.set('base', { key: 'base', ref: IMAGE, id: base ? base.Id : '', print: imagePrint(base), title: text(bl, 'sleutel.sandbox.title') || 'Base', about: text(bl, 'sleutel.sandbox.about'), hint: text(bl, 'sleutel.sandbox.hint'), missing: !base });
-  const f = encodeURIComponent(JSON.stringify({ label: ['sleutel.sandbox.image'] }));
-  const all = await docker('GET', `/images/json?filters=${f}`).catch(() => []);
-  for (const im of all.sort((x, y) => x.Created - y.Created)) {            // of two images with one key, the newest wins
-    const key = text(im.Labels, 'sleutel.sandbox.image'), ref = (im.RepoTags || []).find(t => t && !t.startsWith('<none>'));
-    if (!/^[a-z0-9][a-z0-9_-]{0,30}$/.test(key) || key === 'base' || !ref) continue;
-    const info = await docker('GET', `/images/${im.Id}/json`).catch(() => null);
-    map.set(key, { key, ref, id: im.Id, print: imagePrint(info) || im.Id, title: text(im.Labels, 'sleutel.sandbox.title') || key, about: text(im.Labels, 'sleutel.sandbox.about'), hint: text(im.Labels, 'sleutel.sandbox.hint') });
-  }
-  imageCache = { at: Date.now(), map };
-  return map;
-}
-// "limited" needs the egress proxy: its folder must be shared with this container and the proxy must be running.
-function egressUp() {
-  if (!EGRESS_HOST) return false;
-  try { return Date.now() - fs.statSync(path.join(EGRESS_DIR, '.alive')).mtimeMs < 15000; } catch { return false; }
-}
 const nets = () => ['none', ...(egressUp() ? ['limited'] : []), ...(ALLOW_OPEN ? ['open'] : [])];
-// Memory: one sandbox may get at most MAX_MEM_MB, all sandboxes together TOTAL_MEM_MB. Without those settings the
-// limits follow the memory of this server.
-let hostMem = null;
-async function memLimits() {
-  if (hostMem == null) hostMem = await docker('GET', '/info').then(i => Math.floor((i.MemTotal || 0) / 1048576), () => 0);
-  const one = Math.max(MEM, envNum('MAX_MEM_MB', hostMem ? Math.min(4096, Math.floor(hostMem / 2)) : 4096));
-  return { one, total: Math.max(one, envNum('TOTAL_MEM_MB', hostMem ? Math.floor(hostMem * 0.6) : Infinity)) };
-}
-
 /* ---------------- environments ---------------- */
 const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, WORKDIR = /^\/(workspace|home\/sandbox)(\/[A-Za-z0-9._@+-]+)*$/;
-const BUILT = 'sleutel-sandbox-built', RECIPE = 1, MAX_PKGS = 40;
+const RECIPE = 1, MAX_PKGS = 40;
 const PKG = {
   apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
   pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
@@ -188,7 +76,6 @@ const PKG_EXAMPLE = { apt: 'ffmpeg', pip: 'requests or requests==2.32.3', npm: '
 async function normSpec(raw, legacyInternet) {
   const e = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const bad = m => fail(400, m);
-  const range = (v, lo, hi, dflt) => { const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
   const id = e.id == null || e.id === '' ? 'default' : String(e.id);
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw bad('The environment has no valid id.');
   const imgs = await images(), image = imgs.get(e.image == null || e.image === '' ? 'base' : String(e.image));
@@ -250,28 +137,19 @@ const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map
 // their own at /var/tmp, which lives as long as the sandbox's container and counts towards the disk limit. It is a
 // real folder with a short name on purpose: a long TMPDIR breaks programs that make unix sockets in it, and one
 // that is a link breaks programs that compare paths.
-const DISK_TMP = '/var/tmp';
 const userEnv = spec => envList(spec.vars, [...(spec.net === 'limited' ? PROXY_ENV : []), ...(spec.storage === 'disk' ? [`TMPDIR=${DISK_TMP}`] : []),
   `SLEUTEL_ENV=${spec.id}`, `JOB_MAX_SEC=${JOB_MAX_MIN * 60}`]);
 
 /* ---------------- sandboxes ---------------- */
 const lastUse = new Map();                       // sandbox name -> time
 const idleMin = new Map();                       // sandbox name -> minutes without use after which it is removed
-const busy = new Map();                          // sandbox name -> promise (one command at a time per sandbox)
 const started = new Map();                       // sandbox name -> { at: container start it was prepared for, booted, gen, up }
 const usage = new Map();                         // sandbox name -> MB in its workspace on disk, as last measured
 const disks = new Map();                         // sandbox name -> the watch on its workspace on disk
 const making = new Set();                        // sandbox names being created right now
-const BOX = /^sbx-[a-f0-9]{20}$/;
-const boxName = (owner, spec, session) => 'sbx-' + hash(`${owner}:${spec.id}:${spec.scope === 'shared' ? '@shared' : session}`).slice(0, 20);
-const nameOf = c => c.Names[0].slice(1);
-const labelFilter = owner => encodeURIComponent(JSON.stringify({ label: ['sleutel.sandbox=1', ...(owner ? [`sleutel.owner=${owner}`] : [])] }));
-const list = owner => docker('GET', `/containers/json?all=1&filters=${labelFilter(owner)}`);
-const volumes = async owner => (await docker('GET', `/volumes?filters=${labelFilter(owner)}`)).Volumes || [];
-const VOLS = ['ws', 'home'], volBox = v => v.Name.replace(/-(ws|home)$/, '');
 function forget(name) {
   lastUse.delete(name); idleMin.delete(name); started.delete(name); disks.delete(name);
-  if (BOX.test(name)) { try { fs.rmSync(path.join(EGRESS_DIR, name), { recursive: true, force: true }); } catch {} }
+  egress.remove(name);
 }
 // Removes a sandbox. Its workspace on disk goes too, unless it belongs to a shared environment (then only with wipe).
 async function removeBox(name, { wipe = false, scope } = {}) {
@@ -279,12 +157,6 @@ async function removeBox(name, { wipe = false, scope } = {}) {
   try { await docker('DELETE', `/containers/${name}?force=1&v=1`); } catch {}
   forget(name);
   if (wipe || scope !== 'shared') { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
-}
-function writePolicy(name, spec) {
-  const dir = path.join(EGRESS_DIR, name), file = path.join(dir, 'policy.json'), text = JSON.stringify({ hosts: spec.hosts });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
-  try { if (fs.readFileSync(file, 'utf8') === text) return; } catch {}
-  fs.writeFileSync(file + '.tmp', text, { mode: 0o644 }); fs.renameSync(file + '.tmp', file);
 }
 // Keeps a user within the number of sandboxes and the server within its memory, by removing that user's sandboxes
 // that have been unused longest. A workspace of a shared environment survives this; only its processes stop.
@@ -342,7 +214,7 @@ function boxConfig(name, owner, spec) {
       Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777', ...(disk ? {} : { '/workspace': 'rw,exec,size=1g,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=512m,uid=1000,gid=1000,mode=755' }) },
       ...(disk ? { Mounts: [{ Type: 'volume', Source: `${name}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${name}-home`, Target: '/home/sandbox' },
         { Type: 'volume', Target: DISK_TMP, VolumeOptions: { Labels: { 'sleutel.tmp': '1' } } }] } : {}),               // no name: removed with the container
-      ...(spec.net === 'limited' ? { Binds: [`${EGRESS_HOST}/${name}:/run/egress:ro`] } : {}),
+      ...(spec.net === 'limited' ? { Binds: [`${egress.hostPath(name)}:/run/egress:ro`] } : {}),
       LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },
     },
   };
@@ -407,7 +279,6 @@ async function prepare(name, spec) {
 // The scripts run in the background, as one "boot job" per start of the container, because setting up can take
 // much longer than one request may. Its state lives in the sandbox: TMP is emptied at every start, KEEP is part of
 // the home folder and so stays with a workspace on disk.
-const TMP = '/tmp/.sleutel', KEEP = '/home/sandbox/.sleutel';
 const BOOT_SH = `# Written by the Sleutel runner: the setup script (once per workspace), then the start script (every start).
 # Both run in a login shell and stop at the first command that fails.
 cd /workspace || exit 1
@@ -463,7 +334,6 @@ async function waitBoot(name, ms) {
 // is soft: what can be written in a few seconds may still get through. A workspace that is already over its limit
 // can run commands, so that it can be cleaned up, as long as it does not grow further.
 const SLACK_MB = 64;
-function freeMb() { try { const s = fs.statfsSync(PROBE); return Math.floor(Number(s.bavail) * Number(s.bsize) / 1048576); } catch { return null; } }
 const diskOk = () => MAX_DISK > 0 && freeMb() != null;
 // One measurement at a time per sandbox. The free space is read before du starts, so that what is written while du
 // runs counts as growth afterwards.
@@ -556,12 +426,6 @@ const BORN = Date.now(), INSTANCE = crypto.randomBytes(6).toString('hex');   // 
 const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
 const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
 let buildChain = Promise.resolve();              // one at a time
-// Docker's log stream without a terminal: frames of [stream, 0, 0, 0, length in 4 bytes] and then the text.
-function unframe(buf) {
-  const out = [];
-  for (let i = 0; i + 8 <= buf.length;) { const n = buf.readUInt32BE(i + 4); out.push(buf.subarray(i + 8, i + 8 + n)); i += 8 + n; }
-  return Buffer.concat(out).toString('utf8');
-}
 const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
 // Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or has
 // changed since (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room
@@ -642,14 +506,6 @@ async function putFiles(name, files) {
 async function outFiles(name) {
   const r = await exec(name, ['sh', '-c', 'cd /workspace/out 2>/dev/null && find . -maxdepth 3 -type f -size -50M -printf "%s\\t%P\\n" | head -50'], { limit: 64 * 1024 });
   return r.stdout.toString().split('\n').filter(Boolean).map(l => { const [s, ...p] = l.split('\t'); return { path: p.join('\t'), size: +s }; });
-}
-// Destinations the egress proxy refused since a moment in time, for the answer to the model.
-function blockedSince(name, t0) {
-  try {
-    const seen = [];
-    for (const l of fs.readFileSync(path.join(EGRESS_DIR, name, 'blocked.log'), 'utf8').split('\n')) { const [ts, host] = l.split(' '); if (+ts >= t0 && host && !seen.includes(host)) seen.push(host); }
-    return seen.slice(0, 20);
-  } catch { return []; }
 }
 // A sandbox that has used up its processes (a runaway command) cannot even be asked to clean up. This one process
 // stops everything in it except what the runner started with the container, which is all that is in session 1.
@@ -747,13 +603,6 @@ async function runOnce(b, spec, swept, ctl) {
   return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && (r.exit === 124 || r.late), cut: r.cut, ms: Date.now() - t0,
     files: killed ? [] : await outFiles(name).catch(() => []), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
 }
-// A sandbox or stored workspace of this user, or a 404.
-async function owned(owner, box) {
-  if (!BOX.test(box || '')) throw fail(400, 'box');
-  const info = await docker('GET', `/containers/${box}/json`).catch(gone);
-  if (info && info.Config.Labels['sleutel.owner'] === owner) return info;
-  throw fail(404, 'not found');
-}
 async function readFile({ owner, box, path: p0 }) {
   await owned(owner, box);
   const p = String(p0 || '').replace(/^\/+/, '');
@@ -842,8 +691,7 @@ async function reap() {
     if (mine ? !(st && st.state === 'running') : now - c.Created * 1000 > (BUILD_MAX_MIN + 5) * 60000) await docker('DELETE', `/containers/${c.Id}?force=1&v=1`).catch(() => {});
   }
   if (MAX_BUILT > 0) await cleanBuilt().catch(() => {});
-  let dirs = []; try { dirs = fs.readdirSync(EGRESS_DIR); } catch {}
-  for (const d of dirs) if (BOX.test(d) && !names.has(d) && !making.has(d)) forget(d);
+  for (const d of egress.names()) if (BOX.test(d) && !names.has(d) && !making.has(d)) forget(d);
   for (const k of [...lastUse.keys()]) if (!names.has(k) && !making.has(k)) forget(k);
 }
 
@@ -853,12 +701,6 @@ function body(req) {
   return new Promise((resolve, reject) => { const c = []; let n = 0; req.on('data', d => { n += d.length; if (n > 60e6) { reject(new Error('too large')); req.destroy(); } else c.push(d); }); req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString() || '{}')); } catch { reject(fail(400, 'bad json')); } }); });
 }
 const send = (res, code, obj) => { if (res.destroyed) return; res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
-// One command at a time per sandbox: a second request for the same sandbox waits for the first.
-function queued(key, fn) {
-  const prev = busy.get(key) || Promise.resolve(), p = prev.catch(() => {}).then(fn);
-  busy.set(key, p);
-  return p.finally(() => { if (busy.get(key) === p) busy.delete(key); });
-}
 const server = http.createServer(async (req, res) => {
   try {
     if (req.url === '/health') return send(res, 200, { ok: true });
@@ -898,4 +740,4 @@ if (require.main === module) {
   server.listen(PORT, () => console.log(`sleutel-runner on ${PORT}, image ${IMAGE}, open network: ${ALLOW_OPEN ? 'yes' : 'off'}, limited network: ${EGRESS_HOST ? 'when the egress proxy runs' : 'not installed'}, workspaces on disk: ${diskOk() ? 'yes' : 'no'}`));
 }
 // For the tests: the checks on an environment, with the images and memory of a pretend server.
-module.exports = { normSpec, boxName, userEnv, boxConfig, pretend: o => { imageCache = { at: Infinity, map: new Map(o.images.map(i => [i.key, i])) }; hostMem = o.memMb; } };
+module.exports = { normSpec, boxName, userEnv, boxConfig, pretend: o => { images = async () => new Map(o.images.map(i => [i.key, i])); memLimits = createMemory({ docker: async () => ({ MemTotal: o.memMb * 1048576 }), MEM, MAX_MEM, TOTAL_MEM }); } };
