@@ -83,6 +83,11 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
 SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
 SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
+// ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
+import { setCommandAsk } from './ui/steps.js';
+import { sandboxAskEl } from './sandbox/tool.js';
+setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
+// ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();
 buildKeyBlocks();

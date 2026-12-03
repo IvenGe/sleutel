@@ -82,7 +82,6 @@ ui/settings-pages.js -> features/voice.js
 ui/settings-pages.js -> sandbox/settings.js
 ui/sidebar.js -> features/projects.js
 ui/sidebar.js -> features/shares.js
-ui/steps.js -> sandbox/tool.js
 ui/thread.js -> features/canvas.js
 ui/thread.js -> features/compare.js
 ui/thread.js -> features/mask.js
