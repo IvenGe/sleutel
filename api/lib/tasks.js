@@ -5,7 +5,7 @@
 // service is asked (models.js), and the timer that starts a round (server.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRun, zoneOf } = require('./schedule');
+const { nextRun, zoneOf, dayOf } = require('./schedule');
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
 const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
@@ -13,7 +13,8 @@ const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 
 // userDirs(): the folders of the users the scheduler works for. accountAt(dir): the chats in a folder and their index.
 // settingsOf(dir): what the user saved in the app. nextRev(): the next revision number.
 // ask(keys, service, model, system, prompt, web): asks a model service. services: the names of the services a task may use.
-module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, nextRev, ask, services, now, log }) {
+// spent(dir, { day, provider, model, usage, site }): told of every answer a model gave, for the count of what tasks cost.
+module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, nextRev, ask, services, now, log, spent = () => {} }) {
   const runningTasks = new Set();
   // With encryption on, the server can do nothing for a task: the keys of the user are sealed, and question and
   // answer would have to be written where the server can read them. So nothing runs and nothing is written; the
@@ -44,6 +45,9 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
         result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);
       } catch (e) { result = { error: String(e.message || e).slice(0, 400) }; }
+      // What the answer cost is passed on at once, whatever becomes of the answer: it is spent. The day is the one on
+      // the calendar of the task's time zone, as the page counts its own days. A count that fails does not stop the run.
+      if (result.usage) try { spent(dir, { day: dayOf(now(), zoneOf(task)), provider: task.provider, model: task.model, usage: result.usage, site: !!result.site }); } catch (e) { log('task spend', e); }
       if (locked(dir)) return { paused: PAUSED };      // switched on while the model was busy: the answer may no longer be written down
       // Add to the chat of this task. Chat and index are read only now: the user may have changed them while the model was busy.
       const at = now(), a = accountAt(dir), file = a.chatFile(chatId), kept = chatIn(file);

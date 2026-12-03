@@ -280,7 +280,7 @@ async function refused(token, detail) {
 }
 // Every route the page uses, and one that does not exist.
 const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['GET', '/kb'], ['GET', '/kb/doc-0001'], ['PUT', '/kb/doc-0001'], ['DELETE', '/kb/doc-0001'],
-  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
+  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
   ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'], ['GET', '/nothing'], ['POST', '/nothing']];
 
 test('with DEV_EMAIL set, every request is that person, token or not', async () => {
@@ -1224,6 +1224,34 @@ test('while a task runs it says so, and starting it again does not run it twice'
   assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktask-door')).messages.length, 4);
 });
 
+test('what a task used is counted on the server, per day, service and model, so the costs page can add it to what the browser counted', async () => {
+  const p = who(timed), other = who(timed), said = 'Counted. ' + p.email; setClock('2026-03-27T10:15:30Z');      // Friday in Brussels, already Saturday on Kiritimati
+  assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  await ok(p.put('/settings', { data: { keys: { anthropic: 'sk-of-my-own', openai: 'sk-of-my-own-too' } } }));      // this person pays with keys of their own
+  await save(p, [task('task-cost', { prompt: 'say: ' + said }), task('task-far', { prompt: 'say: ' + said, tz: 'Pacific/Kiritimati', provider: 'openai', model: 'gpt-6-sol', web: false })]);
+  await runNow(p, 'task-cost'); await runNow(p, 'task-cost'); await runNow(p, 'task-far');
+  const ledger = { siteDays: {}, days: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 20, out: 10, n: 2 } }, '2026-03-28': { 'openai::gpt-6-sol': { in: 10, out: 5, n: 1 } } } };
+  assert.deepEqual(await ok(p.get('/spend')), ledger);
+  assert.deepEqual((await chatOf(p, 'tasktask-cost')).messages.filter(m => m.role === 'assistant').map(m => m.usage), [{ in: 10, out: 5 }, { in: 10, out: 5 }]);      // the same tokens as on the answers
+  assert.equal(fs.statSync(path.join(p.dir, 'spend.json')).mode & 0o777, 0o600);
+  // nobody else sees it or clears it
+  assert.deepEqual(await ok(other.get('/spend')), { days: {}, siteDays: {} }); assert.deepEqual(await ok(other.del('/spend')), { ok: true });
+  assert.deepEqual(await ok(p.get('/spend')), ledger);
+  // "Reset" on the costs page: the count starts again
+  assert.deepEqual(await ok(p.del('/spend')), { ok: true }); assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  await runNow(p, 'task-cost');
+  assert.deepEqual((await ok(p.get('/spend'))).days, { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } });
+});
+
+test('what the key of the site paid for a task is counted apart, and a run that failed is not counted', async () => {
+  const p = who(), today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Brussels' }).format(new Date()), before = today();
+  await save(p, [task('task-site', { prompt: 'say: On the house. ' + p.email }), task('task-fail', { prompt: 'fail: 529 Overloaded for ' + p.email })]);
+  assert.equal((await runNow(p, 'task-site')).lastResult, 'ok'); assert.match((await runNow(p, 'task-fail')).lastResult, /^error: /);
+  const got = await ok(p.get('/spend')), days = Object.keys(got.siteDays);
+  assert.deepEqual(got, { days: {}, siteDays: { [days[0]]: { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } } });
+  assert.ok(days[0] === before || days[0] === today(), days[0]);      // the day on the calendar of the task's time zone
+});
+
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {
   const p = who(), id = 'task-' + 'x'.repeat(59);      // the longest id there is
   await save(p, [task(id, { enabled: false, prompt: 'say: By hand. ' + p.email })]);
@@ -1311,6 +1339,7 @@ test('a task that is still running when its time comes is not written down as do
     const t = await until(async () => { const x = await taskOf(p, 'tick-busy'); return sentTo(prompt).length === 2 && x.lastResult === 'ok' && x.lastRun === due && x; }, 'the run of noon, after the one by hand');
     assert.equal(iso(t.nextRun), '2026-03-28T11:00:00Z'); await rounds();
     assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktick-busy')).messages.length, 4);
+    assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 20, out: 10, n: 2 } } } });      // both runs are counted: by hand and by the scheduler
   } finally { await app.stop(); }
 });
 

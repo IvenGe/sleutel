@@ -24,6 +24,7 @@ const createKb = require('./lib/kb');
 const { privateIp, createSafeLookup } = require('./lib/addresses');
 const createPageReader = require('./lib/fetchpage');
 const createModels = require('./lib/models');
+const createSpend = require('./lib/spend');
 const createTasks = require('./lib/tasks');
 const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
@@ -49,12 +50,13 @@ const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisio
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys });
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log });
+const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log, spent: spend.add });
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, kb, pages, tasks, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
 

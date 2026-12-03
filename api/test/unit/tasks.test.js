@@ -10,15 +10,16 @@ const ANN = '/users/ann', NOON = Date.UTC(2026, 0, 15, 12, 0, 0);      // a Thur
 const settled = () => new Promise(r => setImmediate(r));                // lets what runs in the background finish
 // answer: what the model service gives ({ text, usage, sources }), an Error, or a function of what was asked.
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
-  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null };
+  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null };
   let rev = 100;
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => dirs, accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a) });
+  const tasks = createTasks({ files, userDirs: () => dirs, accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a),
+    spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
   // hold(): the model service does not answer until the function this gives is called.
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
-  return { clock, files, asked, logged, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
+  return { clock, files, asked, logged, spends, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
 }
 const task = (more = {}) => ({ id: 'task-1', title: 'Morning news', prompt: 'What happened?', time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', provider: 'anthropic', model: 'claude-x', web: true, enabled: true, ...more });
 
@@ -58,6 +59,44 @@ test('memory that is switched off or empty is left out', async () => {
     await tasks.runTask(ANN, task());
     assert.ok(!asked[0][3].includes('What you remember'), JSON.stringify(memory));
   }
+});
+
+test('what an answer cost is passed on for the count of costs: the day in the time zone of the task, the service, the model and the tokens', async () => {
+  const { tasks, spends, clock } = setup();
+  await tasks.runTask(ANN, task());
+  assert.deepEqual(spends, [[ANN, { day: '2026-01-15', provider: 'anthropic', model: 'claude-x', usage: { in: 3, out: 4 }, site: false }]]);
+  clock.set(Date.UTC(2026, 0, 15, 23, 30));                                // half past midnight in Brussels: the 16th there, and still the 15th in New York
+  await tasks.runTask(ANN, task({ id: 'task-2' })); await tasks.runTask(ANN, task({ id: 'task-3', tz: 'America/New_York', provider: 'openai', model: 'gpt-x' }));
+  assert.deepEqual(spends.slice(1).map(([, e]) => [e.day, e.provider, e.model]), [['2026-01-16', 'anthropic', 'claude-x'], ['2026-01-15', 'openai', 'gpt-x']]);
+});
+
+test('an answer that the key of the site paid for is passed on as such', async () => {
+  const { tasks, spends } = setup({ answer: { text: 'Paid by the site.', usage: { in: 1, out: 2 }, site: true } });
+  await tasks.runTask(ANN, task());
+  assert.equal(spends[0][1].site, true);
+});
+
+test('nothing is passed on when the model was not asked, failed, or counted no tokens', async () => {
+  const failed = setup({ answer: new Error('HTTP 529') }); await failed.tasks.runTask(ANN, task());
+  const silent = setup({ answer: { text: 'No count.' } }); await silent.tasks.runTask(ANN, task());
+  const sealed = setup({ settings: { lock: { salt: 'x' } } }); await sealed.tasks.runTask(ANN, task());
+  const busy = setup(), go = busy.hold(), first = busy.tasks.runTask(ANN, task()); await busy.tasks.runTask(ANN, task()); go(); await first;
+  assert.deepEqual([failed.spends.length, silent.spends.length, sealed.spends.length, busy.spends.length], [0, 0, 0, 1]);
+});
+
+test('what an answer cost is passed on also when the answer itself cannot be kept: it was spent', async () => {
+  const late = setup();
+  late.s.answer = () => { late.s.settings[ANN] = { lock: { salt: 'x' } }; return { text: 'Too late to keep.', usage: { in: 9, out: 9 } }; };      // encryption came on meanwhile
+  assert.deepEqual(await late.tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(late.spends.length, 1); assert.deepEqual(late.spends[0][1].usage, { in: 9, out: 9 });
+});
+
+test('a count of costs that fails is reported and does not stop the run', async () => {
+  const { tasks, files, logged, s } = setup();
+  s.spent = () => { throw new Error('ENOSPC: no space left on device'); };
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 2);
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task spend');
 });
 
 test('sources are kept when there are some', async () => {

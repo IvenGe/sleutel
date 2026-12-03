@@ -50,16 +50,17 @@ const formatOf = (service, web) => FORMATS[(Object.hasOwn(SPEAKS, service) ? SPE
 // fetch: what makes the request. bases: the address of every service that can be asked. siteKeys: the keys of the
 // site itself, per service, for users who saved none.
 function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
-  // keys: the user's own keys, per service. Gives what the format's answer gives; fails with a message for the user.
+  // keys: the user's own keys, per service. Gives what the format's answer gives, with site: true when the key of
+  // the site paid for it and not a key of the user; fails with a message for the user.
   async function ask(keys, service, model, system, prompt, web) {
-    const key = (keys && keys[service]) || (Object.hasOwn(siteKeys, service) ? siteKeys[service] : ''); if (!key) throw new Error(`No ${service} API key saved in Sleutel.`);
+    const own = keys && keys[service], key = own || (Object.hasOwn(siteKeys, service) ? siteKeys[service] : ''); if (!key) throw new Error(`No ${service} API key saved in Sleutel.`);
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
       const base = bases[service]; if (!base) throw new Error('This service cannot run scheduled tasks.');
       const format = formatOf(service, web), q = format.request({ base, key, model, system, prompt, web });
       const r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) });
       const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
-      return format.answer(j);
+      return own ? format.answer(j) : { ...format.answer(j), site: true };
     } finally { clearTimeout(timer); }
   }
   return { ask, services: Object.keys(bases) };

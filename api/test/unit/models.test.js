@@ -110,6 +110,12 @@ test('ask: the key of the site is used when the user saved none, and only for th
   assert.equal(sent.length, 3);
 });
 
+test('ask: an answer that the key of the site paid for says so; one that the user paid for does not', async () => {
+  const { models } = setup({ content: [{ type: 'text', text: 'Hello' }], usage: { input_tokens: 3, output_tokens: 4 } });
+  assert.deepEqual(await models.ask({}, 'anthropic', 'm', '', 'Hi', false), { text: 'Hello', usage: { in: 3, out: 4 }, sources: [], site: true });
+  assert.deepEqual(await models.ask({ anthropic: 'my-own-key' }, 'anthropic', 'm', '', 'Hi', false), { text: 'Hello', usage: { in: 3, out: 4 }, sources: [] });
+});
+
 test('ask: without any key nothing is sent', async () => {
   const { sent, models } = setup({}, { siteKeys: { anthropic: undefined } });
   await assert.rejects(models.ask({}, 'anthropic', 'm', '', 'Hi', false), { message: 'No anthropic API key saved in Sleutel.' });
