@@ -36,7 +36,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, what, ms = 10000) {
   for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(10); }
 }
-const listen = server => new Promise((resolve, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', () => resolve(server.address().port)); });
+// A promise that must not keep a test waiting: after ms it fails, and says what did not come.
+const within = (promise, what, ms = 10000) => { let timer; return Promise.race([promise, new Promise((_, fail) => { timer = setTimeout(() => fail(new Error('waited in vain for ' + what)), ms); })]).finally(() => clearTimeout(timer)); };
+const servers = [];      // every pretend server of this file, so that all of them are closed at the end
+const listen = server => new Promise((resolve, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', () => { servers.push(server); resolve(server.address().port); }); });
 const end = server => new Promise(done => { server.closeAllConnections(); server.close(() => done()); });
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const b64 = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
@@ -46,18 +49,20 @@ const byId = (a, b) => (a.id || a.data.id) < (b.id || b.data.id) ? -1 : 1;
 let tmp, cf, runner, model, door, web, insider, clockScript, setClock, viaWeb;
 let main, access, dev, online, timed, old;
 const apis = [];
+let over = false;      // set when everything is being stopped: nothing new is started after that
 
 /* ---------------- the world around the API ---------------- */
 // Cloudflare Access: two signing keys. The second one is published when a test says so; down makes the key server fail.
+// The list of keys starts with one of a kind that Node does not know: the API has to pass over it and take the others.
 async function cloudflare() {
   const pair = util.promisify(crypto.generateKeyPair);
   const keys = await Promise.all(['key-1', 'key-2'].map(async kid => { const k = await pair('rsa', { modulusLength: 2048 }); return { kid, privateKey: k.privateKey, publicKey: k.publicKey, jwk: { ...k.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } }; }));
   const c = { keys, published: [keys[0]], asked: 0, down: false };
   const server = http.createServer((req, res) => {
     if (req.url !== '/cdn-cgi/access/certs' || c.down) { res.writeHead(c.down ? 500 : 404); return res.end(); }
-    c.asked++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ keys: c.published.map(k => k.jwk) }));
+    c.asked++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ keys: [{ kid: 'key-0', kty: 'a-kind-of-the-future', use: 'sig' }, ...c.published.map(k => k.jwk)] }));
   });
-  c.team = 'http://127.0.0.1:' + await listen(server); c.close = () => end(server);
+  c.team = 'http://127.0.0.1:' + await listen(server);
   return c;
 }
 // A token as Cloudflare Access puts it on a request. claims and head change what is in it (undefined takes out).
@@ -83,7 +88,7 @@ async function pretendRunner() {
       res.writeHead(a.status || 200, { 'content-type': a.type || 'application/json' }); res.end(a.body !== undefined ? a.body : JSON.stringify(a.json || RAN));
     });
   });
-  r.url = 'http://127.0.0.1:' + await listen(server); r.close = () => end(server);
+  r.url = 'http://127.0.0.1:' + await listen(server);
   return r;
 }
 
@@ -99,7 +104,7 @@ async function doorTo(target) {
     });
   });
   d.url = 'http://127.0.0.1:' + await listen(server);
-  d.shut = () => { d.isShut = true; }; d.open = () => { d.isShut = false; d.waiting.splice(0).forEach(pass => pass()); }; d.close = () => end(server);
+  d.shut = () => { d.isShut = true; }; d.open = () => { d.isShut = false; d.waiting.splice(0).forEach(pass => pass()); };
   return d;
 }
 
@@ -130,6 +135,7 @@ async function internet() {
       '/hop': () => +q.get('n') > 0 ? page(302, { location: '/hop?n=' + (q.get('n') - 1) }, '') : page(200, plain, 'arrived'),
       '/loop': () => page(302, { location: '/loop' }, ''),
       '/to': () => page(+q.get('code') || 302, { location: q.get('u') }, ''),
+      '/made': () => page(201, { ...plain, location: '/hello' }, 'made'),
       '/cut': () => { res.writeHead(200, { ...plain, 'content-length': '1000' }); res.write('half', () => res.socket.destroy()); },
       '/gzip-cut': () => { res.writeHead(200, { ...plain, 'content-encoding': 'gzip' }); res.write(zlib.gzipSync('x'.repeat(100000)).subarray(0, 50), () => res.socket.destroy()); },
       '/gzip-bad': () => page(200, { ...plain, 'content-encoding': 'gzip' }, 'this is not gzip'),
@@ -137,13 +143,13 @@ async function internet() {
     };
     (pages[u.pathname] || (() => page(404, plain, 'no such page')))();
   });
-  w.url = 'http://127.0.0.1:' + await listen(server); w.close = () => end(server);
+  w.url = 'http://127.0.0.1:' + await listen(server);
   return w;
 }
 // A server on the inside of the network, where the API must never go for a user. It counts who came.
 async function inside() {
   const s = { hits: 0 }, server = http.createServer((req, res) => { s.hits++; res.end('secret'); });
-  s.port = await listen(server); s.close = () => end(server);
+  s.port = await listen(server);
   return s;
 }
 
@@ -184,22 +190,33 @@ async function api(env = {}, { args = [], dir } = {}) {
   const dataDir = dir || fs.mkdtempSync(path.join(tmp, 'data-'));
   for (let tries = 1; ; tries++) {
     const port = await freePort(), log = [];
+    if (over) throw new Error('the tests are over');
     const child = spawn(process.execPath, [...args, SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...BLANK,
       BASE_ANTHROPIC: door.url + '/anthropic/v1', BASE_OPENAI: door.url + '/openai/v1', BASE_DEEPSEEK: door.url + '/deepseek', ...env, PORT: String(port), DATA_DIR: dataDir } });
     child.stdout.on('data', d => log.push(String(d))); child.stderr.on('data', d => log.push(String(d)));
     const gone = new Promise(done => child.on('exit', done));
     const app = { url: 'http://127.0.0.1:' + port, port, dataDir, log, child, dev: !!env.DEV_EMAIL, email: (env.DEV_EMAIL || '').toLowerCase(), far: !!env.SLEUTEL_TEST_CLOCK, async stop() { child.kill(); await gone; } };
-    const state = await until(() => child.exitCode !== null || child.signalCode ? 'gone' : fetch(app.url + '/api/health').then(r => r.ok && 'up', () => false), 'an API to start', 20000);
-    if (state === 'up') { apis.push(app); return app; }
-    if (tries === 3) throw new Error('the Sleutel API did not start:\n' + log.join(''));      // a port can be taken between finding it and using it: then another one is tried
+    apis.push(app);      // from here on it is stopped at the end, whatever happens in between
+    const state = await until(() => child.exitCode !== null || child.signalCode ? 'gone' : fetch(app.url + '/api/health', { signal: AbortSignal.timeout(2000) }).then(r => r.ok && 'up', () => false), 'an API to start', 20000).catch(() => 'silent');
+    if (state === 'up') return app;
+    await app.stop();
+    if (state === 'silent' || tries === 3 || over) throw new Error('the Sleutel API did not start:\n' + log.join(''));      // a port can be taken between finding it and using it: then another one is tried
   }
 }
-// One request. A body brings the two headers the page sends with every change, unless plain is set.
-async function call(app, method, route, body, { token, headers = {}, plain = false, signal } = {}) {
-  const res = await fetch(app.url + route, { method, redirect: 'manual', signal, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-    headers: { ...(token ? { 'cf-access-jwt-assertion': token } : {}), ...(body !== undefined && !plain ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}), ...headers } });
-  const buf = Buffer.from(await res.arrayBuffer()), text = buf.toString('utf8'); let json; try { json = JSON.parse(text); } catch {}
-  return { status: res.status, type: res.headers.get('content-type') || '', headers: Object.fromEntries(res.headers), buf, text, json };
+// One request. A body brings the two headers the page sends with every change, unless plain is set. An API that
+// gives no answer in half a minute fails the test, and the tests after it at once: nothing waits forever.
+async function call(app, method, route, body, { token, headers = {}, plain = false, signal, wait = 30000 } = {}) {
+  if (app.silent) throw new Error('this API gave no answer before: ' + app.silent);
+  const limit = AbortSignal.timeout(wait);
+  try {
+    const res = await fetch(app.url + route, { method, redirect: 'manual', signal: signal ? AbortSignal.any([signal, limit]) : limit, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+      headers: { ...(token ? { 'cf-access-jwt-assertion': token } : {}), ...(body !== undefined && !plain ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}), ...headers } });
+    const buf = Buffer.from(await res.arrayBuffer()), text = buf.toString('utf8'); let json; try { json = JSON.parse(text); } catch {}
+    return { status: res.status, type: res.headers.get('content-type') || '', headers: Object.fromEntries(res.headers), buf, text, json };
+  } catch (e) {
+    if (!limit.aborted || (signal && signal.aborted)) throw e;
+    app.silent = `${method} ${route}`; throw new Error(`no answer in ${wait / 1000} seconds: ${method} ${route}`);
+  }
 }
 const ok = async answer => { const r = await answer; assert.equal(r.status, 200, r.text); return r.json; };
 // A person for one test: an address of their own, a token for it, and the requests of the page under /api.
@@ -213,28 +230,33 @@ function who(app = main, email = app.dev ? app.email : `person-${++people}@examp
     sync: (since = 0) => ok(ask('GET', '/sync?since=' + since)) };
 }
 
-before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-api-'));
-  [cf, runner, model, web, insider] = await Promise.all([cloudflare(), pretendRunner(), mock.start(), internet(), inside()]);
-  door = await doorTo(model.url);
-  clockScript = path.join(tmp, 'clock.js'); fs.writeFileSync(clockScript, CLOCK);
-  setClock = clockIn(path.join(tmp, 'clock-now')); setClock('2026-03-27T10:15:30Z');
-  const team = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one' }, box = { RUNNER_URL: runner.url + '/', RUNNER_TOKEN: 'runner-secret' }, site = { SITE_ANTHROPIC_KEY: 'site-key-for-tests' };
-  viaWeb = { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: web.url, http_proxy: web.url, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1' };
-  [main, access, dev, online, timed, old] = await Promise.all([
-    api({ ...team, ...box, ...site }),                                                              // main: where most tests go; a runner, the key of the site, anyone Cloudflare lets through
-    api({ CF_TEAM_DOMAIN: cf.team + '/', CF_ACCESS_AUD: ' aud-one , aud-two', ALLOWED_EMAILS: ' Ann@Example.com , bob@example.com' }),      // access: two applications, a list of people
-    api({ DEV_EMAIL: 'Dev@Example.com', MAX_BODY_MB: '1' }),                                    // dev: the test-only switch; no runner, no key of the site, small bodies only
-    api({ ...team, ...viaWeb }),                                                                    // online: reads web pages from the pretend internet
-    api({ ...team, ...box, ...site, SLEUTEL_TEST_CLOCK: path.join(tmp, 'clock-now') }, { args: ['--require', clockScript] }),               // timed: its clock is set by the tests
-    api({ DEV_EMAIL: OLD.email, RUNNER_URL: runner.url }, { dir: oldData() }),                  // old: an installation with data, from before the runner had a token
-  ]);
-});
-after(async () => {
+// Stops and removes everything this file started, also when starting it went wrong halfway: no process stays behind.
+async function close() {
+  if (over) return; over = true;
   await Promise.all(apis.map(a => a.stop()));
-  await Promise.all([cf, runner, door, web, insider, model].filter(Boolean).map(s => s.close()));
+  await Promise.all(servers.map(end)); if (model) await model.close();
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+}
+before(async () => {
+  try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-api-'));
+    model = await mock.start();
+    [cf, runner, web, insider, door] = await Promise.all([cloudflare(), pretendRunner(), internet(), inside(), doorTo(model.url)]);
+    clockScript = path.join(tmp, 'clock.js'); fs.writeFileSync(clockScript, CLOCK);
+    setClock = clockIn(path.join(tmp, 'clock-now')); setClock('2026-03-27T10:15:30Z');
+    const team = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one' }, box = { RUNNER_URL: runner.url + '/', RUNNER_TOKEN: 'runner-secret' }, site = { SITE_ANTHROPIC_KEY: 'site-key-for-tests' };
+    viaWeb = { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: web.url, http_proxy: web.url, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1' };
+    [main, access, dev, online, timed, old] = await Promise.all([
+      api({ ...team, ...box, ...site }),                                                              // main: where most tests go; a runner, the key of the site, anyone Cloudflare lets through
+      api({ CF_TEAM_DOMAIN: cf.team + '/', CF_ACCESS_AUD: ' aud-one , aud-two', ALLOWED_EMAILS: ' Ann@Example.com , bob@example.com' }),      // access: two applications, a list of people
+      api({ DEV_EMAIL: 'Dev@Example.com', MAX_BODY_MB: '1' }),                                    // dev: the test-only switch; no runner, no key of the site, small bodies only
+      api({ ...team, ...viaWeb }),                                                                    // online: reads web pages from the pretend internet
+      api({ ...team, ...box, ...site, SLEUTEL_TEST_CLOCK: path.join(tmp, 'clock-now') }, { args: ['--require', clockScript] }),               // timed: its clock is set by the tests
+      api({ DEV_EMAIL: OLD.email, RUNNER_URL: runner.url }, { dir: oldData() }),                  // old: an installation with data, from before the runner had a token
+    ]);
+  } catch (e) { await close(); throw e; }
 });
+after(close);
 
 /* ---------------- signing in ---------------- */
 const me = (app, token) => call(app, 'GET', '/api/me', undefined, { token });
@@ -257,6 +279,9 @@ test('a token of Cloudflare Access signs its e-mail address in', async () => {
   assert.equal(r.status, 200, r.text); assert.deepEqual(r.json, { email: 'ann@example.com' });
   assert.equal(r.type, 'application/json; charset=utf-8'); assert.equal(r.headers['cache-control'], 'no-store'); assert.equal(r.headers['x-content-type-options'], 'nosniff');
   assert.ok(cf.asked > 0, 'the keys come from <team>/cdn-cgi/access/certs');
+  const asked = cf.asked;
+  for (let i = 0; i < 3; i++) await ok(me(access, sign({ email: 'ann@example.com' })));
+  assert.equal(cf.asked, asked, 'the keys are kept, not fetched again for every request');
 });
 
 test('a token for one of the applications in CF_ACCESS_AUD gets in, a token for another application does not', async () => {
@@ -338,10 +363,14 @@ test('every route asks for the token, except the health check and a shared link'
 
 test('the API refuses to start without the settings of Cloudflare Access', async () => {
   for (const env of [{}, { CF_TEAM_DOMAIN: cf.team }, { CF_ACCESS_AUD: 'aud-one' }]) {
-    const child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...BLANK, PORT: String(await freePort()), DATA_DIR: path.join(tmp, 'never-used'), ...env } });
+    const port = await freePort(), child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...BLANK, PORT: String(port), DATA_DIR: path.join(tmp, 'never-used'), ...env } });
     let said = ''; child.stderr.on('data', d => { said += d; });
-    assert.equal(await new Promise(done => child.on('close', done)), 1);
-    assert.match(said, /CF_TEAM_DOMAIN and CF_ACCESS_AUD are required/);
+    const closed = new Promise(done => child.on('close', done));
+    try {      // it stops by itself; an API that starts to answer instead is not waited for
+      const state = await until(() => child.exitCode !== null || child.signalCode ? 'gone' : fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) }).then(() => 'up', () => false), 'the API to stop or to start', 20000);
+      assert.equal(state, 'gone', 'the API started');
+    } finally { child.kill(); }
+    assert.equal(await closed, 1); assert.match(said, /CF_TEAM_DOMAIN and CF_ACCESS_AUD are required/);
   }
   assert.equal(fs.existsSync(path.join(tmp, 'never-used')), false);
 });
@@ -428,8 +457,8 @@ test('a caller that leaves in the middle of an upload does not stop the server',
     const sock = net.connect(app.port, '127.0.0.1'); sock.on('error', () => {});
     const taken = new Promise(done => sock.on('data', d => { if (/100 continue/i.test(String(d))) done(); }));
     sock.write('POST /api/batch HTTP/1.1\r\nHost: sleutel\r\nContent-Type: application/json\r\nX-Sleutel: 1\r\nContent-Length: 1000\r\nExpect: 100-continue\r\n\r\n');
-    await taken;                                  // the server has the request and waits for its body,
-    sock.end('{"put":[');                       // of which only the start comes
+    await within(taken, 'the server to ask for the body');      // it has the request and waits for the body,
+    sock.end('{"put":[');                                         // of which only the start comes
     await until(() => sock.destroyed, 'the server to close the connection');
     assert.equal(await call(app, 'GET', '/api/health').then(r => r.status, () => 'no answer'), 200);
     assert.equal(app.child.exitCode, null);
@@ -563,6 +592,12 @@ test('revisions only go up, whatever is written, and are the time of the change'
   assert.ok(revs[0] >= t0 && revs[revs.length - 1] < Date.now() + 5000);      // a device may count on it that a later change, also after a restart, has a higher number
 });
 
+test('the moment a sync names is never before the newest change, so nothing comes twice', async () => {
+  const p = who(timed); setClock('2029-06-01T00:00:00Z');      // the clock stands still: three chats in one upload get revisions that run ahead of it
+  const { revs } = await ok(p.post('/batch', { put: [chat('chat-0001'), chat('chat-0002'), chat('chat-0003')] })), newest = Math.max(...Object.values(revs)), s = await p.sync();
+  assert.ok(s.now >= newest, `${s.now} is before ${newest}`); assert.deepEqual(ids(await p.sync(s.now)), []);
+});
+
 test('a change in the same millisecond as a sync is in the next sync', { todo: 'it gets the revision the sync gave as "now", and the next sync asks for what is later than that' }, async () => {
   const p = who(timed); setClock('2030-01-01T00:00:00Z');      // later than every other test on this API: its clock must be ahead of the last revision
   const first = await p.sync();                                 // this device will ask for everything after first.now
@@ -577,9 +612,12 @@ test('two uploads of one person that overlap both arrive', { todo: 'the upload t
   const body = JSON.stringify({ put: [chat('chat-of-the-laptop')] });
   const slow = http.request(main.url + '/api/batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, 'content-length': Buffer.byteLength(body), expect: '100-continue' } });
   const answered = new Promise((resolve, reject) => { slow.on('response', r => { r.resume(); r.on('end', () => resolve(r.statusCode)); }); slow.on('error', reject); });
-  await new Promise(done => slow.on('continue', done));
-  await ok(p.post('/batch', { put: [chat('chat-of-the-phone')], del: ['chat-old'] }));      // meanwhile the phone stores a chat and deletes another
-  slow.end(body); assert.equal(await answered, 200);
+  answered.catch(() => {});
+  try {
+    await within(new Promise(done => slow.on('continue', done)), 'the server to ask for the body');
+    await ok(p.post('/batch', { put: [chat('chat-of-the-phone')], del: ['chat-old'] }));      // meanwhile the phone stores a chat and deletes another
+    slow.end(body); assert.equal(await within(answered, 'the answer to the upload of the laptop'), 200);
+  } finally { slow.destroy(); }
   const s = await p.sync();
   assert.deepEqual(ids(s), ['chat-of-the-laptop', 'chat-of-the-phone']); assert.deepEqual(s.deleted, ['chat-old']);
 });
@@ -695,6 +733,7 @@ test('redirects are followed, five at most', { skip: NET }, async () => {
   assert.equal((await read(p, 'http://web.test/to?u=' + encodeURIComponent('http://other.test/hello'))).url, 'http://other.test/hello');      // to another website
   assert.equal((await read(p, 'http://web.test/to?u=hello')).url, 'http://web.test/hello');                                                   // to a relative address
   for (const code of [301, 303, 307, 308]) assert.equal((await read(p, `http://web.test/to?code=${code}&u=/hop`)).text, 'arrived', 'status ' + code);
+  assert.deepEqual(await read(p, 'http://web.test/made'), { url: 'http://web.test/made', status: 201, type: 'text/plain', cut: false, text: 'made' });      // no redirect: read as it is, though it names another address
 });
 
 test('a page that sends the API on to an address inside the network is not followed', { skip: NET }, async () => {
@@ -723,8 +762,8 @@ test('a page that breaks off halfway, or is not what it says, gives an error and
 });
 
 test('a compressed page that breaks off halfway gives an error too', { skip: NET, todo: 'the request for it is never answered' }, async () => {
-  const r = await page(who(online), 'http://web.test/gzip-cut', { signal: AbortSignal.timeout(2000) });
-  assert.equal(r.status, 502);
+  const status = await page(who(online), 'http://web.test/gzip-cut', { signal: AbortSignal.timeout(2000) }).then(r => r.status, () => 'no answer in two seconds');
+  assert.equal(status, 502);
 });
 
 test('a page that sends the API on to something that is no address at all gives an error', { skip: NET, todo: 'the API process exits: that address is read where no error is caught' }, async () => {
@@ -811,7 +850,8 @@ const NEXT = [   // repeat, time, days, time zone -> the next run
   ['hourly', '08:45', [], 'Europe/Brussels', '2026-03-27T10:45:00Z'], ['hourly', '08:05', [], 'Europe/Brussels', '2026-03-27T11:05:00Z'],      // every hour at that minute
   ['daily', '06:00', [], 'Asia/Kolkata', '2026-03-28T00:30:00Z'], ['weekdays', '17:00', [], 'America/New_York', '2026-03-27T21:00:00Z'],
   ['weekend', '09:00', [], 'Pacific/Kiritimati', '2026-03-27T19:00:00Z'], ['weekdays', '23:30', [], 'Pacific/Pago_Pago', '2026-03-27T10:30:00Z'],
-  ['weekly', '02:30', [7], 'Europe/Brussels', '2026-03-29T00:30:00Z'],         // a time that does not exist that night: it runs an hour earlier on the clock, at 01:30
+  ['weekly', '01:30', [7], 'Europe/Brussels', '2026-03-29T00:30:00Z'],         // the night the clocks go forward: 01:30 is in the last hour of winter time,
+  ['weekly', '02:30', [7], 'Europe/Brussels', '2026-03-29T00:30:00Z'],         // and 02:30 does not exist that night: it runs an hour earlier on the clock, at 01:30 too
 ];
 test('the next run of every kind of schedule, counted in the time zone of the task', async () => {
   const p = who(timed); setClock('2026-03-27T10:15:30Z');
@@ -819,6 +859,8 @@ test('the next run of every kind of schedule, counted in the time zone of the ta
   assert.deepEqual(saved.map(t => `${t.repeat} ${t.time} [${t.days}] ${t.tz} -> ${iso(t.nextRun)}`), NEXT.map(([repeat, time, days, tz, next]) => `${repeat} ${time} [${days}] ${tz} -> ${next}`));
   setClock('2026-10-24T20:00:00Z');      // the evening before the clocks go back: 02:30 comes twice that night
   assert.deepEqual((await save(p, [task('task-back-1', { time: '02:30' }), task('task-back-2', { time: '08:00' })])).map(t => iso(t.nextRun)), ['2026-10-25T01:30:00Z', '2026-10-25T07:00:00Z']);
+  setClock('2026-06-01T06:00:00Z');      // 08:00 in Brussels to the millisecond: that moment itself is over
+  assert.deepEqual((await save(p, [task('task-sharp-1', { time: '08:00' }), task('task-sharp-2', { repeat: 'hourly', time: '08:00' })])).map(t => iso(t.nextRun)), ['2026-06-02T06:00:00Z', '2026-06-01T07:00:00Z']);
 });
 
 test('the next run stays where it is until the schedule of the task changes', async () => {
@@ -877,6 +919,8 @@ test('Run now sends the prompt of the task to the model and puts the answer in a
   assert.deepEqual(c, { id: 'tasktask-news', title: 'Morning news', pinned: false, createdAt: at, updatedAt: at, unread: true, taskId: 'task-news', messages: [
     { role: 'user', content: [{ type: 'text', text: prompt }], task: 'task-news', at },
     { role: 'assistant', content: [{ type: 'text', text: `The weather will be fine. (${p.email})` }], provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-news', at, usage: { in: 10, out: 5 } }] });
+  const [again] = await save(p, [task('task-news', { title: 'Morning news', prompt, web: false })]);      // the page saves its list again: what the server knows of the task stays
+  assert.deepEqual([again.lastRun, again.lastResult, again.chatId, again.nextRun], [t.lastRun, 'ok', 'tasktask-news', t.nextRun]);
 });
 
 test('the own key of the user goes before the key of the site', async () => {
@@ -954,13 +998,16 @@ test('a task for a service without a saved key fails and says so, in the task an
 });
 
 test('an error of the model is kept as the result of the task and shown in its chat', async () => {
-  const p = who(), prompt = 'fail: 529 Overloaded for the test of ' + p.email, silent = 'say: No reason given. ' + p.email;
-  await save(p, [task('task-fails', { prompt }), task('task-silent', { prompt: silent })]);
+  const p = who(), prompt = 'fail: 529 Overloaded for the test of ' + p.email, silent = 'say: No reason given. ' + p.email, wordy = 'say: A long story. ' + p.email;
+  await save(p, [task('task-fails', { prompt }), task('task-silent', { prompt: silent }), task('task-wordy', { prompt: wordy })]);
   assert.equal((await runNow(p, 'task-fails')).lastResult, 'error: Overloaded for the test of ' + p.email);
   const answer = (await chatOf(p, 'tasktask-fails')).messages[1];
   assert.equal(answer.error, 'The scheduled task could not run: Overloaded for the test of ' + p.email); assert.equal(answer.content[0].text, ''); assert.equal(answer.usage, undefined);
-  model.script(r => r.said === silent ? { error: { status: 500, message: '' } } : null);      // an error that says nothing
-  try { assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: HTTP 500'); } finally { model.script(null); }
+  model.script(r => r.said === silent ? { error: { status: 500, message: '' } } : r.said === wordy ? { error: { status: 500, message: 'w'.repeat(1000) } } : null);
+  try {
+    assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: HTTP 500');                 // an error that says nothing
+    assert.equal((await runNow(p, 'task-wordy')).lastResult, 'error: ' + 'w'.repeat(400));      // and one that says too much
+  } finally { model.script(null); }
 });
 
 test('with encryption on, the server cannot run a task: it says so and asks no model', async () => {
@@ -975,7 +1022,8 @@ test('a task whose chat was sealed by the browser leaves that chat as it is', as
   const p = who(), sealed = { id: 'chat-sealed', enc: 'v1:sealed-by-the-browser' };
   const put = await ok(p.post('/batch', { put: [sealed] }));
   await save(p, [task('task-sealed', { prompt: 'say: For a sealed chat. ' + p.email, chatId: 'chat-sealed' })]);
-  assert.equal((await runNow(p, 'task-sealed')).lastResult, 'error: The chat is encrypted.');
+  const t = await runNow(p, 'task-sealed');
+  assert.equal(t.lastResult, 'error: The chat is encrypted.'); assert.equal(t.chatId, 'chat-sealed');
   assert.deepEqual((await p.sync()).chats, [{ rev: put.revs['chat-sealed'], data: sealed }]);
 });
 
@@ -1052,7 +1100,7 @@ test('the scheduler runs a task when its time has come, once', { skip: SLOW }, a
 
 /* ---------------- shared links ---------------- */
 const MARKDOWN = ['# Title one', '## Sub **bold**', 'A paragraph with **bold**, *italic*, `code <b>` and a [link](https://example.com/a?b=1&c="2") and [bad](javascript:alert(1)).', 'second line of it', '',
-  '- one', '- two <i>x</i>', '', '1. first', '2) second', '', '> quoted', '> more', '', '| a | b |', '|---|---|', '| 1 | <u>2</u> |', '', '```js run.js', 'const x = "<script>alert(1)</script>";', '```', '',
+  '- one', '- two <i>x</i>', '', '1. first', '2) second', '', '> quoted', '> more', '', '| a | b |', '|---|---|', '| 1 | <u>2</u> |', '', '```js <run>.js', 'const x = "<script>alert(1)</script>";', '```', '',
   '<script>alert(2)</script>', '<img src=x onerror=alert(3)>', '##### five hashes'].join('\n');
 const HEADERS = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
   'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
@@ -1090,7 +1138,7 @@ test('the formatting of an answer is kept on the shared page, and nothing in the
     '<p>A paragraph with <b>bold</b>, <i>italic</i>, <code>code &lt;b&gt;</code> and a <a href="https://example.com/a?b=1&amp;c=&quot;2&quot;" rel="noopener noreferrer nofollow" target="_blank">link</a> and [bad](javascript:alert(1)).<br>second line of it</p>',
     '<ul><li>one</li><li>two &lt;i&gt;x&lt;/i&gt;</li></ul>', '<ol><li>first</li><li>second</li></ol>', '<blockquote>quoted more</blockquote>',
     '<div class="tw"><table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>&lt;u&gt;2&lt;/u&gt;</td></tr></table></div>',
-    '<div class="code"><div class="code-h">run.js</div><pre>const x = &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;;</pre></div>',
+    '<div class="code"><div class="code-h">&lt;run&gt;.js</div><pre>const x = &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;;</pre></div>',
     '<p>&lt;script&gt;alert(2)&lt;/script&gt;<br>&lt;img src=x onerror=alert(3)&gt;<br>##### five hashes</p><div class="meta">Claude &lt;Sonnet&gt; 5</div></div>',
     '<div class="a"><p>no such role</p></div>', '<div class="u"><div class="bubble"></div></div></main>'].join('\n'));
   // whatever a chat holds: outside the style sheet, the page has only the tags the server writes itself
@@ -1240,6 +1288,7 @@ test('the log of the sandbox keeps what was run and how it ended, the newest fir
     runner.answer = null; await run('echo hi');
     runner.answer = () => ({ status: 409, json: { error: 'This sandbox belongs to another environment.' } }); await run('ls');
     runner.answer = () => ({ status: 500, type: 'text/plain', body: 'the runner broke' }); await run('broken');
+    runner.answer = () => ({ status: 400, json: { error: 'x'.repeat(400) } }); await run('refused at length');
     runner.answer = () => ({ json: { setup: 'failed', code: 3, box: 'box-2' } }); await run('after a failed setup');
     runner.answer = () => ({ json: { exit: 137, out: '', ms: 90000, timedOut: true, box: 'box-2', env: 'my-env', blocked: ['evil.example'], disk: { killed: true } } }); await run('c'.repeat(3000), { env: { id: 'sent-env' } });
     runner.answer = () => ({ json: { exit: 0, box: 'box-9' } }); await run('the runner names no environment', { env: { id: 'i'.repeat(60) } }); await run('and the page no id', { env: { image: 'dev' } });
@@ -1256,6 +1305,7 @@ test('the log of the sandbox keeps what was run and how it ended, the newest fir
     { what: 'run', chat: 'chat-0002', env: 'i'.repeat(40), box: 'box-9', cmd: 'the runner names no environment', exit: 0 },
     { what: 'run', chat: 'chat-0002', env: 'my-env', box: 'box-2', cmd: 'c'.repeat(2000), exit: 137, ms: 90000, timedOut: true, blocked: ['evil.example'], killed: true },
     { what: 'run', chat: 'chat-0002', env: 'default', box: 'box-2', cmd: 'after a failed setup', error: 'setup failed with exit code 3' },
+    { what: 'run', chat: 'chat-0002', env: 'default', cmd: 'refused at length', error: 'x'.repeat(300) },
     { what: 'run', chat: 'chat-0002', env: 'default', cmd: 'broken', error: '500' },
     { what: 'run', chat: 'chat-0002', env: 'default', cmd: 'ls', error: 'This sandbox belongs to another environment.' },
     { what: 'run', chat: 'chat-0002', env: 'default', box: 'box-1', cmd: 'echo hi', exit: 0, ms: 5 }]);
@@ -1364,7 +1414,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
   const p = who(), mine = chat('chat-0001'); runner.answer = null;
   const put = await ok(p.post('/batch', { put: [mine, chat('chat-0002')] })), del = await ok(p.post('/batch', { del: ['chat-0002'] }));
   const set = await ok(p.put('/settings', { data: { theme: 'dark' } })), pro = await ok(p.put('/projects', { data: [{ id: 'proj-1' }] })), doc = await ok(p.put('/kb/doc-0001', { data: 'notes' }));
-  const [saved] = await save(p, [task('task-0001', { enabled: false })]), made = await share(p, { id: 'chat-0001', title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'] }, { role: 'assistant', text: 'hi', model: 'Claude' }] });
+  const [saved] = await save(p, [task('task-0001', { enabled: false })]), made = await share(p, { id: 'chat-0001', title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'] }, { role: 'model', text: 'hi', model: 'Claude' }] });
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'ls' }));
   const walk = (dir, rel = '') => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? [rel + e.name + '/', ...walk(path.join(dir, e.name), rel + e.name + '/')] : [rel + e.name]);
   const file = f => JSON.parse(fs.readFileSync(path.join(p.dir, f), 'utf8')), shared = path.join(main.dataDir, 'shares', made.id + '.json'), at = (await ok(p.get('/shares'))).shares[0].at;
@@ -1378,7 +1428,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
   assert.deepEqual(file('settings.json'), { rev: set.rev, data: { theme: 'dark' } }); assert.deepEqual(file('projects.json'), { rev: pro.rev, data: [{ id: 'proj-1' }] });
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
   assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at }] });
-  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
   const [line] = fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.deepEqual({ ...line, t: 0 }, { t: 0, what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', cmd: 'ls', exit: 0, ms: 5 });
 });
