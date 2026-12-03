@@ -1,0 +1,106 @@
+'use strict';
+// Extra software for environments: images that are a sandbox image plus a list of packages.
+//
+// An environment can list extra packages (apt, pip, npm). They are installed once, in a container of their own that
+// is then kept as an image; the sandboxes of the environment start from that image and are as locked down as any
+// other, also when they have no network. The same list on the same base image gives the same image, whoever asks.
+// That container works as root, but without anybody's files, on the firewalled sandbox network, and with only the
+// rights a package manager needs. Of the request, only package names that were checked reach it.
+// The script that installs the packages, and what a package may be called, are in packages.js.
+const { gone, unframe } = require('./docker');
+const { USER, BUILT, nameOf } = require('./sandbox');
+const { BUILD_SH, buildEnv } = require('./packages');
+const { fail } = require('./util');
+
+// docker: one request to Docker. images(): the images on offer. memLimits(): { one, total } in MB. freeMb(): room
+// on the server's disk. NET: the Docker network the installing container uses. MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN,
+// BUILT_KEEP_DAYS, MIN_FREE: settings. clock(): the time now. sleep(ms): waits. log(...): a line for the log of
+// the server. randomHex(n): n random bytes as text. Returns { builtReady, tidy }.
+module.exports = function createSoftware({ docker, images, memLimits, freeMb, NET, MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, MIN_FREE, clock, sleep, log, randomHex }) {
+  const BORN = clock(), INSTANCE = randomHex(6);   // this start of the runner
+  const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
+  const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
+  let buildChain = Promise.resolve();              // one at a time
+  const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
+  // Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or has
+  // changed since (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room
+  // is needed, the ones unused longest. Returns how many are left.
+  async function cleanBuilt(need = 0) {
+    const all = await docker('GET', `/images/json?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.built=1'] }))}`);
+    const used = new Set((await docker('GET', '/containers/json?all=1')).map(c => c.ImageID));
+    const bases = new Set([...(await images()).values()].map(x => x.print).filter(Boolean));
+    const orphan = im => { const base = (im.Labels || {})['sleutel.base']; return !!base && bases.size > 0 && !bases.has(base); };
+    const tagOf = im => ((im.RepoTags || []).find(t => t.startsWith(BUILT + ':')) || '').slice(BUILT.length + 1);
+    const last = im => builtUse.get(tagOf(im)) || Math.max(BORN, im.Created * 1000);   // unknown after a restart: counted from then
+    let left = all.length;
+    for (const im of all.filter(im => !used.has(im.Id)).sort((a, b) => orphan(b) - orphan(a) || last(a) - last(b))) {
+      if (!orphan(im) && clock() - last(im) <= BUILT_KEEP_DAYS * 86400000 && left + need <= MAX_BUILT) continue;
+      await docker('DELETE', `/images/${im.Id}`).then(() => { left--; }, () => {});
+    }
+    return left;
+  }
+  async function build(spec, st) {
+    const b = spec.build, name = `sbx-build-${b.hash}`, mb = 1048576;
+    try {
+      if (await cleanBuilt(1) >= MAX_BUILT) throw fail(507, `The server keeps at most ${MAX_BUILT} images with extra software, and all of them are in use by sandboxes. Remove sandboxes that are not needed any more.`);
+      const free = freeMb(); if (free != null && free < MIN_FREE + 1024) throw fail(507, 'The disk of the server is nearly full, so the extra software cannot be installed right now.');
+      await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});             // left by a runner that was stopped halfway
+      const mem = Math.min((await memLimits()).one, 2048);
+      await docker('POST', `/containers/create?name=${name}`, {
+        Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
+        Env: buildEnv(b),
+        Labels: { 'sleutel.sandbox.image': '', 'sleutel.runner': INSTANCE },   // the image made from this is not one to pick from the list
+        HostConfig: {
+          NetworkMode: NET, Init: true, CapDrop: ['ALL'], CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID', 'KILL', 'SYS_CHROOT', 'SETFCAP'], SecurityOpt: ['no-new-privileges'],
+          Memory: mem * mb, MemorySwap: mem * mb, NanoCpus: Math.round(MAX_CPUS * 1e9), PidsLimit: 512,
+          LogConfig: { Type: 'json-file', Config: { 'max-size': '2m', 'max-file': '1' } }, RestartPolicy: { Name: 'no' },
+        },
+      });
+      await docker('POST', `/containers/${name}/start`);
+      const until = clock() + BUILD_MAX_MIN * 60000;
+      let info, why = '';
+      for (;;) {
+        await sleep(1000);
+        info = await docker('GET', `/containers/${name}/json`);
+        st.log = await buildLog(name);
+        if (!info.State.Running) break;
+        const f = freeMb();
+        why = clock() > until ? `installing took longer than ${BUILD_MAX_MIN} minutes` : f != null && f < MIN_FREE ? 'the disk of the server is nearly full' : '';
+        if (why) { await docker('POST', `/containers/${name}/kill`).catch(() => {}); throw fail(500, `Stopped, because ${why}.`); }
+      }
+      if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: clock() }); return; }
+      const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.basePrint}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
+      await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
+      builds.delete(b.hash);
+    } catch (e) {
+      if (!Number.isInteger(e.code)) log('build', e.message);
+      Object.assign(st, { state: 'failed', code: 1, at: clock(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (Number.isInteger(e.code) ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
+    } finally { await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {}); }
+  }
+  // null when the image of this environment is there, else how installing its software stands.
+  async function builtReady(spec) {
+    const b = spec.build; builtUse.set(b.hash, clock());
+    if (await docker('GET', `/images/${spec.ref}/json`).catch(gone)) return null;
+    let st = builds.get(b.hash);
+    if (!st || (st.state === 'failed' && clock() - st.at > 120000)) {                    // what failed is tried again after two minutes
+      st = { state: 'running', at: clock(), code: 0, started: false, log: 'Waiting until the software of another environment is installed.' };
+      builds.set(b.hash, st);
+      buildChain = buildChain.then(() => { st.started = true; st.log = ''; return build(spec, st); }).catch(() => {});
+    }
+    return st;
+  }
+  // For the clean-up that runs every minute (now: the time that pass began): containers that were installing
+  // software for a runner that is gone, and images with software nobody uses.
+  async function tidy(now) {
+    const left = await docker('GET', `/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ name: ['sbx-build-'] }))}`).catch(() => []);
+    for (const c of left) {
+      if (!nameOf(c).startsWith('sbx-build-')) continue;
+      const st = builds.get(nameOf(c).slice('sbx-build-'.length)), mine = (c.Labels || {})['sleutel.runner'] === INSTANCE;
+      // One of this start that is not known as running is a left-over. One of another start may belong to a second
+      // runner on the same Docker (a test machine): that one only goes when it is older than installing may take.
+      if (mine ? !(st && st.state === 'running') : now - c.Created * 1000 > (BUILD_MAX_MIN + 5) * 60000) await docker('DELETE', `/containers/${c.Id}?force=1&v=1`).catch(() => {});
+    }
+    if (MAX_BUILT > 0) await cleanBuilt().catch(() => {});
+  }
+  return { builtReady, tidy };
+};
