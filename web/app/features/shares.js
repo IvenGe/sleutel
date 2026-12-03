@@ -1,4 +1,5 @@
 // Shared links: a read-only copy of a chat that anyone with the link can open.
+import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
@@ -29,6 +30,10 @@ export async function unshare(list) {
   for (const x of list) { try { await SYNC.api('DELETE', '/share/' + x.id, {}); shares = shares.filter(y => y.id !== x.id); } catch { toast('The server could not be reached.'); return; } }
   toast('Sharing stopped. The link no longer works.');
 }
+// For the menu of a chat in the list (a list that main.js gives to ui/sidebar.js): share the chat with a link, and
+// stop sharing it once it has one. A private chat is never shared.
+export const shareEntries = c => [...(c.private ? [] : [{ label: 'Share link', icon: I.share, run: () => shareChat(c) }]),
+  ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => unshare(sharesOf(c.id)) }] : [])];
 export function openShares() { openSettingsTab('auto'); }
 export async function fillShares(body) {
   body.textContent = '';

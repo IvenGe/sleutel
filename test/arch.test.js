@@ -77,8 +77,6 @@ ui/settings-pages.js -> features/shares.js
 ui/settings-pages.js -> features/tasks.js
 ui/settings-pages.js -> features/voice.js
 ui/settings-pages.js -> sandbox/settings.js
-ui/sidebar.js -> features/projects.js
-ui/sidebar.js -> features/shares.js
 `.split('\n').map(s => s.trim()).filter(Boolean);
 
 function modules(dir = APP, out = []) {

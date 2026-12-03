@@ -95,6 +95,10 @@ import { canvasBlock, canvasButton } from './features/canvas.js';
 import { comparePart } from './features/compare.js';
 import { pythonBlock } from './features/python.js';
 import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
+import { setChatMenu, setProjectRows } from './ui/sidebar.js';
+import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
+import { editProject, projectItem } from './features/projects.js';
+import { shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
 setMessageActions({                             // the row under a message, left to right
@@ -102,6 +106,8 @@ setMessageActions({                             // the row under a message, left
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
+setProjectRows({ row: projectItem, create: () => editProject(null) });       // the projects above the list of chats
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
 // ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();

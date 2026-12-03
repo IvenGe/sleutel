@@ -105,6 +105,28 @@ test('findChats: the text of a message is what textOf gives', async () => {
   assert.deepStrictEqual(ids(findChats(list, 'secret', m => m.role === 'user' ? '' : m.text)), []);
 });
 
+test('groupChats: pinned chats first, then the others, and archived chats only when they are asked for', async () => {
+  const { groupChats } = await load();
+  const a = chat('a', 'A', 1, [], { pinned: true }), b = chat('b', 'B', 2), c = chat('c', 'C', 3, [], { archived: true }), d = chat('d', 'D', 4, [], { labels: ['work'] });
+  const names = r => r.groups.map(([name, items]) => [name, items.map(x => x.id)]);
+  const plain = groupChats([d, c, b, a], { searching: false, labelFilter: null, showArchived: false, inProject: null });
+  assert.deepStrictEqual(names(plain), [['Pinned', ['a']], ['Chats', ['d', 'b']]]);
+  assert.deepStrictEqual([plain.list.map(x => x.id), plain.archived.map(x => x.id)], [['d', 'b', 'a'], ['c']]);
+  assert.deepStrictEqual(names(groupChats([d, c, b, a], { searching: false, labelFilter: null, showArchived: true, inProject: null })), [['Pinned', ['a']], ['Chats', ['d', 'b']], ['Archived', ['c']]]);
+  assert.deepStrictEqual(names(groupChats([d, c, b], { searching: false, labelFilter: null, showArchived: false, inProject: { name: 'Trip' } })), [['Chats in Trip', ['d', 'b']]], 'a group without chats has no heading');
+  assert.deepStrictEqual(names(groupChats([d, c, b, a], { searching: false, labelFilter: 'work', showArchived: true, inProject: null })), [['#work', ['d']]]);
+  assert.deepStrictEqual(names(groupChats([], { searching: false, labelFilter: null, showArchived: true, inProject: null })), []);
+});
+
+test('groupChats: a search gives one group with a count, archived chats among the others', async () => {
+  const { groupChats } = await load();
+  const a = chat('a', 'A', 1, [], { pinned: true }), c = chat('c', 'C', 3, [], { archived: true });
+  const r = groupChats([c, a], { searching: true, labelFilter: null, showArchived: false, inProject: { name: 'Trip' } });
+  assert.deepStrictEqual(r.groups.map(([name, items]) => [name, items.map(x => x.id)]), [['2 results', ['c', 'a']]]);
+  assert.deepStrictEqual(groupChats([a], { searching: true, labelFilter: null, showArchived: true, inProject: null }).groups[0][0], '1 result');
+  assert.deepStrictEqual(groupChats([], { searching: true, labelFilter: null, showArchived: true, inProject: null }).groups, []);
+});
+
 test('labelsFrom: what is typed in the Labels box becomes at most twelve tidy labels', async () => {
   const { labelsFrom } = await load();
   assert.deepStrictEqual(labelsFrom(' #Big Ideas; servers,, work , servers'), ['big-ideas', 'servers', 'work']);

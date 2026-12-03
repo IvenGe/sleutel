@@ -45,6 +45,17 @@ export function findChats(list, raw, textOf) {
   }
   return { list: out, terms, tags, snips };
 }
+// Which of the found chats the list shows, and under which headings. pool: the chats found, best first; searching:
+// something was typed; labelFilter: the label that was clicked; inProject: the project whose chats are listed.
+// Gives { list: the chats shown, archived: the archived chats among the found ones, groups: [[heading, chats], ...] }.
+// A search shows archived chats between the others; without one they are a group of their own, shown when asked for.
+export function groupChats(pool, { searching, labelFilter, showArchived, inProject }) {
+  if (labelFilter) pool = pool.filter(c => (c.labels || []).includes(labelFilter));
+  const archived = pool.filter(c => c.archived), list = searching ? pool : pool.filter(c => !c.archived);
+  const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}`, list]] : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];
+  if (!searching && showArchived) groups.push(['Archived', archived]);
+  return { list, archived, groups: groups.filter(([, items]) => items.length) };
+}
 // The labels typed in the Labels box: separated by commas, lower case, words joined with -, each once, twelve at most.
 export const labelsFrom = text => [...new Set(text.split(/[,;]+/).map(x => x.trim().replace(/^#+/, '').trim().toLowerCase().replace(/\s+/g, '-')).filter(Boolean))].slice(0, 12);
 // Every label in use in these chats, each once, in the order they are met.
