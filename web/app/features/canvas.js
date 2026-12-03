@@ -21,6 +21,8 @@ export function openCanvas(chat, { title, kind, lang, text, file }) {
   canvasView = chat.canvas.kind === 'doc' && text ? 'view' : 'edit';
   saveChats(); paintCanvas();
 }
+// The / command: the canvas of the open chat comes back, or an empty one opens when the chat has none.
+export const canvasCommand = { name: 'canvas', note: 'open the canvas', run: ({ chat }) => { if (chat && chat.canvas) { chat.canvas.open = true; saveChats(); paintCanvas(); } else openCanvas(chat, { title: 'Untitled', kind: 'doc', text: '' }); } };
 export function canvasNote(chat) {
   const cv = chat.canvas, t = cv.versions[cv.vi].text;
   return `The user has "${cv.title}" open in a canvas next to the chat (${cv.kind === 'code' ? 'code' + (cv.lang ? ', ' + cv.lang : '') : 'document'}). Its current text:\n<canvas>\n${t.slice(0, 60000)}\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.`;

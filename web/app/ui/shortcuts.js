@@ -36,6 +36,7 @@ export function openShortcuts() {
     body.append(g, p);
   });
 }
+export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');

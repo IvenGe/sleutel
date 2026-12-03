@@ -40,6 +40,7 @@ export function addSpend(prov, model, u) {
   saveSettings();
 }
 export function openCosts() { openSettingsTab('usage'); }
+export const costsCommand = { name: 'costs', note: 'show what you spent', run: () => openCosts() };
 export function fillCosts(body) {
   body.textContent = ''; {
     const now = new Date(), m = dayKey().slice(0, 7), month = monthSpend(m), today = daySpend(dayKey());

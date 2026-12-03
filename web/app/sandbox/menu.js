@@ -18,6 +18,7 @@ export function toggleSandbox() {
   if (!S.sandbox.on && !SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
 }
+export const computerCommand = { name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() };
 // Picking an environment counts for the chat that is open and for new chats; other chats stay where they were.
 export function pickEnv(id) {
   if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }

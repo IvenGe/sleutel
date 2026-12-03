@@ -56,6 +56,7 @@ function editTask(t) {
     } });
 }
 export function openTasks() { openSettingsTab('auto'); }
+export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
 export async function fillTasks(box) {
   const blocked = tasksBlocked();
   box.textContent = ''; const p0 = el('p', 'pn-note'); p0.textContent = blocked || 'Loading…'; box.appendChild(p0);

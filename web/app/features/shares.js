@@ -24,6 +24,8 @@ export async function shareChat(c) {
   try { const j = await SYNC.api('POST', '/share', { chat: snap }); shares.push({ id: j.id, title: c.title, chatId: c.id, at: Date.now() }); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
   catch { toast('The link could not be made. Try again.'); }
 }
+// The / command that shares the open chat. A private chat is never shared.
+export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
 export async function unshare(list) {
   for (const x of list) { try { await SYNC.api('DELETE', '/share/' + x.id, {}); shares = shares.filter(y => y.id !== x.id); } catch { toast('The server could not be reached.'); return; } }

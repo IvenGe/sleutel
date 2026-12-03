@@ -5,7 +5,7 @@ import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
-import { envGone, envName, envSpec } from './envs.js';
+import { envGone, envName, envOfChat, envSpec } from './envs.js';
 import { sbxCall, sbxHas } from './api.js';
 import { sandboxFilesEl, sbxPause } from './tool.js';
 
@@ -13,6 +13,8 @@ import { sandboxFilesEl, sbxPause } from './tool.js';
 // The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
 // With a chat it is the sandbox of that chat; without one, a sandbox for trying things (or the shared workspace).
 const termHistory = [];
+// The / command: the terminal in the sandbox of the open chat.
+export const terminalCommand = { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: ({ chat }) => openTerminal(envOfChat(chat), chat) };
 export function openTerminal(e, chat) {
   if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
   if (chat && envGone(chat)) { toast('The environment of this chat no longer exists. Pick another one first.'); return; }

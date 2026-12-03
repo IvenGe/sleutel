@@ -55,6 +55,8 @@ function pickCompare(chat, m, k) {
 export const compareEntry = () => ({ label: 'Compare models', sub: 'Answers from 2 or 3 models side by side', icon: I.cols, right: S.compare.on ? 'On' : ' ', run: openCompareMenu });
 // Compare models as a pill.
 export const comparePill = () => S.compare.on && { text: 'Compare', title: 'Other models answer too, side by side', remove() { S.compare.on = false; saveSettings(); renderModes(); } };
+// The / command that switches Compare models. Switched on with nothing to compare with, it opens the menu to pick a model.
+export const compareCommand = { name: 'compare', note: 'turn Compare models on or off', run: () => { S.compare.on = !S.compare.on; saveSettings(); renderModes(); toast(S.compare.on ? 'Compare models on' : 'Compare models off'); if (S.compare.on && !(S.compare.models || []).length) openCompareMenu(); } };
 export function openCompareMenu() {
   const chosen = S.compare.models || [], items = [
     { label: 'Compare models', icon: I.cols, checked: S.compare.on, run: () => { S.compare.on = !S.compare.on; if (S.compare.on && !chosen.length) toast('Pick one or two models to compare with'); saveSettings(); renderModes(); openCompareMenu(); } },

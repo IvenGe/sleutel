@@ -4,6 +4,7 @@ import { $ } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { paintUser } from '../ui/theme.js';
+import { newChat, renderAll } from '../ui/navigation.js';
 
 // A private chat lives only while it is open. Leaving it (new chat, other chat, project) removes it.
 export function dropPrivate() {
@@ -23,3 +24,5 @@ export function paintPrivate() {
   if (inPrivate) document.title = 'Private chat – Sleutel';
   paintUser();
 }
+// The / command that starts a private chat. A new chat always starts as an ordinary one, so it is made private after that.
+export const privateCommand = { name: 'private', note: 'start a private chat', run: () => { newChat(); app.privateNext = true; renderAll(); } };

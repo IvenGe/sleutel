@@ -101,6 +101,8 @@ export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents 
 export const councilPill = ({ chat }) => S.council.on && { text: `${S.council.agents.length} agents${mixOn() && mixServices(chat).length > 1 ? ', mixed' : ''}`,
   title: `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`,
   remove() { S.council.on = false; saveSettings(); renderModes(); } };
+// The / command that switches Multi-agent.
+export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } };
 function openMixService(p) {
   const on = mixChosen(p), toggle = () => { const cur = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : MIX_ORDER.slice(); S.council.svcs = on ? cur.filter(x => x !== p) : [...cur, p]; saveSettings(); renderModes(); openMixService(p); };
   const items = [{ label: 'Back', icon: I.back, run: openCouncilMenu },

@@ -117,6 +117,8 @@ export function paintPlan() {
 export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : ' ', run: openPlanMenu });
 // Work plan as a pill above the message box.
 export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
+// The / command that switches Work plan.
+export const planCommand = { name: 'plan', note: 'turn Work plan on or off', run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); toast(S.planMode ? 'Work plan on' : 'Work plan off'); } };
 export function openPlanMenu() {
   subMenu([
     { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, checked: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },

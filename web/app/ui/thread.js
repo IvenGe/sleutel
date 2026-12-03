@@ -127,6 +127,8 @@ export function branchChat(chat, i, draft) {
   if (draft) { const inp = $('input'); inp.value = draft; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   toast(draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat');
 }
+// The / command that branches the open chat after its last message.
+export const branchCommand = { name: 'branch', note: 'copy this chat into a new one and continue there', run: ({ chat }) => { if (chat && chat.messages.length) branchChat(chat, chat.messages.length - 1); else toast('Start a chat first'); } };
 /* ---- turn a message you wrote into a / prompt ---- */
 function promptFromText(text) {
   const name = (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24);
