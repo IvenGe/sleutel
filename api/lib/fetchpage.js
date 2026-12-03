@@ -1,45 +1,82 @@
 'use strict';
 // Reading a web page for the user: the browser cannot fetch pages of other sites, so the server does it. Follows
-// redirects, unpacks compressed answers, stops at a size limit, and gives text as text and anything else as
-// base64. Also the route POST /fetch. Not here: which addresses count as private (addresses.js).
+// redirects, unpacks compressed answers, stops at a size limit and at a time limit, and gives text as text and
+// anything else as base64. Also the route POST /fetch. Not here: which addresses count as private (addresses.js).
+// The page is whatever a stranger's server sends: nothing it does may hang this request or end the process.
 const net = require('net');
 const zlib = require('zlib');
 
+const fail = (message, code) => Object.assign(new Error(message), { code });
+
 // http, https: what makes the request (node's modules). privateIp(ip): is this address private?
 // lookup: finds the address of a name and refuses private ones. allowed(email): may this person read one more page?
-module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000 }) {
-  function getOnce(u) {
+// timeoutMs: how long a site may stay silent. totalMs: how long reading one page may take in all, redirects included.
+module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000, totalMs = 30000 }) {
+  // One request; a redirect is given back, not followed. late: a signal that fires when the reading as a whole took too long.
+  function getOnce(u, late) {
     return new Promise((resolve, reject) => {
-      const mod = u.protocol === 'https:' ? https : http;
-      if (net.isIP(u.hostname.replace(/^\[|\]$/g, '')) && privateIp(u.hostname.replace(/^\[|\]$/g, ''))) return reject(Object.assign(new Error('That address is not on the public internet.'), { code: 'EPRIVATE' }));
+      const mod = u.protocol === 'https:' ? https : http, host = u.hostname.replace(/^\[|\]$/g, '');
+      if (net.isIP(host) && privateIp(host)) return reject(fail('That address is not on the public internet.', 'EPRIVATE'));
+      if (late.aborted) return reject(fail('The page took too long to load.', 'ETIMEDOUT'));
+      let body = null;      // what the page is read from, once the site has answered
+      // Gives up on this request: the caller hears why, and nothing more is read.
+      const stop = e => { reject(e); req.destroy(); if (body) body.destroy(); };
       const req = mod.request(u, { method: 'GET', lookup, timeout: timeoutMs, headers: {
         'user-agent': 'Mozilla/5.0 (compatible; Sleutel/1.0; +https://sleutel.schreiffaut.be)', accept: 'text/html,application/xhtml+xml,application/pdf,text/plain,application/json;q=0.9,*/*;q=0.5',
         'accept-language': 'en;q=0.9,nl;q=0.8,fr;q=0.7', 'accept-encoding': 'gzip, deflate, br' } }, res => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) { res.resume(); return resolve({ redirect: new URL(res.headers.location, u) }); }
-        const enc = (res.headers['content-encoding'] || '').toLowerCase();
-        const stream = enc === 'gzip' ? res.pipe(zlib.createGunzip()) : enc === 'deflate' ? res.pipe(zlib.createInflate()) : enc === 'br' ? res.pipe(zlib.createBrotliDecompress()) : res;
-        const chunks = []; let size = 0, cut = false;
-        stream.on('data', c => { size += c.length; if (size > maxBytes) { cut = true; chunks.push(c.slice(0, Math.max(0, c.length - (size - maxBytes)))); req.destroy(); stream.destroy(); finish(); } else chunks.push(c); });
-        let done = false; const finish = () => { if (done) return; done = true; resolve({ status: res.statusCode, type: String(res.headers['content-type'] || ''), body: Buffer.concat(chunks), cut }); };
-        stream.on('end', finish); stream.on('error', e => { if (cut) finish(); else reject(e); });
+        // This runs when the site answers, outside every promise: a failure in here that nobody caught would end the process.
+        try { answer(res); } catch (e) { stop(e); }
       });
-      req.on('timeout', () => req.destroy(Object.assign(new Error('The page took too long to answer.'), { code: 'ETIMEDOUT' })));
+      function answer(res) {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          let to; try { to = new URL(res.headers.location, u); } catch { throw fail('That page sends you on to something that is not a web address.', 400); }
+          resolve({ redirect: to });
+          return req.destroy();      // what else that answer holds is not read: it may be without end
+        }
+        const enc = (res.headers['content-encoding'] || '').toLowerCase();
+        const unzip = enc === 'gzip' ? zlib.createGunzip() : enc === 'deflate' ? zlib.createInflate() : enc === 'br' ? zlib.createBrotliDecompress() : null;
+        const chunks = []; let size = 0, cut = false, done = false;
+        const finish = () => { if (done) return; done = true; resolve({ status: res.statusCode, type: String(res.headers['content-type'] || ''), body: Buffer.concat(chunks), cut }); };
+        body = unzip || res;
+        body.on('data', c => { size += c.length; if (size > maxBytes) { cut = true; chunks.push(c.slice(0, Math.max(0, c.length - (size - maxBytes)))); finish(); req.destroy(); body.destroy(); } else chunks.push(c); });
+        body.on('end', finish);
+        // A page that stops before its end is an error, never half a page. After the size limit it is this reader
+        // that broke off, so what follows from that is no error.
+        const broke = e => { if (cut) finish(); else stop(fail('The page broke off before it was complete.', e.code || 'ECONNRESET')); };
+        res.on('error', broke);
+        if (unzip) {
+          // Every failure of the unpacking has to end here, also one that comes after the site's answer has ended:
+          // a failure of a stream that nobody listens to ends the process. Z_BUF_ERROR: the packed page stops short.
+          unzip.on('error', e => {
+            if (e.code !== 'Z_BUF_ERROR') return cut ? finish() : stop(fail('The page could not be unpacked.', e.code));
+            if (unzip.bytesWritten) broke(e); else finish();      // nothing was sent at all: an empty page, as a browser takes it
+          });
+          res.pipe(unzip);
+        }
+      }
+      late.addEventListener('abort', () => stop(fail('The page took too long to load.', 'ETIMEDOUT')), { once: true });
+      req.on('timeout', () => stop(fail('The page took too long to answer.', 'ETIMEDOUT')));
       req.on('error', reject); req.end();
     });
   }
   // raw: the address as the user gave it. Gives { url, status, type, cut } with text or base64; fails with code 400
   // for an address that is not read at all, and with the network's own error otherwise.
   async function fetchPage(raw) {
-    let u; try { u = new URL(raw); } catch { throw Object.assign(new Error('That is not a web address.'), { code: 400 }); }
-    for (let hop = 0; hop < 6; hop++) {
-      if (!/^https?:$/.test(u.protocol)) throw Object.assign(new Error('Only http and https pages can be read.'), { code: 400 });
-      if (u.username || u.password) throw Object.assign(new Error('Addresses with a password are not read.'), { code: 400 });
-      const r = await getOnce(u);
-      if (r.redirect) { u = r.redirect; continue; }
-      const binary = !/^(text\/|application\/(json|xml|xhtml\+xml|rss\+xml|atom\+xml|javascript|ld\+json))/i.test(r.type) || /pdf/i.test(r.type);
-      return { url: u.href, status: r.status, type: r.type.split(';')[0].trim(), cut: r.cut, ...(binary ? { base64: r.body.toString('base64') } : { text: decodeBody(r.body, r.type) }) };
-    }
-    throw Object.assign(new Error('Too many redirects.'), { code: 400 });
+    let u; try { u = new URL(raw); } catch { throw fail('That is not a web address.', 400); }
+    // The silence limit of a request starts again with every byte, so a site that sends a little now and then
+    // could keep a request busy without end: the whole reading gets one limit as well.
+    const late = new AbortController(), timer = setTimeout(() => late.abort(), totalMs);
+    try {
+      for (let hop = 0; hop < 6; hop++) {
+        if (!/^https?:$/.test(u.protocol)) throw fail('Only http and https pages can be read.', 400);
+        if (u.username || u.password) throw fail('Addresses with a password are not read.', 400);
+        const r = await getOnce(u, late.signal);
+        if (r.redirect) { u = r.redirect; continue; }
+        const binary = !/^(text\/|application\/(json|xml|xhtml\+xml|rss\+xml|atom\+xml|javascript|ld\+json))/i.test(r.type) || /pdf/i.test(r.type);
+        return { url: u.href, status: r.status, type: r.type.split(';')[0].trim(), cut: r.cut, ...(binary ? { base64: r.body.toString('base64') } : { text: decodeBody(r.body, r.type) }) };
+      }
+      throw fail('Too many redirects.', 400);
+    } finally { clearTimeout(timer); }
   }
   function decodeBody(buf, type) {
     let cs = (/charset=([\w-]+)/i.exec(type) || [])[1];

@@ -139,6 +139,9 @@ async function internet() {
       '/cut': () => { res.writeHead(200, { ...plain, 'content-length': '1000' }); res.write('half', () => res.socket.destroy()); },
       '/gzip-cut': () => { res.writeHead(200, { ...plain, 'content-encoding': 'gzip' }); res.write(zlib.gzipSync('x'.repeat(100000)).subarray(0, 50), () => res.socket.destroy()); },
       '/gzip-bad': () => page(200, { ...plain, 'content-encoding': 'gzip' }, 'this is not gzip'),
+      '/gzip-short': () => page(200, { ...plain, 'content-encoding': 'gzip' }, zlib.gzipSync('x'.repeat(100000)).subarray(0, 50)),      // the answer ends as it should, the packed page in it does not
+      '/gzip-empty': () => page(200, { ...plain, 'content-encoding': 'gzip' }, ''),
+      '/drip': () => { res.writeHead(200, plain); const t = setInterval(() => res.write('.'), 500); res.on('close', () => clearInterval(t)); },      // a little now and then, without end
       '/never': () => {},      // no answer at all
     };
     (pages[u.pathname] || (() => page(404, plain, 'no such page')))();
@@ -780,17 +783,28 @@ test('a page that breaks off halfway, or is not what it says, gives an error and
   for (const route of ['cut', 'gzip-bad']) { const r = await page(p, 'http://web.test/' + route); assert.equal(r.status, 502, route + ' -> ' + r.text); assert.ok(r.json.error.length > 0); }
 });
 
-test('a compressed page that breaks off halfway gives an error too', { skip: NET, todo: 'the request for it is never answered' }, async () => {
+test('a compressed page that breaks off halfway gives an error too', { skip: NET }, async () => {
   const status = await page(who(online), 'http://web.test/gzip-cut', { signal: AbortSignal.timeout(2000) }).then(r => r.status, () => 'no answer in two seconds');
   assert.equal(status, 502);
 });
 
-test('a page that sends the API on to something that is no address at all gives an error', { skip: NET, todo: 'the API process exits: that address is read where no error is caught' }, async () => {
-  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own, because this one goes down
+test('a compressed page that stops short in an answer that ends as it should gives an error, and the server stays up', { skip: NET }, async () => {
+  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own: a failure here would take it down
   try {
-    for (const to of ['http://[', 'http://web.test:99999/']) {
-      const status = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/to?u=' + encodeURIComponent(to) }).then(r => r.status, () => 'no answer');
-      assert.ok(status === 400 || status === 502, `a redirect to ${to} gets ${status}`);
+    const r = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/gzip-short' });
+    assert.equal(r.status, 502, r.text); assert.deepEqual(r.json, { error: 'The page broke off before it was complete.' });
+    assert.deepEqual(await ok(call(app, 'POST', '/api/fetch', { url: 'http://web.test/gzip-empty' })), { url: 'http://web.test/gzip-empty', status: 200, type: 'text/plain', cut: false, text: '' });      // nothing at all is an empty page
+    await sleep(100);
+    assert.equal((await call(app, 'GET', '/api/health')).status, 200);
+  } finally { await app.stop(); }
+});
+
+test('a page that sends the API on to something that is no address at all gives an error', { skip: NET }, async () => {
+  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own: a failure here would take it down
+  try {
+    for (const to of ['http://[', 'http://web.test:99999/', 'http://', 'http://web .test/']) {
+      const r = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/to?u=' + encodeURIComponent(to) });
+      assert.equal(r.status, 400, `a redirect to ${to} -> ${r.text}`); assert.deepEqual(r.json, { error: 'That page sends you on to something that is not a web address.' });
     }
     assert.equal((await call(app, 'GET', '/api/health')).status, 200);
   } finally { await app.stop(); }
@@ -799,6 +813,12 @@ test('a page that sends the API on to something that is no address at all gives 
 test('a page that does not answer within 15 seconds is given up on', { skip: NET || SLOW }, async () => {
   const r = await page(who(online), 'http://web.test/never');
   assert.equal(r.status, 502); assert.deepEqual(r.json, { error: 'The page took too long to answer.' });
+});
+
+test('a page that keeps sending a little, without end, is given up on after 30 seconds', { skip: NET || SLOW }, async () => {
+  const t0 = Date.now(), r = await page(who(online), 'http://web.test/drip', { wait: 45000 });
+  assert.equal(r.status, 502); assert.deepEqual(r.json, { error: 'The page took too long to load.' });
+  assert.ok(Date.now() - t0 >= 29000 && Date.now() - t0 < 40000, `after ${Date.now() - t0} ms`);
 });
 
 /* ---------------- scheduled tasks: saving ---------------- */

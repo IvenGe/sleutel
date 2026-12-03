@@ -11,18 +11,25 @@ const { privateIp } = require('../../lib/addresses');
 const { call } = require('./fakes');
 
 // pages: address -> { status, headers, body or chunks }, an Error (the connection fails), or 'silent' (no answer).
+// A page with breaks: true loses its connection after what it sent; one with drips sends a little now and then,
+// without end (true: a dot at a time; bytes: those, one at a time). asked keeps what was asked, with the request
+// and the answer of the site.
 function fakeWeb(pages) {
   const asked = [];
+  const breaking = chunks => { const list = [...chunks]; return new Readable({ read() { if (list.length) this.push(list.shift()); else setImmediate(() => this.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))); } }); };
+  const dripping = bytes => { let timer, i = 0; return new Readable({ read() { if (!timer) timer = setInterval(() => { if (bytes === true) this.push('.'); else if (i < bytes.length) this.push(bytes.subarray(i, ++i)); }, 2); }, destroy(e, done) { clearInterval(timer); done(e); } }); };
   const mod = name => ({ request(u, options, cb) {
-    const req = new EventEmitter();
-    req.destroy = err => { req.destroyed = true; if (err) setImmediate(() => req.emit('error', err)); };
+    const req = new EventEmitter(), seen = { url: u.href, via: name, options, req };
+    // Giving up a request closes its connection: what the site was still sending is not read any more.
+    req.destroy = err => { req.destroyed = true; if (seen.res) seen.res.destroy(); if (err) setImmediate(() => req.emit('error', err)); };
     req.end = () => setImmediate(() => {
-      asked.push({ url: u.href, via: name, options });
+      asked.push(seen);
       const page = pages[u.href];
       if (!page) return req.emit('error', Object.assign(new Error('getaddrinfo ENOTFOUND ' + u.hostname), { code: 'ENOTFOUND' }));
       if (page instanceof Error) return req.emit('error', page);
       if (page === 'silent') return req.emit('timeout');
-      const res = Readable.from(page.chunks || [Buffer.from(page.body === undefined ? '' : page.body)], { objectMode: false });
+      const chunks = page.chunks || [Buffer.from(page.body === undefined ? '' : page.body)];
+      const res = seen.res = page.drips ? dripping(page.drips) : page.breaks ? breaking(chunks) : Readable.from(chunks, { objectMode: false });
       res.statusCode = page.status || 200; res.headers = page.headers || {};
       cb(res);
     });
@@ -37,6 +44,9 @@ function setup(pages, more = {}) {
 }
 const html = (body, type = 'text/html; charset=utf-8') => ({ headers: { 'content-type': type }, body });
 const fails = (promise, code, message) => assert.rejects(promise, e => { assert.equal(e.code, code); if (message) assert.equal(e.message, message); return true; });
+// A reading that must not keep a test waiting: after a second it fails, and says that nothing came.
+const soon = promise => { let timer; return Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer in a second')), 1000); })]).finally(() => clearTimeout(timer)); };
+const packed = (how, text) => ({ gzip: zlib.gzipSync, deflate: zlib.deflateSync, br: zlib.brotliCompressSync })[how](text);
 
 test('a page of text comes back as text, with where it was found and what it is', async () => {
   const { reader, web } = setup({ 'http://example.com/a?b=1': html('<h1>Hello</h1>') });
@@ -148,9 +158,33 @@ test('a page that was packed for the trip is unpacked', async () => {
   assert.equal((await reader.fetchPage('http://example.com/unknown')).text, 'left as it is');
 });
 
-test('a page that says it is packed but is not gives the failure of the unpacking', async () => {
-  const { reader } = setup({ 'http://example.com/': { headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' }, body: 'this is not gzip' } });
-  await assert.rejects(reader.fetchPage('http://example.com/'), e => e.code === 'Z_DATA_ERROR');
+test('a page that says it is packed but is not gives the failure of the unpacking, in plain words', async () => {
+  const { reader, web } = setup({ 'http://example.com/': { headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' }, body: 'this is not gzip' } });
+  await fails(reader.fetchPage('http://example.com/'), 'Z_DATA_ERROR', 'The page could not be unpacked.');
+  assert.equal(web.asked[0].req.destroyed, true);      // nothing more is read from that site
+});
+
+test('a packed page that stops short, although the answer of the site ended as it should, is an error and not half a page', async () => {
+  const text = 'A long text that is packed. '.repeat(4000);
+  for (const how of ['gzip', 'deflate', 'br']) {
+    const all = packed(how, text), { reader } = setup({ 'http://example.com/': { headers: { 'content-type': 'text/plain', 'content-encoding': how }, chunks: [all.subarray(0, Math.floor(all.length / 2))] } });
+    await fails(soon(reader.fetchPage('http://example.com/')), 'Z_BUF_ERROR', 'The page broke off before it was complete.');
+  }
+  await new Promise(done => setTimeout(done, 20));      // a failure that nobody heard would end this process here, as it would end the API
+});
+
+test('a page whose connection is lost halfway is an error at once, packed or not', async () => {
+  const half = zlib.gzipSync('x'.repeat(100000)).subarray(0, 50);
+  const { reader, web } = setup({ 'http://example.com/plain': { headers: { 'content-type': 'text/plain' }, chunks: [Buffer.from('half a pa')], breaks: true },
+    'http://example.com/gzip': { headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' }, chunks: [half], breaks: true },
+    'http://example.com/br': { headers: { 'content-type': 'text/plain', 'content-encoding': 'br' }, chunks: [zlib.brotliCompressSync('x'.repeat(100000)).subarray(0, 8)], breaks: true } });
+  for (const page of ['plain', 'gzip', 'br']) await fails(soon(reader.fetchPage('http://example.com/' + page)), 'ECONNRESET', 'The page broke off before it was complete.');
+  assert.ok(web.asked.every(a => a.req.destroyed));
+});
+
+test('a packed page with nothing in it is an empty page', async () => {
+  const { reader } = setup({ 'http://example.com/': { status: 404, headers: { 'content-type': 'text/html', 'content-encoding': 'gzip' }, chunks: [] } });
+  assert.deepEqual(await soon(reader.fetchPage('http://example.com/')), { url: 'http://example.com/', status: 404, type: 'text/html', cut: false, text: '' });
 });
 
 test('a page that is larger than the limit is cut there and says so', async () => {
@@ -180,10 +214,50 @@ test('text is read in the character set the page names: in its header, else in i
 
 test('a site that does not answer in time, or cannot be reached, gives the failure', async () => {
   const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
-  const { reader } = setup({ 'http://slow.example/': 'silent', 'http://down.example/': refused });
+  const { reader, web } = setup({ 'http://slow.example/': 'silent', 'http://down.example/': refused });
   await fails(reader.fetchPage('http://slow.example/'), 'ETIMEDOUT', 'The page took too long to answer.');
+  assert.equal(web.asked[0].req.destroyed, true);
   await assert.rejects(reader.fetchPage('http://down.example/'), e => e === refused);
   await fails(reader.fetchPage('http://nowhere.example/'), 'ENOTFOUND');
+});
+
+test('a page that sends a little now and then, without end, is given up on after the time one page may take', async () => {
+  const { reader, web } = setup({ 'http://drip.example/': { headers: { 'content-type': 'text/plain' }, drips: true }, 'http://drip.example/packed': { headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' }, drips: zlib.gzipSync(require('crypto').randomBytes(20000)) } }, { totalMs: 40 });
+  try {
+    for (const url of ['http://drip.example/', 'http://drip.example/packed']) {
+      const t0 = Date.now();
+      await fails(soon(reader.fetchPage(url)), 'ETIMEDOUT', 'The page took too long to load.');
+      assert.ok(Date.now() - t0 >= 35, 'not before the time was up');
+    }
+    assert.ok(web.asked.every(a => a.req.destroyed && a.res.destroyed), 'the request is given up, and nothing more is read');
+  } finally { web.asked.forEach(a => a.res && a.res.destroy()); }
+});
+
+test('the time one page may take counts for all its redirects together', async () => {
+  const { reader, web } = setup({ 'http://example.com/': { status: 302, headers: { location: '/slow' } }, 'http://example.com/slow': { headers: { 'content-type': 'text/plain' }, drips: true } }, { totalMs: 40 });
+  try {
+    await fails(soon(reader.fetchPage('http://example.com/')), 'ETIMEDOUT', 'The page took too long to load.');
+    assert.equal(web.asked.length, 2);
+  } finally { web.asked.forEach(a => a.res && a.res.destroy()); }
+  const quick = setup({ 'http://example.com/': html('in time') }, { totalMs: 40 });
+  assert.equal((await quick.reader.fetchPage('http://example.com/')).text, 'in time');
+  await new Promise(done => setTimeout(done, 60));      // the time limit of a page that was read in time does nothing afterwards
+});
+
+test('a redirect to something that is no address at all is refused, and nothing is left unheard', async () => {
+  for (const location of ['http://[', 'http://', 'http://exa mple.com/', 'http://example.com:99999/', 'https://']) {
+    const { reader, web } = setup({ 'http://example.com/': { status: 302, headers: { location } } });
+    await fails(soon(reader.fetchPage('http://example.com/')), 400, 'That page sends you on to something that is not a web address.');
+    assert.equal(web.asked.length, 1, location); assert.equal(web.asked[0].req.destroyed, true, location);
+  }
+});
+
+test('of an answer that sends the reader on, nothing more is read', async () => {
+  const { reader, web } = setup({ 'http://example.com/': { status: 301, headers: { location: '/there' }, drips: true }, 'http://example.com/there': html('There') });
+  try {
+    assert.equal((await soon(reader.fetchPage('http://example.com/'))).text, 'There');
+    assert.equal(web.asked[0].req.destroyed, true);      // an answer without end would otherwise keep a connection busy for good
+  } finally { web.asked.forEach(a => a.res && a.res.destroy()); }
 });
 
 test('POST /fetch gives the page', async () => {
@@ -205,7 +279,9 @@ test('POST /fetch: the body is read first, then the limit is asked, then the pag
 
 test('POST /fetch says in plain words why a page could not be read', async () => {
   const odd = Object.assign(new Error(''), { code: 'EODD' });
-  const { reader } = setup({ 'http://down.example/': Object.assign(new Error('connect ECONNREFUSED 93.184.216.34:80'), { code: 'ECONNREFUSED' }), 'http://odd.example/': odd, 'http://slow.example/': 'silent' });
+  const { reader } = setup({ 'http://down.example/': Object.assign(new Error('connect ECONNREFUSED 93.184.216.34:80'), { code: 'ECONNREFUSED' }), 'http://odd.example/': odd, 'http://slow.example/': 'silent',
+    'http://lost.example/': { status: 302, headers: { location: 'http://[' } }, 'http://half.example/': { headers: { 'content-type': 'text/plain' }, body: 'half', breaks: true },
+    'http://junk.example/': { headers: { 'content-encoding': 'gzip' }, body: 'no gzip' } });
   const ask = async url => { const r = await call(reader, 'POST', '/fetch', { body: { url } }); return [r.status, r.body.error]; };
   assert.deepEqual(await ask('nonsense'), [400, 'That is not a web address.']);
   assert.deepEqual(await ask(undefined), [400, 'That is not a web address.']);
@@ -215,4 +291,7 @@ test('POST /fetch says in plain words why a page could not be read', async () =>
   assert.deepEqual(await ask('http://down.example/'), [502, 'connect ECONNREFUSED 93.184.216.34:80']);
   assert.deepEqual(await ask('http://slow.example/'), [502, 'The page took too long to answer.']);
   assert.deepEqual(await ask('http://odd.example/'), [502, 'The page could not be read.']);
+  assert.deepEqual(await ask('http://lost.example/'), [400, 'That page sends you on to something that is not a web address.']);
+  assert.deepEqual(await ask('http://half.example/'), [502, 'The page broke off before it was complete.']);
+  assert.deepEqual(await ask('http://junk.example/'), [502, 'The page could not be unpacked.']);
 });
