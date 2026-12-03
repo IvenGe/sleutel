@@ -33,6 +33,27 @@ test('a call that was refused does not count', () => {
   clock.tick(10000); assert.equal(allowed('ann'), true);                                        // a minute after the one that got through
 });
 
+test('who was not let through in the last minute is forgotten, so the list does not grow with everyone who ever came by', () => {
+  const clock = fakeClock(), allowed = createLimiter({ max: 2, now: clock.now });
+  for (let k = 0; k < 1000; k++) allowed('person-' + k);
+  assert.equal(allowed.remembered(), 1000);
+  clock.tick(45000); assert.equal(allowed('ann'), true); assert.equal(allowed('ann'), true);      // Ann comes by 45 s later
+  clock.tick(20000); assert.equal(allowed('bob'), true);                                           // and Bob 20 s after that: the thousand are a minute old
+  assert.equal(allowed.remembered(), 2);
+  assert.equal(allowed('ann'), false);                                                             // what still counts is kept: Ann's minute is full
+  clock.tick(60000); assert.equal(allowed('cas'), true);
+  assert.equal(allowed.remembered(), 1);
+  assert.equal(allowed('person-5'), true);                                                         // and who was forgotten starts afresh
+});
+
+test('a clock that is put back does not stop the forgetting', () => {
+  const clock = fakeClock(), allowed = createLimiter({ max: 1, now: clock.now });
+  clock.tick(3600e3); allowed('ann');
+  clock.tick(-3600e3); assert.equal(allowed('bob'), true);      // an hour back
+  clock.tick(60000); assert.equal(allowed('cas'), true);
+  assert.equal(allowed.remembered(), 2);                         // Bob is forgotten; Ann, whose call lies in the future now, is kept until it is a minute old
+});
+
 test('two limiters do not share their counts', () => {
   const clock = fakeClock(), pages = createLimiter({ max: 1, now: clock.now }), commands = createLimiter({ max: 1, now: clock.now });
   assert.equal(pages('ann'), true); assert.equal(commands('ann'), true); assert.equal(pages('ann'), false);
