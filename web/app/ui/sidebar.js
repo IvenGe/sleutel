@@ -82,7 +82,8 @@ function chatItem(c) {
   const link = el('button', 'chat-link' + (c.unread ? ' is-unread' : '')); link.textContent = c.title; link.title = c.title + (c.unread ? ' (new result)' : '');
   link.addEventListener('click', () => { openChat(c.id); if (isSmall()) setSide(true); });
   const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${c.title}`);
-  more.addEventListener('click', () => openMenu(more, chatMenu.flatMap(make => make(c) || []), { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
+  const entries = () => chatMenu.flatMap(make => make(c) || []);
+  more.addEventListener('click', () => openMenu(more, entries(), { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
   row.append(link, more);
   return row;
 }

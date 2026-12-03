@@ -16,12 +16,15 @@ import { editMessage, versionSwitchEl } from './versions.js';
 
 /* ---- the row under a question ---- */
 export const copyMessage = ({ text }) => text && { icon: I.copy, title: 'Copy message', label: 'Copy message', run: b => copyText(text, b) };
-export const editQuestion = ({ chat, m, i, box }) => !m.planStep && { icon: I.pen, title: 'Edit and send again', label: 'Edit message', run: () => editMessage(chat, i, box) };
-export const branchBefore = ({ chat, i, text }) => i > 0 && { icon: I.branch, title: 'Branch: new chat with everything before this message, ready to edit', label: 'Branch from here', run: () => branchChat(chat, i - 1, text) };
+export const editQuestion = ({ chat, m, i, box }) => !m.planStep
+  && { icon: I.pen, title: 'Edit and send again', label: 'Edit message', run: () => editMessage(chat, i, box) };
+export const branchBefore = ({ chat, i, text }) => i > 0
+  && { icon: I.branch, title: 'Branch: new chat with everything before this message, ready to edit', label: 'Branch from here', run: () => branchChat(chat, i - 1, text) };
 
 /* ---- the row under a reply ---- */
 export const copyReply = ({ text }) => text && { icon: I.copy, title: 'Copy reply', label: 'Copy reply', run: b => copyText(text, b) };
-export const downloadFiles = ({ chat, text, files }) => text && files.length > 1 && { icon: I.down, text: `Download ${files.length} files`, title: 'Download all files in this reply as one zip', run: () => saveAll(files, `${slug(chat.title)}-files.zip`) };
+export const downloadFiles = ({ chat, text, files }) => text && files.length > 1
+  && { icon: I.down, text: `Download ${files.length} files`, title: 'Download all files in this reply as one zip', run: () => saveAll(files, `${slug(chat.title)}-files.zip`) };
 // The reply as a file, in the formats it can be saved as; a sheet only when the reply has a table.
 function replyFormats(chat, text) {
   const base = slug(chat.title), hasTable = /^\s*\|.*\|\s*$/m.test(text);
@@ -35,11 +38,13 @@ function replyFormats(chat, text) {
   ];
 }
 export const downloadReply = ({ chat, text }) => text && { icon: I.down, text: 'Download reply', popup: 'menu', run: b => openMenu(b, replyFormats(chat, text)) };
-export const branchFrom = ({ chat, i, text }) => text && { icon: I.branch, title: 'Branch: continue from this reply in a new chat', label: 'Branch from here', run: () => branchChat(chat, i) };
+export const branchFrom = ({ chat, i, text }) => text
+  && { icon: I.branch, title: 'Branch: continue from this reply in a new chat', label: 'Branch from here', run: () => branchChat(chat, i) };
 export const retryReply = ({ chat, isLast }) => isLast && { icon: I.retry, text: 'Retry', run: () => retry(chat) };
 // The local model answered because the router chose it: the same question can still go to the cloud model.
 export const askCloud = ({ chat, m, isLast }) => isLast && m.routed === 'local' && S.provider !== 'local' && ready(S.provider)
-  && { icon: I.up.replace('width="18" height="18"', 'width="15" height="15"'), text: `Ask ${modelName(S.provider, S.model)} instead`, title: 'Not good enough? Send this question to the cloud model', run: () => retry(chat, { forceFrontier: true }) };
+  && { icon: I.up.replace('width="18" height="18"', 'width="15" height="15"'), text: `Ask ${modelName(S.provider, S.model)} instead`,
+    title: 'Not good enough? Send this question to the cloud model', run: () => retry(chat, { forceFrontier: true }) };
 // Which model answered, and what it took.
 export function usageNote({ m }) {
   if (!(m.usage || m.provider === 'local')) return null;
@@ -60,5 +65,6 @@ export function sourcesPart({ m }) {
 const note = (cls, text) => { const n = el('div', cls); n.textContent = text; return n; };
 export const errorNote = ({ m }) => m.error && note('msg-error', m.error);
 export const stoppedNote = ({ m }) => m.stopped && note('msg-note', 'You stopped this reply.');
-export const cutOffNote = ({ m }) => m.stopReason === 'max_tokens' && note('msg-note', (m.provider || 'anthropic') === 'anthropic' ? 'This reply reached the length limit and was cut off. Raise “Longest Claude reply” in Settings to allow more.' : 'This reply reached the model’s length limit and was cut off.');
+export const cutOffNote = ({ m }) => m.stopReason === 'max_tokens' && note('msg-note', (m.provider || 'anthropic') === 'anthropic'
+  ? 'This reply reached the length limit and was cut off. Raise “Longest Claude reply” in Settings to allow more.' : 'This reply reached the model’s length limit and was cut off.');
 export const refusalNote = ({ m }) => m.stopReason === 'refusal' && note('msg-note', 'The model declined to continue this reply.');

@@ -18,7 +18,8 @@ export function stepVersion(chat, i, dir) {
   setTail(chat, i, versions, Math.max(0, Math.min(versions.length - 1, cur.vi + dir)));
 }
 // What the switch under a message has to say, or null for a message that has only one version.
-export const versionsOf = m => !m.versions || m.versions.length < 2 ? null : { label: `${m.vi + 1}/${m.versions.length}`, first: m.vi === 0, last: m.vi === m.versions.length - 1 };
+export const versionsOf = m => !m.versions || m.versions.length < 2 ? null
+  : { label: `${m.vi + 1}/${m.versions.length}`, first: m.vi === 0, last: m.vi === m.versions.length - 1 };
 // A question after it was edited: the new text, with the files that were attached to it.
 export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), { type: 'text', text }] });
 // A branch of a chat: a new chat with the messages up to and including index i, as they are shown now. The copies

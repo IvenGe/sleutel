@@ -29,7 +29,8 @@ export function speak(m, auto) {
   parts.forEach((p, k) => { const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1; if (k === parts.length - 1) u.onend = () => { if (speaking === m) { speaking = null; renderThread(); } }; speechSynthesis.speak(u); });
 }
 // For the row under a reply (a list that main.js gives to ui/message.js): read the reply aloud, or stop reading it.
-export const speakButton = ({ m, text }) => text && { icon: I.speaker, on: speaking === m, title: speaking === m ? 'Stop reading' : 'Read aloud', label: speaking === m ? 'Stop reading' : 'Read aloud', run: () => speak(m) };
+export const speakButton = ({ m, text }) => text
+  && { icon: I.speaker, on: speaking === m, title: speaking === m ? 'Stop reading' : 'Read aloud', label: speaking === m ? 'Stop reading' : 'Read aloud', run: () => speak(m) };
 let dictation = null;
 export function toggleDictation() {
   if (dictation) { dictation.stop(); return; }

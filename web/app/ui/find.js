@@ -26,7 +26,8 @@ function snippet(texts, folded, title, terms) {
   return (s ? '…' : '') + markHtml(piece, terms) + (i + 110 < texts[k].length ? '…' : '');
 }
 // All words in the title counts most; after that, how often the words are in the messages.
-const scoreOf = (title, folded, terms) => (terms.every(t => title.includes(t)) ? 4 : 0) + terms.reduce((n, t) => n + folded.reduce((m, x) => m + (x.split(t).length - 1), 0), 0) / 50;
+const scoreOf = (title, folded, terms) => (terms.every(t => title.includes(t)) ? 4 : 0)
+  + terms.reduce((n, t) => n + folded.reduce((m, x) => m + (x.split(t).length - 1), 0), 0) / 50;
 // The chats of list that match what was typed, best first, with a snippet per chat (snips: chat id -> HTML).
 // textOf gives the text of a message that is searched. Without words to find, the newest chat comes first.
 export function findChats(list, raw, textOf) {
@@ -52,7 +53,8 @@ export function findChats(list, raw, textOf) {
 export function groupChats(pool, { searching, labelFilter, showArchived, inProject }) {
   if (labelFilter) pool = pool.filter(c => (c.labels || []).includes(labelFilter));
   const archived = pool.filter(c => c.archived), list = searching ? pool : pool.filter(c => !c.archived);
-  const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}`, list]] : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];
+  const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}`, list]]
+    : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];
   if (!searching && showArchived) groups.push(['Archived', archived]);
   return { list, archived, groups: groups.filter(([, items]) => items.length) };
 }

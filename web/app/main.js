@@ -87,7 +87,8 @@ SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or of
 import { setCommandAsk } from './ui/steps.js';
 import { setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setReplyParts } from './ui/message.js';
-import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply, sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
+  sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
 import { speakButton } from './features/voice.js';
 import { promptButton } from './features/prompts.js';

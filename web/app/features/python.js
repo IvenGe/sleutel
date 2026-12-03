@@ -60,7 +60,10 @@ export function runUi(chat, m, code, tools, wrap) {
   paintRun(chat, m, key, code);
 }
 // For the list of block kinds that main.js gives to ui/markdown.js: a finished block of Python in a message can be run.
-export const pythonBlock = { wants: b => b.final && !!b.ctx && /^(python|py|python3)$/i.test(b.lang || ''), extend: (b, frame) => runUi(b.ctx.chat, b.ctx.m, b.raw, frame.tools, frame.wrap) };
+export const pythonBlock = {
+  wants: b => b.final && !!b.ctx && /^(python|py|python3)$/i.test(b.lang || ''),
+  extend: (b, frame) => runUi(b.ctx.chat, b.ctx.m, b.raw, frame.tools, frame.wrap),
+};
 let runRaf = 0;
 function paintRun(chat, m, key, code) {
   const id = chat.id + ':' + key, box = RUN_EL.get(id); if (!box || !box.isConnected) return;

@@ -13,8 +13,13 @@ import { renderAll } from './navigation.js';
 export const pinEntry = c => ({ label: c.pinned ? 'Unpin' : 'Pin', icon: I.pin, run: () => { c.pinned = !c.pinned; saveChats(); renderList(); } });
 export const renameEntry = c => ({ label: 'Rename', icon: I.pen, run: () => renameChat(c) });
 export const labelsEntry = c => ({ label: 'Labels', icon: I.tag, right: (c.labels || []).join(', ') || ' ', run: () => editLabels(c) });
+export const archiveEntry = c => ({ label: c.archived ? 'Move out of archive' : 'Archive', icon: I.archive, run: () => toggleArchive(c) });
 // An archived chat is not pinned and not open: it is only found under Archived chats or by searching.
-export const archiveEntry = c => ({ label: c.archived ? 'Move out of archive' : 'Archive', icon: I.archive, run: () => { c.archived = !c.archived; if (c.archived) { c.pinned = false; if (app.currentId === c.id) app.currentId = null; } saveChats(); renderAll(); toast(c.archived ? 'Chat archived. Find it under Archived chats or by searching.' : 'Chat back in the list'); } });
+function toggleArchive(c) {
+  c.archived = !c.archived;
+  if (c.archived) { c.pinned = false; if (app.currentId === c.id) app.currentId = null; }
+  saveChats(); renderAll(); toast(c.archived ? 'Chat archived. Find it under Archived chats or by searching.' : 'Chat back in the list');
+}
 export const downloadEntries = c => [
   { label: 'Download as Word', icon: I.doc, run: () => saveAs('docx', slug(c.title), chatToMarkdown(c), c.title) },
   { label: 'Download as PDF', icon: I.doc, run: () => saveAs('pdf', slug(c.title), chatToMarkdown(c), c.title) },

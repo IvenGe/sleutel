@@ -49,11 +49,11 @@ function blockOf(code, final, n, used) {
 }
 // A block that is a document (Word, PDF, PowerPoint, Excel): shown as the document reads, with a button to get the file.
 function docCard(b, kinds) {
-  const { lang, raw, file, doc: kind, final } = b;
+  const { lang, raw, doc: kind, final } = b, base = b.file.split('/').pop();
   const card = el('div', 'code doc-card'), head = el('div', 'code-head'), tools = el('div', 'code-tools'), body = el('div', 'doc-body');
-  const name = el('span', 'code-name', I.doc); const nm = el('span'); nm.textContent = file.split('/').pop(); name.appendChild(nm);
+  const name = el('span', 'code-name', I.doc); const nm = el('span'); nm.textContent = base; name.appendChild(nm);
   tools.appendChild(copyButton(raw));
-  if (final) tools.appendChild(toolButton({ cls: 'doc-get', label: `Download ${KINDS[kind].label} file`, icon: I.down, run: () => saveAs(kind, file.split('/').pop(), raw, '', lang) }));
+  if (final) tools.appendChild(toolButton({ cls: 'doc-get', label: `Download ${KINDS[kind].label} file`, icon: I.down, run: () => saveAs(kind, base, raw, '', lang) }));
   kinds.forEach(k => addButtons(tools, k, b));
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
@@ -65,11 +65,11 @@ function docCard(b, kinds) {
 }
 // Any other block: the code in a box with its name and its buttons. The kinds that want the block then add theirs.
 function codeFrame(pre, code, b, kinds) {
-  const { lang, raw, file, named, final } = b;
+  const { lang, raw, file, named, final } = b, base = file.split('/').pop();
   const wrap = el('div', 'code'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
   const name = el('span', 'code-name' + (named ? ' is-file' : '')); name.textContent = named ? file : (lang || 'code'); name.title = name.textContent;
   tools.appendChild(copyButton(raw));
-  if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${file.split('/').pop()}`, run: () => { saveFile(file.split('/').pop(), raw + '\n'); toast(`${file.split('/').pop()} downloaded`); } }));
+  if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); if (k.extend) k.extend(b, { tools, wrap }); });
   if (final && window.hljs) { try { if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(raw, { language: lang }).value; else if (raw.length < 20000) code.innerHTML = hljs.highlightAuto(raw).value; } catch {} }

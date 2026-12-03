@@ -42,6 +42,7 @@ function drawCommand(st, { live, isLive }) {
   return { label, sub: (st.command || '').split('\n')[0].slice(0, 90), body, asks: asking };
 }
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
 // What each kind of step shows. To add a kind of step, add a line here; nothing below this table names a kind.
 //   draw(st, { live, isLive })   one step: the label of its row, the smaller text after it (sub), what is folded
 //                                under it (body), and asks: true when it waits for an answer of the user
@@ -51,7 +52,7 @@ const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 // The parts of the summary come in the order of this table.
 const KINDS = [
   { t: 'agent', draw: st => ({ label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null }), live: () => 'Agents discussing…',
-    sum: mine => { const rounds = mine.reduce((n, x) => Math.max(n, x.round || 0), 0); return `${new Set(mine.map(x => x.who)).size} agents discussed${rounds > 1 ? ` in ${rounds} rounds` : ''}`; } },
+    sum: mine => `${new Set(mine.map(x => x.who)).size} agents discussed${roundsOf(mine) > 1 ? ` in ${roundsOf(mine)} rounds` : ''}` },
   { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }),
     sum: (mine, all) => mine[0].done && !all.some(x => x.t === 'agent') ? mine[0].label : '' },      // which model was chosen says little once agents discussed
   { t: 'search', draw: drawSearch, live: st => st.done ? '' : 'Searching the web…', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}` },
