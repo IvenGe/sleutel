@@ -1,0 +1,205 @@
+'use strict';
+// The Docker client (lib/docker.js), the one part every other test replaces by a fake: what it sends over the
+// socket and how it reads what comes back. It talks to a pretend Docker here: a small server on a socket of its
+// own, in a folder that is gone after the test. Never the Docker of this machine.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const createDocker = require('../../lib/docker');
+
+// The path of a socket can be about a hundred characters at most, and the temp folder of a machine can be deeper
+// than that. So this file works from inside one folder of its own and gives every socket a short name.
+const BACK = process.cwd(), DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-docker-'));
+process.chdir(DIR);
+test.after(() => { process.chdir(BACK); fs.rmSync(DIR, { recursive: true, force: true }); });
+let sockets = 0;
+
+// One piece of output as Docker sends it when there is no terminal: which stream (1 out, 2 err), its length, the text.
+const frame = (stream, text) => { const b = Buffer.from(text), h = Buffer.alloc(8); h[0] = stream; h.writeUInt32BE(b.length, 4); return Buffer.concat([h, b]); };
+
+// Starts the pretend Docker. answers: 'METHOD /path' (without the version in front, and without what follows a
+// question mark) -> [status, what to send] or a function of the request that gives that. programs: exec id ->
+// what a program does when it is started: { refuse: [status, text] } or { frames: [...], hold: keep the output
+// open afterwards, never: write nothing and do not end }.
+// Gives { docker, exec, requests: every request as { method, url, headers, body }, started: exec id -> what the
+// program got: { body, stdin } }.
+async function pretend(t, { version = { ApiVersion: '1.45' }, answers = {}, programs = {} } = {}) {
+  const sock = `docker-${++sockets}.sock`, requests = [], started = {}, open = new Set();
+  const server = http.createServer((req, res) => {
+    const chunks = []; req.on('data', c => chunks.push(c));
+    req.on('end', async () => {
+      const text = Buffer.concat(chunks).toString(), seen = { method: req.method, url: req.url, headers: req.headers, body: text ? JSON.parse(text) : undefined };
+      requests.push(seen);
+      const key = `${req.method} ${req.url.replace(/^\/v[\d.]+/, '').replace(/\?.*/, '')}`;
+      let a = req.url === '/version' ? (Array.isArray(version) ? version.shift() : [200, version]) : answers[key];
+      if (typeof a === 'function') a = await a(seen);
+      if (!a) a = [404, { message: `the pretend Docker was not told what to answer to ${key}` }];
+      const out = Buffer.isBuffer(a[1]) || typeof a[1] === 'string' ? a[1] : JSON.stringify(a[1]);
+      res.writeHead(a[0], { 'content-type': 'application/json' }); res.end(out);
+    });
+  });
+  // Starting a program takes the connection over: after the answer it carries what goes in and what comes out.
+  server.on('upgrade', (req, socket, head) => {
+    open.add(socket); socket.on('close', () => open.delete(socket)); socket.on('error', () => {});
+    const id = /\/exec\/([^/]+)\/start$/.exec(req.url)[1], program = programs[id] || { frames: [] }, n = +req.headers['content-length'], got = [head];
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
+    if (program.refuse) return socket.end(`HTTP/1.1 ${program.refuse[0]} Refused\r\nContent-Type: application/json\r\n\r\n${program.refuse[1]}`);
+    socket.write('HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+    socket.on('data', d => got.push(d));
+    socket.on('end', () => {                                           // the client has sent all that goes in
+      const all = Buffer.concat(got); started[id] = { body: JSON.parse(all.subarray(0, n).toString()), stdin: all.subarray(n).toString() };
+      if (program.never) return;
+      for (const f of program.frames || []) socket.write(f);
+      if (!program.hold) socket.end();
+    });
+  });
+  await new Promise(done => server.listen(sock, done));
+  t.after(() => new Promise(done => { for (const s of open) s.destroy(); server.closeAllConnections(); server.close(done); }));
+  return { ...createDocker({ SOCK: sock }), requests, started };
+}
+const asked = r => r.requests.map(q => `${q.method} ${q.url}`);
+
+/* ---------------- one request ---------------- */
+
+test('the client asks once which version of its language Docker speaks, and puts it in front of every path', async t => {
+  const r = await pretend(t, { answers: { 'GET /containers/json': [200, [{ Id: 'abc' }]], 'GET /info': [200, { MemTotal: 1 }] } });
+  assert.deepEqual(await r.docker('GET', '/containers/json?all=1&filters=%7B%22label%22%3A%5B%22a%3Db%22%5D%7D'), [{ Id: 'abc' }]);
+  assert.deepEqual(await r.docker('GET', '/info'), { MemTotal: 1 });
+  assert.deepEqual(asked(r), ['GET /version', 'GET /v1.45/containers/json?all=1&filters=%7B%22label%22%3A%5B%22a%3Db%22%5D%7D', 'GET /v1.45/info']);
+  assert.equal(r.requests[1].headers.host, 'docker');
+});
+
+test('a Docker that does not say which version it speaks, or says it oddly, is spoken to in 1.41', async t => {
+  for (const version of [{}, { ApiVersion: 'latest' }, { ApiVersion: '1.45.2' }, { ApiVersion: 145 }]) {
+    const r = await pretend(t, { version, answers: { 'GET /info': [200, {}] } });
+    await r.docker('GET', '/info');
+    assert.equal(asked(r)[1], 'GET /v1.41/info', JSON.stringify(version));
+  }
+});
+
+test('when the version cannot be asked, the request fails, and the next request asks again', async t => {
+  const r = await pretend(t, { version: [[500, { message: 'Docker is starting' }], [200, { ApiVersion: '1.44' }]], answers: { 'GET /info': [200, { ok: 1 }] } });
+  await assert.rejects(r.docker('GET', '/info'), { status: 500, message: 'docker GET /version: 500 {"message":"Docker is starting"}' });
+  assert.deepEqual(await r.docker('GET', '/info'), { ok: 1 });
+  assert.deepEqual(asked(r), ['GET /version', 'GET /version', 'GET /v1.44/info']);
+});
+
+test('what is sent along goes as JSON with its length; a request without anything says nothing about a body', async t => {
+  const r = await pretend(t, { answers: { 'POST /containers/create': [201, { Id: 'new' }], 'POST /containers/abc/start': [204, ''] } });
+  assert.deepEqual(await r.docker('POST', '/containers/create?name=sbx-1', { Image: 'sleutel-sandbox', Labels: { 'sleutel.owner': 'ann' }, Cmd: ['sleep', 'ünïcode ✓'] }), { Id: 'new' });
+  assert.deepEqual(await r.docker('POST', '/containers/abc/start'), {}, 'an answer without a body is an empty object');
+  const [, create, start] = r.requests, sent = JSON.stringify({ Image: 'sleutel-sandbox', Labels: { 'sleutel.owner': 'ann' }, Cmd: ['sleep', 'ünïcode ✓'] });
+  assert.deepEqual([create.body, create.headers['content-type'], create.headers['content-length']], [JSON.parse(sent), 'application/json', String(Buffer.byteLength(sent))]);
+  assert.deepEqual(['content-type' in start.headers, start.body], [false, undefined]);
+  const empty = await pretend(t, { answers: { 'POST /volumes/create': [201, {}] } });
+  await empty.docker('POST', '/volumes/create', {});
+  assert.deepEqual(empty.requests[1].body, {}, 'an empty object is something to send');
+});
+
+test('an answer that is not JSON is an empty object, unless the bytes themselves are asked for', async t => {
+  const logs = Buffer.concat([frame(1, 'Reading package lists\n'), frame(2, 'E: not found\n')]);
+  const r = await pretend(t, { answers: { 'GET /containers/abc/logs': [200, logs], 'POST /containers/abc/wait': [200, 'OK'] } });
+  assert.deepEqual(await r.docker('POST', '/containers/abc/wait'), {});
+  const bytes = await r.docker('GET', '/containers/abc/logs?stdout=1&stderr=1', undefined, true);
+  assert.deepEqual(bytes, logs);
+  assert.equal(createDocker.unframe(bytes), 'Reading package lists\nE: not found\n');
+});
+
+test('when Docker refuses, the error says what was asked and what Docker said, and carries its status', async t => {
+  const r = await pretend(t, { answers: { 'GET /containers/sbx-1/json': [404, { message: 'No such container: sbx-1' }], 'POST /containers/create': [500, 'x'.repeat(1000)],
+    'DELETE /volumes/v1': [409, { message: 'volume is in use' }] } });
+  await assert.rejects(r.docker('GET', '/containers/sbx-1/json'), { status: 404, message: 'docker GET /v1.45/containers/sbx-1/json: 404 {"message":"No such container: sbx-1"}' });
+  await assert.rejects(r.docker('POST', '/containers/create?name=sbx-1&secret=1', {}), { status: 500, message: 'docker POST /v1.45/containers/create: 500 ' + 'x'.repeat(300) }, 'no query and at most 300 characters of the answer');
+  await assert.rejects(r.docker('DELETE', '/volumes/v1'), { status: 409 });
+  await assert.rejects(r.docker('DELETE', '/volumes/v1', undefined, true), { status: 409 }, 'also when the bytes were asked for');
+});
+
+test('a thing that is not there can count as nothing; every other refusal stays an error', async t => {
+  const r = await pretend(t, { answers: { 'GET /containers/sbx-1/json': [404, {}], 'GET /containers/sbx-2/json': [500, {}] } });
+  assert.equal(await r.docker('GET', '/containers/sbx-1/json').catch(createDocker.gone), null);
+  await assert.rejects(r.docker('GET', '/containers/sbx-2/json').catch(createDocker.gone), { status: 500 });
+  assert.throws(() => createDocker.gone(new Error('connect ENOENT')), /ENOENT/);
+});
+
+test('without a Docker on the socket, a request fails with what the system says', async () => {
+  const { docker, exec } = createDocker({ SOCK: 'nothing-here.sock' });
+  await assert.rejects(docker('GET', '/info'), { code: 'ENOENT' });
+  await assert.rejects(exec('abc', { Cmd: ['ls'] }), { code: 'ENOENT' });
+});
+
+test('a log without a terminal is pieces with a header of eight bytes; the text is what is left without the headers', () => {
+  const { unframe } = createDocker;
+  assert.equal(unframe(Buffer.concat([frame(1, 'one\n'), frame(2, 'twö\n'), frame(1, '')])), 'one\ntwö\n');
+  assert.equal(unframe(Buffer.alloc(0)), '');
+  assert.equal(unframe(Buffer.concat([frame(1, 'whole'), Buffer.from([1, 0, 0])])), 'whole', 'half a header at the end is not text');
+  assert.equal(unframe(frame(1, 'cut off').subarray(0, 11)), 'cut', 'a piece that was cut short gives what there is');
+});
+
+/* ---------------- running a program ---------------- */
+
+const WHAT = { Cmd: ['sh', '-c', 'echo hi'], User: '1000:1000', WorkingDir: '/workspace', Env: ['HOME=/home/sandbox'] };
+const made = id => ({ 'POST /containers/sbx-1/exec': [201, { Id: id }] });
+
+test('a program: made, started on a connection of its own, its two kinds of output kept apart, and its exit code asked afterwards', async t => {
+  const r = await pretend(t, { answers: { ...made('e1'), 'GET /exec/e1/json': [200, { Running: false, ExitCode: 3, Pid: 77 }] },
+    programs: { e1: { frames: [frame(1, 'out 1\n'), frame(2, 'err 1\n'), frame(1, 'out 2\n')] } } });
+  const got = await r.exec('sbx-1', WHAT);
+  assert.deepEqual({ ...got, stdout: got.stdout.toString(), stderr: got.stderr.toString() }, { stdout: 'out 1\nout 2\n', stderr: 'err 1\n', cut: false, late: false, exit: 3 });
+  assert.deepEqual(asked(r), ['GET /version', 'POST /v1.45/containers/sbx-1/exec', 'POST /v1.45/exec/e1/start', 'GET /v1.45/exec/e1/json']);
+  assert.deepEqual(r.requests[1].body, { AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false, ...WHAT });
+  assert.deepEqual([r.requests[2].headers.upgrade, r.requests[2].headers.host], ['tcp', 'docker']);
+  assert.deepEqual(r.started.e1, { body: { Detach: false, Tty: false }, stdin: '' });
+});
+
+test('what goes into a program is sent after the start, and then the program is told that nothing more comes', async t => {
+  const r = await pretend(t, { answers: { ...made('e2'), 'GET /exec/e2/json': [200, { ExitCode: 0 }] }, programs: { e2: { frames: [frame(1, 'ok')] } } });
+  const got = await r.exec('sbx-1', { Cmd: ['cat'] }, { stdin: Buffer.from('a;b\n1;2\n') });
+  assert.equal(got.stdout.toString(), 'ok');
+  assert.equal(r.requests[1].body.AttachStdin, true);
+  assert.equal(r.started.e2.stdin, 'a;b\n1;2\n');
+});
+
+test('of each kind of output only so much is kept, and the answer says that some was dropped', async t => {
+  const r = await pretend(t, { answers: { ...made('e3'), 'GET /exec/e3/json': [200, { ExitCode: 0 }], ...{ 'POST /containers/sbx-2/exec': [201, { Id: 'e4' }], 'GET /exec/e4/json': [200, { ExitCode: 0 }] } },
+    programs: { e3: { frames: [frame(1, '12345'), frame(2, 'abc'), frame(1, '67890'), frame(1, 'more'), frame(2, 'defgh')] }, e4: { frames: [frame(1, '1234'), frame(2, 'ab')] } } });
+  const half = await pretend(t, { answers: { ...made('e3b'), 'GET /exec/e3b/json': [200, { ExitCode: 0 }] }, programs: { e3b: { frames: [frame(1, '12345'), frame(1, '67890')] } } });
+  const last = await half.exec('sbx-1', WHAT, { limit: 8 });
+  assert.deepEqual([last.stdout.toString(), last.cut], ['12345678', true], 'also when it is the last piece that did not fit');
+  const got = await r.exec('sbx-1', WHAT, { limit: 8 });
+  assert.deepEqual([got.stdout.toString(), got.stderr.toString(), got.cut], ['12345678', 'abcdefgh', true]);
+  const fits = await r.exec('sbx-2', WHAT, { limit: 4 });
+  assert.deepEqual([fits.stdout.toString(), fits.stderr.toString(), fits.cut], ['1234', 'ab', false], 'exactly as much as may be kept is not cut');
+});
+
+test('a program that is only started is not waited for, and nothing of it is read', async t => {
+  const r = await pretend(t, { answers: { ...made('e5'), 'POST /exec/e5/start': [200, ''] } });
+  const got = await r.exec('sbx-1', WHAT, { detach: true, stdin: Buffer.from('ignored') });
+  assert.deepEqual(got, { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 });
+  assert.deepEqual(asked(r), ['GET /version', 'POST /v1.45/containers/sbx-1/exec', 'POST /v1.45/exec/e5/start']);
+  assert.deepEqual([r.requests[1].body, r.requests[2].body], [{ AttachStdin: false, AttachStdout: false, AttachStderr: false, Tty: false, ...WHAT }, { Detach: true, Tty: false }]);
+});
+
+test('a program that Docker will not make or start is an error', async t => {
+  const r = await pretend(t, { answers: { 'POST /containers/sbx-1/exec': [409, { message: 'Container sbx-1 is not running' }], 'POST /containers/sbx-2/exec': [201, { Id: 'e6' }] },
+    programs: { e6: { refuse: [500, '{"message":"cannot start"}'] } } });
+  await assert.rejects(r.exec('sbx-1', WHAT), { status: 409 });
+  await assert.rejects(r.exec('sbx-2', WHAT), e => { assert.match(e.message, /^exec start failed 500 HTTP\/1\.1 500 Refused/); assert.equal(e.status, undefined); return true; });
+});
+
+test('a program that takes longer than it may is left; the answer says so, with what it wrote until then', async t => {
+  const r = await pretend(t, { answers: { ...made('e7'), 'GET /exec/e7/json': [200, { Running: true, ExitCode: null, Pid: 5 }] }, programs: { e7: { frames: [frame(1, 'started\n')], hold: true } } });
+  const got = await r.exec('sbx-1', WHAT, { timeoutMs: 400 });
+  assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['started\n', true, null]);
+  const silent = await pretend(t, { answers: { ...made('e8'), 'GET /exec/e8/json': [500, {}] }, programs: { e8: { never: true } } });
+  assert.deepEqual(await silent.exec('sbx-1', WHAT, { timeoutMs: 50 }), { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), cut: false, late: true, exit: undefined }, 'when its exit code cannot be asked either, there is none');
+});
+
+test('a program that ended while something it started keeps its output open is not waited for any longer', async t => {
+  const r = await pretend(t, { answers: { ...made('e9'), 'GET /exec/e9/json': [200, { Running: false, ExitCode: 0, Pid: 9 }] }, programs: { e9: { frames: [frame(1, 'server started\n')], hold: true } } });
+  const t0 = Date.now(), got = await r.exec('sbx-1', WHAT, { timeoutMs: 20000 });
+  assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['server started\n', false, 0]);
+  assert.ok(Date.now() - t0 < 5000, 'about a second, not the twenty it was given');
+});

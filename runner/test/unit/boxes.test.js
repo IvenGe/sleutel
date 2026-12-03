@@ -1,0 +1,322 @@
+'use strict';
+// The life of a sandbox (lib/boxes.js): made at the first command, used again by the next, started or made again
+// when needed, and removed, with or without its workspace on disk. Docker only exists in memory here.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createBoxes = require('../../lib/boxes');
+const createContainer = require('../../lib/container');
+const createDisk = require('../../lib/disk');
+const createInventory = require('../../lib/inventory');
+const createNets = require('../../lib/nets');
+const createNotes = require('../../lib/notes');
+const createStorage = require('../../lib/storage');
+const { boxName } = require('../../lib/sandbox');
+const { hash } = require('../../lib/util');
+const { fakeClock, fakeSleep, fakeLog, fakeDocker, fakeExec, fakeEgress, dockerError, aSpec } = require('./fakes');
+
+const ANN = 'aaaaaaaa1111', BOB = 'bbbbbbbb2222';
+const PREPARE = 'umask 022; mkdir -p /workspace/data /workspace/out /home/sandbox/.sleutel /tmp/.sleutel';
+// The part with everything it works with: the real tables and the real watch on workspaces, on a Docker and a
+// sandbox shell that are fakes. boots: the sandboxes whose scripts were started.
+function setup({ MAX_PER_USER = 3, total = 9600 } = {}) {
+  const clock = fakeClock(), docker = fakeDocker({ clock }), exec = fakeExec().answer('du -sxm', { stdout: '10\n' }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), boots = [];
+  const { list, volumes } = createInventory({ docker });
+  const nets = createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress });
+  const disk = createDisk({ docker, exec, volumes, freeMb: () => 50000, busy, ...notes, MAX_USER_DISK: 30720, MAX_STORED: 8, MIN_FREE: 5120, clock, sleep: fakeSleep(clock), log: fakeLog() });
+  const stores = createStorage({ docker, freeMb: () => 50000, makeVolumes: disk.makeVolumes, armDisk: disk.armDisk, MAX_DISK: 10240 });
+  const boxConfig = createContainer({ nets, stores });
+  const boxes = createBoxes({ docker, exec, list, volumes, memLimits: async () => ({ one: 4096, total }), nets, stores, boxConfig,
+    boot: async (name, spec) => { boots.push([name, spec]); }, egress, busy, ...notes, MAX_PER_USER, MEM: 512, clock });
+  return { clock, docker, exec, egress, notes, busy, boots, boxConfig, ...boxes };
+}
+// A sandbox that is already there, as the runner would have made it.
+const labels = (owner, over = {}) => ({ 'sleutel.owner': owner, 'sleutel.env': 'default', 'sleutel.scope': 'chat', 'sleutel.spec': 'spec-1', 'sleutel.mem': '512', ...over });
+const onDisk = (over = {}) => aSpec({ id: 'work', storage: 'disk', diskMb: 2048, ...over });
+const refused = (promise, code, text) => assert.rejects(promise, e => { assert.equal(e.code, code, e.message); assert.equal(e.message, text); return true; });
+
+test('the first command of a chat makes its sandbox', async () => {
+  const r = setup(), spec = aSpec(), name = boxName(ANN, spec, 'chat-1');
+  const box = await r.ensure(ANN, 'chat-1', spec);
+  assert.deepEqual(r.docker.asked(), [
+    `GET /containers/${name}/json`,                       // is it there? no
+    'GET /containers/json',                               // the sandboxes there are: is there room for one more?
+    'POST /containers/create', `POST /containers/${name}/start`, `GET /containers/${name}/json`]);
+  const made = r.docker.calls[2];
+  assert.deepEqual(made.query, { name });
+  assert.deepEqual(made.body, r.boxConfig(name, ANN, spec));
+  // Then it is prepared once: its folders, and the scripts of its environment.
+  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[name, ['sh', '-c', PREPARE], { limit: 256 }]]);
+  assert.deepEqual(r.boots, [[name, spec]]);
+  const started = r.docker.containers.get(name).StartedAt, up = hash(`id-of-${name}` + started).slice(0, 12);
+  assert.deepEqual(box, { name, gen: up, up });
+  assert.deepEqual([r.notes.lastUse.get(name), r.notes.idleMin.get(name)], [r.clock(), 60]);
+  assert.deepEqual(r.notes.started.get(name), { at: started, since: Date.parse(started), booted: false, gen: up, up });
+  assert.equal(r.notes.making.size, 0);
+});
+
+test('the next command uses the sandbox that is there', async () => {
+  const r = setup(), spec = aSpec(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.docker.forget(); r.exec.forget(); r.clock.tick(5000);
+  assert.deepEqual(await r.ensure(ANN, 'chat-1', spec), first);
+  assert.deepEqual(r.docker.asked(), [`GET /containers/${first.name}/json`], 'nothing is made or started');
+  assert.deepEqual(r.exec.calls, [], 'and nothing is prepared a second time');
+  assert.equal(r.boots.length, 1);
+  assert.equal(r.notes.lastUse.get(first.name), r.clock(), 'but it counts as used now');
+});
+
+test('every chat has a sandbox of its own, and so has every user', async () => {
+  const r = setup(), spec = aSpec();
+  const names = [await r.ensure(ANN, 'chat-1', spec), await r.ensure(ANN, 'chat-2', spec), await r.ensure(BOB, 'chat-1', spec)].map(b => b.name);
+  assert.equal(new Set(names).size, 3);
+  assert.deepEqual([...r.docker.containers.values()].map(c => c.Labels['sleutel.owner']), [ANN, ANN, BOB]);
+});
+
+test('all chats that pick a shared environment use one sandbox', async () => {
+  const r = setup(), spec = onDisk({ id: 'proj', scope: 'shared' });
+  const one = await r.ensure(ANN, 'chat-1', spec), two = await r.ensure(ANN, 'chat-2', spec), other = await r.ensure(BOB, 'chat-1', spec);
+  assert.deepEqual(two, one);
+  assert.notEqual(other.name, one.name, 'but never the sandbox of somebody else');
+  assert.equal(r.docker.asked().filter(a => a === 'POST /containers/create').length, 2);
+});
+
+test('a sandbox that stopped is started again and prepared again; what it had in memory is gone', async () => {
+  const r = setup(), spec = aSpec(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.docker.containers.get(first.name).running = false; r.docker.forget(); r.exec.forget();
+  const again = await r.ensure(ANN, 'chat-1', spec);
+  assert.deepEqual(r.docker.asked(), [`GET /containers/${first.name}/json`, `POST /containers/${first.name}/start`, `GET /containers/${first.name}/json`]);
+  assert.deepEqual(r.exec.calls.map(c => c.cmd[2]), [PREPARE]);
+  assert.equal(r.boots.length, 2);
+  assert.notEqual(again.up, first.up);
+  assert.equal(again.gen, again.up, 'its files were in memory: they are new too');
+});
+
+test('a workspace on disk is the same one after its sandbox started again', async () => {
+  const r = setup(), spec = onDisk(), first = await r.ensure(ANN, 'chat-1', spec);
+  assert.equal(first.gen, hash(first.name + r.docker.volumes.get(`${first.name}-ws`).CreatedAt).slice(0, 12));
+  r.docker.containers.get(first.name).running = false;
+  const again = await r.ensure(ANN, 'chat-1', spec);
+  assert.notEqual(again.up, first.up);
+  assert.equal(again.gen, first.gen);
+});
+
+test('a workspace on disk gets its two volumes before the container, and is watched from then on', async () => {
+  const r = setup(), spec = onDisk(), name = boxName(ANN, spec, 'chat-1');
+  await r.ensure(ANN, 'chat-1', spec);
+  const asked = r.docker.asked();
+  assert.ok(asked.indexOf('POST /volumes/create') < asked.indexOf('POST /containers/create'));
+  assert.deepEqual(r.docker.calls.filter(c => c.path === '/volumes/create').map(c => c.body), ['ws', 'home'].map(s => ({ Name: `${name}-${s}`,
+    Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': ANN, 'sleutel.env': 'work', 'sleutel.scope': 'chat', 'sleutel.disk': '2048' } })));
+  assert.deepEqual([r.notes.disks.get(name).quota, r.notes.usage.get(name)], [2048, 10]);
+});
+
+test('when something that needs a new container changed, the sandbox is made again and its workspace on disk stays', async () => {
+  const r = setup(), spec = onDisk(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.docker.forget();
+  const again = await r.ensure(ANN, 'chat-1', { ...spec, memMb: 1024, hash: 'spec-2' });
+  const asked = r.docker.asked();
+  assert.deepEqual(asked.slice(0, 2), [`GET /containers/${first.name}/json`, `DELETE /containers/${first.name}`]);
+  assert.deepEqual(r.docker.calls[1].query, { force: '1', v: '1' });
+  assert.ok(asked.includes('POST /containers/create'));
+  assert.ok(!asked.some(a => a.startsWith('DELETE /volumes')));
+  assert.equal(r.docker.containers.get(first.name).Labels['sleutel.mem'], '1024');
+  assert.deepEqual([again.name, again.gen], [first.name, first.gen], 'the same sandbox with the same files');
+  assert.notEqual(again.up, first.up);
+});
+
+test('a container that cannot be started again is replaced by a new one', async () => {
+  const r = setup(), spec = aSpec(), name = boxName(ANN, spec, 'chat-1');
+  r.docker.box(name, { labels: labels(ANN), running: false });
+  r.docker.answer('POST', `/containers/${name}/start`, dockerError(500, 'cannot start'), 1);
+  await r.ensure(ANN, 'chat-1', spec);
+  assert.deepEqual(r.docker.asked(), [`GET /containers/${name}/json`, `POST /containers/${name}/start`, `DELETE /containers/${name}`,
+    'GET /containers/json', 'POST /containers/create', `POST /containers/${name}/start`, `GET /containers/${name}/json`]);
+  assert.equal(r.docker.containers.get(name).running, true);
+});
+
+test('with the limited network, the list of hosts is written before the sandbox is made and before each use', async () => {
+  const r = setup(), spec = aSpec({ id: 'web', net: 'limited', hosts: ['example.com'] }), name = boxName(ANN, spec, 'chat-1');
+  const write = r.egress.writePolicy, when = [];
+  r.egress.writePolicy = (n, s) => { when.push(r.docker.containers.has(n) ? 'the container is there' : 'no container yet'); write(n, s); };
+  await r.ensure(ANN, 'chat-1', spec);
+  await r.ensure(ANN, 'chat-1', { ...spec, hosts: ['example.com', 'example.org'] });
+  assert.deepEqual(when, ['no container yet', 'the container is there']);
+  assert.deepEqual(r.egress.policies, [{ name, hosts: ['example.com'] }, { name, hosts: ['example.com', 'example.org'] }]);
+  // Preparing it also waits at the door until the proxy has opened up for this sandbox.
+  assert.equal(r.exec.calls[0].cmd[2], PREPARE + ' && { command -v socat >/dev/null || exit 3; } && { n=0; until [ -S /run/egress/proxy.sock ]; do n=$((n+1)); [ $n -gt 80 ] && exit 4; sleep 0.1; done; }');
+});
+
+test('a sandbox that cannot be prepared is removed, and the user hears why', async () => {
+  const r = setup(), spec = aSpec(), name = boxName(ANN, spec, 'chat-1');
+  r.exec.answer('mkdir -p /workspace/data', { exit: 1 });
+  await refused(r.ensure(ANN, 'chat-1', spec), 500, 'The sandbox could not be prepared.');
+  assert.equal(r.docker.asked().pop(), `DELETE /containers/${name}`);
+  assert.equal(r.docker.containers.has(name), false);
+  assert.deepEqual(r.boots, [], 'its scripts are not started');
+  assert.equal(r.notes.lastUse.has(name), false);
+
+  const web = aSpec({ id: 'web', net: 'limited', hosts: ['example.com'] });
+  r.exec.answer('mkdir -p /workspace/data', { exit: 3 });
+  await refused(r.ensure(ANN, 'chat-1', web), 409, 'The image of this environment cannot use the limited network (it has no socat). Rebuild the sandbox images with install.sh.');
+  r.exec.answer('mkdir -p /workspace/data', { exit: 4 });
+  await refused(r.ensure(ANN, 'chat-1', web), 503, 'The network proxy on the server did not open up for this sandbox. Try again; if it keeps happening, look at the sleutel_egress container.');
+  assert.equal(r.docker.containers.size, 0);
+});
+
+test('a workspace on disk survives a sandbox that could not be prepared', async () => {
+  const r = setup(), spec = onDisk(), name = boxName(ANN, spec, 'chat-1');
+  r.exec.answer('mkdir -p /workspace/data', { exit: 1 });
+  await refused(r.ensure(ANN, 'chat-1', spec), 500, 'The sandbox could not be prepared.');
+  assert.deepEqual([...r.docker.volumes.keys()], [`${name}-ws`, `${name}-home`]);
+});
+
+test('when making a sandbox fails, a workspace that was new goes again, and one that was there before stays', async () => {
+  const r = setup(), spec = onDisk(), name = boxName(ANN, spec, 'chat-1');
+  r.docker.answer('POST', '/containers/create', dockerError(500, 'no room'));
+  await assert.rejects(r.ensure(ANN, 'chat-1', spec), { status: 500 });
+  assert.equal(r.docker.volumes.size, 0, 'made for this sandbox, removed with it');
+  assert.equal(r.notes.making.size, 0);
+
+  r.docker.volume(`${name}-ws`, labels(ANN, { 'sleutel.disk': '2048' })); r.docker.volume(`${name}-home`, labels(ANN, { 'sleutel.disk': '2048' }));
+  await assert.rejects(r.ensure(ANN, 'chat-1', spec), { status: 500 });
+  assert.deepEqual([...r.docker.volumes.keys()], [`${name}-ws`, `${name}-home`], 'never removes a workspace that was there before');
+
+  const shared = onDisk({ id: 'proj', scope: 'shared' }), sharedName = boxName(ANN, shared, 'chat-1');
+  await assert.rejects(r.ensure(ANN, 'chat-1', shared), { status: 500 });
+  assert.ok(r.docker.volumes.has(`${sharedName}-ws`), 'and never one of a shared environment');
+});
+
+test('when the container stopped under its hands, making sure of the sandbox starts over once', async () => {
+  const r = setup(), spec = aSpec(), name = boxName(ANN, spec, 'chat-1');
+  r.exec.answer('mkdir -p /workspace/data', () => { r.docker.containers.get(name).running = false; throw new Error('exec start failed 409'); }, 1);
+  const box = await r.ensure(ANN, 'chat-1', spec);
+  assert.equal(box.name, name);
+  assert.deepEqual(r.docker.asked().slice(5), [`GET /containers/${name}/json`,            // what happened? it is there, but stopped
+    `GET /containers/${name}/json`, `POST /containers/${name}/start`, `GET /containers/${name}/json`]);
+  assert.equal(r.exec.ran('mkdir -p /workspace/data').length, 2);
+});
+
+test('an error is not tried again when the container still runs, or when it is an answer for the user', async () => {
+  const r = setup(), spec = aSpec();
+  r.exec.answer('mkdir -p /workspace/data', new Error('exec start failed 500'));
+  await assert.rejects(r.ensure(ANN, 'chat-1', spec), /exec start failed 500/);
+  assert.equal(r.exec.calls.length, 1);
+  r.exec.forget(); r.exec.answer('mkdir -p /workspace/data', { exit: 1 });
+  await refused(r.ensure(ANN, 'chat-2', spec), 500, 'The sandbox could not be prepared.');
+  assert.equal(r.exec.calls.length, 1);
+});
+
+test('a user gets at most so many sandboxes: the one that was unused longest makes room', async () => {
+  const r = setup({ MAX_PER_USER: 2 });
+  r.docker.box('sbx-000000000000000000a1', { labels: labels(ANN), created: 100 });
+  r.docker.box('sbx-000000000000000000a2', { labels: labels(ANN), created: 200 });
+  r.docker.box('sbx-000000000000000000b1', { labels: labels(BOB), created: 50 });
+  r.notes.lastUse.set('sbx-000000000000000000a1', 900000).set('sbx-000000000000000000a2', 800000);    // a1 was made first, but used last
+  const box = await r.ensure(ANN, 'chat-9', aSpec());
+  assert.deepEqual([...r.docker.containers.keys()], ['sbx-000000000000000000a1', 'sbx-000000000000000000b1', box.name]);
+});
+
+test('a sandbox that runs a command never makes room; when all of them do, the user has to wait', async () => {
+  const r = setup({ MAX_PER_USER: 2 });
+  r.docker.box('sbx-000000000000000000a1', { labels: labels(ANN), created: 100 });
+  r.docker.box('sbx-000000000000000000a2', { labels: labels(ANN), created: 200 });
+  r.busy.add('sbx-000000000000000000a1');
+  const box = await r.ensure(ANN, 'chat-9', aSpec());
+  assert.deepEqual([...r.docker.containers.keys()], ['sbx-000000000000000000a1', box.name], 'the older one is busy, so the other one went');
+  r.busy.add(box.name);
+  await refused(r.ensure(ANN, 'chat-10', aSpec()), 429, 'All 2 of your sandboxes are running a command. Wait for one to finish.');
+  assert.deepEqual([...r.docker.containers.keys()], ['sbx-000000000000000000a1', box.name]);
+  assert.equal(r.notes.making.size, 0);
+});
+
+test('the sandboxes together stay within the memory of the server', async () => {
+  const r = setup({ total: 1536 });
+  r.docker.box('sbx-000000000000000000a1', { labels: labels(ANN, { 'sleutel.mem': '1024' }) });
+  r.docker.box('sbx-000000000000000000a2', { labels: labels(ANN, { 'sleutel.mem': '1024' }), running: false });        // stopped: holds no memory
+  const box = await r.ensure(ANN, 'chat-9', aSpec({ memMb: 768 }));
+  assert.deepEqual([...r.docker.containers.keys()], ['sbx-000000000000000000a2', box.name], 'the running one of this user made room');
+});
+
+test('a user never makes room in the memory by removing the sandbox of somebody else', async () => {
+  const r = setup({ total: 1536 });
+  r.docker.box('sbx-000000000000000000b1', { labels: labels(BOB, { 'sleutel.mem': '1024' }) });
+  await refused(r.ensure(ANN, 'chat-9', aSpec({ memMb: 768 })), 503, 'The server has no memory left for another sandbox right now. Try again in a few minutes.');
+  assert.deepEqual([...r.docker.containers.keys()], ['sbx-000000000000000000b1']);
+  await r.ensure(ANN, 'chat-9', aSpec({ memMb: 512 }));                                                           // this much is left
+});
+
+test('removing the sandbox of a chat takes its workspace on disk along, and what was remembered about it', async () => {
+  const r = setup(), spec = onDisk(), { name } = await r.ensure(ANN, 'chat-1', spec);
+  r.docker.forget();
+  await r.removeBox(name);
+  assert.deepEqual(r.docker.asked(), [`GET /containers/${name}/json`,                    // whose kind of workspace is it?
+    `DELETE /containers/${name}`, `DELETE /volumes/${name}-ws`, `DELETE /volumes/${name}-home`]);
+  assert.deepEqual(r.docker.calls[1].query, { force: '1', v: '1' });
+  assert.deepEqual([r.docker.containers.size, r.docker.volumes.size], [0, 0]);
+  for (const note of ['lastUse', 'idleMin', 'started', 'disks', 'usage']) assert.equal(r.notes[note].has(name), false, note);
+  assert.deepEqual(r.egress.removed, [name]);
+});
+
+test('the workspace of a shared environment stays when its sandbox is removed, until it is wiped', async () => {
+  const r = setup(), spec = onDisk({ id: 'proj', scope: 'shared' }), { name } = await r.ensure(ANN, 'chat-1', spec);
+  await r.removeBox(name);
+  assert.equal(r.docker.containers.has(name), false);
+  assert.deepEqual([...r.docker.volumes.keys()], [`${name}-ws`, `${name}-home`]);
+  assert.equal(r.notes.usage.get(name), 10, 'its size is still known');
+  await r.removeBox(name);                                 // no container any more: counts as shared, nothing is touched
+  assert.equal(r.docker.volumes.size, 2);
+  await r.removeBox(name, { wipe: true });
+  assert.equal(r.docker.volumes.size, 0);
+  assert.equal(r.notes.usage.has(name), false);
+});
+
+test('when the kind of workspace is given, Docker is not asked for it', async () => {
+  const r = setup();
+  r.docker.box('sbx-000000000000000000a1', { labels: labels(ANN, { 'sleutel.scope': 'shared' }) });
+  await r.removeBox('sbx-000000000000000000a1', { scope: 'chat' });
+  assert.deepEqual(r.docker.asked(), ['DELETE /containers/sbx-000000000000000000a1', 'DELETE /volumes/sbx-000000000000000000a1-ws', 'DELETE /volumes/sbx-000000000000000000a1-home']);
+});
+
+// Ann has two sandboxes of chats (one with a workspace on disk), the sandbox of a shared environment, and two
+// workspaces without a sandbox: one of a chat and one of a shared environment. Bob has a sandbox too.
+function household(r) {
+  const vol = (name, over) => { for (const s of ['ws', 'home']) r.docker.volume(`${name}-${s}`, labels(ANN, over)); };
+  r.docker.box('sbx-000000000000000000a1', { labels: labels(ANN, { 'sleutel.env': 'e1' }) });
+  r.docker.box('sbx-000000000000000000a2', { labels: labels(ANN, { 'sleutel.env': 'e1' }) }); vol('sbx-000000000000000000a2', { 'sleutel.env': 'e1' });
+  r.docker.box('sbx-000000000000000000a3', { labels: labels(ANN, { 'sleutel.env': 'e2', 'sleutel.scope': 'shared' }) }); vol('sbx-000000000000000000a3', { 'sleutel.env': 'e2', 'sleutel.scope': 'shared' });
+  vol('sbx-000000000000000000a4', { 'sleutel.env': 'e1' });
+  vol('sbx-000000000000000000a5', { 'sleutel.env': 'e3', 'sleutel.scope': 'shared' });
+  r.docker.box('sbx-000000000000000000b1', { labels: labels(BOB, { 'sleutel.env': 'e1' }) });
+}
+// What is left on the server: the containers and then the volumes, by the last letters of their names.
+const left = r => [...r.docker.containers.keys(), ...r.docker.volumes.keys()].map(n => n.replace('sbx-000000000000000000', '')).join(' ');
+
+test('stop removes all sandboxes of a user and the workspaces of chats; shared workspaces stay', async () => {
+  const r = setup(); household(r);
+  assert.deepEqual(await r.stop({ owner: ANN }), { ok: true, removed: 4 });          // a1, a2, a3 and the stored a4
+  assert.equal(left(r), 'b1 a3-ws a3-home a5-ws a5-home');
+});
+
+test('stop with wipe removes the shared workspaces too', async () => {
+  const r = setup(); household(r);
+  assert.deepEqual(await r.stop({ owner: ANN, wipe: true }), { ok: true, removed: 5 });
+  assert.equal(left(r), 'b1');
+});
+
+test('stop can be asked for one sandbox, or for those of one environment', async () => {
+  const r = setup(); household(r);
+  assert.deepEqual(await r.stop({ owner: ANN, box: 'sbx-000000000000000000a2' }), { ok: true, removed: 1 });
+  assert.equal(left(r), 'a1 a3 b1 a3-ws a3-home a4-ws a4-home a5-ws a5-home');
+  assert.deepEqual(await r.stop({ owner: ANN, env: 'e1' }), { ok: true, removed: 2 });   // a1 and the stored a4
+  assert.equal(left(r), 'a3 b1 a3-ws a3-home a5-ws a5-home');
+  assert.deepEqual(await r.stop({ owner: ANN, env: 'e2', wipe: true }), { ok: true, removed: 1 });
+  assert.equal(left(r), 'b1 a5-ws a5-home');
+});
+
+test('stop never touches what belongs to somebody else, or a workspace that is being made', async () => {
+  const r = setup(); household(r);
+  assert.deepEqual(await r.stop({ owner: ANN, box: 'sbx-000000000000000000b1' }), { ok: true, removed: 0 });
+  assert.deepEqual(await r.stop({ owner: 'cccccccc3333' }), { ok: true, removed: 0 });
+  r.notes.making.add('sbx-000000000000000000a4');
+  assert.deepEqual(await r.stop({ owner: ANN, box: 'sbx-000000000000000000a4' }), { ok: true, removed: 0 });
+  assert.equal(left(r), 'a1 a2 a3 b1 a2-ws a2-home a3-ws a3-home a4-ws a4-home a5-ws a5-home');
+});

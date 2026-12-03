@@ -1,0 +1,93 @@
+'use strict';
+// The Docker Engine API over its unix socket: one request and its answer, and running a program in a container
+// with its output. This is the only part that speaks to Docker; it knows nothing about sandboxes, users or limits.
+const http = require('http');
+const net = require('net');
+
+// A thing that is not there (404) counts as "nothing": for .catch(gone).
+const gone = e => { if (e.status !== 404) throw e; return null; };
+// Docker's log stream without a terminal: frames of [stream, 0, 0, 0, length in 4 bytes] and then the text.
+function unframe(buf) {
+  const out = [];
+  for (let i = 0; i + 8 <= buf.length;) { const n = buf.readUInt32BE(i + 4); out.push(buf.subarray(i + 8, i + 8 + n)); i += 8 + n; }
+  return Buffer.concat(out).toString('utf8');
+}
+
+// SOCK is the path of Docker's socket. Returns { docker, exec }.
+function createDocker({ SOCK }) {
+  function call(method, fullPath, body, raw) {
+    return new Promise((resolve, reject) => {
+      const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+      const req = http.request({ socketPath: SOCK, method, path: fullPath, headers: { host: 'docker', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, res => {
+        const chunks = []; res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          if (res.statusCode >= 400) return reject(Object.assign(new Error(`docker ${method} ${fullPath.replace(/\?.*/, '')}: ${res.statusCode} ${buf.toString().slice(0, 300)}`), { status: res.statusCode }));
+          if (raw) return resolve(buf);
+          try { resolve(buf.length ? JSON.parse(buf) : {}); } catch { resolve({}); }
+        });
+      });
+      req.on('error', reject); if (data) req.write(data); req.end();
+    });
+  }
+  // Speak the API version of the Docker that is installed: newer ones refuse old versions.
+  let ver = null;
+  function version() {
+    if (!ver) ver = call('GET', '/version').then(v => '/v' + (/^\d+\.\d+$/.test(v.ApiVersion || '') ? v.ApiVersion : '1.41'), e => { ver = null; throw e; });
+    return ver;
+  }
+  // One request: the answer as an object (or as bytes with raw), or an error that carries Docker's status.
+  const docker = async (method, p, body, raw) => call(method, (await version()) + p, body, raw);
+
+  // Attaches to a started exec and returns { stdout, stderr } (Buffers). stdin (Buffer) is written and closed.
+  function execStream(v, id, stdin, limit, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const s = net.connect({ path: SOCK, allowHalfOpen: true });
+      const body = JSON.stringify({ Detach: false, Tty: false });
+      let head = Buffer.alloc(0), headDone = false, rest = Buffer.alloc(0), done = false, poll = null, late = false;
+      const out = [[], []], size = [0, 0]; let cut = false;
+      const finish = () => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); s.destroy(); resolve({ stdout: Buffer.concat(out[0]), stderr: Buffer.concat(out[1]), cut, late }); };
+      const timer = setTimeout(() => { late = true; finish(); }, timeoutMs);
+      s.on('connect', () => {
+        s.write(`POST ${v}/exec/${id}/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      });
+      const frames = () => {
+        while (rest.length >= 8) {
+          const n = rest.readUInt32BE(4); if (rest.length < 8 + n) break;
+          const k = rest[0] === 2 ? 1 : 0, part = rest.subarray(8, 8 + n);
+          if (size[k] < limit) { const take = part.subarray(0, limit - size[k]); out[k].push(Buffer.from(take)); size[k] += take.length; if (take.length < part.length) cut = true; } else cut = true;
+          rest = rest.subarray(8 + n);
+        }
+      };
+      s.on('data', d => {
+        if (!headDone) {
+          head = Buffer.concat([head, d]); const i = head.indexOf('\r\n\r\n'); if (i < 0) return;
+          const status = +(/^HTTP\/1\.1 (\d+)/.exec(head.toString('latin1')) || [])[1];
+          if (status >= 400) { done = true; clearTimeout(timer); s.destroy(); return reject(new Error('exec start failed ' + status + ' ' + head.toString().slice(0, 200))); }
+          headDone = true; rest = head.subarray(i + 4);
+          if (stdin && stdin.length) s.write(stdin); s.end();   // EOF for the command's stdin
+          // A background process that keeps the output open would hold this stream open long after the command
+          // itself has ended, so also watch the command.
+          poll = setInterval(() => { call('GET', `${v}/exec/${id}/json`).then(i => { if (i.Running === false && i.Pid) setTimeout(finish, 300); }).catch(() => {}); }, 1000);
+          frames(); return;
+        }
+        rest = Buffer.concat([rest, d]); frames();
+      });
+      s.on('end', finish); s.on('close', finish); s.on('error', e => { if (!done) { done = true; clearTimeout(timer); clearInterval(poll); reject(e); } });
+    });
+  }
+  // Runs a program in a container. what: the program as Docker wants it (Cmd, User, WorkingDir, Env). Returns
+  // { stdout, stderr (Buffers, at most limit bytes each), cut, late (it took longer than timeoutMs), exit }.
+  // With detach it only starts the program and does not wait for it.
+  async function exec(id, what, { stdin, timeoutMs = 120000, limit = Infinity, detach } = {}) {
+    const v = await version();
+    const e = await docker('POST', `/containers/${id}/exec`, { AttachStdin: !!stdin && !detach, AttachStdout: !detach, AttachStderr: !detach, Tty: false, ...what });
+    if (detach) { await docker('POST', `/exec/${e.Id}/start`, { Detach: true, Tty: false }); return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 }; }
+    const r = await execStream(v, e.Id, stdin, limit, timeoutMs);
+    const info = await docker('GET', `/exec/${e.Id}/json`).catch(() => ({}));
+    return { ...r, exit: info.ExitCode };
+  }
+  return { docker, exec };
+}
+
+module.exports = Object.assign(createDocker, { gone, unframe });
