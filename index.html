@@ -3543,7 +3543,9 @@ async function getPage(u, signal) {
 async function readLinks(chat, history, step, queue, signal) {
   if (S.readLinks === false) return;
   const last = history[history.length - 1]; if (!last || last.role !== 'user') return;
-  const urls = [...new Set(plainText(last).match(URL_RE) || [])].filter(u => !last.content.some(b => b.fileName === u)).slice(0, 4);
+  // Only links with a real host name: "https://$HOST/x" in a command that was pasted is not a page to read.
+  const named = u => { const h = hostOf(u); return /^\[[0-9a-f:.]+\]$/i.test(h) || (/^[a-z0-9._-]+$/i.test(h) && h.includes('.')); };
+  const urls = [...new Set(plainText(last).match(URL_RE) || [])].filter(u => named(u) && !last.content.some(b => b.fileName === u)).slice(0, 4);
   let added = 0;
   for (const u of urls) {
     const st = step({ t: 'route', label: `Reading ${hostOf(u) || u}`, reason: '' });
