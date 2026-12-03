@@ -56,8 +56,9 @@ function start(ctx) {
     complete: () => true,                            // a stream that just ends is taken for a whole reply here
     // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
     calls: () => wanted.map(f => {
-      const input = parseArgs(f.arguments); if (f.st) showCommand(f.st, input, ctx.unmask);
-      return { id: f.call_id, name: f.name, input, st: f.st || reply.step(commandStep()) };
+      const input = parseArgs(f.arguments);
+      if (f.st) showCommand(f.st, input, ctx.unmask); else f.st = reply.step(commandStep());
+      return { id: f.call_id, name: f.name, input, st: f.st };
     }),
     answer(calls, results, text) {
       body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),

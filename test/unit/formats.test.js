@@ -111,6 +111,8 @@ test('the same reply, with thinking and a tool round, is reported the same by al
     feed(wire, await streamed(name, round1, readEvents));
     const calls = wire.calls();
     assert.equal(calls[0].st, seen.steps[1], `${name}: a call carries the step that shows it`);
+    assert.deepEqual(wire.calls(), calls, `${name}: asked again, the calls are the same`);
+    assert.equal(wire.calls()[0].st, calls[0].st);
     const after1 = { text: seen.text, steps: steps(seen), usage: seen.usage, complete: wire.complete(), paused: wire.paused(), calls: calls.map(({ name: n, input }) => ({ name: n, input })) };
     wire.answer(calls, ['exit code: 0\nhéllo'], seen.text);
     assert.deepEqual(mock.FORMATS[name].read(first()).results, ['exit code: 0\nhéllo'], `${name}: the next request carries the result`);
@@ -415,6 +417,8 @@ test('responses: function calls and the next input; how a reply stops; what fail
   assert.deepEqual(calls.map(({ st, ...c }) => c), [{ id: 'call_1', name: 'run_command', input: { command: 'echo a' } }, { id: 'call_2', name: 'run_command', input: {} }]);
   assert.deepEqual(seen.steps, [{ t: 'cmd', command: 'echo a' }, { t: 'cmd', command: '' }]);      // a call that was not announced gets its step now
   assert.deepEqual([calls[0].st, calls[1].st], seen.steps);
+  assert.deepEqual(wire.calls().map(c => c.st), [calls[0].st, calls[1].st], 'asked again, it is the same step and not one more');
+  assert.equal(seen.steps.length, 2);
   wire.answer(calls, ['one', 'two'], 'Looking.');
   same(first().input.slice(1), [{ role: 'assistant', content: 'Looking.' }, { type: 'function_call', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' },
     { type: 'function_call', call_id: 'call_2', name: 'run_command', arguments: '{}' }, { type: 'function_call_output', call_id: 'call_1', output: 'one' }, { type: 'function_call_output', call_id: 'call_2', output: 'two' }]);

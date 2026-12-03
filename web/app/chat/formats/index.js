@@ -36,7 +36,8 @@
 //   body(variant)        the JSON body of the next request
 //   read(event)          takes one event of the stream; throws when the service reports an error
 //   complete()           false when the stream ended before the reply did
-//   calls()              the tools the model wants run: [{ id, name, input, st }], st being the step that shows the call
+//   calls()              the tools the model wants run: [{ id, name, input, st }], st being the step that shows the call;
+//                        asked again in the same round, it gives the same calls
 //   answer(calls, results, text)   takes the result of every call (and the text of this round); the next body carries them
 //   paused()             the service stopped halfway and waits to be asked again; resume() takes its work so far
 //                        into the next body
