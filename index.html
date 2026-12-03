@@ -3612,7 +3612,7 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
   { name: 'compare', note: 'turn Compare models on or off', run: () => { S.compare.on = !S.compare.on; saveSettings(); renderModes(); toast(S.compare.on ? 'Compare models on' : 'Compare models off'); if (S.compare.on && !(S.compare.models || []).length) openCompareMenu(); } },
   { name: 'files', note: 'files of this project', run: () => { const c = current(), pr = projectById(c ? c.projectId : draftProject || filterProject); if (pr) openKnowledge(pr); else toast('Open a chat in a project first'); } });
 // test hook (only when this browser has sleutel.test set)
-try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, get projects() { return projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, setFilter: id => { filterProject = id; } }; } catch {}
+try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { filterProject = id; } }; } catch {}
 /* ================= generic panel ================= */
 function openPanel(title, fill) { const d = $('panel'); $('pnTitle').textContent = title; const b = $('pnBody'); b.textContent = ''; fill(b); if (!d.open) d.showModal(); }
 const pbtn = (label, fn, cls = 'btn') => { const b = el('button', cls); b.type = 'button'; b.textContent = label; b.addEventListener('click', fn); return b; };

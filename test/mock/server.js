@@ -1,0 +1,234 @@
+'use strict';
+// A stand-in for everything the page talks to besides the Sleutel API, for the tests and for trying things by hand:
+//   - it serves the page from this repository (index.html and web/),
+//   - it passes /api/ and /share/ on to a Sleutel API that runs next to it,
+//   - it plays the model providers, each in its own request format:
+//       /anthropic/v1   Anthropic's Messages API (the page uses this address out of the box)
+//       /openai/v1      OpenAI: chat completions and the Responses API
+//       /deepseek       DeepSeek: chat completions
+//       /local/v1       a local model server (Ollama, LM Studio): chat completions
+//
+// What the pretend model answers follows from the last thing the user said:
+//   run: <command>             asks for that command with the run_command tool (when the request offers that tool)
+//   run2: <a> ;; <b>           asks for two commands in one round
+//   say: <text>                answers with exactly that text
+//   slow: <text>               the same, a few words at a time, so that a test can stop it halfway
+//   think: <text>              thinks first ("Thinking it over."), then answers with that text
+//   search: <query>            searches the web (when the request offers web search) and answers with two sources
+//   fail: <status> <message>   answers with that HTTP error
+//   anything else              a short fixed answer
+// After a tool result it answers "Result: <start of the result>". A request that is not streamed (the name of a
+// chat, a summary, a scheduled task) gets "Test chat" unless it says one of the things above.
+//
+// A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
+// results, tools, web }; format is 'anthropic', 'chat' or 'responses')
+// and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input }],
+// error: { status, message }, usage: { in, out } }. Without a return value the rules above apply. Every request to
+// a model is kept in requests.
+//
+// By hand:  node api/server.js  (with DEV_EMAIL set)  and  API_PORT=8787 PORT=8080 node test/mock/server.js
+const http = require('http'), fs = require('fs'), path = require('path');
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+const MODELS = {
+  anthropic: [{ id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', type: 'model' }, { id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5', type: 'model' }],
+  openai: [{ id: 'gpt-6-sol', object: 'model', created: 2 }, { id: 'gpt-6-luna', object: 'model', created: 1 }, { id: 'local-test-model', object: 'model' }],
+  deepseek: [{ id: 'deepseek-flash', object: 'model' }, { id: 'deepseek-v4-pro', object: 'model' }],
+  local: [{ id: 'local-test-model', object: 'model' }],
+};
+const FOUND = [{ url: 'https://example.com/one', title: 'First source' }, { url: 'https://example.org/two', title: 'Second source' }];
+const textOf = c => typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text' || b.type === 'output_text')).map(b => b.text).join('\n');
+const lastText = c => typeof c === 'string' ? c : ((Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text')).pop() || {}).text || '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const pieces = (text, slow) => slow ? text.match(/\S+\s*/g) || [text] : text.match(/[\s\S]{1,48}/g) || [''];
+const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const readBody = req => new Promise((resolve, reject) => { const c = []; req.on('data', d => c.push(d)); req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString() || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
+
+// What to answer to a request: see the top of this file.
+function decide(req, state) {
+  const own = state.script && state.script(req);
+  if (own) return own;
+  if (req.results.length) return { text: 'Result: ' + req.results.join('\n=====\n').slice(0, 1500) };
+  const m = /^\s*(run2?|say|slow|think|search|fail):\s*([\s\S]*)$/.exec(req.said);
+  if (!m) return { text: req.stream ? 'Say "run: <command>" and I will run it.' : 'Test chat' };
+  const [, what, rest] = m;
+  if (what === 'say' || what === 'slow') return { text: rest, slow: what === 'slow' };
+  if (what === 'think') return { think: 'Thinking it over.', text: rest };
+  if (what === 'search') return req.web ? { search: { query: rest.trim(), results: FOUND }, text: `Found it: the answer about ${rest.trim()}.` } : { text: 'I have no web search in this chat.' };
+  if (what === 'fail') { const f = /^(\d{3})\s*([\s\S]*)$/.exec(rest) || [0, '500', rest]; return { error: { status: +f[1], message: f[2] || 'The pretend model was told to fail.' } }; }
+  if (!req.tools.includes('run_command')) return { text: 'I have no run_command tool in this chat.' };
+  const commands = what === 'run2' ? rest.split(';;').map(s => s.trim()).filter(Boolean) : [rest.trim()];
+  return { tools: commands.map(command => ({ name: 'run_command', input: { command, timeout_seconds: 60 } })) };
+}
+const usageOf = a => ({ in: 10, out: 5, ...(a.usage || {}) });
+
+// The three request formats. Each one reads a request (read), and writes an answer as a stream of events (stream),
+// as one JSON document (whole), or as an error (fail).
+const FORMATS = {
+  /* ---- Anthropic: POST /messages ---- */
+  anthropic: {
+    read(body) {
+      const msgs = body.messages || [], last = msgs[msgs.length - 1] || {}, blocks = Array.isArray(last.content) ? last.content : [];
+      return { said: lastText(last.content), results: blocks.filter(b => b.type === 'tool_result').map(b => textOf(b.content)),
+        tools: (body.tools || []).map(t => t.name).filter(Boolean), web: (body.tools || []).some(t => /^web_search/.test(t.type || '')) };
+    },
+    fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error', message: e.message } }),
+    whole(res, body, a) {
+      const u = usageOf(a), cites = a.search ? { citations: a.search.results.map(r => ({ type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title })) } : {};
+      json(res, 200, { id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: String(a.text || ''), ...cites }], stop_reason: 'end_turn', usage: { input_tokens: u.in, output_tokens: u.out } });
+    },
+    async stream(res, body, a, state) {
+      const u = usageOf(a), ev = e => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      let i = 0;
+      const block = (content_block, deltas = []) => { ev({ type: 'content_block_start', index: i, content_block }); deltas.forEach(delta => ev({ type: 'content_block_delta', index: i, delta })); ev({ type: 'content_block_stop', index: i }); i++; };
+      ev({ type: 'message_start', message: { id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: u.in, output_tokens: 0 } } });
+      if (a.think) block({ type: 'thinking', thinking: '' }, [{ type: 'thinking_delta', thinking: a.think }, { type: 'signature_delta', signature: 'sig-test' }]);
+      if (a.search) {
+        const id = 'srvtoolu_' + (++state.n);
+        block({ type: 'server_tool_use', id, name: 'web_search', input: {} }, [{ type: 'input_json_delta', partial_json: JSON.stringify({ query: a.search.query }) }]);
+        block({ type: 'web_search_tool_result', tool_use_id: id, content: a.search.results.map(r => ({ type: 'web_search_result', url: r.url, title: r.title, encrypted_content: 'x' })) });
+      }
+      if (a.text != null || !a.tools) {
+        ev({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: p } }); if (a.slow) await sleep(120); }
+        if (a.search) a.search.results.forEach(r => ev({ type: 'content_block_delta', index: i, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title } } }));
+        ev({ type: 'content_block_stop', index: i }); i++;
+      }
+      (a.tools || []).forEach(t => block({ type: 'tool_use', id: 'toolu_' + (++state.n), name: t.name, input: {} }, [{ type: 'input_json_delta', partial_json: JSON.stringify(t.input) }]));
+      ev({ type: 'message_delta', delta: { stop_reason: a.tools ? 'tool_use' : 'end_turn' }, usage: { output_tokens: u.out } });
+      ev({ type: 'message_stop' }); res.end();
+    },
+  },
+
+  /* ---- OpenAI-style chat completions: POST /chat/completions (OpenAI, DeepSeek, local models) ---- */
+  chat: {
+    read(body) {
+      const msgs = body.messages || [], results = [];
+      for (let i = msgs.length - 1; i >= 0 && msgs[i].role === 'tool'; i--) results.unshift(textOf(msgs[i].content));
+      const lastUser = [...msgs].reverse().find(m => m.role === 'user') || {};
+      return { said: lastText(lastUser.content), results, tools: (body.tools || []).map(t => t.function && t.function.name).filter(Boolean), web: false };
+    },
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }),
+    whole(res, body, a) {
+      const u = usageOf(a);
+      json(res, 200, { id: 'chatcmpl-test', object: 'chat.completion', model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: String(a.text || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: u.in, completion_tokens: u.out, total_tokens: u.in + u.out } });
+    },
+    async stream(res, body, a, state) {
+      const u = usageOf(a), frame = o => res.write(`data: ${JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', model: body.model, ...o })}\n\n`);
+      const chunk = (delta, finish) => frame({ choices: [{ index: 0, delta, finish_reason: finish || null }] });
+      chunk({ role: 'assistant', content: '' });
+      if (a.think) chunk({ reasoning_content: a.think });
+      if (a.text != null || !a.tools) for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; chunk({ content: p }); if (a.slow) await sleep(120); }
+      (a.tools || []).forEach((t, i) => chunk({ tool_calls: [{ index: i, id: 'call_' + (++state.n), type: 'function', function: { name: t.name, arguments: JSON.stringify(t.input) } }] }));
+      chunk({}, a.tools ? 'tool_calls' : 'stop');
+      frame({ choices: [], usage: { prompt_tokens: u.in, completion_tokens: u.out, total_tokens: u.in + u.out } });
+      res.write('data: [DONE]\n\n'); res.end();
+    },
+  },
+
+  /* ---- OpenAI Responses API: POST /responses ---- */
+  responses: {
+    read(body) {
+      const input = typeof body.input === 'string' ? [{ role: 'user', content: body.input }] : body.input || [], results = [];
+      for (let i = input.length - 1; i >= 0 && input[i].type === 'function_call_output'; i--) results.unshift(String(input[i].output || ''));
+      const lastUser = [...input].reverse().find(m => m.role === 'user') || {};
+      return { said: lastText(lastUser.content), results, tools: (body.tools || []).filter(t => t.type === 'function').map(t => t.name), web: (body.tools || []).some(t => t.type === 'web_search') };
+    },
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }),
+    whole(res, body, a) {
+      const u = usageOf(a), annotations = a.search ? a.search.results.map(r => ({ type: 'url_citation', url: r.url, title: r.title })) : [];
+      json(res, 200, { id: 'resp_test', object: 'response', status: 'completed', model: body.model, output: [{ type: 'message', id: 'msg_test', role: 'assistant', content: [{ type: 'output_text', text: String(a.text || ''), annotations }] }], usage: { input_tokens: u.in, output_tokens: u.out } });
+    },
+    async stream(res, body, a, state) {
+      const u = usageOf(a), ev = e => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      ev({ type: 'response.created', response: { id: 'resp_test', status: 'in_progress', model: body.model } });
+      if (a.think) {
+        const id = 'rs_' + (++state.n);
+        ev({ type: 'response.output_item.added', item: { type: 'reasoning', id, summary: [] } });
+        ev({ type: 'response.reasoning_summary_text.delta', item_id: id, summary_index: 0, delta: a.think });
+        ev({ type: 'response.output_item.done', item: { type: 'reasoning', id, summary: [{ type: 'summary_text', text: a.think }] } });
+      }
+      if (a.search) {
+        const id = 'ws_' + (++state.n);
+        ev({ type: 'response.output_item.added', item: { type: 'web_search_call', id, status: 'in_progress' } });
+        ev({ type: 'response.output_item.done', item: { type: 'web_search_call', id, status: 'completed', action: { type: 'search', query: a.search.query, sources: a.search.results } } });
+      }
+      if (a.text != null || !a.tools) {
+        const id = 'msg_' + (++state.n);
+        ev({ type: 'response.output_item.added', item: { type: 'message', id, role: 'assistant', content: [] } });
+        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'response.output_text.delta', item_id: id, delta: p }); if (a.slow) await sleep(120); }
+        if (a.search) a.search.results.forEach(r => ev({ type: 'response.output_text.annotation.added', item_id: id, annotation: { type: 'url_citation', url: r.url, title: r.title } }));
+        ev({ type: 'response.output_item.done', item: { type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text: String(a.text || '') }] } });
+      }
+      (a.tools || []).forEach(t => {
+        const n = ++state.n, item = { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: t.name };
+        ev({ type: 'response.output_item.added', item: { ...item, arguments: '' } });
+        ev({ type: 'response.output_item.done', item: { ...item, arguments: JSON.stringify(t.input) } });
+      });
+      ev({ type: 'response.completed', response: { id: 'resp_test', status: 'completed', model: body.model, usage: { input_tokens: u.in, output_tokens: u.out } } });
+      res.end();
+    },
+  },
+};
+
+// Which provider and which format a path belongs to: /openai/v1/responses -> ['openai', 'responses'].
+function route(pathname) {
+  const m = /^\/(anthropic|openai|deepseek|local)(?:\/v1)?\/(models|messages|chat\/completions|responses)$/.exec(pathname);
+  if (!m) return null;
+  return { provider: m[1], what: m[2] === 'models' ? 'models' : m[2] === 'messages' ? 'anthropic' : m[2] === 'responses' ? 'responses' : 'chat' };
+}
+
+async function model(req, res, to, state, log) {
+  if (to.what === 'models') return json(res, 200, { object: 'list', data: MODELS[to.provider] });
+  if (req.method !== 'POST') return json(res, 405, { error: { message: 'POST only' } });
+  const body = await readBody(req), format = FORMATS[to.what];
+  if (log && body.stream) fs.writeFileSync(log, JSON.stringify(body, null, 1));
+  const seen = { provider: to.provider, format: to.what, path: req.url, body, stream: !!body.stream, headers: req.headers, ...format.read(body) };
+  state.requests.push(seen);
+  const a = decide(seen, state);
+  if (a.error) return format.fail(res, a.error);
+  if (!body.stream) return format.whole(res, body, a);
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  await format.stream(res, body, a, state);
+}
+
+// Starts the server. repo: the folder the page comes from. apiPort: where the Sleutel API listens. log: a file that
+// gets the last streamed model request (for looking at by hand).
+function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..', '..'), apiPort = 8787, log = '' } = {}) {
+  const state = { requests: [], script: null, n: 0 };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    try {
+      if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }); return res.end(); }
+      if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/share/')) {
+        const up = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+        up.on('error', () => { if (!res.headersSent) json(res, 502, { error: 'The Sleutel API is not running.' }); });
+        res.on('close', () => { if (!res.writableEnded) up.destroy(); });      // like nginx: a request the browser gave up on is closed upstream too
+        return req.pipe(up);
+      }
+      const to = route(url.pathname);
+      if (to) return await model(req, res, to, state, log);
+      const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+      for (const base of [repo, path.join(repo, 'web')]) {
+        const f = path.join(base, rel);
+        if (f.startsWith(base + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' }); return fs.createReadStream(f).pipe(res); }
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
+    } catch (e) { if (!res.headersSent) json(res, 400, { error: { message: String(e.message || e) } }); else res.end(); }
+  });
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(port, host, () => {
+      const p = server.address().port;
+      resolve({ port: p, url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${p}/`, requests: state.requests, script: fn => { state.script = fn || null; },
+        close: () => new Promise(done => { server.closeAllConnections(); server.close(() => done()); }) });
+    });
+  });
+}
+
+module.exports = { start, FORMATS };
+if (require.main === module) {
+  start({ port: +(process.env.PORT || 8080), host: process.env.HOST || '127.0.0.1', repo: process.env.REPO || undefined, apiPort: +(process.env.API_PORT || 8787), log: process.env.MODEL_LOG || '' })
+    .then(s => console.log(`Sleutel test page on ${s.url} (API on port ${process.env.API_PORT || 8787})`), e => { console.error(e.message); process.exit(1); });
+}

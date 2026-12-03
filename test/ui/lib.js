@@ -1,0 +1,116 @@
+'use strict';
+// What the browser tests share. Every test file gets a Sleutel of its own: an API with its own data folder and
+// account, and a page server with pretend models (test/mock/server.js), all on free ports.
+//
+//   const { stack, open, done } = require('./lib');
+//   const app = await stack();              // { url, model, stop }; model.requests and model.script(fn): see the mock
+//   const ui = await open(app);             // a browser tab on the page, signed in and in sync with the server
+//   await ui.say('say: hello');             // types a message and sends it
+//   const text = await ui.reply(/hello/);   // waits until the answer has ended; gives its text
+//   await ui.use('openai', 'gpt-6-sol');    // the next messages go to another service (see the mock for the list)
+//   await ui.close(); await app.stop(); await done();
+//
+// A second open(app) is a second device of the same person. Tests that need the sandbox computer get it when
+// SLEUTEL_RUNNER_URL and SLEUTEL_RUNNER_TOKEN point at a running sandbox runner.
+const { spawn } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), http = require('http');
+const { chromium } = require('playwright');
+const mock = require('../mock/server');
+
+const ROOT = path.join(__dirname, '..', '..');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+const get = (port, route) => new Promise(resolve => { http.get({ host: '127.0.0.1', port, path: route }, r => { r.resume(); resolve(r.statusCode); }).on('error', () => resolve(0)); });
+const post = (port, route, body) => new Promise(resolve => { const r = http.request({ host: '127.0.0.1', port, path: route, method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' } }, x => { x.resume(); x.on('end', () => resolve(x.statusCode)); }); r.on('error', () => resolve(0)); r.end(JSON.stringify(body)); });
+
+// A Sleutel for one test file. repo: where the page and the API come from (default: this repository). env: more
+// settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too.
+async function stack({ repo = ROOT, env = {} } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-')), apiPort = await freePort(), webPort = await freePort();
+  const email = `test-${path.basename(dataDir).slice(-6).toLowerCase()}@example.com`, web = `http://127.0.0.1:${webPort}`;
+  const log = [];
+  const api = spawn(process.execPath, [path.join(repo, 'api', 'server.js')], { stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PORT: String(apiPort), DATA_DIR: dataDir, DEV_EMAIL: email, RUNNER_URL: process.env.SLEUTEL_RUNNER_URL || '', RUNNER_TOKEN: process.env.SLEUTEL_RUNNER_TOKEN || '',
+      BASE_ANTHROPIC: web + '/anthropic/v1', BASE_OPENAI: web + '/openai/v1', BASE_DEEPSEEK: web + '/deepseek', SITE_ANTHROPIC_KEY: 'site-key-for-tests', ...env } });
+  api.stdout.on('data', d => log.push(String(d))); api.stderr.on('data', d => log.push(String(d)));
+  for (let i = 0; i < 100 && await get(apiPort, '/api/health') !== 200; i++) await sleep(100);
+  if (await get(apiPort, '/api/health') !== 200) { api.kill(); throw new Error('the Sleutel API did not start:\n' + log.join('')); }
+  const model = await mock.start({ repo, apiPort, port: webPort });
+  return { url: model.url, model, apiPort, dataDir, email, apiLog: log, sandbox: !!process.env.SLEUTEL_RUNNER_URL,
+    async stop() {
+      if (process.env.SLEUTEL_RUNNER_URL) await post(apiPort, '/api/sandbox/stop', { wipe: true });      // the sandboxes this account made, and their files
+      await model.close(); api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true });
+    } };
+}
+
+// The script libraries the page loads from its CDN are kept in a folder of the temp directory after the first
+// time, so that a slow or missing connection does not fail a test.
+const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
+async function cdn(route) {
+  const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
+  try {
+    if (fs.existsSync(file)) return await route.fulfill({ body: fs.readFileSync(file), contentType: /\.css(\?|$)/.test(url) ? 'text/css' : 'text/javascript' });
+    const res = await route.fetch();
+    if (res.ok()) { fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
+    await route.fulfill({ response: res });
+  } catch { await route.abort().catch(() => {}); }
+}
+
+let browser = null;
+// A tab on the page of app. Options: viewport ({ width, height }), and context: more options for the browser
+// context (permissions, for example).
+async function open(app, { viewport = { width: 1280, height: 900 }, context = {} } = {}) {
+  if (!browser) browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...context });
+  await ctx.route(/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdn);
+  // OpenAI and DeepSeek are called at their own address; here those calls go to the pretend models.
+  await ctx.route(/^https:\/\/api\.(openai|deepseek)\.com\//, async route => {
+    const req = route.request(), u = new URL(req.url()), to = app.url + (u.hostname === 'api.openai.com' ? 'openai' : 'deepseek') + u.pathname + u.search;
+    try { const res = await ctx.request.fetch(to, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined }); await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } }); }
+    catch { await route.abort().catch(() => {}); }
+  });
+  await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+  const page = await ctx.newPage(), errors = [];
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', e => errors.push('PAGE ERROR ' + e.message));
+  const ready = async () => {      // signed in and in sync; the first visit of a device reloads the page once
+    const end = Date.now() + 30000;
+    for (;;) {
+      try { await page.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 3000 }); return; }
+      catch (e) { if (Date.now() > end) throw new Error('the page did not get in sync with the server: ' + e.message.split('\n')[0]); }
+    }
+  };
+  await page.goto(app.url); await ready();
+  const last = () => page.evaluate(() => { const m = [...document.querySelectorAll('.msg-assistant')].pop(); return m ? m.innerText : ''; });
+  const ui = {
+    page, ctx, errors, ready,
+    // Types a message and sends it.
+    async say(text) { await page.fill('#input', text); await page.click('#send'); },
+    // Waits until the last answer has ended (and matches re, when given); gives its text.
+    async reply(re, ms = 60000) {
+      await page.waitForFunction(src => { const m = [...document.querySelectorAll('.msg-assistant')].pop(); return !!m && !document.querySelector('#thread .live-dot') && (!src || new RegExp(src[0], src[1]).test(m.innerText)); },
+        re ? [re.source, re.flags] : null, { timeout: ms, polling: 100 });
+      return last();
+    },
+    last,
+    // The service and model the next messages go to: 'anthropic', 'openai', 'deepseek' or 'local' (a model server
+    // on this machine). OpenAI and DeepSeek get a key, the local model its address.
+    async use(provider, model) {
+      await page.evaluate(async ([p, m, local]) => {
+        const sl = window.__sl, S = sl.S;
+        if (p === 'local') S.localUrl = local; else if (p !== 'anthropic' && !S.keys[p]) S.keys[p] = 'sk-test-' + p;
+        S.provider = p; S.model = m; S.modelPicked = true; sl.saveSettings(); await sl.refreshModels();
+        if (S.provider !== p || S.model !== m) throw new Error(`the page chose ${S.provider} ${S.model} instead of ${p} ${m}`);
+      }, [provider, model, app.url + 'local/v1']);
+    },
+    // Runs fn in the page; window.__sl holds the settings (S) and a number of the page's own functions.
+    sl: (fn, arg) => page.evaluate(fn, arg),
+    async reload() { await page.reload(); await ready(); },
+    async close() { await ctx.close(); },
+  };
+  return ui;
+}
+// Closes the browser; call it once, when a test file is done.
+async function done() { if (browser) { await browser.close(); browser = null; } }
+
+module.exports = { stack, open, done, sleep, ROOT };
