@@ -48,10 +48,14 @@ function start(ctx) {
     },
     // A stream may end without a finish reason after tool calls, and at a service that is known to leave it out.
     complete: () => !!stop || !!provider.quietEnd || wanted.length > 0,
-    calls: () => wanted.filter(Boolean).map(c => { const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask); return { id: c.id, name: c.name, input, st: c.st }; }),
+    calls: () => wanted.filter(Boolean).map(c => {
+      const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask);
+      return { id: c.id, name: c.name, input, st: c.st };
+    }),
     answer(calls, results, text) {
-      body.messages.push({ role: 'assistant', content: text || null, tool_calls: wanted.filter(Boolean).map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })),
-        ...(provider.reasoningBack && thought ? { reasoning_content: thought } : {}) }, ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: results[k] })));
+      const said = wanted.filter(Boolean).map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
+      body.messages.push({ role: 'assistant', content: text || null, tool_calls: said, ...(provider.reasoningBack && thought ? { reasoning_content: thought } : {}) },
+        ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: results[k] })));
       wanted = []; thought = ''; stop = '';
     },
     paused: () => false,
@@ -61,14 +65,15 @@ function start(ctx) {
 }
 
 function ask(q) {
+  const asked = q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages, q.provider));
   return {
     url: q.base + '/chat/completions', headers: q.headers,
     // A quick call has always gone out without "stream": false, and with what the provider says makes it quick.
-    body: { model: q.model, ...(q.quick ? {} : { stream: false }), ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_tokens: q.limit } : {}),
-      messages: [{ role: 'system', content: q.system }, ...(q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages, q.provider)))], ...(q.quick ? q.provider.quick : {}) },
+    body: { model: q.model, ...(q.quick ? {} : { stream: false }), ...(q.temperature != null ? { temperature: q.temperature } : {}),
+      ...(q.limit ? { max_tokens: q.limit } : {}), messages: [{ role: 'system', content: q.system }, ...asked], ...(q.quick ? q.provider.quick : {}) },
     read(j) {
-      const u = j.usage || {};
-      return { text: (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '', usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0 } };
+      const u = j.usage || {}, first = j.choices && j.choices[0];
+      return { text: (first && first.message && first.message.content) || '', usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0 } };
     },
   };
 }

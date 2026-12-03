@@ -54,9 +54,14 @@ function start(ctx) {
       else if (t === 'error') throw new Error(ev.message || ev.error?.message || 'The reply was interrupted.');
     },
     complete: () => true,                            // a stream that just ends is taken for a whole reply here
-    calls: () => wanted.map(f => { const input = parseArgs(f.arguments); if (f.st) showCommand(f.st, input, ctx.unmask); return { id: f.call_id, name: f.name, input, st: f.st || reply.step(commandStep()) }; }),
+    // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
+    calls: () => wanted.map(f => {
+      const input = parseArgs(f.arguments); if (f.st) showCommand(f.st, input, ctx.unmask);
+      return { id: f.call_id, name: f.name, input, st: f.st || reply.step(commandStep()) };
+    }),
     answer(calls, results, text) {
-      body.input.push(...(text ? [{ role: 'assistant', content: text }] : []), ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
+      body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),
+        ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
         ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: results[k] })));
       wanted = [];
     },
@@ -67,13 +72,14 @@ function start(ctx) {
 }
 
 function ask(q) {
+  const asked = q.text != null ? [{ role: 'user', content: [{ type: 'input_text', text: q.text }] }] : (q.mask || same)(inputOf(q.messages));
   return {
     url: q.base + '/responses', headers: q.headers,
-    body: { model: q.model, store: false, input: q.text != null ? [{ role: 'user', content: [{ type: 'input_text', text: q.text }] }] : (q.mask || same)(inputOf(q.messages)), instructions: q.system,
+    body: { model: q.model, store: false, input: asked, instructions: q.system,
       ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_output_tokens: q.limit } : {}) },
     read(j) {
-      const u = j.usage || {};
-      return { text: (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []).filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0 } };
+      const u = j.usage || {}, parts = (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []);
+      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0 } };
     },
   };
 }

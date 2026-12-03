@@ -77,9 +77,11 @@ function start(ctx) {
       else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'); if (ev.error?.type === 'overloaded_error') e.status = 529; throw e; }
     },
     complete: () => !!stop,
-    calls: () => stop === 'tool_use' ? blocks.filter(b => b && b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step })) : [],
+    // A tool call counts only when the model stopped to have it run.
+    calls: () => stop !== 'tool_use' ? [] : blocks.filter(b => b && b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step })),
     answer(calls, results) {
-      earlier.push({ role: 'assistant', content: carry.concat(kept()) }, { role: 'user', content: calls.map((c, k) => ({ type: 'tool_result', tool_use_id: c.id, content: results[k] })) });
+      earlier.push({ role: 'assistant', content: carry.concat(kept()) },
+        { role: 'user', content: calls.map((c, k) => ({ type: 'tool_result', tool_use_id: c.id, content: results[k] })) });
       carry = []; next();
     },
     paused: () => stop === 'pause_turn',
@@ -89,12 +91,14 @@ function start(ctx) {
 }
 
 function ask(q) {
+  const asked = q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages));
   return {
     url: q.base + '/messages', headers: q.headers,
-    body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages)) },
+    body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: asked },
     read(j) {
       const u = j.usage || {};
-      return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''), usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };
+      return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''),
+        usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };
     },
   };
 }

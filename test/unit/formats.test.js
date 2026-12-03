@@ -90,6 +90,14 @@ test('which format a provider is spoken to in', async () => {
   assert.deepEqual([PROVIDERS.openai.headers('k'), PROVIDERS.local.headers('')], [{ 'content-type': 'application/json', authorization: 'Bearer k' }, { 'content-type': 'application/json' }]);
 });
 
+test('whoever sends a message asks no service and no format by name, and keeps nothing a format keeps', () => {
+  const code = fs.readFileSync(path.join(APP, 'chat/send.js'), 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+  const name = "'(?:anthropic|openai|deepseek|local|responses|chat)'";
+  assert.doesNotMatch(code, new RegExp(`[!=]==?\\s*${name}|${name}\\s*[!=]==?`), 'chat/send.js compares with the name of a service or a format');
+  // ("extra" is left out: the word is in the pattern that recognises a refused form of a request.)
+  assert.doesNotMatch(code, /\b(blocks|tcalls|fcalls|roundThink|thinkNow|carry|baseMessages|byId)\b/, 'chat/send.js keeps something that belongs to one format');
+});
+
 test('the same reply, with thinking and a tool round, is reported the same by all three formats', async () => {
   const { FORMATS, PROVIDERS, readEvents } = await loadAll();
   const round1 = { think: 'Let me see…', text: 'I will look. ', tools: [{ name: 'run_command', input: { command: 'echo ⟦NAME-1⟧', timeout_seconds: 60 } }], usage: { in: 11, out: 7 } };
