@@ -1,0 +1,99 @@
+// Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
+import { $ } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
+import { refreshTab, setTab } from '../ui/settings-pages.js';
+import { renderModes } from '../ui/modes.js';
+
+// Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
+// from, what it may reach on the network, how much memory, CPU and disk it gets, and the scripts that prepare it.
+// The server checks and caps all of that (runner/runner.js). A chat without an environment of your own uses the
+// built-in default: a fresh sandbox per chat, in memory.
+if (!S.sandbox || typeof S.sandbox !== 'object') S.sandbox = { on: false, internet: true };
+/* ---- environments ---- */
+export const sbxEnvs = () => Array.isArray(S.sandbox.envs) ? S.sandbox.envs : [];
+export const envById = id => sbxEnvs().find(e => e && e.id === id) || null;
+// The environment of a chat: the one it ran its first command in, else the one picked for new chats. null: the default.
+export const envOfChat = chat => envById(chat && typeof chat.envId === 'string' ? chat.envId : S.sandbox.env || '');
+// The chat ran in an environment that is not in the settings (any more): deleted, or made on another device and not here yet.
+export const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat.envId && !envById(chat.envId));
+export const envName = e => e ? e.name || 'Environment' : 'Default';
+export const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
+export const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
+// Extra packages of an environment, per kind of package. The server checks the names again, by the same rules (runner/runner.js).
+export const PKG_KINDS = [['apt', 'system'], ['pip', 'Python'], ['npm', 'npm']];
+export const PKG_RULE = {
+  apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
+  pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
+  npm: /^(?:@[a-z0-9][a-z0-9._~-]{0,62}\/)?[a-z0-9][a-z0-9._~-]{0,62}(?:@[A-Za-z0-9^~][A-Za-z0-9.^~*+-]{0,30})?$/,
+};
+export const PKG_EXAMPLE = { apt: 'ffmpeg', pip: 'polars or polars==1.9.0', npm: 'typescript or typescript@5.6' };
+export const WORKDIR_RULE = /^\/(workspace|home\/sandbox)(\/[A-Za-z0-9._@+-]+)*$/;
+export const envPkgs = e => PKG_KINDS.reduce((n, [k]) => n + (e && Array.isArray(e[k]) ? e[k].length : 0), 0);
+// What the server needs to know of an environment; the name, the notes for the model and when to ask stay here.
+export const envSpec = e => ({ id: e.id, image: e.image || 'base', net: e.net || 'none', hosts: e.hosts || [], registries: !!e.registries, scope: e.scope === 'shared' ? 'shared' : 'chat', storage: e.storage === 'disk' ? 'disk' : 'ram',
+  memMb: e.memMb, cpus: e.cpus, pids: e.pids, diskMb: e.diskMb, idleMin: e.idleMin, setup: e.setup || '', start: e.start || '', vars: e.vars || {},
+  ...Object.fromEntries(PKG_KINDS.filter(([k]) => Array.isArray(e[k]) && e[k].length).map(([k]) => [k, e[k]])), ...(e.workdir ? { workdir: e.workdir } : {}) });
+// An environment that comes with Sleutel, as an option next to the default one: for working on the ARTEX project.
+// It builds and tests the code; its network reaches only GitHub and the package registries.
+export const ARTEX_ENV = () => ({ id: 'artex', name: 'ARTEX', image: 'dev', scope: 'shared', storage: 'disk', diskMb: 8192, net: 'limited', registries: true, hosts: [], memMb: 4096, cpus: 2, pids: 1024, idleMin: 120, workdir: '/workspace/artex',
+  setup: `# Runs once, when the workspace of this environment is made. Safe to run again after a failure.
+[ -d /workspace/artex/.git ] || git clone https://github.com/BaaRai/ARTEX /workspace/artex
+cd /workspace/artex
+go mod download
+(cd web && npm ci --no-audit --no-fund)
+# A PostgreSQL of its own for the tests, like the one in the project's CI.
+if [ ! -f ~/pg/PG_VERSION ]; then
+  rm -rf ~/pg && printf 'testpass\\n' > /tmp/pgpass
+  initdb -D ~/pg -U artex --pwfile=/tmp/pgpass --auth-local=trust --auth-host=scram-sha-256 > /dev/null
+  rm /tmp/pgpass
+  pg_ctl -D ~/pg -o "-k /tmp -c listen_addresses=localhost" -l ~/pg.log -w start
+  createdb -h /tmp -U artex artextest
+  pg_ctl -D ~/pg -m fast -w stop
+fi`,
+  start: `# Runs every time the sandbox starts: the database for the tests.
+pgrep -x postgres > /dev/null || rm -f ~/pg/postmaster.pid
+pg_ctl -D ~/pg -o "-k /tmp -c listen_addresses=localhost" -l ~/pg.log -w start`,
+  vars: { ARTEX_PG_DSN: 'postgres://artex:testpass@localhost:5432/artextest?sslmode=disable' },
+  notes: `The ARTEX project (github.com/BaaRai/ARTEX: a Go module with a Next.js web UI in web/) is checked out in /workspace/artex, where your commands start, with its Go modules and npm packages already downloaded.
+Go: go build ./... && go vet ./... ; formatting: gofmt -l . ; tests: env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy go test -p 1 ./... (always -p 1: the packages share one database; without the proxy variables, because some tests open connections of their own that must not go through the proxy of this sandbox). The tests use the PostgreSQL 16 that the start script runs on localhost:5432; ARTEX_PG_DSN is set.
+Web UI, in web/: npx biome ci . ; npx tsc --noEmit ; npm run test:<name> (see package.json) ; npm run build:static. Shell scripts: shellcheck -S warning <files>.
+A full build takes a few minutes and the full test run much longer: start them with the job helper and test one package at a time where you can (go test ./config).
+This sandbox is for reading, building and testing the code. It reaches GitHub and the package registries and nothing else, and it is not for scanning or attacking anything.` });
+// Environments that come with Sleutel are added once, so one that was deleted stays deleted. Not before the settings
+// of this account have arrived from the server: adding to an older copy would overwrite the newer one there.
+export function seedEnvs() {
+  if (!SYNC.on() || !SYNC.fresh() || SYNC.paused()) return;
+  const seeded = S.sandbox.seeded || {};
+  if (seeded.artex) return;
+  if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = [];
+  if (!envById('artex')) S.sandbox.envs.push(ARTEX_ENV());
+  S.sandbox.seeded = { ...seeded, artex: 1 }; saveSettings();
+}
+/* ---- making and changing environments ---- */
+export const HOST_RULE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}(:\d{1,5})?$/;
+export const cleanHost = h => String(h).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+// The parts of an environment that travel: what "Copy as JSON" gives and "Import" takes. Not its id.
+const ENV_KEYS = ['name', 'image', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'memMb', 'cpus', 'pids', 'idleMin', 'apt', 'pip', 'npm', 'workdir', 'setup', 'start', 'vars', 'approve', 'notes'];
+export const exportEnv = e => ({ sleutel: 'environment', ...Object.fromEntries(ENV_KEYS.filter(k => e[k] != null && e[k] !== '' && !(Array.isArray(e[k]) && !e[k].length) && !(k === 'vars' && !Object.keys(e[k]).length)).map(k => [k, e[k]])) });
+// Reads what somebody pasted. Returns an environment to look at in the editor, where everything is checked again, or a sentence about what is wrong.
+export function importEnv(text) {
+  let j; try { j = JSON.parse(text); } catch { return 'This is not JSON. Paste what “Copy as JSON” gave, from the first { to the last }.'; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return 'This is not the description of an environment.';
+  const str = k => typeof j[k] === 'string' ? j[k] : undefined, num = k => Number.isFinite(+j[k]) && j[k] !== '' && j[k] != null ? +j[k] : undefined, list = k => Array.isArray(j[k]) ? j[k].filter(x => typeof x === 'string').slice(0, 300) : [];
+  const vars = j.vars && typeof j.vars === 'object' && !Array.isArray(j.vars) ? Object.fromEntries(Object.entries(j.vars).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, String(v)])) : {};
+  const out = { name: str('name') || '', image: str('image') || 'base', scope: j.scope === 'shared' ? 'shared' : 'chat', storage: j.storage === 'disk' ? 'disk' : 'ram', net: ['none', 'limited', 'open'].includes(j.net) ? j.net : 'none', registries: !!j.registries, hosts: list('hosts'),
+    memMb: num('memMb'), cpus: num('cpus'), pids: num('pids'), diskMb: num('diskMb'), idleMin: num('idleMin'), apt: list('apt'), pip: list('pip'), npm: list('npm'), workdir: str('workdir') || '', setup: str('setup') || '', start: str('start') || '', vars,
+    approve: ['never', 'risky', 'always'].includes(j.approve) ? j.approve : '', notes: str('notes') || '' };
+  if (!out.name && !out.setup && !envPkgs(out) && !out.hosts.length && !out.notes) return 'This JSON does not describe an environment.';
+  return out;
+}
+// A name that no other environment has: "Name", "Name 2", "Name 3" …
+export function freeEnvName(name) {
+  const taken = new Set(sbxEnvs().map(x => envName(x).toLowerCase())); let out = name.slice(0, 60);
+  for (let n = 2; taken.has(out.toLowerCase()); n++) out = `${name.slice(0, 56)} ${n}`;
+  return out;
+}
+// After the list of environments changed: keep it, and show it where it is on screen.
+export function envsChanged() { saveSettings(); renderModes(); if ($('settings').open && setTab === 'auto') refreshTab(); }

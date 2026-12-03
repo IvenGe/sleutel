@@ -1,0 +1,47 @@
+// Projects: chats that share instructions and files.
+import { I } from '../core/icons.js';
+import { el, uid } from '../core/dom.js';
+import { app } from '../core/app.js';
+import { current } from '../core/chats.js';
+import { saveChats, saveProjects } from '../core/save.js';
+import { confirmDialog, toast } from '../ui/toast.js';
+import { openMenu } from '../ui/menu.js';
+import { renderAll } from '../ui/navigation.js';
+import { kbForget, openKnowledge } from './kb.js';
+import { openEditor } from '../ui/editor.js';
+import { subMenu } from '../ui/plusmenu.js';
+
+export function projectItem(pr) {
+  const row = el('div', 'chat-item' + (app.filterProject === pr.id ? ' is-active' : ''));
+  const link = el('button', 'chat-link', I.folder); link.appendChild(document.createTextNode(pr.name)); link.title = app.filterProject === pr.id ? 'Show all chats' : `Show chats in ${pr.name}`;
+  link.addEventListener('click', () => { app.filterProject = app.filterProject === pr.id ? null : pr.id; app.draftProject = null; if (current() && app.filterProject && current().projectId !== app.filterProject) app.currentId = null; renderAll(); });
+  const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${pr.name}`);
+  more.addEventListener('click', () => openMenu(more, [
+    { label: 'Edit name and instructions', icon: I.pen, run: () => editProject(pr) },
+    { label: `Project files${pr.kb && pr.kb.length ? ` (${pr.kb.length})` : ''}`, icon: I.doc, run: () => openKnowledge(pr, more) },
+    { label: 'Delete project', icon: I.trash, danger: true, run: () => deleteProject(pr) },
+  ], { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
+  row.append(link, more); return row;
+}
+export function editProject(pr, then) {
+  openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
+    fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
+      { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' }],
+    values: pr || {}, onDelete: pr ? () => deleteProject(pr) : null,
+    onSave: v => { if (!v.name) return 'Give the project a name.'; if (pr) Object.assign(pr, v); else { pr = { id: uid(), ...v }; app.projects.push(pr); } saveProjects(); renderAll(); toast(then ? `Added to ${pr.name}` : 'Project saved'); then && then(pr); } });
+}
+async function deleteProject(pr) {
+  if (!(await confirmDialog('Delete this project?', `“${pr.name}” and its instructions will be removed. The chats in it are kept and move back to your general list.`, 'Delete project'))) return false;
+  (pr.kb || []).forEach(d => kbForget(d.id));
+  app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
+  saveProjects(); saveChats(); renderAll(); toast('Project deleted'); return true;
+}
+export function openProjectMenu() {
+  const c = current(), activeId = c ? c.projectId : app.draftProject || app.filterProject;
+  const assign = id => { if (c) { if (id) c.projectId = id; else delete c.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; } renderAll(); };
+  subMenu([
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { assign(pr.id); toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
+    ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(null) }] : []),
+    { label: 'New project', icon: I.plus, run: () => editProject(null, pr => assign(pr.id)) },
+  ], { note: 'Chats in a project share the project’s instructions.' });
+}

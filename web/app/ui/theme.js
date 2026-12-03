@@ -1,0 +1,49 @@
+// Light and dark, and the fixed parts of the screen around the conversation.
+import { I } from '../core/icons.js';
+import { $, isSmall } from '../core/dom.js';
+import { ACCT } from '../core/storage.js';
+import { ALL, PROVIDERS } from '../core/providers.js';
+import { app } from '../core/app.js';
+import { ready, S } from '../core/settings.js';
+import { current } from '../core/chats.js';
+import { saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
+import { applyLook } from './appearance.js';
+
+const sysLight = matchMedia('(prefers-color-scheme: light)');
+export function applyTheme() {
+  try { applyLook(); } catch {}
+  const t = S.theme === 'system' ? (sysLight.matches ? 'light' : 'dark') : S.theme;
+  document.documentElement.dataset.theme = t;
+}
+sysLight.addEventListener('change', applyTheme);
+export function paintChrome() {
+  $('edClose').innerHTML = I.x;
+  $('closeSide').innerHTML = I.panel; $('openSide').innerHTML = I.panel;
+  $('brand').innerHTML = I.key(20) + '<span>Sleutel</span>';
+  $('icoNew').innerHTML = I.plus; $('icoSearch').innerHTML = I.search; $('icoGear').innerHTML = I.gear;
+  $('attach').innerHTML = I.plus; $('mic').innerHTML = I.mic; $('pnClose').innerHTML = I.x; $('setClose').innerHTML = I.x;
+  $('greetMark').innerHTML = I.key(44, 1.6);
+  $('kbdNew').textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? '⇧⌘O' : 'Ctrl+Shift+O';
+  $('modelBtn').insertAdjacentHTML('beforeend', I.chev);
+}
+export function paintUser() {
+  const n = S.name.trim();
+  $('userName').textContent = n || ACCT || 'Settings';
+  $('avatar').textContent = n ? n.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() : ACCT ? ACCT[0].toUpperCase() : '?';
+  const st = $('userState');
+  const on = ALL.filter(ready), nKeys = on.length;
+  st.textContent = !nKeys ? 'Add API key' : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
+  st.classList.toggle('is-missing', !nKeys);
+  const sy = SYNC.state();
+  if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }
+  else if (sy === 'offline' && nKeys) st.textContent = 'Offline. Changes sync later';
+  $('keyHint').classList.toggle('is-on', !nKeys);
+  const h = new Date().getHours();
+  const hello = h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  $('greetText').textContent = app.privateNext && !current() ? 'Private chat' : n ? `${hello}, ${n}` : hello;
+}
+export function setSide(closed) {
+  S.sideClosed = closed; $('app').classList.toggle('side-closed', closed);
+  if (!isSmall()) saveSettings();
+}

@@ -1,0 +1,42 @@
+// The Computer menu: switching the sandbox on and choosing the environment of a chat.
+import { I } from '../core/icons.js';
+import { S } from '../core/settings.js';
+import { current } from '../core/chats.js';
+import { saveChats, saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
+import { toast } from '../ui/toast.js';
+import { envById, envGone, envName, envNet, envOfChat, NET_TEXT, sbxEnvs, seedEnvs } from './envs.js';
+import { envSummary, sbxLoad } from './api.js';
+import { editEnv, envFromRepo } from './editor.js';
+import { openTerminal } from './terminal.js';
+import { openSettingsTab } from '../ui/settings-pages.js';
+import { subMenu } from '../ui/plusmenu.js';
+import { renderModes } from '../ui/modes.js';
+
+/* ---- turning it on and choosing an environment ---- */
+export function toggleSandbox() {
+  if (!S.sandbox.on && !SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
+}
+// Picking an environment counts for the chat that is open and for new chats; other chats stay where they were.
+export function pickEnv(id) {
+  if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  const c = current(); S.sandbox.env = id; S.sandbox.on = true;
+  if (c) { c.envId = id; saveChats(); }
+  saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
+}
+export function openComputerMenu() {
+  seedEnvs(); sbxLoad();
+  const cur = envOfChat(current());
+  subMenu([
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, checked: !!S.sandbox.on, run: () => toggleSandbox() },
+    { heading: 'Environment' },
+    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(current()), run: () => pickEnv('') },
+    ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
+    { heading: 'Manage' },
+    { label: 'Terminal', sub: current() ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, run: () => openTerminal(cur, current()) },
+    { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
+    { label: 'New environment from a Git repository', icon: I.plus, run: () => sbxLoad().then(envFromRepo) },
+    { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsTab('auto') },
+  ], { note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
+}

@@ -1,0 +1,25 @@
+// Private chats: not saved, not synced, gone when you leave them.
+import { I } from '../core/icons.js';
+import { $ } from '../core/dom.js';
+import { app } from '../core/app.js';
+import { current } from '../core/chats.js';
+import { paintUser } from '../ui/theme.js';
+
+// A private chat lives only while it is open. Leaving it (new chat, other chat, project) removes it.
+export function dropPrivate() {
+  const gone = app.chats.filter(c => c.private && c.id !== app.currentId);
+  if (!gone.length) return;
+  if (app.streaming && gone.some(c => c.id === app.streaming.chatId)) app.streaming.controller.abort();
+  app.chats = app.chats.filter(c => !(c.private && c.id !== app.currentId));
+}
+export function paintPrivate() {
+  const c = current(), inPrivate = !!(c && c.private), next = !c && app.privateNext;
+  $('main').classList.toggle('is-private', inPrivate);
+  $('main').classList.toggle('is-private-next', next);
+  const b = $('privBtn'); b.hidden = !!c; b.classList.toggle('is-on', app.privateNext); b.setAttribute('aria-pressed', String(app.privateNext));
+  b.innerHTML = I.ghost(16) + `<span>${app.privateNext ? 'Private on' : 'Private'}</span>`;
+  b.title = app.privateNext ? 'Turn off: the next chat is saved as usual' : 'Start a chat that is not saved or synced';
+  $('privTag').innerHTML = I.ghost(14) + '<span>Private, not saved</span>';
+  if (inPrivate) document.title = 'Private chat – Sleutel';
+  paintUser();
+}

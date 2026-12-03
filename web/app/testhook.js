@@ -1,0 +1,31 @@
+// For the automated tests only: with sleutel.test set in this browser, the page hands a few of its parts to the
+// test through window.__sl.
+import { app } from './core/app.js';
+import { S } from './core/settings.js';
+import { current } from './core/chats.js';
+import { saveChats, saveProjects, saveSettings } from './core/save.js';
+import { SYNC } from './core/sync.js';
+import { refreshModels } from './chat/models.js';
+import { searchChats } from './ui/search.js';
+import { newChat, openChat, renderAll } from './ui/navigation.js';
+import { kbAdd } from './features/kb.js';
+import { addSpend, openCosts } from './features/costs.js';
+import { openTasks } from './features/tasks.js';
+import { openShares, shares } from './features/shares.js';
+import { envOfChat, envSpec, exportEnv, importEnv, sbxEnvs, seedEnvs } from './sandbox/envs.js';
+import { sbxLoad } from './sandbox/api.js';
+import { riskOf } from './sandbox/risk.js';
+import { sandboxHint } from './sandbox/tool.js';
+import { pickEnv, toggleSandbox } from './sandbox/menu.js';
+import { editEnv, envFromRepo, envImport, repoEnv } from './sandbox/editor.js';
+import { openTerminal } from './sandbox/terminal.js';
+import { openAppearance } from './ui/appearance.js';
+import { openSettingsTab, showTab } from './ui/settings-pages.js';
+import { renderModes } from './ui/modes.js';
+
+// test hook (only when this browser has sleutel.test set)
+try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { openTasks, openCosts, openShares, addSpend, get shares() { return shares; } }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { openAppearance, searchChats, get chats() { return app.chats; }, saveChats, renderAll }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { openSettingsTab, showTab }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}

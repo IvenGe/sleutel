@@ -1,0 +1,153 @@
+// Making and changing an environment: by hand, from a Git repository, or from a file.
+import { $, uid } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { confirmDialog, toast } from '../ui/toast.js';
+import { copyText } from '../files/save.js';
+import {
+  cleanHost, envName, envPkgs, envsChanged, exportEnv, freeEnvName, HOST_RULE, importEnv, PKG_EXAMPLE, PKG_KINDS, PKG_RULE, sbxEnvs, WORKDIR_RULE
+} from './envs.js';
+import { imageTitle, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { openTerminal } from './terminal.js';
+import { refreshTab, setTab } from '../ui/settings-pages.js';
+import { openEditor } from '../ui/editor.js';
+
+// e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when given.
+export async function editEnv(e, preset) {
+  const info = await sbxLoad();
+  if (!info) { toast('The server could not be reached.'); return; }
+  if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
+  const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n), canPkgs = sbxHas('packages'), canDir = sbxHas('workdir'), maxPkgs = cap.packages || 40;
+  const forForm = x => ({ ...x, hosts: (x.hosts || []).join('\n'), vars: Object.entries(x.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: x.storage === 'disk' ? 'disk' : 'ram',
+    ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '' });
+  const values = e || preset ? forForm(e || preset) : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
+  const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
+  const askText = { never: 'Never: the model works on its own', risky: 'For commands that send data out or throw kept work away', always: 'Always: you approve every command' };
+  openEditor({ title: e ? 'Edit environment' : 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
+    fields: [
+      { id: 'name', label: 'Name', placeholder: 'For example: Website project' },
+      { id: 'hStart', type: 'heading', label: 'What a sandbox starts with' },
+      { id: 'image', label: 'Image', type: 'select', options: [...info.images.map(i => [i.key, `${i.title}${i.about ? ': ' + i.about : ''}`]), ...((e || preset) && !info.images.some(i => i.key === (values.image || 'base')) ? [[values.image, `${imageTitle(values.image)} (not installed on this server)`, true]] : [])],
+        help: 'Images are built on the server by install.sh. Your own image works too: see the README.' },
+      { id: 'apt', label: 'Extra system packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'ffmpeg graphviz', help: 'Debian packages, as apt-get install takes them.' },
+      { id: 'pip', label: 'Extra Python packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'polars duckdb==1.1.3', help: 'From PyPI. A version can follow the name.' },
+      { id: 'npm', label: 'Extra npm packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'typescript prettier', help: 'Installed as commands, for every project.' },
+      { id: 'workdir', label: 'Start folder', half: true, show: () => canDir, placeholder: '/workspace', help: 'Where commands start, for example /workspace/project.' },
+      { id: 'hPkgs', type: 'note', show: () => canPkgs || canDir, label: [canPkgs ? `Package names only, with spaces between them, at most ${maxPkgs} of a kind. The server installs them once, into an image of its own for this list: the first command waits for that, and after it every sandbox of the environment has them, also without network. Anything else, such as a download or a build, goes into the setup script.` : '',
+        canDir ? 'Until the start folder exists, commands start in /workspace.' : ''].filter(Boolean).join(' ') },
+      { id: 'hFiles', type: 'heading', label: 'Sandboxes and their files' },
+      { id: 'scope', label: 'Sandboxes', type: 'select', half: true, options: [['chat', 'A separate sandbox for every chat'], ['shared', 'One sandbox for all chats, files are kept', !canDisk]],
+        help: 'A shared sandbox keeps its workspace until you reset it: right for a project you keep working on.' },
+      { id: 'storage', label: 'Files', type: 'select', half: true, show: v => v.scope !== 'shared', options: [['ram', 'In memory (about 1 GB)'], ['disk', 'On the disk of the server', !canDisk]],
+        help: canDisk ? 'Either way they are gone when the sandbox of a chat is removed.' : 'Storing on disk is turned off on this server.' },
+      { id: 'diskMb', label: 'Disk space, in MB', type: 'number', half: true, show: isDisk, placeholder: String(d.diskMb), attrs: { min: 256, max: cap.diskMb, step: 256 },
+        help: `At most ${cap.diskMb} MB. A sandbox that goes over it is stopped; its files stay.` },
+      { id: 'hNet', type: 'heading', label: 'Network' },
+      { id: 'net', label: 'What a sandbox may reach', type: 'select', options: [['none', 'No network'], ['limited', `Limited: only the hosts below${has('limited') ? '' : ' (not available on this server)'}`, !has('limited')], ['open', `Open: the public internet${has('open') ? '' : ' (turned off on this server)'}`, !has('open')]],
+        help: 'Never reachable: the server itself, other sandboxes and private networks.' },
+      { id: 'registries', label: 'Allow GitHub and the package registries (npm, PyPI, Go, Rust)', type: 'checkbox', show: v => v.net === 'limited' },
+      { id: 'hosts', label: 'Other hosts it may reach', type: 'textarea', mono: true, height: 70, show: v => v.net === 'limited', placeholder: 'api.example.com\n*.example.org',
+        help: 'One per line. *.example.org means every name under example.org. Ports 80 and 443, or add one: example.com:8443. This limits where a sandbox can connect; it does not make leaking data impossible, since allowed hosts such as GitHub accept uploads.' },
+      { id: 'hLimits', type: 'heading', label: 'Limits' },
+      { id: 'memMb', label: 'Memory, in MB', type: 'number', half: true, placeholder: String(d.memMb), attrs: { min: 128, max: cap.memMb, step: 128 }, help: `At most ${cap.memMb} MB on this server.` },
+      { id: 'cpus', label: 'Processors', type: 'number', half: true, placeholder: String(d.cpus), attrs: { min: 0.25, max: cap.cpus, step: 0.25 }, help: `At most ${cap.cpus}.` },
+      { id: 'pids', label: 'Processes at the same time', type: 'number', half: true, placeholder: String(d.pids), attrs: { min: 64, max: cap.pids, step: 1 }, help: `At most ${cap.pids}. Builds and test runs need more than the usual ${d.pids}.` },
+      { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
+      { id: 'hScripts', type: 'heading', label: 'Scripts and variables' },
+      { id: 'setup', label: 'Setup script', type: 'textarea', mono: true, placeholder: 'git clone https://github.com/you/project /workspace/project\ncd /workspace/project && npm ci',
+        help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace under “On the server” to run it again.` },
+      { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
+      { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value', help: 'One per line. Every command sees them, and so does the model: do not put passwords or keys here. They are kept with your settings, also when encryption is on.' },
+      { id: 'hChat', type: 'heading', label: 'In a chat' },
+      { id: 'approve', label: 'Ask before a command runs', type: 'select', options: [['', `As for all environments (${askText[S.sandbox.approve || 'never'].split(':')[0].toLowerCase()})`], ...Object.entries(askText)],
+        help: 'For this environment only. You get the command to read, with Run and Skip.' },
+      { id: 'notes', label: 'Notes for the model', type: 'textarea', height: 90, placeholder: 'For example: the project is in /workspace/project. Run the tests with npm test.', help: 'Told to the model in every chat that uses this environment.' },
+    ],
+    actions: e ? [
+      ['Duplicate', close => { const copy = { ...JSON.parse(JSON.stringify(e)), id: 'e' + uid(), name: freeEnvName(envName(e) + ' copy') }; S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`); }],
+      ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
+      ['Terminal', close => { close(); openTerminal(e); }],
+    ] : null,
+    onDelete: e ? async () => {
+      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return;
+      S.sandbox.envs = sbxEnvs().filter(x => x !== e); if (S.sandbox.env === e.id) S.sandbox.env = '';
+      envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => { if ($('settings').open && setTab === 'auto') refreshTab(); });
+      toast('Environment deleted');
+    } : null,
+    onSave: v => {
+      if (!v.name) return 'Give the environment a name.';
+      if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return 'Another environment already has this name.';
+      if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return 'Pick an image that is installed on this server.';
+      const pk = {};
+      for (const [k, kind] of PKG_KINDS) {
+        const names = canPkgs ? [...new Set(v[k].split(/[\s,]+/).filter(Boolean))] : (e && e[k]) || [];
+        const wrong = names.find(n => !PKG_RULE[k].test(n));
+        if (wrong) return `“${wrong.slice(0, 60)}” cannot be in the list of ${kind} packages. Write names only, with a version if you like: ${PKG_EXAMPLE[k]}.`;
+        if (names.length > maxPkgs) return `There are ${names.length} ${kind} packages in the list; an environment can have at most ${maxPkgs}.`;
+        pk[k] = names;
+      }
+      const workdir = canDir ? v.workdir.replace(/\/+$/, '') : (e && e.workdir) || '';
+      if (workdir && (workdir.length > 200 || !WORKDIR_RULE.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..'))) return 'The start folder has to be /workspace or a folder in it, such as /workspace/project (the home folder /home/sandbox works too). Names can have letters, digits and . _ - + @.';
+      const hosts = [...new Set(v.hosts.split(/[\s,]+/).map(cleanHost).filter(Boolean))];
+      const badHost = hosts.find(h => !HOST_RULE.test(h) || /^[\d.]+(:\d+)?$/.test(h));
+      if (v.net === 'limited' && badHost) return `“${badHost.slice(0, 60)}” is not a host name. Write it like example.com or *.example.com.`;
+      if (v.net === 'limited' && !hosts.length && !v.registries) return 'List at least one host or allow the package registries. For a sandbox that reaches nothing, pick “No network”.';
+      const vars = {};
+      for (const line of v.vars.split('\n')) {
+        if (!line.trim() || line.trim().startsWith('#')) continue;
+        const m = /^\s*([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/.exec(line);
+        if (!m) return `“${line.trim().slice(0, 40)}” is not a variable. Write one per line, as NAME=value.`;
+        vars[m[1]] = m[2];
+      }
+      if (v.setup.length > 20000) return 'The setup script is longer than 20,000 characters.';
+      if (v.start.length > 4000) return 'The start script is longer than 4,000 characters.';
+      const num = (x, lo, hi, step) => { const n = Number(x); return x !== '' && Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n)) / step) * step : undefined; };
+      const out = { name: v.name.slice(0, 60), image: v.image, ...pk, workdir: workdir === '/workspace' ? '' : workdir, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
+        memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
+        setup: v.setup, start: v.start, vars, approve: askText[v.approve] ? v.approve : '', notes: v.notes.slice(0, 4000) };
+      if (e) Object.assign(e, out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
+      envsChanged(); toast(envPkgs(out) ? 'Environment saved. Its extra packages are installed when the first command runs.' : 'Environment saved');
+    } });
+}
+// An environment for working on a project from a Git server. It is not saved here: it opens in the editor, to look at and change first.
+export function envFromRepo() {
+  openEditor({ title: 'Environment from a Git repository', saveLabel: 'Continue', width: 560,
+    fields: [
+      { id: 'url', label: 'Address of the repository', type: 'url', placeholder: 'https://github.com/owner/project', help: 'A public repository, over https. The next step shows the environment that Sleutel proposes for it; nothing is saved before you say so there.' },
+      { id: 'branch', label: 'Branch or tag', placeholder: 'Leave empty for the main branch' },
+    ],
+    onSave: v => {
+      const m = /^https:\/\/([A-Za-z0-9.-]+)(:\d{1,5})?((?:\/[A-Za-z0-9._~%+-]+)+)\/?$/.exec(v.url);
+      if (!m || !HOST_RULE.test(m[1].toLowerCase())) return 'Give the https address of the repository, such as https://github.com/owner/project, without a name or password in it.';
+      if (v.branch && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(v.branch)) return 'This cannot be the name of a branch or tag.';
+      const preset = repoEnv(`https://${m[1].toLowerCase()}${m[2] || ''}${m[3]}`, m[1].toLowerCase() + (m[2] || ''), v.branch);
+      setTimeout(() => editEnv(null, preset), 0);            // after this dialog has closed
+    } });
+}
+export function repoEnv(url, host, branch) {
+  const info = sbxNew() ? sbxInfo : null, cap = info ? info.limits : {}, has = n => !info || info.nets.includes(n), canDisk = !info || info.storage.includes('disk');
+  const dir = url.split('/').pop().replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 60) || 'project', at = `/workspace/${dir}`;
+  const onGithub = host === 'github.com' || host === 'www.github.com';
+  return { name: freeEnvName(dir), image: !info || info.images.some(i => i.key === 'dev') ? 'dev' : 'base', scope: canDisk ? 'shared' : 'chat', storage: canDisk ? 'disk' : 'ram', diskMb: Math.min(4096, cap.diskMb || 4096),
+    net: has('limited') ? 'limited' : has('open') ? 'open' : 'none', registries: true, hosts: onGithub ? [] : [host], memMb: Math.min(2048, cap.memMb || 2048), pids: Math.min(512, cap.pids || 512), workdir: at,
+    setup: `# Runs once, when the workspace of this environment is made. Safe to run again after a failure.
+[ -d ${at}/.git ] || git clone${branch ? ` --branch '${branch}'` : ''} '${url}' ${at}
+cd ${at}
+# What the project asks for, as far as it says so itself. Change this to how the project wants it.
+if [ -f package-lock.json ]; then npm ci --no-audit --no-fund
+elif [ -f package.json ]; then npm install --no-audit --no-fund; fi
+if [ -f requirements.txt ]; then pip install --user -r requirements.txt; fi
+if [ -f go.mod ] && command -v go > /dev/null; then go mod download; fi
+if [ -f Cargo.toml ] && command -v cargo > /dev/null; then cargo fetch; fi`,
+    start: '', vars: {}, notes: `The project ${url}${branch ? ` (${branch})` : ''} is checked out in ${at}, where your commands start. The setup script has installed what the project lists for npm, pip, Go or Rust, as far as it has such a list. Look at its README for how to build and test it.` };
+}
+// An environment that was copied as JSON, here or on another Sleutel. It opens in the editor too.
+export function envImport() {
+  openEditor({ title: 'Import an environment', saveLabel: 'Continue', width: 560,
+    fields: [{ id: 'json', label: 'The environment, as JSON', type: 'textarea', mono: true, height: 220, placeholder: '{ "sleutel": "environment", "name": … }',
+      help: 'Paste what “Copy as JSON” in the editor of an environment gave. The next step shows all of it, to read before you create it: its scripts will run in a sandbox on your server.' }],
+    onSave: v => {
+      const preset = importEnv(v.json); if (typeof preset === 'string') return preset;
+      preset.name = freeEnvName(preset.name || 'Imported');
+      setTimeout(() => editEnv(null, preset), 0);
+    } });
+}

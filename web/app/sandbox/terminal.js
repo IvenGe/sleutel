@@ -1,0 +1,75 @@
+// The terminal: the person types commands in the sandbox of a chat themselves.
+import { $, el } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { SYNC } from '../core/sync.js';
+import { toast } from '../ui/toast.js';
+import { openPanel, pbtn } from '../ui/panel.js';
+import { clock } from '../ui/steps.js';
+import { envGone, envName, envSpec } from './envs.js';
+import { sbxCall, sbxHas } from './api.js';
+import { sandboxFilesEl, sbxPause } from './tool.js';
+
+/* ---- a terminal of your own ---- */
+// The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
+// With a chat it is the sandbox of that chat; without one, a sandbox for trying things (or the shared workspace).
+const termHistory = [];
+export function openTerminal(e, chat) {
+  if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  if (chat && envGone(chat)) { toast('The environment of this chat no longer exists. Pick another one first.'); return; }
+  const session = chat ? chat.id : 'terminal', shared = !!e && e.scope === 'shared';
+  let busy = null, at = termHistory.length, draft = '';
+  openPanel(`Terminal · ${envName(e)}`, b => {
+    const note = el('p', 'pn-note'), out = el('pre', 'pn-log term-out'), form = el('form', 'term-in'), sign = el('span'), inp = el('input', 'input'), go = pbtn('Run', ev => { if (busy) { ev.preventDefault(); busy.abort(); } }, 'btn btn-primary'), state = el('p', 'pn-note term-state'), files = el('div');
+    note.textContent = `${shared ? `You are in the workspace that all chats in “${envName(e)}” share.` : chat ? 'You are in the sandbox of the chat that is open.' : `You are in a sandbox of its own, for trying things out in the ${e ? `environment “${envName(e)}”` : 'default environment'}.`} What you run is in the activity log, like the commands of the model. A command may take 90 seconds; start longer work with “job start NAME COMMAND”.`;
+    out.tabIndex = 0; out.setAttribute('role', 'log'); out.setAttribute('aria-label', 'Output of your commands');
+    sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
+    state.setAttribute('role', 'status');
+    form.append(sign, inp, go); b.append(note, out, form, state, files);
+    const print = t => { out.textContent = (out.textContent + t).slice(-200000); out.scrollTop = out.scrollHeight; };
+    const line = t => print(`[${t}]\n`);
+    async function runIt(command) {
+      const ctl = busy = new AbortController(), t0 = Date.now();
+      go.textContent = 'Stop'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = ''; print(`$ ${command}\n`);
+      try {
+        let r;
+        for (;;) {
+          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}), files: [] }, ctl.signal);
+          if (r.setup !== 'running' && r.setup !== 'ready') break;
+          state.textContent = r.setup !== 'running' ? 'Setup finished.' : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
+          if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
+          if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
+        }
+        const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
+        if (r.setup === 'failed') {
+          print(String(r.log || '').trim() + '\n');
+          line(r.step === 'image' ? 'the extra packages of this environment could not be installed, so the command was not run' : `the setup script stopped with exit code ${r.code}; the command was not run, your next one will be`);
+        } else {
+          const text = [r.stdout, r.stderr].filter(Boolean).map(t => t.endsWith('\n') ? t : t + '\n').join('');
+          print(text + (r.cut ? '[the output was cut off]\n' : ''));
+          if (r.disk && r.disk.killed) line(`the sandbox was stopped: ${r.disk.killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${r.disk.quotaMb} MB`}`);
+          else if (r.timedOut) line('stopped: it took longer than 90 seconds');
+          else if (r.exit) line(`exit code ${r.exit}`);
+          if (r.swept) line('the sandbox was out of processes and was cleaned out');
+          if (Array.isArray(r.files) && r.files.length) files.appendChild(sandboxFilesEl(chat || { id: session }, { sandboxBox: r.box, sandboxFiles: r.files.slice(0, 30) }));
+        }
+        if (blocked.length) line('refused by the network list: ' + blocked.join(', '));
+      } catch (err) {
+        line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up') : err.message || 'the server could not be reached');
+      }
+      state.textContent = '';
+      if (busy === ctl) { busy = null; go.textContent = 'Run'; go.classList.add('btn-primary'); if (inp.isConnected) inp.focus(); }
+    }
+    go.type = 'submit';
+    form.addEventListener('submit', ev => {
+      ev.preventDefault(); const command = inp.value.trim(); if (busy || !command) return;
+      if (termHistory[termHistory.length - 1] !== command) termHistory.push(command); if (termHistory.length > 100) termHistory.shift();
+      at = termHistory.length; draft = ''; inp.value = ''; runIt(command);
+    });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowUp' && at > 0) { if (at === termHistory.length) draft = inp.value; inp.value = termHistory[--at]; ev.preventDefault(); }
+      else if (ev.key === 'ArrowDown' && at < termHistory.length) { at++; inp.value = at === termHistory.length ? draft : termHistory[at]; ev.preventDefault(); }
+    });
+    requestAnimationFrame(() => inp.focus());
+  });
+  $('panel').addEventListener('close', () => { if (busy) busy.abort(); }, { once: true });   // closing it stops what still runs
+}

@@ -1,0 +1,35 @@
+// Save tokens: the menu where it is switched on and the models are chosen. The routing itself is in chat/router.js.
+import { I } from '../core/icons.js';
+import { $ } from '../core/dom.js';
+import { keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
+import { ready, S } from '../core/settings.js';
+import { saveSettings } from '../core/save.js';
+import { closeMenu, openMenu } from '../ui/menu.js';
+import { modelList, modelName } from '../chat/models.js';
+import { allowedOptions, describe, routerModel } from '../chat/router.js';
+import { subMenu } from '../ui/plusmenu.js';
+import { renderModes } from '../ui/modes.js';
+import { openSettings } from '../ui/settings.js';
+
+export function openSaveMenu() {
+  if (!ready('local') || !modelList('local').length) {
+    subMenu([{ label: 'Connect a local model first', icon: I.key(16, 1.8), run: () => { openSettings(); $('fLocal').focus(); } }],
+      { note: 'Save tokens needs a model on your own computer, for example through LM Studio or Ollama. It reads each question first and only passes on what it cannot handle.' });
+    return;
+  }
+  const total = S.saved.local + S.saved.frontier, sel = S.provider !== 'local' ? { prov: S.provider, model: S.model } : null;
+  subMenu([
+    { label: 'Save tokens', sub: 'Easy questions stay on your computer', icon: I.leaf, checked: !!S.saveTokens, run: () => { S.saveTokens = !S.saveTokens; if (!S.saveTokens) S.saveExtreme = false; saveSettings(); renderModes(); openSaveMenu(); } },
+    { label: 'Extreme saving', sub: 'Your local model also shortens what goes to the cloud, and answers are kept brief', icon: I.leaf, checked: !!S.saveExtreme, run: () => { S.saveExtreme = !S.saveExtreme; if (S.saveExtreme) S.saveTokens = true; saveSettings(); renderModes(); openSaveMenu(); } },
+    { label: 'Models the router may choose from', sub: (() => { const c = allowedOptions().filter(o => o.prov !== 'local'); return c.length ? c.map(o => modelName(o.prov, o.model)).join(', ') : 'None yet, pick some'; })(), icon: I.pen, right: ' ', run: openAllowedMenu },
+    { label: 'Search the web when needed', sub: 'Turns on web search for questions about current things', icon: I.globe, checked: !!S.saveWeb, run: () => { S.saveWeb = !S.saveWeb; saveSettings(); openSaveMenu(); } },
+    { heading: 'Local model that reads each question first' },
+    ...modelList('local').map(m => ({ label: m.name, checked: m.id === routerModel(), run: () => { S.saveLocal = m.id; saveSettings(); openSaveMenu(); } })),
+  ], { note: `The model next to the send button is used when you choose “Ask … instead”, and when no cloud model is allowed.${total ? ` So far ${S.saved.local} of ${total} questions stayed on your computer${S.saved.trimmed ? `, and shortening saved about ${S.saved.trimmed.toLocaleString()} tokens` : ''}.` : ''}` });
+}
+function openAllowedMenu() {
+  allowedOptions();
+  const items = [{ label: 'Back', icon: I.back, run: openSaveMenu }];
+  PIDS.filter(ready).forEach(p => { items.push({ heading: PROVIDERS[p].name }); modelList(p).forEach(m => { const k = keyOfModel(p, m.id); items.push({ label: m.name, sub: describe(p, m.id), checked: S.allowed.includes(k), keep: true, run: () => { S.allowed = S.allowed.includes(k) ? S.allowed.filter(x => x !== k) : [...S.allowed, k]; saveSettings(); closeMenu(); openAllowedMenu(); } }); }); });
+  openMenu($('attach'), items, { note: 'Your local model reads each question and picks the cheapest of these that will still answer it well, or answers itself. Your local model is always allowed.' });
+}

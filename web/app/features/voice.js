@@ -1,0 +1,78 @@
+// Voice: dictation and reading aloud.
+import { $, el } from '../core/dom.js';
+import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { answerOf } from '../core/chats.js';
+import { saveSettings } from '../core/save.js';
+import { toast } from '../ui/toast.js';
+import { apiError, explain } from '../chat/api.js';
+import { renderThread } from '../ui/thread.js';
+import { autosize } from '../ui/composer.js';
+import { openSettingsTab } from '../ui/settings-pages.js';
+
+if (!S.voice || typeof S.voice !== 'object') S.voice = { autoRead: false, lang: '', rate: 1, engine: 'auto' };
+const LANGS = [['', 'Automatic'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['nl-BE', 'Dutch (Belgium)'], ['nl-NL', 'Dutch (Netherlands)'], ['fr-BE', 'French (Belgium)'], ['fr-FR', 'French (France)'], ['de-DE', 'German'], ['es-ES', 'Spanish']];
+const guessLang = t => { const w = (t.toLowerCase().match(/\p{L}+/gu) || []).slice(0, 300), n = x => w.filter(v => x.includes(v)).length;
+  const s = { nl: n(['de', 'het', 'een', 'en', 'van', 'ik', 'je', 'niet', 'dat', 'is', 'zijn', 'wat', 'voor', 'met', 'ook']), en: n(['the', 'and', 'of', 'to', 'is', 'you', 'that', 'it', 'for', 'with', 'not']), fr: n(['le', 'la', 'les', 'et', 'est', 'une', 'des', 'pas', 'que', 'pour']), de: n(['der', 'die', 'das', 'und', 'ist', 'nicht', 'ich', 'mit', 'für']) };
+  const best = Object.entries(s).sort((a, b) => b[1] - a[1])[0]; return best[1] ? { nl: 'nl-BE', en: 'en-US', fr: 'fr-BE', de: 'de-DE' }[best[0]] : (navigator.language || 'nl-BE'); };
+export let speaking = null;
+const speechText = m => answerOf(m).replace(/```[\s\S]*?```/g, ' (code) ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_>|~]/g, ' ').replace(/\s+/g, ' ').trim();
+export function speak(m, auto) {
+  if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
+  speechSynthesis.cancel();
+  if (speaking === m && !auto) { speaking = null; renderThread(); return; }
+  const text = speechText(m); if (!text) return;
+  const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+  const voice = voices.find(v => v.lang.replace('_', '-') === lang && /natural|neural|premium|enhanced|google|siri/i.test(v.name)) || voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => /natural|neural|premium|enhanced|google/i.test(v.name)) || voices[0];
+  const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
+  speaking = m; renderThread();
+  parts.forEach((p, k) => { const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1; if (k === parts.length - 1) u.onend = () => { if (speaking === m) { speaking = null; renderThread(); } }; speechSynthesis.speak(u); });
+}
+let dictation = null;
+export function toggleDictation() {
+  if (dictation) { dictation.stop(); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, inp = $('input');
+  const useOpenAI = S.voice.engine === 'openai' || (!SR && S.voice.engine !== 'browser');
+  if (!useOpenAI && SR) {
+    const r = new SR(), start = inp.value ? inp.value.replace(/\s*$/, ' ') : '';
+    r.lang = S.voice.lang || navigator.language || 'nl-BE'; r.interimResults = true; r.continuous = true;
+    let done = '';
+    r.onresult = e => { let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; } inp.value = start + done + live; autosize(); };
+    r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Allow the microphone for this site to speak.' : `Speech recognition stopped (${e.error}).`); };
+    r.onend = () => { dictation = null; $('mic').classList.remove('is-on'); inp.focus(); };
+    try { r.start(); dictation = r; $('mic').classList.add('is-on'); toast('Listening… tap the microphone again to stop'); } catch { toast('Speech recognition could not start.'); }
+    return;
+  }
+  if (!ready('openai')) { toast('Speaking needs a browser with speech recognition (Chrome, Edge, Safari) or an OpenAI key.'); return; }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+    const rec = new MediaRecorder(stream), bits = [];
+    rec.ondataavailable = e => bits.push(e.data);
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop()); dictation = null; $('mic').classList.remove('is-on');
+      const fd = new FormData(); fd.append('file', new Blob(bits, { type: rec.mimeType || 'audio/webm' }), 'speech.webm'); if (S.voice.lang) fd.append('language', S.voice.lang.slice(0, 2));
+      toast('Turning your speech into text…');
+      for (const model of ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1']) {
+        fd.set('model', model);
+        try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
+          if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
+          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); autosize(); inp.focus(); return;
+        } catch (e) { toast(explain(e, 'openai')); return; }
+      }
+      toast('No speech-to-text model is available on your OpenAI account.');
+    };
+    rec.start(); dictation = rec; $('mic').classList.add('is-on'); toast('Recording… tap the microphone again to stop');
+  }).catch(() => toast('Allow the microphone for this site to speak.'));
+}
+function openVoiceMenu() { openSettingsTab('general'); setTimeout(() => { const v = $('setVoice'); if (v) v.scrollIntoView({ block: 'center' }); }, 50); }
+export function fillVoice(box) {
+  box.textContent = '';
+  const lab = el('span', 'label'); lab.textContent = 'Voice'; box.appendChild(lab);
+  const auto = el('label', 'checkline'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!S.voice.autoRead;
+  cb.addEventListener('change', () => { S.voice.autoRead = cb.checked; saveSettings(); }); auto.append(cb, document.createTextNode(' Read replies aloud automatically')); box.appendChild(auto);
+  const grid = el('div', 'voice-grid');
+  const sel = (label, cur, opts, set) => { const l = el('label'); l.textContent = label; const s = el('select'); opts.forEach(([v, t]) => { const o = el('option'); o.value = v; o.textContent = t; s.appendChild(o); }); s.value = String(cur); s.addEventListener('change', () => { set(s.value); saveSettings(); }); l.appendChild(s); grid.appendChild(l); };
+  sel('Language', S.voice.lang || '', LANGS, v => { S.voice.lang = v; });
+  sel('Reading speed', S.voice.rate || 1, [[0.8, 'Slow'], [1, 'Normal'], [1.15, 'A bit faster'], [1.3, 'Fast'], [1.5, 'Very fast']], v => { S.voice.rate = +v; });
+  sel('Speech to text', S.voice.engine || 'auto', [['auto', 'Automatic'], ['browser', 'Browser'], ['openai', 'OpenAI (your key)']], v => { S.voice.engine = v; });
+  box.appendChild(grid);
+  const p = el('p', 'help'); p.textContent = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud happens on your device.'; box.appendChild(p);
+}

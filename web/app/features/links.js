@@ -1,0 +1,68 @@
+// Reading links: a page the user points at is fetched by the server and given to the model.
+import { S } from '../core/settings.js';
+import { plainText } from '../core/chats.js';
+import { saveChats } from '../core/save.js';
+import { hostOf } from '../ui/steps.js';
+
+const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/gi;
+export function htmlToText(html) {
+  const d = new DOMParser().parseFromString(html, 'text/html');
+  const meta = n => { const m = d.querySelector(`meta[property="${n}"],meta[name="${n}"]`); return m ? (m.getAttribute('content') || '').trim() : ''; };
+  const title = meta('og:title') || (d.title || '').trim(), desc = meta('og:description') || meta('description');
+  d.querySelectorAll('script,style,noscript,svg,iframe,form,template,button,select,nav,footer,aside,[aria-hidden="true"],[hidden],.cookie,#cookie,.advert,.ads').forEach(e => e.remove());
+  const BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|BR|TR|UL|OL|TABLE|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|DL|DT|DD|HR)$/;
+  const conv = root => { const out = []; const walk = n => { for (const c of n.childNodes) {
+    if (c.nodeType === 3) { out.push(c.textContent); continue; } if (c.nodeType !== 1) continue;
+    const t = c.tagName;
+    if (/^H[1-6]$/.test(t)) out.push('\n\n' + '#'.repeat(+t[1]) + ' '); else if (t === 'LI') out.push('\n- '); else if (t === 'TD' || t === 'TH') out.push(' | '); else if (BLOCK.test(t)) out.push('\n');
+    if (t === 'IMG') { const a = c.getAttribute('alt'); if (a) out.push(` [image: ${a}] `); }
+    walk(c);
+    if (/^H[1-6]$/.test(t) || BLOCK.test(t)) out.push('\n');
+  } }; walk(root); return out.join('').replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim(); };
+  const main = d.querySelector('article') || d.querySelector('main') || d.querySelector('[role=main]');
+  let text = main ? conv(main) : '';
+  if (text.length < 400 && d.body) text = conv(d.body);
+  return { title, text: (desc && !text.includes(desc.slice(0, 40)) ? desc + '\n\n' : '') + text };
+}
+async function getPage(u, signal) {
+  let j = null;
+  if (/^https?:$/.test(location.protocol)) {
+    try {
+      const r = await fetch('/api/fetch', { method: 'POST', credentials: 'same-origin', redirect: 'manual', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ url: u }) });
+      if ((r.headers.get('content-type') || '').includes('application/json')) { j = await r.json(); if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { shown: true }); }
+    } catch (e) { if (e.shown || e.name === 'AbortError') throw e; }
+  }
+  if (!j) {   // no Sleutel server: only pages that allow it can be read straight from the browser
+    try { const r = await fetch(u, { signal, credentials: 'omit' }); const type = (r.headers.get('content-type') || '').split(';')[0];
+      j = /pdf/i.test(type) ? { url: r.url || u, status: r.status, type, base64: await new Promise(res => { r.blob().then(b => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(b); }); }) } : { url: r.url || u, status: r.status, type, text: await r.text() };
+    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error('this site does not let a browser read it directly; open Sleutel through its own address so the server can read it'); }
+  }
+  if (j.status >= 400) throw new Error(`the site answered with error ${j.status}`);
+  if (j.base64 && /pdf/i.test(j.type)) return { url: j.url, pdf: j.base64 };
+  if (j.base64) throw new Error(`it is a ${j.type || 'binary'} file, not a page`);
+  if (/html|xml/i.test(j.type) || /^\s*</.test(j.text || '')) { const h = htmlToText(j.text || ''); return { url: j.url, title: h.title, text: h.text, cut: j.cut }; }
+  return { url: j.url, title: '', text: j.text || '', cut: j.cut };
+}
+export async function readLinks(chat, history, step, queue, signal) {
+  if (S.readLinks === false) return;
+  const last = history[history.length - 1]; if (!last || last.role !== 'user') return;
+  // Only links with a real host name: "https://$HOST/x" in a command that was pasted is not a page to read.
+  const named = u => { const h = hostOf(u); return /^\[[0-9a-f:.]+\]$/i.test(h) || (/^[a-z0-9._-]+$/i.test(h) && h.includes('.')); };
+  const urls = [...new Set(plainText(last).match(URL_RE) || [])].filter(u => named(u) && !last.content.some(b => b.fileName === u)).slice(0, 4);
+  let added = 0;
+  for (const u of urls) {
+    const st = step({ t: 'route', label: `Reading ${hostOf(u) || u}`, reason: '' });
+    try {
+      const p = await getPage(u, signal);
+      if (p.pdf) last.content.splice(added++, 0, { type: 'document', fileName: u, web: true, source: { type: 'base64', media_type: 'application/pdf', data: p.pdf } });
+      else {
+        const text = p.text.slice(0, 80000);
+        if (!text.trim()) throw new Error('no readable text on the page (it may need JavaScript or a login)');
+        last.content.splice(added++, 0, { type: 'text', fileName: u, web: true, text: `<web_page url="${p.url}"${p.title ? ` title="${p.title.replace(/"/g, "'")}"` : ''}>\n${text}${p.cut || p.text.length > 80000 ? '\n[the page was longer; the rest was left out]' : ''}\n</web_page>` });
+      }
+      st.label = `Read ${hostOf(p.url) || u}`; st.reason = (p.title || (p.pdf ? 'PDF' : '')).slice(0, 120);
+    } catch (e) { if (e.name === 'AbortError') throw e; st.label = `Could not read ${hostOf(u) || u}`; st.reason = String(e.message || e).slice(0, 160); }
+    st.done = true; queue();
+  }
+  if (added) saveChats();
+}

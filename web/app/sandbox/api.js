@@ -1,0 +1,26 @@
+// The sandbox part of the Sleutel server: calling it, and what it says it offers.
+import { S } from '../core/settings.js';
+import { SYNC } from '../core/sync.js';
+import { envNet, envPkgs, NET_TEXT } from './envs.js';
+
+export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat);
+/* ---- what the server offers ---- */
+export async function sbxCall(route, body, signal) {
+  const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
+  const j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status });
+  return j;
+}
+// Images, network modes, limits and this user's sandboxes. Kept for a minute; detail also asks how each sandbox's setup stands.
+export let sbxInfo = null, sbxInfoAt = 0, sbxInfoBusy = null;
+export function sbxLoad(fresh, detail) {
+  if (!SYNC.on()) return Promise.resolve(null);
+  if (!fresh && sbxInfo && Date.now() - sbxInfoAt < 60000) return Promise.resolve(sbxInfo);
+  if (sbxInfoBusy && !fresh) return sbxInfoBusy;
+  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); return j; }, () => null).finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
+  return sbxInfoBusy = p;
+}
+export const sbxNew = () => !!(sbxInfo && Array.isArray(sbxInfo.images));   // false: the server is older and only knows the default sandbox
+export const sbxHas = f => !!(sbxInfo && Array.isArray(sbxInfo.features) && sbxInfo.features.includes(f));   // packages, workdir, usage, stop
+export const imageTitle = key => { const im = sbxNew() && sbxInfo.images.find(i => i.key === (key || 'base')); return im ? im.title : (key || 'base') === 'base' ? 'Base' : key === 'dev' ? 'Development' : key; };
+export const envSummary = e => `${imageTitle(e.image)} image${envPkgs(e) ? ` with ${envPkgs(e)} extra package${envPkgs(e) > 1 ? 's' : ''}` : ''} · ${NET_TEXT[envNet(e)]} · ${e.scope === 'shared' ? 'one workspace for all chats, kept on disk' : e.storage === 'disk' ? 'a sandbox per chat, on disk' : 'a sandbox per chat, in memory'}`;

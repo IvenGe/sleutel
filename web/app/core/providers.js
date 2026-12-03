@@ -1,0 +1,22 @@
+// The AI services Sleutel can talk to, and what is known about them without asking.
+
+export const PROVIDERS = {
+  anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
+    fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }] },
+  openai: { name: 'OpenAI', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys', prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
+    fallback: [{ id: 'gpt-6-sol', name: 'gpt-6-sol' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }, { id: 'gpt-5.6-terra', name: 'gpt-5.6-terra' }, { id: 'gpt-6-astra', name: 'gpt-6-astra' }] },
+  deepseek: { name: 'DeepSeek', host: 'api.deepseek.com', base: 'https://api.deepseek.com', hint: 'sk-…', keyUrl: 'https://platform.deepseek.com/api_keys', prefer: /flash/, small: /flash/,
+    fallback: [{ id: 'deepseek-flash', name: 'deepseek-flash' }, { id: 'deepseek-v4-pro', name: 'deepseek-v4-pro' }] },
+};
+export const PIDS = Object.keys(PROVIDERS);                 // services that need a key
+PROVIDERS.local = { name: 'Local model', host: 'your local server', base: '', prefer: /./, small: /$^/, fallback: [] };
+export const ALL = [...PIDS, 'local'];
+export const EFFORTS = [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium', badge: 'Default' }, { id: 'high', label: 'High' }, { id: 'xhigh', label: 'Extra' }, { id: 'max', label: 'Max', warn: 'Uses the most tokens' }];
+// Rough price classes, read from the model name: 1 = small and cheap, 2 = middle, 3 = strongest (and anything unknown).
+export const tierOf = id => /haiku|luna|nano|mini|flash|lite|small/i.test(id) ? 1 : /sonnet|terra|v4-pro|deepseek-chat|medium|^chat-latest$|^gpt-\d+(\.\d+)?$/i.test(id) ? 2 : 3;
+const LEVEL = { light: 1, standard: 2, hard: 3 };
+// Rough price order of the services, cheapest first.
+export const COST = { deepseek: 0, openai: 1, anthropic: 2 };
+export const keyOfModel = (p, id) => `${p}::${id}`;
+export const capEffort = (effort, level) => { const order = EFFORTS.map(e => e.id), cap = level === 1 ? 'low' : level === 2 ? 'medium' : 'max'; return order.indexOf(effort) > order.indexOf(cap) ? cap : effort; };
+export const toolsOk = p => p === 'anthropic' || p === 'openai';

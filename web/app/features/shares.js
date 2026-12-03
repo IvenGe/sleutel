@@ -1,0 +1,44 @@
+// Shared links: a read-only copy of a chat that anyone with the link can open.
+import { el } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { answerOf, plainText } from '../core/chats.js';
+import { SYNC } from '../core/sync.js';
+import { confirmDialog, toast } from '../ui/toast.js';
+import { pbtn } from '../ui/panel.js';
+import { modelName } from '../chat/models.js';
+import { copyText } from '../files/save.js';
+import { stripMemory } from './memory.js';
+import { openSettingsTab, refreshTab } from '../ui/settings-pages.js';
+
+export let shares = [];
+export const sharesOf = id => shares.filter(x => x.chatId === id);
+async function loadShares() { if (!SYNC.on()) return; try { shares = (await SYNC.api('GET', '/shares')).shares || []; } catch {} }
+setTimeout(loadShares, 4000);
+const shareUrl = x => location.origin + '/share/' + x.id;
+export async function shareChat(c) {
+  if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
+  if (!(await confirmDialog('Share this chat?', `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`, 'Create link'))) return;
+  const snap = { id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
+    ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
+    : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) };
+  try { const j = await SYNC.api('POST', '/share', { chat: snap }); shares.push({ id: j.id, title: c.title, chatId: c.id, at: Date.now() }); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
+  catch { toast('The link could not be made. Try again.'); }
+}
+const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
+export async function unshare(list) {
+  for (const x of list) { try { await SYNC.api('DELETE', '/share/' + x.id, {}); shares = shares.filter(y => y.id !== x.id); } catch { toast('The server could not be reached.'); return; } }
+  toast('Sharing stopped. The link no longer works.');
+}
+export function openShares() { openSettingsTab('auto'); }
+export async function fillShares(body) {
+  body.textContent = '';
+  if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }
+  await loadShares(); body.textContent = '';
+  const p = el('p', 'pn-note'); p.textContent = shares.length ? 'Anyone with one of these links can read that chat. Stop sharing to make a link stop working.' : 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).'; body.appendChild(p);
+  shares.slice().reverse().forEach(x => {
+    const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
+    b.textContent = x.title || 'Chat'; s.textContent = `${new Date(x.at).toLocaleDateString()} · ${shareUrl(x)}`; main.append(b, s);
+    acts.append(pbtn('Copy link', () => { copyText(shareUrl(x), null); toast('Link copied'); }), pbtn('Stop sharing', async () => { await unshare([x]); refreshTab(); }, 'btn btn-danger'));
+    row.append(main, acts); body.appendChild(row);
+  });
+}

@@ -1,0 +1,212 @@
+// Visuals in a reply: diagrams, slides, charts and images.
+import { I } from '../core/icons.js';
+import { $, el, esc } from '../core/dom.js';
+import { app } from '../core/app.js';
+import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { saveChats, saveSettings } from '../core/save.js';
+import { toast } from '../ui/toast.js';
+import { closeMenu, openMenu } from '../ui/menu.js';
+import { apiError, explain, headers } from '../chat/api.js';
+import { loadLib } from '../files/libs.js';
+import { saveFile } from '../files/save.js';
+import { renderThread } from '../ui/thread.js';
+import { autosize } from '../ui/composer.js';
+import { maskOn, maskText } from './mask.js';
+import { subMenu } from '../ui/plusmenu.js';
+import { openSettings } from '../ui/settings.js';
+
+export const VISUAL_HINT = `This app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:
+- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with \`\`\`html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.
+- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.
+- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a \`\`\`mermaid block.
+- Presentations with designed slides: an HTML page in \`\`\`html name.html where every slide is a <section class="slide"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.
+- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with \`\`\`image (one block per picture). Put "size: wide", "size: square" or "size: tall" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.
+Write at most one sentence outside such blocks unless the user asks for an explanation.`;
+export const WANTS_VISUAL = /diagra|schem|flow|chart|grafiek|graph|infograph|visual|tekening|teken|draw|presentat|slide|dia's|foto|photo|image|afbeeld|plaatje|illustr|logo|poster|dashboard|tijdlijn|timeline|mind ?map|kaart|overzicht|architect|netwerk|network|picture|icon/i;
+const VIS_CSP = "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net";
+app.proseCtx = null; let visSeq = 0;
+const visFrames = new Map(), imgBusy = new Set();
+window.addEventListener('message', e => {
+  const d = e.data; if (!d || typeof d.sleutelFrame !== 'string') return;
+  const f = visFrames.get(d.sleutelFrame); if (!f || e.source !== f.frame.contentWindow) return;
+  f.on(d);
+});
+const strHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
+const blobOf = u => { const [h, d] = u.split(','), b = atob(d), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return new Blob([a], { type: h.slice(5).split(';')[0] }); };
+// Runs inside the preview: reports its height and number of slides, and turns the page or each slide into PNG on request.
+function visHelper(id) {
+  return `<script>(function(){var ID=${JSON.stringify(id)};
+function H(){var d=document.documentElement,b=document.body;return Math.ceil(Math.max(d.scrollHeight,b?b.scrollHeight:0))}
+function send(){if(busy)return;parent.postMessage({sleutelFrame:ID,h:Z<0.999?Math.ceil(NH*Z):H(),slides:document.querySelectorAll('section.slide').length},'*')}
+var Z=1,NH=0,busy=0;function fit(){var b=document.body;if(!b)return;busy=1;b.style.zoom='';var nat=Math.max(document.documentElement.scrollWidth,b.scrollWidth);NH=H();Z=Math.min(1,(innerWidth-2)/nat);if(Z<0.999)b.style.zoom=Z;else Z=1;busy=0;send()}
+addEventListener('load',function(){fit();setTimeout(fit,400);setTimeout(fit,1500)});addEventListener('resize',fit);
+var raf=0;try{new ResizeObserver(function(){if(!busy&&!raf)raf=requestAnimationFrame(function(){raf=0;fit()})}).observe(document.body||document.documentElement)}catch(e){}
+function clear(c){return !c||c==='transparent'||/rgba\\(\\s*0,\\s*0,\\s*0,\\s*0\\s*\\)/.test(c)}
+function bg(el){var c=getComputedStyle(el).backgroundColor;if(clear(c))c=getComputedStyle(document.body).backgroundColor;if(clear(c))c=getComputedStyle(document.documentElement).backgroundColor;return clear(c)?'#ffffff':c}
+function shoot(d){document.body.style.zoom='';var done0=function(){if(Z<0.999)document.body.style.zoom=Z};var els=d.slides?[].slice.call(document.querySelectorAll('section.slide')):[document.body];var out=[],i=0;
+(function next(){if(i>=els.length){done0();parent.postMessage({sleutelFrame:ID,png:out},'*');return}var el=els[i++];
+var w=d.slides?el.offsetWidth:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth),h=d.slides?el.offsetHeight:H();
+htmlToImage.toPng(el,{pixelRatio:d.scale||2,backgroundColor:bg(el),skipFonts:true,width:w,height:h,style:d.slides?{margin:'0'}:{margin:'0'}})
+.then(function(u){out.push(u);next()},function(err){done0();parent.postMessage({sleutelFrame:ID,error:String(err&&err.message||err)},'*')})})()}
+addEventListener('message',function(e){var d=e.data;if(d&&d.refit===ID)return fit();if(!d||d.capture!==ID)return;if(window.htmlToImage)return shoot(d);
+var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';s.onload=function(){shoot(d)};
+s.onerror=function(){parent.postMessage({sleutelFrame:ID,error:'the picture tool could not be loaded'},'*')};document.head.appendChild(s)})})();<\/script>`;
+}
+// The page shown in the preview. Our security policy comes first, so the page can't load anything from other sites
+// (except the allowed script and font hosts) or send data anywhere. The frame is sandboxed without same-origin access.
+function visDoc(kind, raw, id) {
+  const meta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${VIS_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1">`, helper = visHelper(id);
+  const dark = document.documentElement.dataset.theme === 'dark';
+  if (kind === 'svg') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:transparent}body{display:flex;justify-content:center;padding:8px}svg{max-width:100%;height:auto}</style></head><body>${raw}${helper}</body></html>`;
+  if (kind === 'mermaid') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:${dark ? '#1b1a18' : '#ffffff'}}body{padding:18px;display:flex;justify-content:center;font-family:system-ui,sans-serif;color:${dark ? '#ece8df' : '#222'}}</style></head><body><pre class="mermaid">${esc(raw)}</pre>`
+    + `<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"><\/script><script>try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
+  let doc = /<html[\s>]/i.test(raw) ? raw : `<!doctype html><html><head></head><body>${raw}</body></html>`;
+  if (/<head[^>]*>/i.test(doc)) doc = doc.replace(/<head[^>]*>/i, m => m + meta); else doc = doc.replace(/<html[^>]*>/i, m => m + '<head>' + meta + '</head>');
+  const at = doc.toLowerCase().lastIndexOf('</body>');
+  return at >= 0 ? doc.slice(0, at) + helper + doc.slice(at) : doc + helper;
+}
+async function pngsToPptx(pngs, name) {
+  await loadLib('pptx');
+  const p = new PptxGenJS(); p.layout = 'LAYOUT_16x9'; p.title = name.replace(/\.pptx$/, '');
+  pngs.forEach(u => p.addSlide().addImage({ data: u, x: 0, y: 0, w: 10, h: 5.625 }));
+  saveFile(name, await p.write({ outputType: 'blob' }));
+}
+async function pngsToPdf(pngs, name) {
+  await loadLib('pdf');
+  await new Promise(ok => pdfMake.createPdf({ pageSize: { width: 960, height: 540 }, pageMargins: [0, 0, 0, 0], content: pngs.map((u, i) => ({ image: u, width: 960, height: 540, ...(i ? { pageBreak: 'before' } : {}) })) })
+    .getBlob(b => { saveFile(name, b); ok(); }));
+}
+export function visualCard(raw, kind, file, codeWrap) {
+  const id = 'v' + (++visSeq) + Math.random().toString(36).slice(2, 7), base = file.replace(/\.[a-z0-9]+$/i, '') || 'picture';
+  const card = el('div', 'vis'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
+  const nm = el('span', 'code-name is-file', I.image); const nt = el('span'); nt.textContent = file; nm.appendChild(nt); nm.title = file; head.append(nm, tools);
+  const frame = el('iframe', 'vis-frame'); frame.setAttribute('sandbox', 'allow-scripts'); frame.setAttribute('referrerpolicy', 'no-referrer'); frame.setAttribute('loading', 'lazy');
+  frame.title = file; frame.style.height = kind === 'mermaid' || kind === 'svg' ? '260px' : '420px';
+  frame.srcdoc = visDoc(kind, raw, id);
+  let slides = 0, pending = null;
+  for (const [k, v] of visFrames) if (v.seen && !v.frame.isConnected) visFrames.delete(k);
+  const rec = { frame, seen: false, on: d => {
+    rec.seen = true;
+    if (d.h && !card.classList.contains('is-max')) frame.style.height = Math.min(Math.max(d.h + 2, 80), 1500) + 'px';
+    if (typeof d.slides === 'number' && d.slides !== slides) { slides = d.slides; paint(); }
+    if (d.png || d.error) { const p = pending; pending = null; if (p) p(d); }
+  } };
+  visFrames.set(id, rec);
+  const capture = asSlides => new Promise((ok, no) => {
+    if (pending) return no(new Error('Already busy with a picture'));
+    pending = d => d.png ? ok(d.png) : no(new Error(d.error || 'failed'));
+    frame.contentWindow.postMessage({ capture: id, slides: asSlides }, '*');
+    setTimeout(() => { if (pending) { pending = null; no(new Error('Making the picture took too long')); } }, 90000);
+  });
+  const btn = (label, icon, fn, title) => { const b = el('button', 'code-copy', icon + `<span>${label}</span>`); b.type = 'button'; if (title) b.title = title; b.addEventListener('click', fn); tools.appendChild(b); return b; };
+  const busy = async (b, label, job) => { const was = b.innerHTML; b.disabled = true; b.innerHTML = `<span>${label}</span>`; try { await job(); } catch (e) { toast(e.message || 'That did not work'); } finally { b.disabled = false; b.innerHTML = was; } };
+  function paint() {
+    tools.textContent = '';
+    btn('Code', I.codeIco, () => { codeWrap.hidden = !codeWrap.hidden; }, 'Show or hide the code');
+    const fs = btn(card.classList.contains('is-max') ? 'Close' : 'Full screen', card.classList.contains('is-max') ? I.x : I.expand, () => { const on = card.classList.toggle('is-max'); document.body.style.overflow = on ? 'hidden' : ''; paint(); setTimeout(() => frame.contentWindow && frame.contentWindow.postMessage({ refit: id }, '*'), 50); });
+    const ext = { html: 'html', svg: 'svg', mermaid: 'mmd' }[kind];
+    btn(ext.toUpperCase(), I.down, () => { saveFile(`${base}.${ext}`, raw + '\n', kind === 'svg' ? 'image/svg+xml' : kind === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'); toast(`${base}.${ext} downloaded`); });
+    const png = btn('PNG', I.down, () => busy(png, 'Making PNG…', async () => { const out = await capture(false); saveFile(`${base}.png`, blobOf(out[0])); toast(`${base}.png downloaded`); }), 'Download as a picture');
+    if (slides > 0) {
+      const pp = btn(`PowerPoint (${slides})`, I.down, () => busy(pp, 'Making slides…', async () => { const out = await capture(true); await pngsToPptx(out, `${base}.pptx`); toast(`${base}.pptx downloaded`); }));
+      const pf = btn('PDF', I.down, () => busy(pf, 'Making PDF…', async () => { const out = await capture(true); await pngsToPdf(out, `${base}.pdf`); toast(`${base}.pdf downloaded`); }));
+      const zp = btn('Slides as PNG', I.down, () => busy(zp, 'Making pictures…', async () => { const out = await capture(true); if (!window.JSZip) throw new Error('Zip tool missing'); const z = new JSZip(); out.forEach((u, i) => z.file(`${base}-${String(i + 1).padStart(2, '0')}.png`, blobOf(u))); saveFile(`${base}-slides.zip`, await z.generateAsync({ type: 'blob' })); toast(`${out.length} slides downloaded`); }));
+    }
+  }
+  paint();
+  card.addEventListener('keydown', e => { if (e.key === 'Escape' && card.classList.contains('is-max')) { card.classList.remove('is-max'); document.body.style.overflow = ''; paint(); } });
+  card.append(head, frame);
+  return card;
+}
+/* ---- images: ```image blocks are drawn by the user's OpenAI image model ---- */
+async function imageModel(force) {
+  if (!force && S.imageModel && Array.isArray(S.imageModels) && S.imageModels.includes(S.imageModel)) return S.imageModel;
+  const res = await fetch(baseOf('openai') + '/models', { headers: headers('openai', keyOf('openai')) });
+  if (!res.ok) throw await apiError(res, 'openai');
+  const ids = ((await res.json()).data || []).map(m => m.id).filter(id => /^(gpt-image|chatgpt-image|dall-e)/i.test(id) && !/\d{4}-\d{2}-\d{2}$/.test(id));
+  const score = id => /dall-e-2/.test(id) ? 0 : /dall-e-3/.test(id) ? 1 : 2 + parseFloat((id.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]) - (/mini/.test(id) ? 0.5 : 0);
+  ids.sort((a, b) => score(b) - score(a));
+  if (!ids.length) throw new Error('Your OpenAI account has no image model available.');
+  S.imageModels = ids; if (!ids.includes(S.imageModel)) S.imageModel = ids[0]; saveSettings();
+  return S.imageModel;
+}
+function parseImageBlock(raw) {
+  let size = 'square', prompt = raw.trim();
+  const sm = prompt.match(/^size:\s*([a-z]+)\s*(?:\n|$)/i); if (sm) { size = sm[1].toLowerCase(); prompt = prompt.slice(sm[0].length).trim(); }
+  return { size, prompt, key: 'i' + strHash(size + '|' + prompt) };
+}
+async function makeImage(chat, m, key, prompt, size) {
+  if (imgBusy.has(key)) return; imgBusy.add(key);
+  m.images = m.images || {};
+  try {
+    if (!ready('openai')) throw Object.assign(new Error('Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'), { needKey: true });
+    const model = await imageModel(), dalle = /^dall-e/i.test(model);
+    const sz = /wide|landscape/.test(size) ? (dalle ? '1792x1024' : '1536x1024') : /tall|portrait/.test(size) ? (dalle ? '1024x1792' : '1024x1536') : '1024x1024';
+    const sent = maskOn(chat, 'openai') ? maskText(chat, prompt) : prompt;
+    const res = await fetch(baseOf('openai') + '/images/generations', { method: 'POST', headers: headers('openai', keyOf('openai')),
+      body: JSON.stringify({ model, prompt: sent, size: sz, n: 1, ...(dalle ? { response_format: 'b64_json' } : {}) }) });
+    if (!res.ok) throw await apiError(res, 'openai');
+    const j = await res.json(), d = j.data && j.data[0];
+    if (!d || !d.b64_json) throw new Error('The image service sent no picture.');
+    m.images[key] = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
+  } catch (e) { m.images[key] = { error: e.needKey ? e.message : explain(e, 'openai'), needKey: !!e.needKey, at: Date.now() }; }
+  finally {
+    imgBusy.delete(key); saveChats();
+    if (app.currentId === chat.id && !app.streaming) { const s = $('scroll'), top = s.scrollTop; renderThread(); s.scrollTop = top; }
+  }
+}
+export function imageCard(raw, final) {
+  const ctx = app.proseCtx, { size, prompt, key } = parseImageBlock(raw);
+  const card = el('div', 'vis vis-image'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
+  const nm = el('span', 'code-name', I.image); const nt = el('span'); nt.textContent = 'Image'; nm.appendChild(nt); head.append(nm, tools); card.appendChild(head);
+  const body = el('div'), pr = el('div', 'vis-prompt'); pr.textContent = prompt; pr.hidden = true;
+  const btn = (label, icon, fn) => { const b = el('button', 'code-copy', icon + `<span>${label}</span>`); b.type = 'button'; b.addEventListener('click', fn); tools.appendChild(b); return b; };
+  btn('Description', I.doc, () => { pr.hidden = !pr.hidden; });
+  const res = ctx && ctx.m.images && ctx.m.images[key];
+  const start = () => { if (!ctx) return; delete ctx.m.images[key]; makeImage(ctx.chat, ctx.m, key, prompt, size); renderThread(); };
+  if (!final || !ctx) body.innerHTML = '<div class="vis-wait">Writing the description…</div>';
+  else if (res && res.data) {
+    const img = el('img', 'vis-img'); img.src = `data:${res.mime || 'image/png'};base64,${res.data}`; img.alt = prompt.slice(0, 200); body.appendChild(img);
+    nt.textContent = `Image · ${res.model}${res.masked ? ' · private values hidden' : ''}`;
+    btn('PNG', I.down, () => { saveFile(`image-${key.slice(1, 7)}.png`, blobOf(img.src)); toast('Image downloaded'); });
+    btn('New version', I.retry, () => { ctx.m.images = { ...ctx.m.images }; start(); });
+  } else if (res && res.error) {
+    const er = el('div', 'vis-err'); er.textContent = res.error; body.appendChild(er);
+    if (res.needKey) { const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => { openSettings(); $('key-openai').focus(); }); er.appendChild(b); }
+    btn('Try again', I.retry, start);
+  } else {
+    const fresh = Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;          // old messages wait for a click, so a second device doesn't pay twice
+    if (imgBusy.has(key) || (fresh && ready('openai'))) {
+      body.innerHTML = `<div class="vis-wait"><span class="live-dot"></span>Creating the picture${S.imageModel ? ` with ${esc(S.imageModel)}` : ''}…</div>`;
+      if (!imgBusy.has(key)) setTimeout(() => makeImage(ctx.chat, ctx.m, key, prompt, size));
+    } else if (!ready('openai')) {
+      const er = el('div', 'vis-err'); er.textContent = 'Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'; const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => { openSettings(); $('key-openai').focus(); }); er.appendChild(b); body.appendChild(er);
+    } else { const w = el('div', 'vis-wait'), b = el('button', 'btn btn-small btn-primary'); b.textContent = 'Create this picture'; b.addEventListener('click', start); w.appendChild(b); body.appendChild(w); }
+  }
+  card.append(body, pr);
+  return card;
+}
+/* ---- the Create menu: starters for the things above ---- */
+function starter(text) { const i = $('input'); i.value = text + (i.value.trim() ? i.value.trim() : ''); i.focus(); i.setSelectionRange(i.value.length, i.value.length); autosize(); }
+export function openCreateMenu() {
+  subMenu([
+    { label: 'Diagram or schema', sub: 'Architecture, network, process, who talks to whom', icon: I.spark, run: () => starter('Make a clear diagram (HTML with SVG) of: ') },
+    { label: 'Presentation', sub: 'Designed slides, download as PowerPoint, PDF or PNG', icon: I.doc, run: () => starter('Make a presentation with nicely designed slides (HTML slides) about: ') },
+    { label: 'Image or photo', sub: ready('openai') ? `Drawn by ${S.imageModel || 'your OpenAI image model'}` : 'Needs an OpenAI key', icon: I.image, run: () => starter('Make an image of: ') },
+    { label: 'Chart', sub: 'Bar, line, pie, from your numbers or a file', icon: I.spark, run: () => starter('Make a chart of: ') },
+    { label: 'Infographic or poster', icon: I.spark, run: () => starter('Make an infographic about: ') },
+    { label: 'Timeline', icon: I.spark, run: () => starter('Make a timeline of: ') },
+    { label: 'Mind map', icon: I.spark, run: () => starter('Make a mind map about: ') },
+    { label: 'Flowchart (Mermaid)', icon: I.spark, run: () => starter('Make a Mermaid flowchart of: ') },
+    { label: 'Dashboard or web page', sub: 'Interactive, runs right here', icon: I.spark, run: () => starter('Make an interactive page that: ') },
+    { label: 'Word, Excel or PowerPoint file', icon: I.doc, run: () => starter('Make a file (Word/Excel/PowerPoint) with: ') },
+    { heading: 'Images' },
+    { label: 'Image model', right: S.imageModel || 'automatic', icon: I.image, run: openImageModelMenu },
+  ], { note: 'Pictures are shown live in the chat. Previews run in a closed box: they cannot reach the internet or your data. Images are made by OpenAI with your own key.' });
+}
+async function openImageModelMenu() {
+  if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), run: () => { closeMenu(); openSettings(); $('key-openai').focus(); } }], { note: 'Images are made by OpenAI, with your own key.' }); return; }
+  try { await imageModel(true); } catch (e) { toast(e.message); }
+  openMenu($('attach'), [{ label: 'Back', icon: I.back, run: openCreateMenu }, ...(S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } }))],
+    { note: 'The best model is picked automatically when you add a key.' });
+}

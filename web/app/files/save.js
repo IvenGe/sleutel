@@ -1,0 +1,59 @@
+// Saving what a reply holds as a file: which kinds there are, and the download itself.
+import { I } from '../core/icons.js';
+import { el, esc } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { answerOf, plainText } from '../core/chats.js';
+import { toast } from '../ui/toast.js';
+import { modelName } from '../chat/models.js';
+import { canDocx, mdToDocx } from './docx.js';
+import { mdToPdf } from './pdf.js';
+import { mdToPptx } from './pptx.js';
+import { toXlsx } from './xlsx.js';
+import { mdToHtml } from '../ui/markdown.js';
+
+/* ---- Markdown -> standalone web page ---- */
+export const mdToPage = (md, title) => `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title || 'Document')}</title><style>body{font:16px/1.6 Georgia,serif;max-width:46rem;margin:3rem auto;padding:0 1.25rem;color:#222}h1,h2,h3,h4{font-family:system-ui,sans-serif;line-height:1.25;color:#1f3864}pre{background:#f2f2f2;padding:.8rem 1rem;border-radius:8px;overflow-x:auto}code{font:.85em ui-monospace,Consolas,monospace;background:#f2f2f2;padding:.1em .3em;border-radius:4px}pre code{padding:0}table{border-collapse:collapse}th,td{border:1px solid #bfbfbf;padding:.35rem .7rem;text-align:left}th{background:#ededed}blockquote{border-left:3px solid #bfbfbf;margin-left:0;padding-left:1rem;color:#595959}a{color:#0563c1}</style></head><body>\n${mdToHtml(md)}\n</body></html>\n`;
+export const KINDS = {
+  docx: { label: 'Word', make: mdToDocx }, pdf: { label: 'PDF', make: mdToPdf },
+  pptx: { label: 'PowerPoint', make: mdToPptx }, xlsx: { label: 'Excel', make: toXlsx },
+};
+export const KIND_OF = { docx: 'docx', doc: 'docx', word: 'docx', pdf: 'pdf', pptx: 'pptx', ppt: 'pptx', powerpoint: 'pptx', xlsx: 'xlsx', xls: 'xlsx', excel: 'xlsx' };
+export async function saveAs(kind, name, text, title, lang) {
+  if (!canDocx()) { toast('The file converter could not load. Connect to the internet, reload this page and try again.'); return; }
+  name = name.replace(/\.[A-Za-z0-9]{1,8}$/, '') + '.' + kind;
+  toast(`Making ${name}…`);
+  try { saveFile(name, await KINDS[kind].make(text, title || name.replace(/\.\w+$/, ''), lang)); toast(`${name} downloaded`); }
+  catch (e) { console.error(e); toast(e && e.message === 'load' ? `The ${KINDS[kind].label} converter could not load. Check your internet connection and try again.` : `The ${KINDS[kind].label} file could not be made from this text.`); }
+}
+const fileData = f => f.kind ? KINDS[f.kind].make(f.text, f.name.replace(/\.\w+$/, ''), f.lang) : f.text;
+export function saveFile(name, data, type = 'text/plain;charset=utf-8') {
+  const blob = data instanceof Blob ? data : new Blob([data], { type });
+  const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+export async function saveAll(files, zipName) {
+  if (window.JSZip) { const z = new JSZip(); for (const f of files) z.file(f.name, await fileData(f)); saveFile(zipName, await z.generateAsync({ type: 'blob' })); toast(`${files.length} files downloaded as ${zipName}`); return; }
+  for (const f of files) { saveFile(f.name.split('/').pop(), await fileData(f)); await new Promise(r => setTimeout(r, 250)); }
+  toast(`${files.length} files downloaded`);
+}
+export const slug = t => (t || 'chat').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 50) || 'chat';
+export function chatToMarkdown(c) {
+  const out = [`# ${c.title}`, ''];
+  c.messages.forEach(m => {
+    const who = m.role === 'user' ? (S.name.trim() || 'You') : (modelName(m.provider || 'anthropic', m.model) || 'Assistant');
+    const names = m.content.filter(b => b.fileName).map(b => b.fileName);
+    const text = m.role === 'user' ? plainText(m) : answerOf(m);
+    out.push(`## ${who}`, '');
+    if (names.length) out.push(names.map(n => `_Attached: ${n}_`).join('\n'), '');
+    if (text) out.push(text, '');
+  });
+  return out.join('\n');
+}
+export async function copyText(text, btn, label) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch {} ta.remove(); }
+  if (!btn) return;
+  const span = btn.querySelector('span'); const svgEl = btn.querySelector('svg');
+  svgEl.outerHTML = I.check; if (span) span.textContent = 'Copied';
+  setTimeout(() => { btn.querySelector('svg').outerHTML = I.copy; if (span) span.textContent = label; }, 1500);
+}

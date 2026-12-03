@@ -1,0 +1,156 @@
+// The run_command tool: what the model is told about the computer, asking the person first when they want that,
+// running the command, and showing what came out.
+import { I } from '../core/icons.js';
+import { el } from '../core/dom.js';
+import { S } from '../core/settings.js';
+import { toast } from '../ui/toast.js';
+import { pbtn } from '../ui/panel.js';
+import { uiOf } from '../ui/steps.js';
+import { maskOn, maskText, unmaskText } from '../features/mask.js';
+import { bytesToB64, runFiles } from '../features/python.js';
+import { envGone, envName, envNet, envOfChat, envPkgs, envSpec, PKG_KINDS } from './envs.js';
+import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { riskOf } from './risk.js';
+
+export const SANDBOX_MAX_ROUNDS = 30;
+export const RUN_TOOL = { name: 'run_command', description: 'Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).',
+  parameters: { type: 'object', properties: { command: { type: 'string', description: 'The bash command or script to run.' }, timeout_seconds: { type: 'integer', description: 'Time limit, 1 to 90 seconds (default 60).' } }, required: ['command'] } };
+/* ---- what the model is told ---- */
+const SBX_BASE = 'Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools';
+export function sandboxHint(chat) {
+  const e = envOfChat(chat), info = sbxNew() ? sbxInfo : null, d = info ? info.defaults : {}, cap = info ? info.limits : {};
+  const img = info ? info.images.find(i => i.key === ((e && e.image) || 'base')) : null;
+  const net = envNet(e), shared = !!e && e.scope === 'shared', disk = shared || (!!e && e.storage === 'disk');
+  const lim = (v, dflt, max) => Math.round(Math.min(+v || dflt, max || Infinity));
+  const idle = lim(e && e.idleMin, d.idleMin || 60, cap.idleMin), mem = lim(e && e.memMb, d.memMb || 0, cap.memMb), room = disk ? lim(e.diskMb, d.diskMb || 2048, cap.diskMb) : 0;
+  const reach = e ? [e.registries ? 'GitHub and the package registries of npm, PyPI, Go and Rust' : '', (e.hosts || []).slice(0, 40).join(', ')].filter(Boolean).join(', and ') : '';
+  const extra = e && sbxHas('packages') ? PKG_KINDS.map(([k, t]) => Array.isArray(e[k]) && e[k].length ? `${t} packages ${e[k].join(', ')}` : '').filter(Boolean).join('; ').slice(0, 1500) : '';
+  const dir = e && e.workdir && e.workdir !== '/workspace' && sbxHas('workdir') ? e.workdir : '';
+  return '# Your sandbox computer\n' + [
+    `You can run commands with the run_command tool in an isolated Linux sandbox ${shared ? `that all chats of the user in the environment “${envName(e)}” share, so files and programs from their other chats can be there too` : 'that belongs to this chat'}. ${img && img.hint ? img.hint : `It has ${SBX_BASE}.`}${extra ? ` This environment also has, already installed: ${extra}${e.npm && e.npm.length ? ' (the npm packages are commands)' : ''}.` : ''} You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.`,
+    `- ${dir ? `Your commands start in ${dir}, or in /workspace as long as that folder does not exist` : 'Working folder: /workspace'}. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.`,
+    net === 'open' ? '- It has internet access (public websites only).'
+      : net === 'limited' ? `- Its network is limited to ${reach || 'the hosts the user listed'}, through a proxy that is already set up for curl, git, pip, npm and go (the HTTP_PROXY and HTTPS_PROXY variables). Every other host is refused with “Blocked by the network allowlist”. When you need a host that is refused, say which one, so the user can add it to this environment in Settings. A program or test that talks to servers it starts itself can trip over the proxy; run that one with “env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy COMMAND”.`
+        : '- It has NO internet access.',
+    info ? '- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND” runs it in the background, “job wait NAME [SECONDS]” waits and prints its new output (exit code 75 means it is still running), and there are “job log NAME”, “job list” and “job stop NAME”.'
+      : '- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.',
+    disk ? `- ${shared ? `The workspace is kept on the server between chats: after ${idle} minutes without use the programs in it stop, the files stay.` : `The sandbox and its files are deleted after ${idle} minutes without use.`} /workspace and the home folder may hold ${room} MB together; going over that stops everything that runs in the sandbox.`
+      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in memory (about 1 GB).`,
+    mem ? `- It has ${mem} MB of memory; a program that needs more is killed (exit code 137).` : '',
+    '- It cannot see the user\'s own computer or the server.',
+    e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
+    e && e.notes ? `- About this environment, from the user:\n${e.notes}` : '',
+    '- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don\'t paste long raw output.',
+  ].filter(Boolean).join('\n');
+}
+const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
+export function sandboxAskEl(st) {
+  const w = el('div', 'cmd-ask'), why = el('span'), go = v => () => { const a = uiOf(st).answer; if (a) a(v); };
+  why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
+  w.append(why, pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), pbtn('Run all in this reply', go('all')));
+  return w;
+}
+/* ---- running a command ---- */
+export const sbxState = new Map();         // chat + environment -> { gen, up, sigs: the attachments that are in that sandbox, at }
+const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
+const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+export const sbxPause = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal && signal.aborted) return reject(aborted());
+  const t = setTimeout(resolve, ms); if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(aborted()); }, { once: true });
+});
+export async function sandboxTool(chat, prov, c, signal, queue, msg) {
+  const st = c.st || {}; st.done = false;
+  if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
+  const command = unmaskText(chat, String(c.input.command || '')); st.command = command; queue();
+  if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
+  const e = envOfChat(chat);
+  if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
+  // Never fall back to the default sandbox without saying so: it may reach more than the environment did.
+  const refuse = (short, long) => { Object.assign(st, { error: short, done: true }); queue(); return `The command was not run: ${long}`; };
+  if (envGone(chat)) return refuse('The environment of this chat no longer exists', 'the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
+  if (e && !sbxNew()) await sbxLoad(true);
+  if (e && !sbxNew()) return refuse(sbxInfo ? 'This environment needs a newer Sleutel server' : 'The server could not be reached to check the environment',
+    sbxInfo ? `the environment “${envName(e)}” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.` : 'the Sleutel server could not be reached to check the environment of this chat. Try again in a moment.');
+  if (e && envPkgs(e) && !sbxHas('packages')) await sbxLoad(true);
+  if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
+    `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings (Automation).`);
+  const mode = (e && e.approve) || S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
+  if (why && !sbxAllow.has(msg)) {
+    st.ask = why; queue();
+    let answer;
+    try {
+      answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
+    } finally { delete st.ask; uiOf(st).answer = null; }
+    if (answer === 'all') sbxAllow.add(msg);
+    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    queue();
+  }
+  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again.
+  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat), sig = f => f.name + ':' + f.bytes.length;
+  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0 };
+  if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
+  const before = { gen: known.gen, up: known.up }, t0 = Date.now();
+  let r;
+  try {
+    for (let again = 0, building = false; ; ) {
+      // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
+      // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
+      let total = 0; const send = building ? [] : all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
+      r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
+        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
+      if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
+      building = r.step === 'image' && r.setup === 'running';
+      if (r.step !== 'image') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
+      if (r.setup !== 'running' && r.setup !== 'ready') break;
+      // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
+      st.wait = r.setup !== 'running' ? 'Setup finished.'
+        : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
+      if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
+      if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; st.done = true; queue();
+    return `The sandbox could not run the command: ${err.message}`;
+  }
+  delete st.wait;
+  if (r.box) msg.sandboxBox = r.box;
+  const masked = t => maskOn(chat, prov) ? maskText(chat, t) : t;
+  const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
+  const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
+  if (r.setup === 'failed' && r.step === 'image') {
+    Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), done: true }); queue();
+    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.`);
+  }
+  if (r.setup === 'failed') {
+    Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
+    return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings (Automation), and restart the sandbox there to run the setup again.`);
+  }
+  const d = r.disk || null, killed = d ? d.killed : '', notes = [];
+  if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
+  else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
+  if (killed) notes.push(`Note: the sandbox was stopped, with everything running in it, because ${killed === 'server' ? 'the disk of the server is nearly full' : `its workspace went over the disk limit of ${d.quotaMb} MB`}. The files are kept (${d.usedMb} MB now). Remove what is not needed before you write more.`);
+  else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
+  else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
+  if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
+  if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
+  if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).`);
+  const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
+  Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : ''].filter(Boolean).join(' · ') });
+  if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
+  queue();
+  return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
+}
+async function sandboxDownload(chat, m, f) {
+  try {
+    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path: f.path } : { session: chat.id, path: f.path }) });
+    if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
+    const url = URL.createObjectURL(await res.blob()), a = el('a'); a.href = url; a.download = f.path.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
+}
+export function sandboxFilesEl(chat, m) {
+  const w = el('div', 'sbx-files'), t = el('span'); t.textContent = 'From the sandbox:'; w.appendChild(t);
+  m.sandboxFiles.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${f.path} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, m, f)); w.appendChild(b); });
+  return w;
+}
