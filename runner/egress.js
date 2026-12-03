@@ -51,7 +51,7 @@ function matcher(rules) {
 }
 
 /* ---------------- only public addresses ---------------- */
-// The same check as in api/server.js: nothing on this server, in Docker or on a private network.
+// The same check as in api/lib/addresses.js: nothing on this server, in Docker or on a private network.
 function privateIp(ip) {
   if (net.isIPv6(ip)) {
     const v = ip.toLowerCase();

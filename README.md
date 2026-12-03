@@ -25,9 +25,10 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
 
 | Path | What it is |
 |---|---|
-| `index.html` | The whole front end in one file (matches what is live): chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool and its environments. |
+| `index.html` | The page: its HTML and CSS. It loads the scripts under `web/app/`. |
+| `web/app/` | The front end, as ES modules the browser loads as they are (no build step): chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool and its environments. See [The code](#the-code). |
 | `web/` | PWA bits: `manifest.webmanifest`, service worker `sw.js`, icons. |
-| `api/server.js` | Sync API with no dependencies. It checks the Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) and stores data per e-mail under `/data`. |
+| `api/server.js`, `api/lib/` | Sync API with no dependencies. It checks the Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) and stores data per e-mail under `/data`. `server.js` puts the parts in `lib/` together. |
 | `runner/runner.js` | Sandbox runner. It talks to the Docker Engine over the unix socket and runs the model's shell commands in locked-down containers. It checks and caps everything an environment asks for. |
 | `runner/egress.js` | Egress proxy for sandboxes with a limited network: it lets through only the hosts on the list of their environment. |
 | `runner/test/` | Tests of the runner and the proxy (see [Tests](#tests)). |
@@ -35,6 +36,43 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
 | `sandbox/dev/Dockerfile` | The "dev" image: the base plus Go, Node.js 22, PostgreSQL 16 and shellcheck. |
 | `sandbox/job` | The `job` command in the images, for work that takes longer than one command may. |
 | `install.sh` | One-shot installer/updater for the VPS (see below). |
+| `test/`, `api/test/`, `runner/test/` | Tests of the page, the API and the runner (see [Tests](#tests)). |
+
+## The code
+
+Sleutel has no dependencies and no build step: the browser loads the modules under `web/app/` as they are, and the
+API and the runner need nothing but Node.js. The code is split by what a part is responsible for, and a part gets
+what it needs handed to it instead of reaching for it.
+
+**The page** (`web/app/`) is layered. A module may use its own layer and the ones below it, never one above:
+
+| Layer | Folder | What is in it |
+|---|---|---|
+| 4 | `main.js` | The one place that knows every part. It puts them together and starts the app; it reads as a table of contents. |
+| 3 | `features/`, `sandbox/` | What Sleutel can do: projects, memory, canvas, plan mode, agents, voice, costs, shares, scheduled tasks, the sandbox computer and its environments, ... |
+| 2 | `ui/`, `files/` | The general parts of the screen (sidebar, conversation, message box, menus, Settings), and the files made from a reply (.docx, .pdf, .pptx, .xlsx). |
+| 1 | `chat/` | Talking to the models: the send loop, the stream, the system prompt, and one module per request format in `chat/formats/` (Anthropic Messages, Chat Completions, Responses). |
+| 0 | `core/` | Settings, storage, the chats in memory, encryption and sync. It knows nothing of the screen. |
+
+A lower layer reaches a higher one only through what `main.js` hands it:
+
+- **Events.** The core says what happened (`notice`, `chats-changed`, `settings-replaced`, `sync-state-changed`, ...)
+  and `main.js` lists who hears it: `on('chats-changed', renderAll)`.
+- **Lists.** The screen is built from lists that `main.js` fills: the lines of the + menu (`setPlusMenu`), the pills
+  above the message box (`setPills`), the / commands (`setSlashCommands`), the pages of Settings
+  (`setSettingsPages`), the buttons under a message (`setMessageActions`), the parts under a reply
+  (`setReplyParts`), the special blocks in a reply (`setBlockKinds`) and the menu of a chat (`setChatMenu`).
+
+So a new feature is a module under `features/` that exports its entries (a menu line, a pill, a command, a part of
+a Settings page), plus its names in the lists of `main.js`; the modules of the screen are not touched. A new
+request format is a module in `chat/formats/` with the same members as the other three and a line in
+`chat/formats/index.js`. `test/arch.test.js` checks the layers, so an import that points up fails the tests.
+
+**The API** (`api/`) follows the same idea. `server.js` reads the settings, builds every part in `lib/` with the
+things that part needs (the files, the clock, `fetch`, a rate limiter) and starts listening. No part reads the
+environment, the clock or the network by itself, so each is tested on its own with stand-ins (`api/test/unit/`).
+Every part brings its own routes; a new part is a file in `lib/` and its name in the list in `server.js`.
+
 
 ## API (`api/server.js`)
 
@@ -258,6 +296,35 @@ cd api && DEV_EMAIL=me@example.com DATA_DIR=./data node server.js
 ```
 
 ## Tests
+
+All tests use the test runner of Node.js (22 or newer) and are started from the root of the repository. Give
+`node --test` files, not a folder.
+
+```bash
+node --test test/arch.test.js test/unit/*.test.js
+```
+
+checks the layers of the page (see [The code](#the-code)) and the modules of the page that need no browser: the
+request formats, merging what two devices changed, encryption, search in a chat.
+
+```bash
+node --test api/test/unit/*.test.js api/test/api.test.js
+```
+
+checks the API: every part on its own with stand-ins, and the whole server from the outside over HTTP (sign-in,
+sync, shares, scheduled tasks, fetching pages, the road to the runner). `SLEUTEL_SLOW=1` adds the tests that wait
+for a real timer.
+
+```bash
+node --test test/ui/*.test.js
+```
+
+drives the page in a real browser against an API of its own and pretend models (`test/mock/server.js`): chats,
+the request each service gets, replies, the sidebar, providers, plan mode, agents and masking. It needs
+[Playwright](https://playwright.dev) with Chromium, which is not part of this repository
+(`npm install --no-save playwright && npx playwright install chromium`). The tests of the sandbox computer in it
+run only when `SLEUTEL_RUNNER_URL` and `SLEUTEL_RUNNER_TOKEN` point at a running runner. The pretend models are
+also handy for trying the page by hand: see the top of `test/mock/server.js`.
 
 ```bash
 node --test runner/test/egress.test.js runner/test/spec.test.js
