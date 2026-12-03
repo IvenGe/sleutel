@@ -1,0 +1,1123 @@
+'use strict';
+// The sidebar and the organisation of chats: new chats and their names, the order of the list, pinning, deleting,
+// archiving, labels, search, projects, private chats, the mark for a new result, the menus of a chat and of a
+// project, the sidebar on a wide and on a narrow screen, and the versions and branches of a conversation.
+//
+// Every test makes the chats it needs, with names of its own, and starts from the plain start screen (see plain),
+// so that a test that fails does not take the tests after it along.
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const { stack, open, done, sleep } = require('./lib');
+
+let app, ui, other, phone, count = 0;
+// What the pretend model calls a chat. Without an entry here it takes the word after "Answer for" in the first
+// message: "say: Answer for Tulips" gives a chat called Tulips. A test can put another name, or an error, here
+// for one first message.
+const called = {};
+function script(req) {
+  if (req.stream) return req.said === 'count' ? { text: `Reply number ${++count}` } : undefined;      // a reply that is new every time
+  const first = (/^User message:\n([^\n]*)/.exec(req.said) || [])[1];
+  if (first === undefined) return;
+  if (first in called) return typeof called[first] === 'string' ? { text: called[first] } : called[first];
+  const m = /^(?:say|slow): Answer for ([^\n,]+)/.exec(first);
+  return m ? { text: m[1] } : undefined;
+}
+
+before(async () => { app = await stack(); app.model.script(script); ui = await tab(); });
+after(async () => { for (const u of [phone, other, ui]) if (u) await u.close(); if (app) await app.stop(); await done(); });
+beforeEach(() => plain());
+
+/* ================= what the tests share ================= */
+
+// A tab of these tests. A page that is in view asks the server for news every 30 seconds and then draws itself
+// again; a test that has a dialog open at that moment fails for a reason of its own (the last tests of this file
+// are about that). So these tabs say that they are in the background, where the page asks nothing by itself, and
+// the test decides when changes go to the server (stored) and when news comes back (news).
+const background = () => {
+  Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
+  document.addEventListener('blur', e => { if (e.target.id === 'input') window.inputLeft = performance.now(); }, true);   // for command(), below
+};
+async function tab(options) {
+  const u = await open(app, options);
+  await u.ctx.addInitScript(background); await u.page.evaluate(background);
+  // the page reads its list of shared links four seconds after it loads (see the test about sharing)
+  u.page.on('framenavigated', f => { if (f === u.page.mainFrame()) u.links = false; });
+  u.page.on('response', r => { if (/\/api\/shares$/.test(r.url())) u.links = true; });
+  return u;
+}
+// A second device of the same person.
+async function second() { if (!other) other = await tab(); return other; }
+
+// Waits until see() gives something true, and gives that; says what it waited for when it never comes.
+async function until(see, what, ms = 15000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(40); }
+}
+// The same for something on the page.
+const seen = (u, what, fn, arg, ms = 15000) => u.page.waitForFunction(fn, arg, { timeout: ms }).catch(() => { throw new Error(`waited ${ms / 1000} s for ${what}`); });
+
+// What the server has of this account: the chats, the ids of deleted chats, the projects and the settings.
+async function server() {
+  const j = await (await fetch(app.url + 'api/sync?since=0')).json();
+  return { chats: j.chats.map(c => c.data), deleted: j.deleted, projects: j.projects ? j.projects.data : [], settings: j.settings ? j.settings.data : {} };
+}
+// Sends the changes of the page to the server now, as a page does that goes to the background (otherwise it waits
+// a second and a half), and waits until the server has what check looks for. Gives what the server has.
+async function sent(check, what, u = ui) {
+  await u.sl(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  return until(async () => { const s = await server(); return check(s) && s; }, `the server to have ${what}`);
+}
+// Fetches the news from the server now, as a page does when the network is back, and waits until the page has
+// taken it in: the browser keeps the moment of the last fetch.
+async function news(u = ui) {
+  const now = Date.now();
+  await u.sl(() => { window.dispatchEvent(new Event('online')); });
+  await seen(u, 'the news from the server', t => { const k = Object.keys(localStorage).find(k => /\.sync\.v1$/.test(k)); return !!k && (JSON.parse(localStorage.getItem(k)).since || 0) >= t; }, now);
+}
+// Both: the page and the server have the same again, and the page is at rest. Gives what the server has.
+async function stored(check, what, u = ui) { const s = await sent(check, what, u); await news(u); return s; }
+const api = (method, route, body) => fetch(app.url + 'api' + route, { method, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
+
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const words = n => Array.from({ length: n }, (_, i) => 'word' + i).join(' ');
+const asked = () => app.model.requests.filter(r => r.stream);                                                    // the conversations that went to the model
+const namings = re => app.model.requests.filter(r => !r.stream && /^User message:/.test(r.said) && re.test(r.said));   // the requests for the name of a chat
+const told = r => typeof r.body.system === 'string' ? r.body.system : (r.body.system || []).map(b => b.text).join('\n\n');   // what the model was told besides the conversation
+const lines = r => r.body.messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => b.text || '').join(''));
+
+// The sidebar as a person reads it: the names under each heading (Projects, Pinned, Chats, ...), from the top.
+const sidebar = (u = ui) => u.page.evaluate(() => {
+  const out = {}; let names = null;
+  const nameOf = l => [...l.childNodes].filter(n => !(n.classList && (n.classList.contains('chat-tags') || n.classList.contains('chat-snip')))).map(n => n.textContent).join('');
+  for (const e of document.querySelectorAll('#chatList > *')) {
+    if (e.matches('.list-head-row, .list-head')) names = out[e.textContent.trim()] = [];
+    else if (e.matches('.chat-item') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
+  }
+  return out;
+});
+// The names of all chats in the list, and everything in the list as text (names, labels, headings, buttons).
+const listed = async (u = ui) => Object.entries(await sidebar(u)).filter(([head]) => head !== 'Projects').flatMap(([, names]) => names);
+const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
+const row = (name, u = ui) => u.page.locator('#chatList .chat-item').filter({ has: u.page.locator(`.chat-more[aria-label="Options for ${name}"]`) });
+const link = (name, u = ui) => row(name, u).locator('.chat-link');
+const chip = (text, u = ui) => u.page.locator('#chatList .label-chip').filter({ hasText: new RegExp('^' + esc(text) + '$') });
+const top = (u = ui) => u.page.textContent('#topTitle');
+const thread = (u = ui) => u.page.innerText('#thread');
+const home = async (u = ui) => /\bis-home\b/.test(await u.page.getAttribute('#main', 'class'));
+const pills = (u = ui) => u.page.locator('#modes .pill .pill-text').allInnerTexts();
+const focused = (u = ui) => u.page.evaluate(() => { const e = document.activeElement; return e.closest('.menu') ? e.querySelector('span').firstChild.textContent : e.id || e.getAttribute('aria-label'); });
+
+// The entries of the menu that is open: the label of every button, without what stands to the right of it.
+const entries = (u = ui) => u.page.locator('.menu button').evaluateAll(bs => bs.map(b => b.querySelector('span').firstChild.textContent.trim()));
+async function choose(label, u = ui) {
+  const all = await entries(u), i = all.indexOf(label);
+  assert.ok(i >= 0, `the menu has no "${label}", it has: ${all.join(', ') || 'nothing'}`);
+  await u.page.locator('.menu button').nth(i).click();
+}
+// Opens the menu of a chat or a project in the sidebar (the ⋯ that shows when the row is pointed at), and
+// chooses an entry when one is given.
+async function menu(name, entry, u = ui) {
+  const r = row(name, u);
+  await r.hover(); await r.locator('.chat-more').click(); await u.page.waitForSelector('.menu');
+  if (entry) await choose(entry, u);
+}
+const toast = (re, u = ui) => seen(u, `the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags]);
+// The question the page asks before it throws something away: title, text and the button that goes ahead.
+async function question(u = ui) {
+  await u.page.waitForSelector('#confirm[open]');
+  return u.page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent }));
+}
+// The reply has ended: the last message is an answer with its buttons under it, which come when it is complete.
+const ended = (u = ui) => seen(u, 'the end of the reply', () => { const m = document.querySelector('#thread > :last-child'); return !!m && m.matches('.msg-assistant') && !!m.querySelector('.msg-actions'); }, null, 30000);
+// The chat that is open has this name (the name comes from the model, after the first reply has ended).
+const titled = (name, u = ui) => seen(u, `the chat to be called "${name}"`, n => { const t = document.getElementById('topTitle').textContent; return t === n || t.endsWith(' / ' + n); }, name);
+// A new chat with one message and its reply, called name. In a project when that project is chosen in the sidebar.
+async function chat(name, u = ui) { await u.page.click('#newChat'); await u.say(`say: Answer for ${name}`); await titled(name, u); }
+// One more message in the chat that is open, and its whole reply.
+async function ask(text, u = ui) { await u.say(text); await ended(u); return u.last(); }
+// Labels for a chat, through its menu; an empty text takes them away.
+async function label(name, text, u = ui) { await menu(name, 'Labels', u); await u.page.fill('#ed-labels', text); await u.page.click('#edSave'); }
+// Types a / command in the message box and chooses it with Enter. The list of commands closes itself 150 ms after
+// the message box lost the cursor, also when the cursor is back by then. A person is never that quick, a test is:
+// so the message box is first left alone for a moment.
+async function command(name, u = ui) {
+  await seen(u, 'a moment of rest for the message box', () => performance.now() - (window.inputLeft || 0) > 400);
+  await u.page.fill('#input', '/' + name);
+  assert.deepEqual(await u.page.locator('#slash [role=option] b').allInnerTexts(), ['/' + name]);
+  await u.page.press('#input', 'Enter');
+}
+// A copy of the chat that is open, made with "Branch from here" under its last reply.
+async function copy(u = ui) { const reply = u.page.locator('.msg-assistant').last(); await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click(); }
+// A project, made with the + next to "Projects", unless it is there already.
+async function project(name, instructions = '', u = ui) {
+  if ((await sidebar(u)).Projects.includes(name)) return;
+  await u.page.click('[aria-label="New project"]');
+  await u.page.fill('#ed-name', name); await u.page.fill('#ed-instructions', instructions); await u.page.click('#edSave');
+  await row(name, u).waitFor();
+}
+// Keeps the answer to the page's request for a name back until release() is called, as a slow service would.
+async function holdName(u = ui) {
+  let go; const wait = new Promise(r => { go = r; });
+  const held = async route => { if (!/"stream":true/.test(route.request().postData() || '')) await wait; await route.continue().catch(() => {}); };
+  await u.page.route('**/anthropic/v1/messages', held);
+  return { release: async () => { go(); await u.page.unroute('**/anthropic/v1/messages', held); } };
+}
+// The sidebar slides: it is open when all of it is in view, closed when all of it is out of view.
+const side = (state, u = ui) => seen(u, `the sidebar to be ${state}`, s => { const r = document.getElementById('side').getBoundingClientRect(); return s === 'open' ? r.left >= -0.5 : r.right <= 0.5; }, state);
+const dimmed = (u = ui) => u.page.evaluate(() => getComputedStyle(document.getElementById('backdrop')).display !== 'none');
+
+// The start of every test: nothing open, the start screen, the whole list (no search, no label or project chosen,
+// archived chats folded away), no reply being written.
+async function plain(u = ui) {
+  const s = await u.page.evaluate(() => {
+    const $ = id => document.getElementById(id), q = sel => document.querySelector(sel);
+    return { open: !!q('dialog[open], .menu'), rename: !!q('.chat-rename'), closed: $('app').classList.contains('side-closed'),
+      start: $('main').classList.contains('is-home') && !$('topTitle').textContent && $('privBtn').getAttribute('aria-pressed') === 'false' && !q('#modes .pill') && !$('input').value && $('send').getAttribute('aria-label') === 'Send message',
+      search: $('search').value, label: !!q('#chatList .label-chip.is-on'), project: !!q('#chatList .chat-link[title="Show all chats"]'), archive: (q('#chatList .archive-toggle') || {}).textContent === 'Hide archived chats' };
+  });
+  if (s.open) await u.page.keyboard.press('Escape');
+  if (s.rename) await u.page.press('.chat-rename', 'Escape');
+  if (s.closed) { await u.page.click('#openSide'); await side('open', u); }
+  if (!s.start) {
+    await u.page.click('#newChat'); await u.page.fill('#input', '');
+    if (await u.page.getAttribute('#send', 'aria-label') === 'Stop reply') { await u.page.click('#send'); await seen(u, 'the reply of an earlier test to stop', () => document.getElementById('send').getAttribute('aria-label') === 'Send message'); }
+  }
+  if (s.search) await u.page.fill('#search', '');
+  if (s.label) await u.page.click('#chatList .label-chip.is-on');
+  if (s.project) await u.page.click('#chatList .chat-link[title="Show all chats"]');
+  if (s.archive) await u.page.click('#chatList .archive-toggle');
+}
+
+/* ================= a new chat, and from one chat to another ================= */
+
+test('an account without chats says what the list is for', async () => {
+  assert.deepEqual(await sidebar(), { Projects: [] });
+  assert.deepEqual(await ui.page.locator('#chatList .list-empty').allInnerTexts(), ['Group chats that share instructions.', 'No chats yet. Conversations you start are kept here and on your other devices.']);
+  assert.ok(await home()); assert.equal(await top(), ''); assert.equal(await ui.page.title(), 'Sleutel');
+});
+
+test('a new chat is in the list under the start of its first message until the model has named it', async () => {
+  const first = 'say: Answer for Apples, the first chat of them all, and with a first message too long for a name', cut = first.slice(0, 48), name = await holdName();
+  try {
+    await ui.say(first); await ended();
+    assert.equal((await sidebar()).Chats[0], cut);
+    assert.match(await row(cut).getAttribute('class'), /\bis-active\b/);
+    assert.equal(await top(), cut); assert.equal(await ui.page.title(), cut + ' – Sleutel');
+  } finally { await name.release(); }
+  await titled('Apples');
+  const names = await listed();
+  assert.equal(names[0], 'Apples'); assert.ok(!names.includes(cut));
+  assert.equal(await ui.page.title(), 'Apples – Sleutel');
+});
+
+test('choosing a chat in the list shows that conversation', async () => {
+  await chat('Pears'); await chat('Plums');
+  await link('Pears').click();
+  assert.match(await thread(), /Answer for Pears/); assert.doesNotMatch(await thread(), /Plums/);
+  assert.equal(await top(), 'Pears');
+  assert.deepEqual(await ui.page.locator('#chatList .chat-item.is-active').allInnerTexts(), ['Pears']);
+  assert.equal(await focused(), 'input');
+});
+
+test('New chat goes back to the start screen and leaves the chats in the list', async () => {
+  await chat('Quinces');
+  await ui.page.click('#newChat');
+  assert.ok(await home()); assert.equal(await ui.page.locator('#thread > *').count(), 0);
+  assert.equal(await top(), ''); assert.equal(await ui.page.title(), 'Sleutel');
+  assert.equal(await ui.page.locator('#chatList .chat-item.is-active').count(), 0);
+  assert.ok((await listed()).includes('Quinces'));
+  await link('Quinces').click(); assert.ok(!(await home()));
+  await ui.page.keyboard.press('Control+Shift+O');                  // the same from the keyboard
+  assert.ok(await home()); assert.equal(await top(), '');
+});
+
+test('a reply is written to its end while another chat is open', async () => {
+  await chat('Damsons');
+  await ui.page.click('#newChat'); await ui.say('slow: Answer for Sloes, one two three');
+  await seen(ui, 'the first words of the reply', () => /Answer/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  await link('Damsons').click();
+  assert.match(await thread(), /Answer for Damsons/); assert.doesNotMatch(await thread(), /Sloes/);
+  await link('Sloes').waitFor();                                    // it has its name: the reply has ended
+  assert.equal(await top(), 'Damsons');
+  await link('Sloes').click();
+  assert.match(await ui.last(), /Answer for Sloes, one two three/);
+});
+
+/* ================= the name of a chat ================= */
+
+test('the model is asked for a name once: the small model gets the first message and the start of the reply', async () => {
+  const was = await ui.sl(() => window.__sl.S.model);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  try {
+    await chat('Tulips');
+    const name = namings(/Tulips/);
+    assert.equal(name.length, 1); assert.equal(name[0].provider, 'anthropic');
+    assert.deepEqual(name[0].body, { model: 'claude-haiku-5-5', max_tokens: 30,
+      system: 'You name conversations. Reply with a title of 2 to 6 words in the same language as the user message. No quotes, no final punctuation, nothing else.',
+      messages: [{ role: 'user', content: 'User message:\nsay: Answer for Tulips\n\nStart of the reply:\nAnswer for Tulips\n\nTitle:' }] });
+    assert.equal(asked().pop().body.model, 'claude-sonnet-5');
+    await ask('say: More about tulips'); await ask('say: And still more');   // by now a second request for a name would have been seen
+    assert.equal(namings(/Tulips/i).length, 1);
+    assert.equal(await top(), 'Tulips');
+  } finally { await ui.use('anthropic', was); }
+});
+
+test('a name from the model loses its quotes and its full stop, and is cut at 70 characters', async () => {
+  const long = 'A name that goes on and on, much longer than a title in a list should ever be allowed to be';
+  called['say: Hello, name me'] = '“Greeting the model.”'; called['say: Hello, name me at length'] = long;
+  await ui.say('say: Hello, name me'); await titled('Greeting the model');
+  await ui.page.click('#newChat'); await ui.say('say: Hello, name me at length'); await titled(long.slice(0, 70));
+});
+
+test('a chat keeps the start of its first message when the model has no name for it', async () => {
+  called['say: Hello, nameless one'] = { error: { status: 500, message: 'No name today.' } };
+  await ui.say('say: Hello, nameless one'); await ended();
+  await ask('say: Once more');                                      // by now the answer to the request for a name has come and gone
+  assert.equal(await top(), 'say: Hello, nameless one');
+  assert.equal(namings(/nameless/).length, 1);
+});
+
+test('with "Name chats automatically" off, a chat keeps the start of its first message and the model is not asked', async () => {
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
+  await ui.page.uncheck('#fTitles'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  try {
+    const first = 'say: Answer for Nobody, because names are switched off now';
+    await ui.say(first); await ended(); await ask('say: Once more');
+    assert.equal(await top(), first.slice(0, 48));
+    assert.ok((await listed()).includes(first.slice(0, 48)));
+    assert.equal(namings(/Nobody/).length, 0);
+  } finally { await ui.sl(() => { window.__sl.S.autoTitle = true; window.__sl.saveSettings(); }); }
+});
+
+test('a chat is renamed from its menu: the old name is selected, Enter keeps the new one', async () => {
+  await chat('Cherries');
+  await menu('Cherries', 'Rename');
+  const box = ui.page.locator('#chatList input.chat-rename');
+  assert.equal(await box.inputValue(), 'Cherries'); assert.equal(await box.getAttribute('aria-label'), 'Chat name');
+  await seen(ui, 'the old name to be selected, ready to be typed over', () => { const i = document.querySelector('.chat-rename'); return document.activeElement === i && i.selectionStart === 0 && i.selectionEnd === i.value.length; });
+  await ui.page.keyboard.type('Morello cherries'); await ui.page.keyboard.press('Enter');
+  const names = await listed();
+  assert.ok(names.includes('Morello cherries') && !names.includes('Cherries'), names.join(', '));
+  assert.equal(await top(), 'Morello cherries'); assert.equal(await ui.page.title(), 'Morello cherries – Sleutel');
+  await stored(s => s.chats.some(c => c.title === 'Morello cherries'), 'the new name');
+});
+
+test('Escape and an empty name leave the name as it was; a click elsewhere keeps the new one', async () => {
+  await chat('Lychees');
+  await menu('Lychees', 'Rename'); await ui.page.fill('.chat-rename', 'Something else'); await ui.page.press('.chat-rename', 'Escape');
+  assert.equal(await ui.page.locator('.chat-rename').count(), 0); assert.ok((await listed()).includes('Lychees'));
+  await menu('Lychees', 'Rename'); await ui.page.fill('.chat-rename', '   '); await ui.page.press('.chat-rename', 'Enter');
+  assert.equal(await ui.page.locator('.chat-rename').count(), 0); assert.ok((await listed()).includes('Lychees'));
+  await menu('Lychees', 'Rename'); await ui.page.fill('.chat-rename', 'Rambutans'); await ui.page.click('#input');
+  assert.ok((await listed()).includes('Rambutans')); assert.equal(await top(), 'Rambutans');
+});
+
+test('a chat that was renamed by hand is not renamed by the model later', async () => {
+  const first = 'fail: 500 No answer for Mangoes yet';
+  await ui.say(first); await ended();                               // no reply, so nothing to name the chat after yet
+  await menu(first, 'Rename'); await ui.page.fill('.chat-rename', 'My mangoes'); await ui.page.press('.chat-rename', 'Enter');
+  await ask('say: Answer for Mangoes'); await ask('say: Once more');
+  assert.equal(await top(), 'My mangoes');
+  assert.equal(namings(/Mangoes/).length, 0);
+});
+
+test('a chat whose first reply failed gets its name after the first reply that worked', async () => {
+  called['fail: 500 No answer for Papayas yet'] = 'Papayas at last';
+  await ui.say('fail: 500 No answer for Papayas yet'); await ended();
+  await ui.say('say: Answer for Papayas'); await titled('Papayas at last');
+});
+
+/* ================= the order of the list, and pinning ================= */
+
+test('the chat that was used last is on top; looking at a chat or renaming it does not move it', async () => {
+  const order = async () => (await sidebar()).Chats.filter(n => /^(Alder|Birch|Cedar|Birch tree)$/.test(n));
+  for (const n of ['Alder', 'Birch', 'Cedar']) await chat(n);
+  assert.deepEqual(await order(), ['Cedar', 'Birch', 'Alder']);
+  await link('Alder').click();
+  assert.deepEqual(await order(), ['Cedar', 'Birch', 'Alder']);
+  await ask('say: More about alders');
+  assert.deepEqual(await order(), ['Alder', 'Cedar', 'Birch']);
+  await menu('Birch', 'Rename'); await ui.page.fill('.chat-rename', 'Birch tree'); await ui.page.press('.chat-rename', 'Enter');
+  assert.deepEqual(await order(), ['Alder', 'Cedar', 'Birch tree']);
+});
+
+test('a pinned chat stays on top under Pinned, whatever is used after it', async () => {
+  const mine = l => (l || []).filter(n => ['Daisy', 'Erica', 'Fern'].includes(n));
+  for (const n of ['Daisy', 'Erica', 'Fern']) await chat(n);
+  await menu('Daisy', 'Pin');
+  let s = await sidebar();
+  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(s.Chats), ['Fern', 'Erica']);
+  assert.deepEqual(Object.keys(s), ['Projects', 'Pinned', 'Chats']);
+  await link('Erica').click(); await ask('say: More about erica');
+  s = await sidebar();
+  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(s.Chats), ['Erica', 'Fern']);
+  await menu('Fern', 'Pin');
+  assert.deepEqual(mine((await sidebar()).Pinned), ['Fern', 'Daisy']);          // among the pinned chats too: the one used last first
+  await stored(on => ['Daisy', 'Fern'].every(n => on.chats.some(c => c.title === n && c.pinned)), 'the two pins');
+  await menu('Daisy'); assert.equal((await entries())[0], 'Unpin'); await choose('Unpin');
+  s = await sidebar();
+  assert.deepEqual(mine(s.Pinned), ['Fern']); assert.deepEqual(mine(s.Chats), ['Erica', 'Daisy']);
+  await menu('Fern', 'Unpin');
+});
+
+/* ================= deleting a chat ================= */
+
+test('deleting a chat asks first; Cancel and Escape keep the chat', async () => {
+  await chat('Grapes');
+  await menu('Grapes', 'Delete');
+  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Grapes” will be removed from all your devices. This can\'t be undone.', yes: 'Delete chat' });
+  assert.equal(await focused(), 'cfNo');                            // Enter by accident does not delete
+  await ui.page.click('#cfNo');
+  assert.equal(await ui.page.locator('#confirm[open]').count(), 0);
+  await menu('Grapes', 'Delete'); await question(); await ui.page.keyboard.press('Escape');
+  assert.equal(await ui.page.locator('#confirm[open]').count(), 0);
+  assert.ok((await listed()).includes('Grapes')); assert.match(await thread(), /Answer for Grapes/);
+});
+
+test('a deleted chat is gone from the list and from the server, and the start screen is back', async () => {
+  await chat('Guavas');
+  const id = await ui.sl(() => window.__sl.current().id);
+  await stored(s => s.chats.some(c => c.id === id), 'the chat');
+  await menu('Guavas', 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  assert.ok(!(await listed()).includes('Guavas'));
+  assert.ok(await home()); assert.equal(await ui.page.locator('#thread > *').count(), 0);
+  assert.equal(await top(), ''); assert.equal(await ui.page.title(), 'Sleutel');
+  const s = await stored(on => on.deleted.includes(id), 'the deletion');
+  assert.ok(!s.chats.some(c => c.id === id));
+});
+
+test('deleting a chat that is not open leaves the open chat as it is', async () => {
+  await chat('Hazel'); await chat('Holly');
+  await menu('Hazel', 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  assert.ok(!(await listed()).includes('Hazel'));
+  assert.equal(await top(), 'Holly'); assert.match(await thread(), /Answer for Holly/);
+  assert.deepEqual(await ui.page.locator('#chatList .chat-item.is-active').allInnerTexts(), ['Holly']);
+});
+
+test('a chat that is deleted while its reply is being written does not come back', async () => {
+  const first = 'slow: Answer for Icebergs ' + words(40);
+  await ui.say(first);
+  await seen(ui, 'the first words of the reply', () => /Answer for Icebergs/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  assert.ok(await home());
+  await chat('Jasmine');                                            // time enough for what was left of the reply to arrive
+  assert.ok(!(await listed()).some(n => /Icebergs/.test(n)));
+  const s = await stored(on => on.chats.some(c => c.title === 'Jasmine'), 'the chat after it');
+  assert.ok(!s.chats.some(c => /Icebergs/.test(c.title)));
+});
+
+test('after a chat was deleted while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
+  const first = 'slow: Answer for Kelp ' + words(40);
+  await ui.say(first);
+  await seen(ui, 'the first words of the reply', () => /Answer for Kelp/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  await seen(ui, 'the send button to be a send button again', () => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, 500);
+});
+
+test('a chat deleted on one device disappears from the other, also when it was open there', async () => {
+  await chat('Lotus');
+  const id = await ui.sl(() => window.__sl.current().id), o = await second();
+  await stored(s => s.chats.some(c => c.id === id), 'the chat');
+  await news(o); await link('Lotus', o).click();
+  assert.match(await thread(o), /Answer for Lotus/);
+  await menu('Lotus', 'Delete'); await question(); await ui.page.click('#cfYes');
+  await stored(s => s.deleted.includes(id), 'the deletion');
+  await news(o);
+  assert.ok(!(await listed(o)).includes('Lotus')); assert.ok(await home(o));
+});
+
+/* ================= the archive ================= */
+
+test('an archived chat leaves the list and the screen, and is kept under Archived chats', async () => {
+  await chat('Moss');
+  await menu('Moss', 'Pin'); await menu('Moss', 'Archive');
+  await toast(/^Chat archived\. Find it under Archived chats or by searching\.$/);
+  assert.ok(!(await listed()).includes('Moss')); assert.ok(await home());
+  const toggle = ui.page.locator('#chatList .archive-toggle');
+  assert.match(await toggle.innerText(), /^Archived chats \(\d+\)$/);
+  await toggle.click();
+  assert.equal(await toggle.innerText(), 'Hide archived chats');
+  assert.ok((await sidebar()).Archived.includes('Moss'));
+  await stored(s => s.chats.some(c => c.title === 'Moss' && c.archived && !c.pinned), 'the archived chat, no longer pinned');
+  await link('Moss').click();
+  assert.match(await thread(), /Answer for Moss/);
+  await menu('Moss'); assert.deepEqual((await entries()).slice(0, 4), ['Pin', 'Rename', 'Labels', 'Move out of archive']);
+  await choose('Move out of archive'); await toast(/^Chat back in the list$/);
+  const s = await sidebar();
+  assert.ok(s.Chats.includes('Moss')); assert.ok(!(s.Archived || []).includes('Moss')); assert.ok(!(s.Pinned || []).includes('Moss'));
+});
+
+test('an archived chat is still found by searching, and marked as archived', async () => {
+  await chat('Nettle'); await menu('Nettle', 'Archive');
+  await ui.page.fill('#search', 'nettle');
+  assert.deepEqual((await sidebar())['1 result'], ['Nettle']);
+  assert.equal(await link('Nettle').getAttribute('title'), 'Nettle (archived)');
+});
+
+/* ================= labels ================= */
+
+test('labels are given from the menu, tidied, and shown with the chat and above the list', async () => {
+  await chat('Olives');
+  await menu('Olives', 'Labels');
+  assert.equal(await ui.page.innerText('#edTitle'), 'Labels'); assert.equal(await ui.page.innerText('#edSave'), 'Save labels');
+  assert.equal(await ui.page.innerText('#edBody label'), 'Labels for “Olives”');
+  await ui.page.fill('#ed-labels', 'Food, #Green Things; food ,, '); await ui.page.click('#edSave');
+  assert.equal(await link('Olives').locator('.chat-tags').innerText(), '#food #green-things');
+  const chips = await ui.page.locator('#chatList .label-chip').allInnerTexts();
+  assert.ok(chips.includes('#food') && chips.includes('#green-things'), chips.join(' '));
+  assert.deepEqual(chips, [...chips].sort((a, b) => a.localeCompare(b)));
+  await menu('Olives');
+  assert.equal((await ui.page.locator('.menu button').nth(2).innerText()).replace(/\s+/g, ' ').trim(), 'Labels food, green-things');
+  await choose('Labels');
+  assert.equal(await ui.page.inputValue('#ed-labels'), 'food, green-things');
+  await ui.page.fill('#ed-labels', Array.from({ length: 14 }, (_, i) => 'l' + i).join(',')); await ui.page.click('#edSave');   // no more than twelve
+  assert.equal(await link('Olives').locator('.chat-tags').innerText(), Array.from({ length: 12 }, (_, i) => '#l' + i).join(' '));
+  await stored(s => s.chats.some(c => c.title === 'Olives' && (c.labels || []).length === 12), 'the labels');
+  await label('Olives', '');
+});
+
+test('choosing a label above the list shows only the chats with that label', async () => {
+  await chat('Peas'); await label('Peas', 'veg, pod'); await chat('Parsnips'); await label('Parsnips', 'veg'); await chat('Pebbles');
+  await chip('#veg').click();
+  let s = await sidebar();
+  assert.deepEqual(s['#veg'], ['Parsnips', 'Peas']); assert.equal(s.Chats, undefined);
+  assert.match(await chip('#veg').getAttribute('class'), /\bis-on\b/);
+  await chip('#pod').click();                                       // another label takes its place
+  s = await sidebar();
+  assert.deepEqual(s['#pod'], ['Peas']); assert.equal(s['#veg'], undefined);
+  await chip('#pod').click();                                       // the same label once more: all chats again
+  s = await sidebar();
+  assert.ok(['Peas', 'Parsnips', 'Pebbles'].every(n => s.Chats.includes(n)), s.Chats.join(', '));
+});
+
+test('a label that no chat has any more leaves the row above the list, and the whole list is back', async () => {
+  await chat('Radish'); await label('Radish', 'rare');
+  await chip('#rare').click();
+  assert.deepEqual((await sidebar())['#rare'], ['Radish']);
+  await label('Radish', '');
+  assert.equal(await chip('#rare').count(), 0); assert.equal(await link('Radish').locator('.chat-tags').count(), 0);
+  assert.ok((await sidebar()).Chats.includes('Radish'));
+  await stored(s => s.chats.some(c => c.title === 'Radish' && !('labels' in c)), 'the chat without labels');
+});
+
+/* ================= search ================= */
+
+test('search finds chats by a word in their name and marks it; an empty box brings the list back', async () => {
+  await chat('Saffron threads'); await chat('Sage');
+  await ui.page.fill('#search', 'saff');
+  const s = await sidebar();
+  assert.deepEqual(s['1 result'], ['Saffron threads']); assert.equal(s.Chats, undefined);
+  assert.deepEqual(await link('Saffron threads').locator('.chat-title mark').allInnerTexts(), ['Saff']);
+  await ui.page.fill('#search', '');
+  const names = await listed();
+  assert.ok(names.includes('Saffron threads') && names.includes('Sage'), names.join(', '));
+});
+
+test('search finds chats by words in their messages and shows the place, whatever the capitals and accents', async () => {
+  await ui.say('say: Answer for Recipes, the crème brûlée needs a blowtorch'); await titled('Recipes');
+  await ui.page.fill('#search', 'blowtorch');
+  assert.deepEqual((await sidebar())['1 result'], ['Recipes']);
+  const place = link('Recipes').locator('.chat-snip');
+  assert.match(await place.innerText(), /^….* the crème brûlée needs a blowtorch$/);
+  assert.deepEqual(await place.locator('mark').allInnerTexts(), ['blowtorch']);
+  await ui.page.fill('#search', 'CREME Brulee');
+  assert.deepEqual((await sidebar())['1 result'], ['Recipes']);
+  assert.deepEqual(await place.locator('mark').allInnerTexts(), ['crème', 'brûlée']);
+});
+
+test('every word of a search has to be there, in the name or in a message', async () => {
+  await ui.say('say: Answer for Timetable, the ferry leaves at noon'); await titled('Timetable');
+  await ui.page.fill('#search', 'timetable ferry');
+  assert.deepEqual((await sidebar())['1 result'], ['Timetable']);
+  await ui.page.fill('#search', 'timetable helicopter');
+  assert.deepEqual(Object.keys(await sidebar()), ['Projects']);
+  assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “timetable helicopter”.');
+});
+
+test('chats with the word in their name come before chats that only mention it', async () => {
+  await chat('Umbrella stand');
+  await ui.page.click('#newChat'); await ui.say('say: Answer for Weather, take an umbrella'); await titled('Weather');
+  await ask('say: And again: an umbrella, an umbrella');            // used last, and the word is there more often
+  await ui.page.fill('#search', 'umbrella');
+  assert.deepEqual((await sidebar())['2 results'], ['Umbrella stand', 'Weather']);
+});
+
+test('names and messages are shown as text in the results, never as HTML', async () => {
+  await ui.say('say: Answer for Markup, with <b>bold</b> and <u>lines</u> inside'); await titled('Markup');
+  await menu('Markup', 'Rename'); await ui.page.fill('.chat-rename', '<i>Markup</i> & more'); await ui.page.press('.chat-rename', 'Enter');
+  await ui.page.fill('#search', 'markup inside');
+  const found = ui.page.locator('#chatList .chat-item .chat-link').last();
+  assert.equal(await found.locator('.chat-title').innerText(), '<i>Markup</i> & more');
+  assert.match(await found.locator('.chat-snip').innerText(), /with <b>bold<\/b> and <u>lines<\/u> inside/);
+  assert.equal(await found.locator('i, b, u').count(), 0);
+});
+
+test('#label in the search box finds the chats with that label, also by its first letters', async () => {
+  await chat('Vines'); await label('Vines', 'climber'); await chat('Violets');
+  await ui.page.fill('#search', '#clim');
+  assert.deepEqual((await sidebar())['1 result'], ['Vines']);
+  await ui.page.fill('#search', '#climber vines');
+  assert.deepEqual((await sidebar())['1 result'], ['Vines']);
+  await ui.page.fill('#search', '#climber violets');
+  assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “#climber violets”.');
+});
+
+/* ================= projects ================= */
+
+test('a project needs a name; a new project is in the list above the chats', async () => {
+  await ui.page.click('[aria-label="New project"]');
+  assert.equal(await ui.page.innerText('#edTitle'), 'New project'); assert.equal(await ui.page.innerText('#edSave'), 'Create project');
+  assert.ok(await ui.page.isHidden('#edDelete'));
+  await ui.page.click('#edSave');
+  assert.equal(await ui.page.innerText('#edBody [role=alert]'), 'Give the project a name.');
+  assert.equal(await ui.page.locator('#editor[open]').count(), 1);
+  await ui.page.fill('#ed-name', 'Orchard'); await ui.page.fill('#ed-instructions', 'Always answer as a fruit grower.'); await ui.page.click('#edSave');
+  await toast(/^Project saved$/);
+  assert.ok((await sidebar()).Projects.includes('Orchard'));
+  assert.ok(!(await ui.page.locator('#chatList .list-empty').allInnerTexts()).includes('Group chats that share instructions.'));
+  const s = await stored(on => on.projects.some(p => p.name === 'Orchard'), 'the project');
+  assert.equal(s.projects.find(p => p.name === 'Orchard').instructions, 'Always answer as a fruit grower.');
+});
+
+test('choosing a project shows only its chats, and a new chat goes into it', async () => {
+  await project('Garden', 'Always answer as a gardener.'); await chat('Outsider');
+  await link('Garden').click();
+  assert.match(await row('Garden').getAttribute('class'), /\bis-active\b/);
+  assert.equal(await link('Garden').getAttribute('title'), 'Show all chats');
+  assert.deepEqual(Object.keys(await sidebar()), ['Projects']);
+  assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats in Garden yet. Choose New chat to start one.');
+  assert.ok(await home());                                          // the chat that was open is not in this project
+  assert.deepEqual(await pills(), ['Garden']);
+  await chat('Roses');
+  assert.deepEqual((await sidebar())['Chats in Garden'], ['Roses']);
+  assert.equal(await top(), 'Garden / Roses');
+  await ui.page.fill('#search', 'answer');                          // the search looks in this project only
+  assert.deepEqual((await sidebar())['1 result'], ['Roses']);
+  await ui.page.fill('#search', '');
+  await link('Garden').click();                                     // the project once more: all chats again
+  const names = await listed();
+  assert.ok(names.includes('Roses') && names.includes('Outsider'), names.join(', '));
+  assert.equal(await link('Garden').getAttribute('title'), 'Show chats in Garden');
+  await stored(s => { const p = s.projects.find(x => x.name === 'Garden'), c = s.chats.find(x => x.title === 'Roses'); return p && c && c.projectId === p.id; }, 'the chat in its project');
+});
+
+test('the instructions of a project go to the model with every message, after the general instructions', async () => {
+  await project('Greenhouse', 'Always answer as a gardener.');
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
+  await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  try {
+    await link('Greenhouse').click(); await chat('Tomatoes');
+    const inside = told(asked().pop());
+    assert.ok(inside.startsWith('Answer briefly.\n\n'), inside.slice(0, 200));
+    assert.ok(inside.includes('\n\n# Project: Greenhouse\nAlways answer as a gardener.\n\n'), inside.slice(0, 400));
+    await ask('say: And cucumbers?');
+    assert.ok(told(asked().pop()).includes('\n\n# Project: Greenhouse\nAlways answer as a gardener.\n\n'));
+    await link('Greenhouse').click(); await chat('Elsewhere');
+    const outside = told(asked().pop());
+    assert.ok(outside.startsWith('Answer briefly.')); assert.doesNotMatch(outside, /# Project:|gardener/);
+  } finally { await ui.sl(() => { window.__sl.S.system = ''; window.__sl.saveSettings(); }); }
+});
+
+test('a chat is put into a project from the + menu, and taken out again', async () => {
+  await project('Shed'); await chat('Spades');
+  await ui.page.click('#attach'); await choose('Add to project');
+  const list = await entries();
+  assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project');
+  assert.ok(list.includes('Shed') && !list.includes('Remove from project'), list.join(', '));
+  assert.equal(await ui.page.innerText('.menu .menu-note'), 'Chats in a project share the project’s instructions.');
+  await choose('Shed'); await toast(/^Chat added to Shed$/);
+  assert.equal(await top(), 'Shed / Spades'); assert.deepEqual(await pills(), ['Shed']);
+  await stored(s => { const p = s.projects.find(x => x.name === 'Shed'), c = s.chats.find(x => x.title === 'Spades'); return p && c && c.projectId === p.id; }, 'the chat in the project');
+  await ui.page.click('#attach'); await choose('Add to project');
+  assert.equal(await ui.page.locator('.menu button').nth((await entries()).indexOf('Shed')).locator('.check').count(), 1);   // the project of this chat is ticked
+  await choose('Remove from project');
+  assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
+  await ui.page.click('#attach'); await choose('Add to project'); await choose('Shed');
+  await ui.page.click('#modes [aria-label="Turn off Shed"]');       // the cross next to the name of the project does the same
+  assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
+  await stored(s => s.chats.some(c => c.title === 'Spades' && !c.projectId), 'the chat outside the project');
+});
+
+test('the project of the next chat can be chosen before its first message', async () => {
+  await project('Pond');
+  await ui.page.click('#attach'); await choose('Add to project'); await choose('Pond');
+  await toast(/^Your next chat goes to Pond$/);
+  assert.deepEqual(await pills(), ['Pond']);
+  await ui.say('say: Answer for Frogs'); await titled('Frogs');
+  assert.equal(await top(), 'Pond / Frogs');
+  await ui.page.click('#newChat'); await ui.page.click('#attach'); await choose('Add to project'); await choose('Pond');
+  await ui.page.click('#newChat');                                  // New chat forgets a project that was chosen and not used
+  assert.deepEqual(await pills(), []);
+});
+
+test('a new project can be made from the + menu, and the open chat goes into it at once', async () => {
+  await chat('Herbs');
+  await ui.page.click('#attach'); await choose('Add to project'); await choose('New project');
+  await ui.page.fill('#ed-name', 'Kitchen'); await ui.page.click('#edSave');
+  await toast(/^Added to Kitchen$/);
+  assert.equal(await top(), 'Kitchen / Herbs'); assert.ok((await sidebar()).Projects.includes('Kitchen'));
+});
+
+test('the name and the instructions of a project can be changed', async () => {
+  await project('Lawn', 'Talk about grass.'); await link('Lawn').click(); await chat('Mowing');
+  await menu('Lawn', 'Edit name and instructions');
+  assert.equal(await ui.page.innerText('#edTitle'), 'Edit project'); assert.equal(await ui.page.innerText('#edSave'), 'Save project');
+  assert.ok(await ui.page.isVisible('#edDelete'));
+  assert.equal(await ui.page.inputValue('#ed-name'), 'Lawn'); assert.equal(await ui.page.inputValue('#ed-instructions'), 'Talk about grass.');
+  await ui.page.fill('#ed-name', 'Meadow'); await ui.page.fill('#ed-instructions', 'Talk about wild flowers.'); await ui.page.click('#edSave');
+  await toast(/^Project saved$/);
+  const s = await sidebar();
+  assert.ok(s.Projects.includes('Meadow') && !s.Projects.includes('Lawn'), s.Projects.join(', '));
+  assert.deepEqual(s['Chats in Meadow'], ['Mowing']);
+  assert.equal(await top(), 'Meadow / Mowing');
+  await ask('say: And now?');
+  assert.ok(told(asked().pop()).includes('# Project: Meadow\nTalk about wild flowers.'));
+});
+
+test('deleting a project asks first; its chats stay, in the general list', async () => {
+  await project('Compost', 'Talk about worms.'); await link('Compost').click(); await chat('Peelings');
+  await menu('Compost', 'Delete project');
+  assert.deepEqual(await question(), { title: 'Delete this project?', text: '“Compost” and its instructions will be removed. The chats in it are kept and move back to your general list.', yes: 'Delete project' });
+  await ui.page.click('#cfNo');
+  assert.ok((await sidebar()).Projects.includes('Compost'));
+  await menu('Compost', 'Delete project'); await question(); await ui.page.click('#cfYes'); await toast(/^Project deleted$/);
+  const s = await sidebar();
+  assert.ok(!s.Projects.includes('Compost')); assert.ok(s.Chats.includes('Peelings'));      // "Chats": the general list again
+  assert.equal(await top(), 'Peelings'); assert.deepEqual(await pills(), []);
+  await ask('say: And now?');
+  assert.doesNotMatch(told(asked().pop()), /# Project:|worms/);
+  await stored(on => !on.projects.some(p => p.name === 'Compost') && on.chats.some(c => c.title === 'Peelings' && !c.projectId), 'the chat without its project');
+});
+
+test('a project can be deleted from the dialog that edits it as well', async () => {
+  await project('Rockery');
+  await menu('Rockery', 'Edit name and instructions'); await ui.page.click('#edDelete');
+  assert.equal((await question()).title, 'Delete this project?');
+  await ui.page.click('#cfYes'); await toast(/^Project deleted$/);
+  assert.ok(!(await sidebar()).Projects.includes('Rockery'));
+});
+
+test('the menu of a project: its name and instructions, its files, deleting it', async () => {
+  await project('Vineyard');
+  await menu('Vineyard');
+  assert.deepEqual(await entries(), ['Edit name and instructions', 'Project files', 'Delete project']);
+  await choose('Project files');
+  assert.equal(await ui.page.innerText('.menu .menu-head'), 'No files in Vineyard yet');
+  assert.deepEqual(await entries(), ['Add files']);
+});
+
+/* ================= private chats ================= */
+
+test('Private makes the next chat a private one, and can be turned off again', async () => {
+  const b = ui.page.locator('#privBtn');
+  assert.equal((await b.innerText()).trim(), 'Private'); assert.equal(await b.getAttribute('aria-pressed'), 'false');
+  assert.equal(await b.getAttribute('title'), 'Start a chat that is not saved or synced');
+  assert.ok(await ui.page.isHidden('#homeSub'));
+  await b.click();
+  assert.equal((await b.innerText()).trim(), 'Private on'); assert.equal(await b.getAttribute('aria-pressed'), 'true');
+  assert.equal(await b.getAttribute('title'), 'Turn off: the next chat is saved as usual');
+  assert.equal(await ui.page.innerText('#greetText'), 'Private chat');
+  assert.equal(await ui.page.innerText('#homeSub'), 'This chat is not saved in your history and is not synced to your other devices. It is gone as soon as you leave it.');
+  await b.click();
+  assert.notEqual(await ui.page.innerText('#greetText'), 'Private chat'); assert.ok(await ui.page.isHidden('#homeSub'));
+  await chat('Public');
+  assert.ok(await b.isHidden());                                    // only where a chat starts
+  assert.ok((await listed()).includes('Public'));
+});
+
+test('a private chat is not in the list, not in the storage of the browser and not on the server', async () => {
+  await chat('Witness');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Hush'); await titled('Hush');
+  assert.match(await ui.page.getAttribute('#main', 'class'), /\bis-private\b/);
+  assert.equal((await ui.page.innerText('#privTag')).trim(), 'Private, not saved');
+  assert.ok(await ui.page.isHidden('#privBtn'));
+  assert.ok(!(await listed()).some(n => /Hush/.test(n)));
+  await menu('Witness', 'Pin');                                     // a change that does go to the server; it does not end the private chat
+  assert.equal(await top(), 'Hush');
+  const s = await stored(on => on.chats.some(c => c.title === 'Witness' && c.pinned), 'the pin');
+  assert.doesNotMatch(JSON.stringify(s.chats), /Hush/);
+  assert.equal(await ui.sl(() => Object.keys(localStorage).some(k => /Hush/.test(localStorage.getItem(k)))), false);
+  await menu('Witness', 'Unpin');
+});
+
+test('a private chat is gone as soon as another chat is opened', async () => {
+  await chat('Bystander');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Vanishing'); await titled('Vanishing');
+  await link('Bystander').click();
+  assert.doesNotMatch(await ui.page.getAttribute('#main', 'class'), /is-private/); assert.ok(await ui.page.isHidden('#privTag'));
+  assert.match(await thread(), /Answer for Bystander/);
+  await ui.page.fill('#search', 'vanishing');
+  assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “vanishing”.');
+});
+
+test('a private chat is not told what Sleutel remembers, and nothing in it is remembered', async () => {
+  const remembered = () => ui.sl(() => window.__sl.S.memory.items.map(x => x.text));
+  try {
+    await ui.say('say: Answer for Diary, noted.\n```memory\n- The user grows tulips\n```'); await titled('Diary');
+    assert.match(told(asked().pop()), /Memory: when the user tells you a lasting fact/);
+    assert.deepEqual(await remembered(), ['The user grows tulips']);
+    await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+    await ui.say('say: Answer for Confession, noted.\n```memory\n- The user keeps bees\n```'); await titled('Confession');
+    assert.doesNotMatch(told(asked().pop()), /Memory: when the user tells you|What you remember about the user|tulips/);
+    assert.deepEqual(await remembered(), ['The user grows tulips']);
+    await chat('Afterwards');
+    assert.match(told(asked().pop()), /# What you remember about the user\n[^\n]*\n- The user grows tulips\n/);
+  } finally { await ui.sl(() => { window.__sl.S.memory.items = []; window.__sl.saveSettings(); }); }
+});
+
+test('/private starts a private chat from the message box; a private chat cannot be shared', async () => {
+  await command('private');
+  assert.equal(await ui.page.getAttribute('#privBtn', 'aria-pressed'), 'true');
+  assert.equal(await ui.page.innerText('#greetText'), 'Private chat'); assert.equal(await ui.page.inputValue('#input'), '');
+  await ui.say('say: Answer for Aside'); await titled('Aside');
+  assert.match(await ui.page.getAttribute('#main', 'class'), /\bis-private\b/);
+  await command('share'); await toast(/^Open a saved chat first$/);
+});
+
+test('?private in the address opens the page ready for a private chat', async () => {
+  const o = await second();
+  await o.page.goto(app.url + '?private'); await o.ready();
+  await seen(o, 'the start of a private chat', () => document.getElementById('greetText').textContent === 'Private chat');
+  assert.equal(await o.page.getAttribute('#privBtn', 'aria-pressed'), 'true');
+  assert.equal(await o.page.evaluate(() => location.search), '');   // loading the page again does not start another one
+  await o.page.click('#newChat');
+});
+
+test('a branch of a private chat is private as well', async () => {
+  await ui.page.click('#privBtn'); await ui.say('say: Answer for Whisper'); await titled('Whisper');
+  const reply = ui.page.locator('.msg-assistant').first();
+  await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click();
+  assert.equal(await top(), 'Branch of Whisper');
+  assert.match(await ui.page.getAttribute('#main', 'class'), /\bis-private\b/); assert.ok(await ui.page.isVisible('#privTag'));
+  assert.ok(!(await listed()).some(n => /Whisper/.test(n)));
+});
+
+test('the tab of the browser does not show the name of a private chat', { todo: 'the name the model gives ends up in the title of the tab' }, async () => {
+  await ui.page.click('#privBtn'); await ui.say('say: Answer for Secret'); await titled('Secret');
+  assert.equal(await ui.page.title(), 'Private chat – Sleutel');
+});
+
+test('after a private chat was left while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
+  await ui.page.click('#privBtn'); await ui.say('slow: Answer for Murmur ' + words(40));
+  await seen(ui, 'the first words of the reply', () => /Answer for Murmur/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  await ui.page.click('#newChat');
+  await seen(ui, 'the send button to be a send button again', () => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, 500);
+});
+
+/* ================= the mark for a new result ================= */
+
+test('a result that came in on the server is marked as new, on every device, until the chat is opened', async () => {
+  // A scheduled task is what writes into a chat while nobody looks; here it is told to run now.
+  await api('PUT', '/tasks', { tasks: [{ id: 'news-1', title: 'Morning news', prompt: 'say: The news of today', time: '08:00', repeat: 'daily', provider: 'anthropic', model: 'claude-haiku-5-5', web: false, enabled: false }] });
+  await api('POST', '/tasks/news-1/run', {});
+  await until(async () => (await server()).chats.some(c => c.title === 'Morning news' && c.unread), 'the result of the task');
+  const o = await second();
+  await news(); await news(o);
+  assert.match(await link('Morning news').getAttribute('class'), /\bis-unread\b/);
+  assert.equal(await link('Morning news').getAttribute('title'), 'Morning news (new result)');
+  assert.match(await link('Morning news', o).getAttribute('class'), /\bis-unread\b/);
+  await link('Morning news').click();
+  assert.match(await thread(), /The news of today/);
+  assert.doesNotMatch(await link('Morning news').getAttribute('class'), /is-unread/);
+  assert.equal(await link('Morning news').getAttribute('title'), 'Morning news');
+  await stored(s => s.chats.some(c => c.title === 'Morning news' && !c.unread), 'that the result was read');
+  await news(o);
+  assert.doesNotMatch(await link('Morning news', o).getAttribute('class'), /is-unread/);
+});
+
+/* ================= the menu of a chat ================= */
+
+test('the menu of a chat: its entries, the keyboard, and how it closes', async () => {
+  await chat('Walnuts');
+  const r = row('Walnuts'), more = r.locator('.chat-more'), m = ui.page.locator('.menu');
+  assert.ok(await more.isHidden());                                 // the ⋯ shows when the chat is pointed at
+  await r.hover(); await more.click();
+  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 9);
+  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
+  assert.match(await r.getAttribute('class'), /\bis-menu\b/);
+  assert.equal(await focused(), 'Pin');
+  await ui.page.keyboard.press('ArrowDown'); assert.equal(await focused(), 'Rename');
+  await ui.page.keyboard.press('ArrowUp'); await ui.page.keyboard.press('ArrowUp'); assert.equal(await focused(), 'Delete');
+  await ui.page.keyboard.press('Escape');
+  assert.equal(await m.count(), 0); assert.equal(await focused(), 'Options for Walnuts');
+  assert.doesNotMatch(await r.getAttribute('class'), /is-menu/);
+  await r.hover(); await more.click(); await more.click();          // the ⋯ once more closes it
+  assert.equal(await m.count(), 0);
+  await r.hover(); await more.click(); await ui.page.mouse.click(900, 300);   // and so does a click next to it
+  assert.equal(await m.count(), 0);
+  await r.hover(); await more.click();
+  try { await ui.page.setViewportSize({ width: 1200, height: 900 }); await m.waitFor({ state: 'detached' }); }   // a menu does not stay behind where its button was
+  finally { await ui.page.setViewportSize({ width: 1280, height: 900 }); }
+});
+
+test('Download as Markdown gives the whole conversation as a text file', async () => {
+  await chat('Xylophones');
+  const got = ui.page.waitForEvent('download'); got.catch(() => {});
+  await menu('Xylophones', 'Download as Markdown'); await toast(/^Chat downloaded$/);
+  const file = await got;
+  assert.equal(file.suggestedFilename(), 'xylophones.md');
+  assert.equal(fs.readFileSync(await file.path(), 'utf8'), '# Xylophones\n\n## You\n\nsay: Answer for Xylophones\n\n## Claude Haiku 5.5\n\nAnswer for Xylophones\n');
+});
+
+test('Download as Word gives the conversation as a .docx file', async t => {
+  if (!(await ui.sl(() => !!(window.JSZip && window.marked)))) return t.skip('the converter is a library from a CDN, and that could not be loaded here');
+  await chat('Yuzu');
+  const got = ui.page.waitForEvent('download'); got.catch(() => {});
+  await menu('Yuzu', 'Download as Word'); await toast(/^yuzu\.docx downloaded$/);
+  const file = await got;
+  assert.equal(file.suggestedFilename(), 'yuzu.docx');
+  assert.equal(fs.readFileSync(await file.path()).subarray(0, 2).toString(), 'PK');   // a docx is a zip
+});
+
+test('Download as PDF gives the conversation as a .pdf file', async t => {
+  if (!(await ui.sl(() => !!(window.JSZip && window.marked)))) return t.skip('the converter is a library from a CDN, and that could not be loaded here');
+  await chat('Zucchini');
+  const errors = ui.errors.length, got = ui.page.waitForEvent('download', { timeout: 25000 }); got.catch(() => {});
+  await menu('Zucchini', 'Download as PDF');
+  // the PDF converter is fetched from a CDN the first time; without it the page says so
+  const made = await Promise.race([got.then(() => true), toast(/^The PDF converter could not load/).then(() => false, () => new Promise(() => {}))]);
+  if (!made) { ui.errors.splice(errors); return t.skip('the PDF converter is a library from a CDN, and that could not be loaded here'); }
+  const file = await got;
+  assert.equal(file.suggestedFilename(), 'zucchini.pdf');
+  assert.equal(fs.readFileSync(await file.path()).subarray(0, 5).toString(), '%PDF-');
+  await toast(/^zucchini\.pdf downloaded$/);
+});
+
+test('Share link gives a public page with the chat, until sharing is stopped', async () => {
+  await chat('Zinnias');
+  // The page reads its list of links four seconds after it loads, and would forget a link made at that very moment.
+  await until(() => ui.links, 'the page to have read its list of shared links');
+  await menu('Zinnias', 'Share link');
+  assert.deepEqual(await question(), { title: 'Share this chat?', text: 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). You can stop sharing at any time.', yes: 'Create link' });
+  await ui.page.click('#cfYes'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
+  const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
+  assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
+  await menu('Zinnias'); assert.deepEqual((await entries()).slice(4, 6), ['Share link', 'Stop sharing']);
+  await choose('Stop sharing'); await toast(/^Sharing stopped\. The link no longer works\.$/);
+  assert.equal((await fetch(app.url + 'share/' + mine.id)).status, 404);
+  await menu('Zinnias'); assert.ok(!(await entries()).includes('Stop sharing'));
+});
+
+/* ================= a narrow screen, and a wide one ================= */
+
+// The same person on a phone, with two chats to choose from; the sidebar is out of view.
+async function narrow() {
+  if (!phone) {
+    await chat('Ferry'); await chat('Harbour');
+    await stored(s => ['Ferry', 'Harbour'].every(n => s.chats.some(c => c.title === n)), 'the chats for the phone');
+    phone = await tab({ viewport: { width: 390, height: 800 } });
+  }
+  if (await phone.page.locator('dialog[open]').count()) await phone.page.keyboard.press('Escape');
+  if (!(await phone.page.evaluate(() => document.getElementById('app').classList.contains('side-closed')))) await phone.page.click('#closeSide');
+  await side('closed', phone);
+  return phone;
+}
+
+test('on a narrow screen the sidebar is out of view until it is asked for, and then lies over the page', async () => {
+  const p = await narrow();
+  assert.ok(await p.page.isVisible('#openSide')); assert.ok(!(await dimmed(p)));
+  await p.page.click('#openSide'); await side('open', p);
+  assert.ok(await dimmed(p));                                       // the page behind it is dimmed
+  const names = await listed(p);
+  assert.ok(names.includes('Ferry') && names.includes('Harbour'), names.join(', '));
+  await p.page.click('#closeSide'); await side('closed', p);
+  assert.ok(!(await dimmed(p)));
+});
+
+test('on a narrow screen, choosing a chat puts the sidebar away and shows the chat', async () => {
+  const p = await narrow();
+  await p.page.click('#openSide'); await side('open', p);
+  await link('Ferry', p).click(); await side('closed', p);
+  assert.match(await thread(p), /Answer for Ferry/); assert.equal(await top(p), 'Ferry');
+});
+
+test('on a narrow screen, a tap next to the sidebar, New chat and Settings put it away as well', async () => {
+  const p = await narrow();
+  await p.page.click('#openSide'); await side('open', p);
+  await p.page.mouse.click(380, 400); await side('closed', p);      // on the dimmed page, right of the sidebar
+  await p.page.click('#openSide'); await side('open', p);
+  await p.page.click('#newChat'); await side('closed', p);
+  assert.ok(await home(p));
+  await p.page.click('#openSide'); await side('open', p);
+  await p.page.click('#openSettings'); await side('closed', p);
+  assert.equal(await p.page.locator('#settings[open]').count(), 1);
+});
+
+test('a narrow screen starts with the sidebar out of view, also when it was in view before', async () => {
+  const p = await narrow();
+  await p.page.click('#openSide'); await side('open', p);
+  await p.reload();
+  await side('closed', p); assert.ok(!(await dimmed(p)));
+});
+
+test('on a touch screen the ⋯ of a chat is there without pointing at it', async () => {
+  await narrow();
+  const t = await tab({ viewport: { width: 390, height: 800 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    await t.page.tap('#openSide'); await side('open', t);
+    const more = row('Ferry', t).locator('.chat-more');
+    assert.ok(await more.isVisible());
+    await more.tap();
+    assert.equal((await entries(t))[0], 'Pin');
+  } finally { await t.close(); }
+});
+
+test('a message at the bottom of the screen goes away by itself', async () => {
+  // Such a message stays a good three seconds. After the tests on the phone the last one of this tab has had that
+  // time; a message is only made here when there has been none yet.
+  if (!(await ui.page.textContent('#toast'))) { await chat('Thistle'); await menu('Thistle', 'Archive'); await toast(/^Chat archived/); }
+  await seen(ui, 'the message to go away', () => !document.getElementById('toast').classList.contains('is-on'));
+  assert.notEqual(await ui.page.textContent('#toast'), '');
+});
+
+test('on a wide screen the sidebar can be hidden and shown again; another device is not told', async () => {
+  await chat('Shutters');
+  await ui.page.click('#closeSide'); await side('closed');
+  assert.ok(await ui.page.isVisible('#openSide'));
+  await ask('say: More about shutters');                            // a change made while the sidebar is hidden
+  const s = await stored(on => on.chats.some(c => c.title === 'Shutters' && c.messages.length === 4), 'that change');
+  assert.ok(!('sideClosed' in s.settings));
+  const o = await second();
+  await news(o); await side('open', o);
+  await ui.page.click('#openSide'); await side('open');
+  assert.ok(await ui.page.isHidden('#openSide'));
+});
+
+test('Ctrl+B hides the sidebar; Ctrl+K brings it back with the cursor in the search box', async () => {
+  await ui.page.keyboard.press('Control+b'); await side('closed');
+  await ui.page.keyboard.press('Control+k'); await side('open');
+  assert.equal(await focused(), 'search');
+});
+
+/* ================= versions and branches of a conversation ================= */
+
+test('a message that is edited becomes a second version of the conversation; the first one can be brought back', async () => {
+  await chat('Drafts'); await ask('say: The first wording');
+  const mine = ui.page.locator('.msg-user').last(), ver = ui.page.locator('.msg-user .ver');
+  await mine.hover(); await mine.locator('[aria-label="Edit message"]').click();
+  assert.equal(await ui.page.inputValue('.edit-box textarea'), 'say: The first wording');
+  await ui.page.click('.edit-box .btn:not(.btn-primary)');          // Cancel: nothing changes
+  assert.equal(await ver.count(), 0); assert.match(await ui.last(), /The first wording/);
+  await mine.hover(); await mine.locator('[aria-label="Edit message"]').click();
+  await ui.page.fill('.edit-box textarea', 'say: The second wording'); await ui.page.click('.edit-box .btn-primary'); await ended();
+  assert.match(await ui.last(), /The second wording/); assert.doesNotMatch(await thread(), /first wording/);
+  assert.deepEqual(lines(asked().pop()), ['say: Answer for Drafts', 'Answer for Drafts', 'say: The second wording']);
+  assert.equal(await ver.innerText(), '2/2');
+  assert.ok(await ver.locator('[aria-label="Next version"]').isDisabled());
+  await mine.hover(); await ver.locator('[aria-label="Previous version"]').click();
+  assert.equal(await ver.innerText(), '1/2');
+  assert.match(await ui.last(), /The first wording/); assert.doesNotMatch(await thread(), /second wording/);
+  assert.ok(await ver.locator('[aria-label="Previous version"]').isDisabled());
+  await mine.hover(); await ver.locator('[aria-label="Next version"]').click();
+  assert.equal(await ver.innerText(), '2/2'); assert.match(await ui.last(), /The second wording/);
+  await stored(s => { const c = s.chats.find(x => x.title === 'Drafts'); return c && c.messages[2].versions && c.messages[2].versions.length === 2; }, 'both versions');
+});
+
+test('Retry writes the reply once more as a second version; both can be read', async () => {
+  await chat('Dice'); await ask('count');
+  const reply = ui.page.locator('.msg-assistant').last(), number = async () => (await ui.last()).match(/Reply number \d+/)[0], one = await number();
+  await reply.locator('button', { hasText: 'Retry' }).click(); await ended();
+  const two = await number();
+  assert.notEqual(two, one);
+  assert.equal(await reply.locator('.ver').innerText(), '2/2');
+  await reply.locator('[aria-label="Previous version"]').click();
+  assert.equal(await reply.locator('.ver').innerText(), '1/2'); assert.equal(await number(), one);
+  await reply.locator('[aria-label="Next version"]').click();
+  assert.equal(await number(), two);
+});
+
+test('a reply can be branched from: a new chat with the conversation up to there', async () => {
+  await chat('Trunk'); await ask('say: The second answer');
+  const id = await ui.sl(() => window.__sl.current().id), reply = ui.page.locator('.msg-assistant').first();
+  await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click();
+  await toast(/^Branched into a new chat$/);
+  assert.equal(await top(), 'Branch of Trunk');
+  assert.deepEqual((await sidebar()).Chats.slice(0, 2), ['Branch of Trunk', 'Trunk']);
+  assert.equal(await ui.page.locator('#thread > *').count(), 2);
+  assert.match(await thread(), /Answer for Trunk/); assert.doesNotMatch(await thread(), /second answer/);
+  await link('Trunk').click();                                      // the chat it came from is as it was
+  assert.equal(await ui.page.locator('#thread > *').count(), 4);
+  const s = await stored(on => on.chats.some(c => c.title === 'Branch of Trunk'), 'the branch');
+  assert.equal(s.chats.find(c => c.title === 'Branch of Trunk').branchOf, id);
+});
+
+test('one of your own messages can be branched from: a new chat with what came before it, and the message ready to change', async () => {
+  await chat('Twigs'); await ask('say: The second answer');
+  assert.equal(await ui.page.locator('.msg-user').first().locator('[aria-label="Branch from here"]').count(), 0);   // nothing comes before the first message
+  const mine = ui.page.locator('.msg-user').last();
+  await mine.hover(); await mine.locator('[aria-label="Branch from here"]').click();
+  await toast(/^Branched\. Edit your message and send it$/);
+  assert.equal(await ui.page.inputValue('#input'), 'say: The second answer');
+  assert.equal(await top(), 'Branch of Twigs'); assert.equal(await ui.page.locator('#thread > *').count(), 2);
+  await ask('say: Another second answer');
+  assert.deepEqual(lines(asked().pop()), ['say: Answer for Twigs', 'Answer for Twigs', 'say: Another second answer']);
+  await link('Twigs').last().click();                               // the older of the two, should the branch have lost its name
+  assert.match(await thread(), /The second answer/); assert.doesNotMatch(await thread(), /Another second answer/);
+});
+
+test('/branch copies the whole conversation into a new chat; a branch of a branch is called a branch once', async () => {
+  await chat('Stem'); await ask('say: The second answer');
+  await command('branch'); await toast(/^Branched into a new chat$/);
+  assert.equal(await top(), 'Branch of Stem'); assert.equal(await ui.page.locator('#thread > *').count(), 4);
+  assert.equal(await ui.page.inputValue('#input'), '');
+  await copy();
+  assert.equal(await top(), 'Branch of Stem');
+  assert.equal((await listed()).filter(n => n === 'Branch of Stem').length, 2);
+});
+
+test('a branch stays in the project and keeps the labels of the chat it came from', async () => {
+  await project('Nursery'); await link('Nursery').click(); await chat('Seedlings'); await label('Seedlings', 'spring');
+  await copy();
+  assert.equal(await top(), 'Nursery / Branch of Seedlings');
+  assert.deepEqual((await sidebar())['Chats in Nursery'], ['Branch of Seedlings', 'Seedlings']);
+  assert.equal(await link('Branch of Seedlings').locator('.chat-tags').innerText(), '#spring');
+});
+
+test('a branch is still called a branch after the conversation went on in it', { todo: 'the model names it after its first reply, and it ends up with the name of the chat it came from' }, async () => {
+  await chat('Roots'); await copy();
+  await ask('say: Going on in the branch'); await ask('say: And on');
+  assert.equal(await top(), 'Branch of Roots');
+});
+
+/* ================= with the server, and with other devices ================= */
+
+test('labels typed in a dialog that was open while news came in from the server are kept', { todo: 'the page swaps its chats for the copies from the server and draws the list again; the dialog still writes to the old chat' }, async () => {
+  await chat('Yarrow');
+  await sent(s => s.chats.some(c => c.title === 'Yarrow'), 'the chat');
+  await menu('Yarrow', 'Labels');
+  await news();                                                     // what a page in view does by itself every half minute
+  await ui.page.fill('#ed-labels', 'meadow'); await ui.page.click('#edSave');
+  assert.deepEqual(await link('Yarrow').locator('.chat-tags').allInnerTexts(), ['#meadow']);
+});
+
+test('after the page is loaded again the sidebar is as it was, hidden when it was hidden, and without the private chat', async () => {
+  await project('Atlas'); await chat('Pinned one'); await menu('Pinned one', 'Pin'); await chat('Labelled one'); await label('Labelled one', 'keep');
+  await chat('Archived one'); await menu('Archived one', 'Archive');
+  await link('Atlas').click(); await chat('Mapped one'); await link('Atlas').click();
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Fleeting'); await titled('Fleeting');
+  await ui.page.click('#closeSide'); await side('closed');
+  const was = await whole();
+  assert.ok(['Projects', 'Atlas', 'Pinned', 'Pinned one', 'Mapped one'].every(x => was.includes(x)) && was.some(x => /^Labelled one\s*#keep$/.test(x)), was.join(' | '));
+  assert.match(was[was.length - 1], /^Archived chats \(\d+\)$/);
+  await ui.reload();
+  await side('closed');
+  assert.deepEqual(await whole(), was);
+  assert.ok(await home()); assert.ok(await ui.page.isHidden('#privTag'));
+  assert.equal(await ui.sl(() => Object.keys(localStorage).some(k => /Fleeting/.test(localStorage.getItem(k)))), false);
+  await ui.page.click('#openSide'); await side('open');
+  await menu('Pinned one', 'Unpin');
+});
+
+test('a second device shows the same sidebar', async () => {
+  await chat('Latest'); await menu('Latest', 'Pin');
+  await stored(s => s.chats.some(c => c.title === 'Latest' && c.pinned), 'the last change');
+  const o = await second();
+  await plain(o); await news(o);
+  await ui.page.click('#newChat');
+  assert.deepEqual(await whole(o), await whole());
+  await menu('Latest', 'Unpin');
+});
+
+test('the page logged no errors', () => {
+  for (const u of [ui, other, phone]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+});

@@ -27,9 +27,10 @@ const script = req => {
 const tell = answer => 'answer: ' + JSON.stringify(answer);
 const run = (command, more) => ({ name: 'run_command', input: { command, ...more } });
 
-// A Sleutel with a tab on it; the helpers below work on app, ui and page.
+// A Sleutel with a tab on it; the helpers below work on app, ui and page. The tab writes dates and times the
+// American way, whatever the machine is set to.
 async function start(env) {
-  app = await stack(env ? { env } : {}); ui = await open(app); page = ui.page;
+  app = await stack(env ? { env } : {}); ui = await open(app, { context: { locale: 'en-US' } }); page = ui.page;
   page.on('request', r => { const m = /\/api\/sandbox\/(\w+)/.exec(r.url()); if (m) calls.push({ what: m[1], body: r.postDataJSON() }); });
   app.model.script(script);
   // Chats keep their first words as their name, so that a test can find them in the list.
@@ -61,6 +62,7 @@ const ended = async (ms = 60000) => {
   await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: ms, polling: 50 });
   return ui.last();
 };
+// Sends a message and waits until its reply is on the page, still at work or not.
 const say = async text => { const n = await page.locator('.msg-assistant').count(); await ui.say(text); await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 }); };
 const ask = async (text, ms) => { await say(text); return ended(ms); };
 const reply = () => page.locator('.msg-assistant').last();
@@ -68,7 +70,7 @@ const reply = () => page.locator('.msg-assistant').last();
 const steps = () => reply().evaluate(m => {
   const t = (e, s) => { const x = e.querySelector(s); return x ? x.textContent : ''; };
   return [...m.querySelectorAll('.step')].filter(s => s.querySelector('.cmd-in')).map(s => ({ label: t(s, '.step-row .step-label'), sub: t(s, '.step-sub'), command: t(s, '.cmd-in'),
-    output: t(s, '.cmd-body pre:not(.cmd-in)'), exit: t(s, '.cmd-exit'), bad: !!s.querySelector('.cmd-exit.is-bad'), ask: t(s, '.cmd-ask span') }));
+    output: t(s, '.cmd-body pre:not(.cmd-in)'), exit: t(s, '.cmd-exit'), bad: !!s.querySelector('.cmd-exit.is-bad'), note: t(s, '.cmd-note') }));
 });
 const head = () => reply().locator('.steps-head .step-label').textContent();
 const offered = () => reply().locator('.sbx-files button');        // the files from the sandbox under the last reply
@@ -152,6 +154,16 @@ test('choosing an environment in the menu switches the computer on as well', { s
   assert.equal(await pillText(), 'Computer');
 });
 
+test('the switch in Settings shows that the computer is on, and switches it off and on', { skip }, async () => {
+  const use = (await settings()).getByLabel('Use the computer in chats');
+  assert.equal(await use.isChecked(), true);
+  await use.uncheck();
+  assert.equal(await pill().count(), 0);
+  await use.check();
+  assert.equal(await pillText(), 'Computer');
+  await page.click('#setClose');
+});
+
 /* ---------------- a command and what the reply shows of it ---------------- */
 test('a command the model asks for runs in the sandbox of the chat, and the reply shows it as a step', { skip }, async () => {
   await page.click('#newChat');
@@ -210,6 +222,13 @@ test('a failing command shows its exit code and what it wrote to the error strea
   assert.match(s.exit, /^exit code 3 · \d+\.\d s$/);
 });
 
+test('letters outside ASCII come through in a command and in its output', { skip }, async () => {
+  await ask('run: echo "naïve café ✓ 日本"');
+  assert.deepEqual(results(), [ok('naïve café ✓ 日本\n')]);
+  const [s] = await steps();
+  assert.deepEqual([s.command, s.output], ['$ echo "naïve café ✓ 日本"', 'naïve café ✓ 日本\n']);
+});
+
 test('of long output the middle is left out, on the screen and for the model', { skip }, async () => {
   await ask('run: seq 1 5000; seq 1 3000 >&2');          // 23893 characters to the output stream, 13893 to the error stream
   const got = results()[0], [s] = await steps();
@@ -263,6 +282,15 @@ const chatBack = extra => (b, c, r) => {
   assert.equal(b.messages[0].role, 'system');
 };
 const chatTool = b => b.tools.find(x => x.function && x.function.name === 'run_command');
+function claudeBack(b, c, r) {
+  const [a, got] = b.messages.slice(-2), uses = a.content.slice(2);
+  assert.equal(a.role, 'assistant');
+  assert.deepEqual(a.content.slice(0, 2), [{ type: 'thinking', thinking: THOUGHT, signature: 'sig-test' }, { type: 'text', text: SAID }]);
+  assert.deepEqual(uses, c.map((command, i) => ({ type: 'tool_use', id: uses[i].id, name: 'run_command', input: { command } })));
+  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content })) });
+  assert.ok(uses[0].id && uses[1].id && uses[0].id !== uses[1].id);
+  assert.equal(typeof b.system, 'string');
+}
 const FORMATS = [
   { name: 'OpenAI (chat completions)', use: ['openai', 'gpt-6-sol'], format: 'chat', path: '/openai/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },
   { name: 'OpenAI with web search (the Responses API)', use: ['openai', 'gpt-6-sol'], web: true, format: 'responses', path: '/openai/v1/responses', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { type: 'function', name: 'run_command', description: DOES, parameters: TAKES },
@@ -275,16 +303,9 @@ const FORMATS = [
     } },
   { name: 'DeepSeek', use: ['deepseek', 'deepseek-flash'], format: 'chat', path: '/deepseek/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({ reasoning_content: THOUGHT }) },
   { name: 'a local model', use: ['local', 'local-test-model'], format: 'chat', path: '/local/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },
-  { name: 'Claude', use: ['anthropic', 'claude-sonnet-5'], format: 'anthropic', path: '/anthropic/v1/messages', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { name: 'run_command', description: DOES, input_schema: TAKES },
-    back(b, c, r) {
-      const [a, got] = b.messages.slice(-2), uses = a.content.slice(2);
-      assert.equal(a.role, 'assistant');
-      assert.deepEqual(a.content.slice(0, 2), [{ type: 'thinking', thinking: THOUGHT, signature: 'sig-test' }, { type: 'text', text: SAID }]);
-      assert.deepEqual(uses, c.map((command, i) => ({ type: 'tool_use', id: uses[i].id, name: 'run_command', input: { command } })));
-      assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content })) });
-      assert.ok(uses[0].id && uses[1].id && uses[0].id !== uses[1].id);
-      assert.equal(typeof b.system, 'string');
-    } },
+  { name: 'Claude with web search', use: ['anthropic', 'claude-sonnet-5'], web: true, format: 'anthropic', path: '/anthropic/v1/messages', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { name: 'run_command', description: DOES, input_schema: TAKES },
+    back(b, c, r) { claudeBack(b, c, r); assert.ok(b.tools.some(x => /^web_search/.test(x.type || '')), 'web search stays on next to the command tool'); } },
+  { name: 'Claude', use: ['anthropic', 'claude-sonnet-5'], format: 'anthropic', path: '/anthropic/v1/messages', tool: b => b.tools.find(x => x.name === 'run_command'), offered: { name: 'run_command', description: DOES, input_schema: TAKES }, back: claudeBack },
 ];
 const usage = {};      // the line under each of these replies: the model and what the reply used
 for (const f of FORMATS) test(`${f.name} gets the tool, the hint and the results of its commands in its own request format`, { skip }, async () => {
@@ -312,6 +333,7 @@ for (const f of FORMATS) test(`${f.name} gets the tool, the hint and the results
 // Every request of the pretend model counts 10 tokens in and 5 out, and each of these replies took two requests.
 test('the line under a reply of Claude counts both rounds of the tool loop', { skip }, () => {
   assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
+  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
 });
 test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip, todo: 'only the last round is counted for these services, in the line and in the costs' }, () => {
   for (const f of FORMATS.slice(0, 4)) assert.match(usage[f.name], /20 tokens in, 10 out/, f.name);
@@ -352,17 +374,51 @@ test('a model that keeps asking for commands is cut short after thirty rounds', 
   assert.deepEqual(mine[31].results, ['Not run: the limit of 30 command rounds for one reply was reached. Give your answer now with what you have.']);
 });
 
-test('the commands past the limit are not shown as run, and the reply says why it ended', { skip, todo: 'both steps read "Ran a command" with "exit code undefined", and nothing tells the user of the limit' }, async () => {
+test('the commands past the limit are not shown as commands that ran', { skip, todo: 'both steps read "Ran a command" with "exit code undefined"' }, async () => {
   const past = (await steps()).slice(30);
   assert.equal(past.length, 2);
   for (const s of past) { assert.doesNotMatch(s.exit, /undefined/); assert.notEqual(s.label, 'Ran a command'); }
-  assert.match(await ui.last(), /limit/i);
+});
+
+test('when the service fails after a command ran, the reply keeps the step and shows the error', { skip }, async () => {
+  again = req => req.results.length ? { error: { status: 400, message: 'The pretend model gave up.' } } : { tools: [run('echo before-the-error')] };
+  try { await ask('fail after the command'); } finally { again = null; }
+  assert.match(await reply().locator('.msg-error').innerText(), /The pretend model gave up\./);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.output], ['Ran a command', 'before-the-error\n']);
+  assert.match(s.exit, /^exit code 0 · /);
+});
+
+test('with the privacy mask on the model gets a placeholder, the sandbox the real value, and the result is masked again', { skip }, async () => {
+  await menu('Privacy mask');
+  await page.locator('.menu button', { hasText: 'Hide names, companies' }).click();
+  await page.keyboard.press('Escape');
+  const mark = sent().length;
+  // The pretend model puts the placeholder it was given into its command.
+  again = req => req.results.length ? null : { tools: [run('echo to ' + (/⟦[A-Z]+-\d+⟧/.exec(req.said) || ['nobody'])[0])] };
+  let text;
+  try { text = await ask('write to anna@example.com'); } finally { again = null; await button('Turn off Privacy mask').click(); }
+  const mine = sent().slice(mark);
+  assert.equal(mine[0].said, 'write to ⟦EMAIL-1⟧');
+  assert.equal(JSON.stringify(mine.map(r => r.body)).includes('anna@example.com'), false, 'the address did not go to the model');
+  assert.equal(runs().pop().body.command, 'echo to anna@example.com');
+  assert.deepEqual(mine[1].results.map(main), [ok('to ⟦EMAIL-1⟧\n')]);
+  const [s] = await steps();
+  assert.deepEqual([s.command, s.output], ['$ echo to anna@example.com', 'to anna@example.com\n']);
+  assert.match(text, /Result: exit code: 0 --- stdout --- to anna@example\.com/);
 });
 
 /* ---------------- chats and their sandboxes ---------------- */
 test('the files of a chat are still there at its next message', { skip }, async () => {
   await ask('run: cat /workspace/order.txt');
   assert.match(results()[0], /^exit code: 0\n--- stdout ---\nfirst\nsecond\n/);
+});
+
+test('of an earlier reply the model gets the answer back, not its commands and their results once more', { skip }, () => {
+  // The first request of the reply above: the turns before it are plain text, also those of replies that ran commands.
+  const turns = sent().slice(-2)[0].body.messages, answers = turns.filter(m => m.role === 'assistant');
+  assert.match(JSON.stringify(answers.pop().content), /Result: exit code: 0\\n--- stdout ---\\nto anna@example\.com/);
+  assert.equal(/"type":"tool_(use|result)"/.test(JSON.stringify(turns)), false);
 });
 
 test('another chat gets a sandbox of its own', { skip }, async () => {
@@ -417,13 +473,25 @@ test('attached files go to the sandbox once, not with every command', { skip }, 
   assert.deepEqual(results(), [ok('4\n')]);
 });
 
+test('a file attached later joins the ones that are already in the sandbox', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'later.txt', mimeType: 'text/plain', buffer: Buffer.from('added later\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  await ask('run: cat /workspace/data/later.txt; ls /workspace/data | wc -l');
+  const b = runs().pop().body;
+  assert.deepEqual([b.files.map(f => f.name), b.has], [['later.txt'], 4]);
+  assert.deepEqual(results(), [ok('added later\n5\n')]);
+});
+
 test('a file the model cannot read is in the sandbox with its own bytes', { skip, todo: 'the sandbox gets the line of text that stands in for the file, not the file' }, async () => {
   await ask('run: wc -c < /workspace/data/blob.bin');
   assert.deepEqual(results(), [ok('10\n')]);
 });
 
 test('files a command leaves in /workspace/out are offered under the reply', { skip }, async () => {
-  await ask(`run: cd /workspace/out && printf "a,b\\n1,2\\n" > table.csv && mkdir -p "sub dir/deep" a/b/c/d && echo nested > "sub dir/deep/in side.txt" && echo odd > "odd 'name' (1) ü&é.txt" && echo dash > ./-dash.txt && head -c 1500000 /dev/zero > big.bin && echo hidden > .hidden && echo too-deep > a/b/c/d/x.txt`);
+  const command = `cd /workspace/out && printf "a,b\\n1,2\\n" > table.csv && mkdir -p "sub dir/deep" a/b/c/d && echo nested > "sub dir/deep/in side.txt" && echo odd > "odd 'name' (1) ü&é.txt" && echo dash > ./-dash.txt && head -c 1500000 /dev/zero > big.bin && echo hidden > .hidden && echo too-deep > a/b/c/d/x.txt`;
+  await ask('run: ' + command);
+  const [s] = await steps();
+  assert.deepEqual([s.sub, s.command], [command.slice(0, 90), '$ ' + command], 'the row of the step has the start of the command, the step itself all of it');
   assert.equal(await reply().locator('.sbx-files span').first().innerText(), 'From the sandbox:');
   assert.deepEqual((await offered().allInnerTexts()).map(t => t.trim()).sort(), ['-dash.txt (1 KB)', '.hidden (1 KB)', 'big.bin (1.5 MB)', 'odd \'name\' (1) ü&é.txt (1 KB)', 'sub dir/deep/in side.txt (1 KB)', 'table.csv (1 KB)']);
   const list = results()[0].split('\n--- files in /workspace/out ---\n')[1].split('\n').sort();
@@ -495,6 +563,10 @@ test('Skip leaves the command out and tells the model that the user refused', { 
   assert.deepEqual([s.label, s.exit, s.bad], ['Command not run', 'You chose not to run this command', false]);
 });
 
+test('a reply whose only command was skipped does not say that it ran a command', { skip, todo: 'the line above the steps reads "Ran 1 command"' }, async () => {
+  assert.doesNotMatch(await head(), /^Ran /);
+});
+
 test('"Run all in this reply" ends the questions for that reply', { skip }, async () => {
   const n = runs().length;
   await say('run2: echo one ;; ls /workspace/out/skipped.txt');
@@ -562,8 +634,8 @@ test('Settings lists the sandboxes that run and the limits of the server, and St
   // Two chats ran commands; the first of them last did so while the internet was off.
   const texts = (await rows.allInnerTexts()).map(lines).sort();
   assert.equal(texts.length, 2);
-  assert.match(texts[0], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · no network · last used \d\d:\d\d(\s?[AP]M)? \| Setup log \| Remove$/);
-  assert.match(texts[1], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · open internet · last used \d\d:\d\d(\s?[AP]M)? \| Setup log \| Remove$/);
+  assert.match(texts[0], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · no network · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
+  assert.match(texts[1], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · open internet · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
   assert.match(await box.innerText(), /Limits of this server: \d+ sandboxes at a time; per sandbox at most \d+ MB memory, [\d.]+ processors/);
   await button('Stop all', box).click();
   await toast(/^All your sandboxes were stopped\. Shared workspaces keep their files\.$/);
@@ -575,8 +647,8 @@ test('Settings lists the sandboxes that run and the limits of the server, and St
 test('after that the next command of a chat gets a new sandbox, with the attached files in it again', { skip }, async () => {
   const n = runs().length;
   await ask('run: ls /workspace/data | wc -l; ls /workspace/out | wc -l');
-  assert.deepEqual(runs().slice(n).map(c => c.body.files.length), [4]);
-  assert.deepEqual(results(), [ok('4\n0\n')]);
+  assert.deepEqual(runs().slice(n).map(c => c.body.files.length), [5]);
+  assert.deepEqual(results(), [ok('5\n0\n')]);
 });
 
 test('when a sandbox was replaced behind the back of the page, the files are sent again and the model is told', { skip }, async () => {
@@ -584,8 +656,27 @@ test('when a sandbox was replaced behind the back of the page, the files are sen
   const n = runs().length;
   await ask('run: ls /workspace/data | wc -l; echo made-again > /workspace/out/again.txt');
   const mine = runs().slice(n).map(c => c.body);
-  assert.deepEqual(mine.map(b => [b.files.length, b.has]), [[0, 4], [4, undefined]], 'the server asked for the files, and the page sent the command once more with them');
-  assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('4\n') + '\n--- files in /workspace/out ---\nagain.txt (11 bytes)']);
+  assert.deepEqual(mine.map(b => [b.files.length, b.has]), [[0, 5], [5, undefined]], 'the server asked for the files, and the page sent the command once more with them');
+  assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('5\n') + '\n--- files in /workspace/out ---\nagain.txt (11 bytes)']);
+});
+
+test('a second device of the same person sees the steps of a reply and gets its files', { skip }, async () => {
+  // The page saves a chat on the server a moment after its reply has ended; the other device is opened after that.
+  const saved = page.waitForRequest(r => /\/api\/batch$/.test(r.url()) && (r.postData() || '').includes('for-another-device.txt ('), { timeout: 20000 });
+  await ask('run: echo seen-elsewhere > /workspace/out/for-another-device.txt');
+  await (await saved).response();
+  const other = await open(app);
+  try {
+    await other.page.locator('#chatList .chat-item', { hasText: 'ls -A' }).click();
+    const last = other.page.locator('.msg-assistant').last(), file = last.locator('.sbx-files button', { hasText: 'for-another-device.txt' });
+    await file.waitFor();
+    assert.equal(await other.page.locator('#modes .pill .pill-text').innerText(), 'Computer');
+    assert.equal(await last.locator('.steps-head .step-label').textContent(), 'Ran 1 command');
+    assert.equal(await last.locator('.cmd-in').textContent(), '$ echo seen-elsewhere > /workspace/out/for-another-device.txt');
+    const [d] = await Promise.all([other.page.waitForEvent('download', { timeout: 20000 }), file.click()]);
+    assert.equal(fs.readFileSync(await d.path(), 'utf8'), 'seen-elsewhere\n');
+    assert.deepEqual(other.errors, []);
+  } finally { await other.close(); }
 });
 
 test('after the page is loaded again the steps and the files of a reply are still there', { skip }, async () => {
@@ -594,8 +685,9 @@ test('after the page is loaded again the steps and the files of a reply are stil
   assert.equal(await pillText(), 'Computer');
   assert.equal(await head(), 'Ran 1 command');
   const [s] = await steps();
-  assert.deepEqual([s.label, s.command, s.output], ['Ran a command', '$ ls /workspace/data | wc -l; echo made-again > /workspace/out/again.txt', '4\n']);
-  assert.deepEqual(await download(offered()), { name: 'again.txt', text: 'made-again\n' });
+  assert.deepEqual([s.label, s.command, s.output], ['Ran a command', '$ echo seen-elsewhere > /workspace/out/for-another-device.txt', '']);
+  assert.match(s.exit, /^exit code 0 · \d+\.\d s$/);
+  assert.deepEqual(await download(offered().filter({ hasText: 'again.txt' })), { name: 'again.txt', text: 'made-again\n' });
 });
 
 test('the terminal runs what the user types, in the sandbox of the chat that is open', { skip }, async () => {
@@ -608,12 +700,41 @@ test('the terminal runs what the user types, in the sandbox of the chat that is 
   await page.press('#panel .term-in input', 'Enter');
   await page.waitForFunction(() => /\[exit code 1\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 30000, polling: 50 });
   assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent), `$ ${typed}\nmade-again\n[exit code 1]\n`);
-  assert.deepEqual((await page.locator('#pnBody .sbx-files button').allInnerTexts()).map(t => t.trim()).sort(), ['again.txt (1 KB)', 'hand.txt (1 KB)']);
+  assert.deepEqual((await page.locator('#pnBody .sbx-files button').allInnerTexts()).map(t => t.trim()).sort(), ['again.txt (1 KB)', 'for-another-device.txt (1 KB)', 'hand.txt (1 KB)']);
   assert.deepEqual(runs().pop().body, { session: await chatId(), command: typed, timeout: 90, internet: true, files: [] });
   await page.click('#pnClose');
   await ask('run: cat /workspace/out/hand.txt');
   assert.match(results()[0], /^exit code: 0\n--- stdout ---\ntyped-by-hand\n/);
   assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries.slice(0, 2).map(e => e.cmd), ['cat /workspace/out/hand.txt', typed]);
+});
+
+test('Stop in the terminal stops the command in the sandbox, and the arrow keys bring earlier commands back', { skip }, async () => {
+  const typed = 'echo x > /workspace/out/typing.txt; sleep 43', input = '#panel .term-in input', chat = await chatId();
+  await page.fill('#input', '/terminal');                     // the other way to the terminal of this chat
+  await page.press('#input', 'Enter');
+  await page.fill(input, typed);
+  await page.press(input, 'Enter');
+  await inSandbox(chat, 'typing.txt');
+  assert.equal(await page.locator('#pnBody .term-state').innerText(), 'Running…');
+  await button('Stop', page.locator('#pnBody')).click();
+  await page.waitForFunction(() => /\[stopped\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 30000, polling: 50 });
+  assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent), `$ ${typed}\n[stopped]\n`);
+  await button('Run', page.locator('#pnBody')).waitFor();
+  await page.press(input, 'ArrowUp');
+  assert.equal(await page.inputValue(input), typed);
+  await page.press(input, 'ArrowUp');
+  assert.match(await page.inputValue(input), /^cat \/workspace\/out\/again\.txt; /);
+  await page.click('#pnClose');
+  await ask('run: ps -eo args | grep -c "^sleep 43"');
+  assert.match(results()[0], /^exit code: 1\n--- stdout ---\n0\n/, 'the sleep is gone');
+});
+
+test('/environments opens the settings of the sandbox', { skip }, async () => {
+  await page.fill('#input', '/environments');
+  assert.equal(lines(await page.locator('#slash button', { hasText: '/environments' }).innerText()), '/environments | sandbox environments and what runs on the server');
+  await page.press('#input', 'Enter');
+  await page.locator('#setSandbox #sbxApprove').waitFor();
+  await page.click('#setClose');
 });
 
 test('Remove in Settings takes a sandbox away with its files', { skip }, async () => {
@@ -627,7 +748,7 @@ test('Remove in Settings takes a sandbox away with its files', { skip }, async (
   await toast(/^The sandbox was removed\.$/);
   await box.locator('.pn-note', { hasText: 'No sandboxes right now.' }).waitFor();
   await page.click('#setClose');
-  await offered().filter({ hasText: 'hand.txt' }).click();
+  await offered().filter({ hasText: 'hand.txt' }).click();           // under the last reply
   await toast(/^This file is no longer in the sandbox/);
 });
 
@@ -640,8 +761,9 @@ test('the activity log lists what ran in the sandboxes, newest first', { skip },
   const rows = await page.locator('#pnBody .pn-row').evaluateAll(l => l.map(r => [r.querySelector('code').textContent, r.querySelector('span').textContent]));
   const about = re => (rows.find(r => re.test(r[0])) || ['', 'no such line'])[1];
   assert.equal(rows[0][0], 'Sandbox removed, with its files');
-  assert.equal(rows[1][0], 'cat /workspace/out/hand.txt');
-  assert.match(about(/^echo to-out; echo to-err >&2; exit 3$/), /^[A-Z][a-z]{2} \d{1,2}, \d\d:\d\d:\d\d(\s?[AP]M)? · Default · exit code 3, \d+\.\d s$/);
+  assert.equal(rows[1][0], 'ps -eo args | grep -c "^sleep 43"');
+  assert.match(about(/^echo x > \/workspace\/out\/typing\.txt; sleep 43$/), / · Default · cancelled before it ended$/, 'what the user ran in the terminal is in the log too');
+  assert.match(about(/^echo to-out; echo to-err >&2; exit 3$/), /^[A-Z][a-z]{2} \d{1,2}, \d\d:\d\d:\d\d\s[AP]M · Default · exit code 3, \d+\.\d s$/);
   assert.match(about(/^echo before; sleep 31; echo after$/), / · Default · exit code 124 \(took too long\), \d\.\d s$/);
   assert.match(about(/^echo begun > /), / · Default · cancelled before it ended$/);
   assert.match(about(/^echo line-one …$/), / · Default · exit code 0, /);
@@ -777,6 +899,61 @@ test('when the setup script of an environment fails the reply shows its log, and
   await ask('run: echo second-try');
   assert.deepEqual(results(), [ok('second-try\n')]);
   assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries.slice(0, 2).map(e => [e.cmd, e.env, e.error]), [['echo second-try', 'etest3', undefined], ['echo first-try', 'etest3', 'setup failed with exit code 1']]);
+});
+
+test('the hint follows the environment: a limited network, a start folder, a start script, files on disk', { skip }, async () => {
+  await addEnvs([{ id: 'etest5', name: 'Walled garden', image: 'base', scope: 'chat', storage: 'disk', diskMb: 256, net: 'limited', hosts: ['example.org', '*.example.net'], registries: true, vars: {}, notes: '', approve: '', setup: '', start: 'echo started', workdir: '/workspace/project' }]);
+  await page.click('#newChat');
+  await menu('Computer', 'Walled garden');
+  assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox (Base image · limited network · a sandbox per chat, on disk)');
+  await ask('say: nothing to run this time');                // the hint goes along with every message, also when no command follows
+  const t = told(sent().pop());
+  for (const line of ['\n- Your commands start in /workspace/project, or in /workspace as long as that folder does not exist. Files the user attached are in /workspace/data.',
+    '\n- Its network is limited to GitHub and the package registries of npm, PyPI, Go and Rust, and example.org, *.example.net, through a proxy that is already set up for curl, git, pip, npm and go (the HTTP_PROXY and HTTPS_PROXY variables). Every other host is refused with “Blocked by the network allowlist”.',
+    '\n- The user\'s own scripts prepare this environment: a start script runs every time the sandbox starts.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
+  assert.match(t, /\n- The sandbox and its files are deleted after \d+ minutes without use\. \/workspace and the home folder may hold 256 MB together; going over that stops everything that runs in the sandbox\.\n/);
+});
+
+// Answers a sandbox gives only when it is in trouble (out of memory, over its disk limit, a host that is refused),
+// played to the page here in place of the server: what the step shows of each, and what the model is told.
+const bare = (exit, more) => ({ exit, stdout: '', stderr: '', ...more }), plain = exit => `exit code: ${exit}\n--- stdout ---\n\n--- stderr ---\n`;
+const TROUBLE = [
+  ['a program that was killed', bare(137), 'exit code 137', '', 'Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.\n' + plain(137)],
+  ['hosts that the network list refused', bare(6, { blocked: ['example.org:443', 'example.org:443', 'npm.example:8080'] }), 'exit code 6', 'Refused by the network list: example.org, npm.example:8080',
+    'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).\n' + plain(6)],
+  ['a sandbox that ran out of processes', bare(0, { swept: true }), 'exit code 0', 'The sandbox was out of processes and was cleaned out', 'Note: the sandbox had run out of processes, so everything that was running in it was stopped.\n' + plain(0)],
+  ['a workspace that went over its disk limit', bare(1, { disk: { killed: 'quota', quotaMb: 512, usedMb: 530 } }), 'exit code 1', 'Stopped: the workspace went over its limit of 512 MB',
+    'Note: the sandbox was stopped, with everything running in it, because its workspace went over the disk limit of 512 MB. The files are kept (530 MB now). Remove what is not needed before you write more.\n' + plain(1)],
+  ['a server whose disk is nearly full', bare(1, { disk: { killed: 'server', quotaMb: 512, usedMb: 100 } }), 'exit code 1', 'Stopped: the disk of the server is nearly full',
+    'Note: the sandbox was stopped, with everything running in it, because the disk of the server is nearly full. The files are kept (100 MB now). Remove what is not needed before you write more.\n' + plain(1)],
+  ['a workspace that is nearly full', bare(0, { disk: { quotaMb: 512, usedMb: 450 } }), 'exit code 0', '', 'Note: the workspace holds 450 of the 512 MB it may use.\n' + plain(0)],
+  ['a workspace that is over its limit', bare(0, { disk: { quotaMb: 512, usedMb: 520 } }), 'exit code 0', '', 'Note: the workspace holds 520 MB, more than its limit of 512 MB. Remove files first: anything that makes it grow further is stopped.\n' + plain(0)],
+  ['extra packages that could not be installed', { setup: 'failed', step: 'image', log: 'E: Unable to locate package nope\n' }, 'The extra packages of this environment could not be installed', '',
+    'The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\nE: Unable to locate package nope\n\nNo command can run in this environment until that is solved, so do not try again. '
+    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.'],
+  ['a sandbox as it was', bare(0, { gen: 'g1', up: 'u1' }), 'exit code 0', '', plain(0)],
+  ['a sandbox that was started again since', bare(0, { gen: 'g1', up: 'u2' }), 'exit code 0', '', 'Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone.\n' + plain(0)],
+];
+test('what the server says of a sandbox in trouble reaches the model, and in short the step', { skip }, async () => {
+  let answer;
+  await page.click('#newChat');
+  await menu('Computer', 'Default');
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) }));
+  try {
+    for (const [what, says, exit, note, toModel] of TROUBLE) {
+      answer = says;
+      await ask('run: echo anything');
+      const [s] = await steps();
+      assert.deepEqual([s.exit, s.note, results()[0]], [exit, note, toModel], what);
+    }
+    // A file the server refuses to hand over, for another reason than that it is gone.
+    answer = bare(0, { box: 'nobody', files: [{ path: 'made-up.bin', size: 2500000 }] });
+    await ask('run: echo anything');
+    assert.deepEqual(await offered().allInnerTexts(), ['made-up.bin (2.5 MB)']);
+    await page.route('**/api/sandbox/file', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{}' }));
+    await offered().click();
+    await toast(/^The file could not be downloaded\.$/);
+  } finally { await page.unroute('**/api/sandbox/run'); await page.unroute('**/api/sandbox/file'); }
 });
 
 test('while the setup script of an environment runs, the reply shows how far it is', { skip: slow }, async () => {
