@@ -15,18 +15,25 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
                                      │  private network sleutel_internal + shared token
                                      ▼
                                   sleutel_runner (Node, port 8790, has the Docker socket)
-                                     │  starts one container per chat
+                                     │  makes a sandbox from the environment of the chat
                                      ▼
-                                  sleutel-sandbox containers (network sleutel_sandbox, firewalled)
+                                  sandbox containers
+                                     ├─ no network
+                                     ├─ limited:  unix socket ──► sleutel_egress (host allowlist) ──► internet
+                                     └─ open:     network sleutel_sandbox (firewalled) ──► internet
 ```
 
 | Path | What it is |
 |---|---|
-| `index.html` | The whole front end in one file (matches what is live): chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool. |
+| `index.html` | The whole front end in one file (matches what is live): chat UI, settings, provider and model picker, projects, Markdown rendering, export to .docx/HTML, sharing, scheduled tasks, sandbox tool and its environments. |
 | `web/` | PWA bits: `manifest.webmanifest`, service worker `sw.js`, icons. |
 | `api/server.js` | Sync API with no dependencies. It checks the Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) and stores data per e-mail under `/data`. |
-| `runner/runner.js` | Sandbox runner. It talks to the Docker Engine over the unix socket and runs the model's shell commands in throw-away containers. |
-| `sandbox/Dockerfile` | The "computer" the model gets: Debian + Python (numpy, pandas, matplotlib…), Node, pandoc, ImageMagick, etc. |
+| `runner/runner.js` | Sandbox runner. It talks to the Docker Engine over the unix socket and runs the model's shell commands in locked-down containers. It checks and caps everything an environment asks for. |
+| `runner/egress.js` | Egress proxy for sandboxes with a limited network: it lets through only the hosts on the list of their environment. |
+| `runner/test/` | Tests of the runner and the proxy (see [Tests](#tests)). |
+| `sandbox/Dockerfile` | The "base" image, the computer the model gets: Debian + Python (numpy, pandas, matplotlib…), Node, pandoc, ImageMagick, etc. |
+| `sandbox/dev/Dockerfile` | The "dev" image: the base plus Go, Node.js 22, PostgreSQL 16 and shellcheck. |
+| `sandbox/job` | The `job` command in the images, for work that takes longer than one command may. |
 | `install.sh` | One-shot installer/updater for the VPS (see below). |
 
 ## API (`api/server.js`)
@@ -45,18 +52,118 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `GET/PUT /api/tasks`, `POST /api/tasks/:id/run` | Scheduled prompts (hourly/daily/weekdays/weekend, time-zone aware). They run on the server and append the answer to a chat. |
 | `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links |
 | `GET /share/:id` | Public shared-chat page (needs a Cloudflare Access *Bypass* rule for `/share` and `/icons`) |
-| `POST /api/sandbox/{run,file,stop,status}` | Proxy to the sandbox runner |
+| `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
+| `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth).
 
-## Sandbox security
+## The sandbox computer
 
-- Each sandbox runs as non-root uid 1000 with all capabilities dropped, `no-new-privileges` set and a read-only root filesystem. Its working folders are RAM disks.
-- Memory, CPU and process counts are limited. At most `MAX_PER_USER` sandboxes per user, and each is removed after `IDLE_MIN` idle minutes.
-- With internet turned on, a sandbox can reach the public internet only. The `sleutel-sandbox-fw` systemd unit adds iptables rules that block private ranges and the VPS itself.
-- Only the runner has the Docker socket. Only `sleutel_api` can reach the runner, and it must present the shared token.
+With "Computer" turned on in a chat, the model gets a `run_command` tool. Its commands run on the VPS in a
+sandbox container. What that sandbox is, is set by the **environment** of the chat.
+
+### Environments
+
+Environments are made in *Settings › Automation* and picked per chat (the + menu › *Computer*, or `/computer`). A
+chat stays in the environment it ran its first command in. An environment is part of the user's settings; with
+every command the browser sends its description along, and the runner checks and caps all of it.
+
+| Setting | Meaning |
+|---|---|
+| Image | What the sandbox starts from: `base`, `dev`, or an image of your own (below). |
+| Sandboxes | *One per chat* (thrown away with its files after a while without use) or *one shared workspace* that all chats in the environment use and that is kept on the server until you reset it. |
+| Storage | In memory (RAM disks, about 1 GB) or on disk with a size limit. A shared workspace is always on disk. |
+| Network | *No network*, *limited* (only the listed hosts, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
+| Memory, CPU, processes, idle time | Within what the server allows. |
+| Setup script | Runs once, when the workspace is made: clone a repository, install packages. Progress shows in the chat, and the log is in Settings. A script that fails is tried again at the next start of the sandbox, so write it so that it can run twice. |
+| Start script | Runs every time the sandbox starts: start a database, for example. |
+| Variables | Set for every command. Not for passwords or keys: they are stored with the settings. |
+| Notes for the model | Added to what the model is told about its sandbox: where the code is, how to build and test it. |
+
+Two environments come with Sleutel:
+
+- **Default** – the base image, one sandbox per chat, in memory, with the internet on or off. This is what a
+  chat uses when nothing else is picked.
+- **ARTEX** – a ready-made option for working on [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX): the dev
+  image, a shared workspace of 8 GB on disk, and a network limited to GitHub and the package registries. Its setup
+  script clones the repository to `/workspace/artex`, downloads the Go modules and npm packages and makes a
+  PostgreSQL database for the tests; its start script starts that database. It is for reading, building and
+  testing the code and reaches nothing else. It can be changed or deleted like any other environment; once
+  deleted it does not come back by itself.
+
+*Ask before a command runs* (Settings › Automation) makes the app show each command and wait for *Run* or *Skip*:
+never, always, or only for commands that look risky (pushing to a git server, sending data out, deleting a kept
+workspace, …). That list is a help, not a guarantee.
+
+### Images
+
+`install.sh` builds `sleutel-sandbox` (base) and `sleutel-sandbox-dev` (dev). Any other local image can be offered
+as well: build it `FROM sleutel-sandbox`, keep user 1000, and give it a label with a short name of its own. The
+runner picks it up within half a minute.
+
+```dockerfile
+FROM sleutel-sandbox
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+LABEL sleutel.sandbox.image="media" sleutel.sandbox.title="Media" \
+      sleutel.sandbox.about="The base image plus ffmpeg." \
+      sleutel.sandbox.hint="Debian Linux with Python, Node.js and ffmpeg."
+USER 1000:1000
+```
+
+The `hint` is what the model is told about the image. In every image, `job start NAME COMMAND` runs a command in
+the background and `job wait | log | list | stop` follow it, because one command may take 90 seconds at most.
+
+### Safeguards
+
+- Every sandbox runs as non-root uid 1000 with all capabilities dropped, `no-new-privileges`, a read-only system
+  and no setuid programs. Memory, CPU, the number of processes and the size of a file are limited.
+- A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. A sandbox is
+  removed after its idle time, unless a background job is still running in it.
+- **No network** sandboxes have no network interface. **Limited** ones have none either: they get a unix socket to
+  `sleutel_egress`, which lets a connection through only when the host is on the list of that sandbox and resolves
+  to a public address. What it refuses is shown in the chat and told to the model. **Open** sandboxes are on a
+  network of their own; the `sleutel-sandbox-fw` systemd unit adds iptables rules that keep that network away from
+  private ranges and the VPS itself. The egress proxy is on the same firewalled network.
+- A workspace on disk is watched: a sandbox that goes over its limit, or keeps writing when the server's disk has
+  less than `MIN_FREE_MB` left, is stopped. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
+  together.
+- A sandbox that ran out of processes (a fork bomb) is cleaned out instead of left unusable.
+- Every sandbox and workspace belongs to one user; nobody else can run in it, read from it or remove it.
+- Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
+  `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
+- The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
+  Activity log). With encryption turned on in the app, the log leaves out the commands themselves.
+
+What this does **not** do:
+
+- The limited network is an allowlist of hosts, not of what is sent to them. A sandbox that may reach GitHub or a
+  package registry can also upload there. Use "no network" for work that must stay inside.
+- The disk limit is soft: what is written within a second or so can still get through before the sandbox is
+  stopped.
+- The model's commands are isolated by the Linux kernel that the VPS shares with its containers, not by a virtual
+  machine.
+
+### Limits of the server
+
+`/etc/sleutel/runner.env` (made by `install.sh`) holds the settings of the runner; run `install.sh` again after a
+change.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SANDBOX_MEM_MB` | 768 | Memory of a sandbox that asks for nothing else |
+| `MAX_MEM_MB` | half of the server's memory, at most 4096 | The most one sandbox may get |
+| `TOTAL_MEM_MB` | 60% of the server's memory | All running sandboxes together |
+| `SANDBOX_CPUS`, `MAX_CPUS`, `MAX_PIDS` | 1, 2, 1024 | CPUs by default and at most; processes at most |
+| `MAX_PER_USER` | 3 | Sandboxes per user |
+| `IDLE_MIN`, `MAX_IDLE_MIN` | 60, 720 | Minutes without use before a sandbox is removed: by default and at most |
+| `MAX_DISK_MB` | 10240 | The largest workspace on disk; 0 turns workspaces on disk off |
+| `MAX_USER_DISK_MB`, `MAX_WORKSPACES` | 3 × `MAX_DISK_MB`, 8 | Per user: disk for all workspaces together, and how many |
+| `MIN_FREE_MB` | 5120 | Free space the server's disk keeps |
+| `SETUP_MAX_MIN`, `JOB_MAX_MIN` | 30, 120 | How long a setup script and a background job may run |
+| `ALLOW_OPEN_NET` | 1 | 0: no open internet for sandboxes |
 
 ## Deploy
 
@@ -66,27 +173,66 @@ On the VPS, as root:
 bash install.sh <Cloudflare Access AUD tag of the "sleutel" app>
 ```
 
+After the first time the tag can be left out:
+
+```bash
+bash install.sh
+```
+
 The script backs up the current page, nginx config and data volume to `/root/plugin-updates/sleutel-<timestamp>`. It then:
 
-1. Builds the images `sleutel-api`, `sleutel-runner` and `sleutel-sandbox`.
-2. Creates the sandbox network and firewall, then generates the runner token in `/root/.sleutel-runner-token`.
-3. Restarts the `sleutel_runner` and `sleutel_api` containers.
-4. Writes the nginx vhost and copies in the front-end files.
-5. Runs smoke checks.
+1. Builds the images `sleutel-api`, `sleutel-runner`, `sleutel-sandbox` and `sleutel-sandbox-dev` (`--no-dev` skips
+   the last one). Nothing that runs is touched before the builds have succeeded.
+2. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
+   and the limited sandboxes share, and the runner token in `/root/.sleutel-runner-token`.
+3. Restarts `sleutel_egress`, `sleutel_runner` and `sleutel_api`. Sandboxes that run are stopped when their image
+   was rebuilt; workspaces on disk stay.
+4. Copies in the front-end files, and writes the nginx vhost when there is none yet.
+5. Runs smoke checks, among them a command in a sandbox of each kind (no network, limited network, on disk).
 
-> **Warning: the live server has drifted from `install.sh`.** Production runs an "Anthropic included" mode:
-> nginx has a `location /anthropic/` block that proxies to `api.anthropic.com` and adds a site-wide `x-api-key`,
-> and `sleutel_api` runs with `-e SITE_ANTHROPIC_KEY=...`. `install.sh` creates neither, so running it as-is
-> would overwrite the nginx config and drop the key. Add both by hand (never commit the key).
->
-> Updating only the front end does not need `install.sh`; copy the page into the nginx container:
-> `docker exec -i nginx_schreiffaut_webserver sh -c 'cat > /usr/share/nginx/html/sleutel/index.html' < index.html`
+What was added by hand on the server stays:
+
+- `sleutel_api` is started again with the settings the running one has (for example `-e SITE_ANTHROPIC_KEY=...`),
+  and with those in `/etc/sleutel/api.env` when that file exists (one `NAME=value` per line; make it readable for
+  root only when it holds a key). Never commit a key.
+- An existing nginx vhost is left alone, so a `location /anthropic/` block that proxies to `api.anthropic.com` with
+  a site-wide `x-api-key` ("Anthropic included") stays. `--nginx` writes the vhost of this repository over it; the
+  old one is in the backup.
+
+Updating only the front end does not need `install.sh`; copy the page into the nginx container:
+
+```bash
+docker exec -i nginx_schreiffaut_webserver sh -c 'cat > /usr/share/nginx/html/sleutel/index.html' < index.html
+```
+
+An older page keeps working with a newer server (it uses the default environment). A newer page with an older
+server works in the default environment only: a chat in an environment of your own runs no commands until
+`install.sh` has been run, because the older server would run them in the default sandbox instead.
 
 ## Local testing
 
 ```bash
 cd api && DEV_EMAIL=me@example.com DATA_DIR=./data node server.js
 ```
+
+## Tests
+
+```bash
+node --test runner/test/egress.test.js runner/test/spec.test.js
+```
+
+checks the host rules of the egress proxy and how the runner checks and caps an environment. They need nothing but
+Node.js.
+
+```bash
+SLEUTEL_E2E=1 node --test runner/test/e2e.test.js
+```
+
+runs the runner and the egress proxy against a real Docker daemon with the `sleutel-sandbox` image: isolation,
+time limits, files in and out, a fork bomb, a memory hog, the three network modes, setup and start scripts, a
+shared environment, the disk limit and the limit on sandboxes per user. It needs root (or a user that may use
+Docker and write the egress folder). `SLEUTEL_E2E_OFFLINE=1` skips the tests that need the internet;
+`SLEUTEL_E2E=slow` runs the three-minute test of the clean-up of unused sandboxes.
 
 ## Keyboard shortcuts
 

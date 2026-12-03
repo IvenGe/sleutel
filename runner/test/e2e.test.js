@@ -8,6 +8,8 @@
 // internet for the network tests (SLEUTEL_E2E_OFFLINE=1 skips those). Run it as a user that may read the folder
 // of Docker's volumes, or point DISK_PROBE at any folder on the same disk.
 // SLEUTEL_E2E=slow runs only the test of the clean-up of unused sandboxes, which takes three minutes.
+// For a development machine, not the server people use: the runner started here looks after every Sleutel sandbox
+// of the Docker it talks to.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -50,7 +52,8 @@ test.before(async () => {
   fs.chmodSync(dir, 0o755); fs.mkdirSync(path.join(dir, 'egress'), { mode: 0o755 });
   const probe = process.env.DISK_PROBE || path.join(execFileSync('docker', ['info', '-f', '{{.DockerRootDir}}']).toString().trim(), 'volumes');
   const env = { ...process.env, PORT: String(PORT), RUNNER_TOKEN: TOKEN, EGRESS_DIR: path.join(dir, 'egress'), EGRESS_HOST_DIR: path.join(dir, 'egress'), DISK_PROBE: probe,
-    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048' };
+    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048',
+    TOTAL_MEM_MB: '1000000' };                                           // other sandboxes on this machine do not decide the outcome
   for (const f of ['egress.js', 'runner.js']) {
     const p = spawn(process.execPath, [path.join(__dirname, '..', f)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     p.stdout.on('data', () => {}); p.stderr.on('data', d => { if (process.env.SLEUTEL_E2E_VERBOSE) process.stderr.write(d); });
@@ -152,7 +155,7 @@ t('setup runs once, the start script at every start, and a failure is told once'
 t('a shared environment is one sandbox for all chats, with a workspace that stays', async () => {
   await post('stop', { owner: ME });                                     // make room: at most 3 sandboxes per person
   const env = { id: 'proj', scope: 'shared', diskMb: 256 };
-  const a = await run('echo from-1 > /workspace/who', { env, session: 'chat-1' });
+  const a = await run('echo from-1 > /workspace/who; touch "$TMPDIR/left"', { env, session: 'chat-1' });
   const b = await run('cat /workspace/who', { env, session: 'chat-2' });
   assert.strictEqual(b.stdout, 'from-1\n'); assert.strictEqual(a.box, b.box);
   const o = await post('run', { owner: OTHER, session: 'chat-1', command: 'ls /workspace/who 2>&1 | wc -l; echo other > /workspace/mine', env });
@@ -160,8 +163,8 @@ t('a shared environment is one sandbox for all chats, with a workspace that stay
   await post('stop', { owner: ME, box: a.box });                          // removes the container, keeps the workspace
   const st = (await post('status', { owner: ME })).json.sandboxes.find(x => x.box === a.box);
   assert.strictEqual(st.state, 'stored');
-  const c = await run('cat /workspace/who', { env, session: 'chat-3' });
-  assert.strictEqual(c.stdout, 'from-1\n'); assert.strictEqual(c.gen, a.gen); assert.notStrictEqual(c.up, a.up);
+  const c = await run('cat /workspace/who; ls "$TMPDIR" | wc -l', { env, session: 'chat-3' });
+  assert.strictEqual(c.stdout, 'from-1\n0\n', 'the workspace stays, temporary files go with the container'); assert.strictEqual(c.gen, a.gen); assert.notStrictEqual(c.up, a.up);
   await post('stop', { owner: ME, env: 'proj', wipe: true });             // a reset
   const d = await run('ls /workspace/who 2>&1 | wc -l', { env, session: 'chat-1' });
   assert.notStrictEqual(d.gen, a.gen, 'a new workspace');
@@ -169,11 +172,12 @@ t('a shared environment is one sandbox for all chats, with a workspace that stay
 
 t('the disk limit stops what goes over it, and leaves room to clean up', async () => {
   const env = { id: 'quota', storage: 'disk', diskMb: 256 };
-  const a = await run('dd if=/dev/zero of=/workspace/a bs=1M count=150 status=none; echo ok', { env });
-  assert.strictEqual(a.stdout, 'ok\n'); assert.ok(a.disk.usedMb >= 150 && a.disk.usedMb < 200, JSON.stringify(a.disk)); assert.strictEqual(a.disk.quotaMb, 256);
+  // Temporary files are on disk too, in a real folder with a short name, and count towards the limit.
+  const a = await run('dd if=/dev/zero of=/workspace/a bs=1M count=100 status=none; dd if=/dev/zero of="$(mktemp)" bs=1M count=50 status=none; echo "$TMPDIR $(readlink -f "$TMPDIR") ok"', { env });
+  assert.strictEqual(a.stdout, '/var/tmp /var/tmp ok\n'); assert.ok(a.disk.usedMb >= 150 && a.disk.usedMb < 200, JSON.stringify(a.disk)); assert.strictEqual(a.disk.quotaMb, 256);
   const b = await run('for i in $(seq 1 60); do dd if=/dev/zero of=/workspace/b$i bs=1M count=50 status=none; sleep 0.3; done; echo finished', { env, timeout: 60 });
   assert.strictEqual(b.disk.killed, 'quota'); assert.doesNotMatch(b.stdout, /finished/); assert.ok(b.disk.usedMb < 1200, 'stopped soon: ' + JSON.stringify(b.disk));
-  const c = await run('rm -f /workspace/b*; echo cleaned', { env });
+  const c = await run('rm -f /workspace/b* /var/tmp/tmp.*; echo cleaned', { env });
   assert.strictEqual(c.stdout, 'cleaned\n'); assert.notStrictEqual(c.up, b.up, 'it was restarted'); assert.strictEqual(c.gen, a.gen, 'with its files');
   assert.ok(!c.disk.killed && c.disk.usedMb < 256);
 });

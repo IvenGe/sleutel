@@ -4093,6 +4093,8 @@ const sbxEnvs = () => Array.isArray(S.sandbox.envs) ? S.sandbox.envs : [];
 const envById = id => sbxEnvs().find(e => e && e.id === id) || null;
 // The environment of a chat: the one it ran its first command in, else the one picked for new chats. null: the default.
 const envOfChat = chat => envById(chat && typeof chat.envId === 'string' ? chat.envId : S.sandbox.env || '');
+// The chat ran in an environment that is not in the settings (any more): deleted, or made on another device and not here yet.
+const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat.envId && !envById(chat.envId));
 const envName = e => e ? e.name || 'Environment' : 'Default';
 const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
 const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
@@ -4222,6 +4224,12 @@ async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
   const e = envOfChat(chat);
   if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
+  // Never fall back to the default sandbox without saying so: it may reach more than the environment did.
+  const refuse = (short, long) => { Object.assign(st, { error: short, done: true }); queue(); return `The command was not run: ${long}`; };
+  if (envGone(chat)) return refuse('The environment of this chat no longer exists', 'the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
+  if (e && !sbxNew()) await sbxLoad(true);
+  if (e && !sbxNew()) return refuse(sbxInfo ? 'This environment needs a newer Sleutel server' : 'The server could not be reached to check the environment',
+    sbxInfo ? `the environment “${envName(e)}” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.` : 'the Sleutel server could not be reached to check the environment of this chat. Try again in a moment.');
   const mode = S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
   if (why && !sbxAllow.has(msg)) {
     st.ask = why; queue();
@@ -4313,7 +4321,7 @@ function openComputerMenu() {
   subMenu([
     { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, checked: !!S.sandbox.on, run: () => toggleSandbox() },
     { heading: 'Environment' },
-    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur, run: () => pickEnv('') },
+    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(current()), run: () => pickEnv('') },
     ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
     { heading: 'Manage' },
     { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
@@ -4560,7 +4568,7 @@ function openPlusMenu() {
     { label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', run: openCouncilMenu },
     { label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : ' ', run: openMaskMenu },
     { label: 'Compare models', sub: 'Answers from 2 or 3 models side by side', icon: I.cols, right: S.compare.on ? 'On' : ' ', run: openCompareMenu },
-    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right: S.sandbox.on ? envName(envOfChat(c)) : ' ', run: openComputerMenu },
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right: S.sandbox.on ? (envGone(c) ? 'Pick an environment' : envName(envOfChat(c))) : ' ', run: openComputerMenu },
     ...(pr ? [{ label: 'Project files', sub: `Files Sleutel searches in ${pr.name}`, icon: I.doc, right: pr.kb && pr.kb.length ? String(pr.kb.length) : ' ', run: () => openKnowledge(pr) }] : []),
     { heading: 'Web' },
     { label: 'Research', sub: 'Many searches, then a report with sources', icon: I.research, checked: !!S.research, run: () => { S.research = !S.research; saveSettings(); renderModes(); } },
@@ -4627,7 +4635,8 @@ function renderModes() {
   if (S.saveTokens) { const can = ready('local') && S.provider !== 'local'; pill(S.saveExtreme ? 'Extreme saving' : 'Save tokens', !can, can ? 'Your local model answers first and passes on what it cannot handle' : S.provider === 'local' ? 'You already picked a local model, so everything stays on your computer' : 'Connect a local model in Settings to use this', () => { S.saveTokens = false; S.saveExtreme = false; saveSettings(); renderModes(); }); }
   if (S.planMode) pill('Work plan', false, 'Your request is turned into a plan of steps that are done one by one', () => { S.planMode = false; saveSettings(); renderModes(); });
   if (S.council.on) pill(`${S.council.agents.length} agents${mixOn() && mixServices(current()).length > 1 ? ', mixed' : ''}`, false, `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`, () => { S.council.on = false; saveSettings(); renderModes(); });
-  if (S.sandbox.on) { const env = envOfChat(c); pill(env ? `Computer: ${envName(env)}` : 'Computer', !SYNC.on(), SYNC.on() ? `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}` : 'Needs the Sleutel server', () => { S.sandbox.on = false; saveSettings(); renderModes(); }); }
+  if (S.sandbox.on) { const env = envOfChat(c), gone = envGone(c); pill(gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', !SYNC.on() || gone,
+    !SYNC.on() ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}`, () => { S.sandbox.on = false; saveSettings(); renderModes(); }); }
   if (S.compare.on) pill('Compare', false, 'Other models answer too, side by side', () => { S.compare.on = false; saveSettings(); renderModes(); });
   if (S.mask.on) pill('Privacy mask', false, 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', () => { S.mask.on = false; saveSettings(); renderModes(); });
   if (S.research) pill('Research', !ok, why, () => { S.research = false; saveSettings(); renderModes(); });

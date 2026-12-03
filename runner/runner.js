@@ -214,10 +214,12 @@ async function normSpec(raw, legacyInternet) {
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map(k => `${k}=http://127.0.0.1:3128`).concat('NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1');
 // What the user's commands and scripts see. The runner's own helper commands do not get the user's variables.
 // The environment's own variables may replace the defaults, but not what the runner sets here.
-// With a workspace on disk, temporary files go to the disk as well: /tmp is a small RAM disk. The sandbox images
-// have /var/tmp as a short name for that folder (a long TMPDIR breaks programs that make unix sockets in it).
-const DISK_TMP = '/home/sandbox/.cache/tmp', tmpDir = new Map();   // sandbox name -> its folder for temporary files
-const userEnv = (spec, name) => envList(spec.vars, [...(spec.net === 'limited' ? PROXY_ENV : []), ...(spec.storage === 'disk' ? [`TMPDIR=${tmpDir.get(name) || DISK_TMP}`] : []),
+// With a workspace on disk, temporary files go to the disk as well: /tmp is a small RAM disk. They get a volume of
+// their own at /var/tmp, which lives as long as the sandbox's container and counts towards the disk limit. It is a
+// real folder with a short name on purpose: a long TMPDIR breaks programs that make unix sockets in it, and one
+// that is a link breaks programs that compare paths.
+const DISK_TMP = '/var/tmp';
+const userEnv = spec => envList(spec.vars, [...(spec.net === 'limited' ? PROXY_ENV : []), ...(spec.storage === 'disk' ? [`TMPDIR=${DISK_TMP}`] : []),
   `SLEUTEL_ENV=${spec.id}`, `JOB_MAX_SEC=${JOB_MAX_MIN * 60}`]);
 
 /* ---------------- sandboxes ---------------- */
@@ -236,7 +238,7 @@ const list = owner => docker('GET', `/containers/json?all=1&filters=${labelFilte
 const volumes = async owner => (await docker('GET', `/volumes?filters=${labelFilter(owner)}`)).Volumes || [];
 const VOLS = ['ws', 'home'], volBox = v => v.Name.replace(/-(ws|home)$/, '');
 function forget(name) {
-  lastUse.delete(name); idleMin.delete(name); started.delete(name); disks.delete(name); tmpDir.delete(name);
+  lastUse.delete(name); idleMin.delete(name); started.delete(name); disks.delete(name);
   if (BOX.test(name)) { try { fs.rmSync(path.join(EGRESS_DIR, name), { recursive: true, force: true }); } catch {} }
 }
 // Removes a sandbox. Its workspace on disk goes too, unless it belongs to a shared environment (then only with wipe).
@@ -306,7 +308,8 @@ function boxConfig(name, owner, spec) {
       Memory: spec.memMb * mb, MemorySwap: spec.memMb * mb, NanoCpus: Math.round(spec.cpus * 1e9), PidsLimit: spec.pids, OomScoreAdj: 500,
       Ulimits: [{ Name: 'nofile', Soft: 4096, Hard: 8192 }, { Name: 'fsize', Soft: fsize, Hard: fsize }],
       Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777', ...(disk ? {} : { '/workspace': 'rw,exec,size=1g,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=512m,uid=1000,gid=1000,mode=755' }) },
-      ...(disk ? { Mounts: [{ Type: 'volume', Source: `${name}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${name}-home`, Target: '/home/sandbox' }] } : {}),
+      ...(disk ? { Mounts: [{ Type: 'volume', Source: `${name}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${name}-home`, Target: '/home/sandbox' },
+        { Type: 'volume', Target: DISK_TMP, VolumeOptions: { Labels: { 'sleutel.tmp': '1' } } }] } : {}),               // no name: removed with the container
       ...(spec.net === 'limited' ? { Binds: [`${EGRESS_HOST}/${name}:/run/egress:ro`] } : {}),
       LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },
     },
@@ -358,14 +361,13 @@ async function ensureOnce(name, owner, spec) {
 async function prepare(name, spec) {
   // With the limited network, also wait until the egress proxy has opened this sandbox's socket (it looks twice a second).
   const door = spec.net === 'limited' ? ' && { command -v socat >/dev/null || exit 3; } && { n=0; until [ -S /run/egress/proxy.sock ]; do n=$((n+1)); [ $n -gt 80 ] && exit 4; sleep 0.1; done; }' : '';
-  const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${DISK_TMP} ${TMP}${door} && { [ "$(readlink /var/tmp)" = ${DISK_TMP} ] && echo short-tmp; true; }`], { limit: 256 });
+  const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${TMP}${door}`], { limit: 256 });
   if (r.exit !== 0) {
     await removeBox(name, { scope: 'shared' });
     throw r.exit === 3 ? fail(409, 'The image of this environment cannot use the limited network (it has no socat). Rebuild the sandbox images with install.sh.')
       : r.exit === 4 ? fail(503, 'The network proxy on the server did not open up for this sandbox. Try again; if it keeps happening, look at the sleutel_egress container.')
         : fail(500, 'The sandbox could not be prepared.');
   }
-  if (/short-tmp/.test(r.stdout)) tmpDir.set(name, '/var/tmp'); else tmpDir.delete(name);
   await boot(name, spec);
 }
 
@@ -402,7 +404,7 @@ async function boot(name, spec) {
   if (todo) { await put(name, `${KEEP}/setup.sh`, spec.setup); await put(name, `${TMP}/setup.todo`, hash(spec.setup).slice(0, 16) + '\n'); }
   await put(name, `${TMP}/start.sh`, spec.start.trim() ? spec.start : '');
   await put(name, `${TMP}/boot.sh`, BOOT_SH);
-  await exec(name, ['bash', '-c', `echo $$ > ${TMP}/boot.pid; timeout -k 10 ${SETUP_MAX_MIN * 60} bash ${TMP}/boot.sh > ${TMP}/boot.log 2>&1; echo $? > ${TMP}/boot.exit`], { detach: true, env: userEnv(spec, name) });
+  await exec(name, ['bash', '-c', `echo $$ > ${TMP}/boot.pid; timeout -k 10 ${SETUP_MAX_MIN * 60} bash ${TMP}/boot.sh > ${TMP}/boot.log 2>&1; echo $? > ${TMP}/boot.exit`], { detach: true, env: userEnv(spec) });
 }
 // none: nothing to run / running / ok / failed (with the exit code). told: the failure was already reported once.
 async function bootState(name) {
@@ -436,7 +438,7 @@ const diskOk = () => MAX_DISK > 0 && freeMb() != null;
 function measure(w) {
   if (w.du) return w.du;
   const t0 = Date.now(), free = freeMb();
-  return w.du = exec(w.name, ['sh', '-c', "du -sxm /workspace /home/sandbox 2>/dev/null | awk '{s+=$1} END {print s+0}'"], { limit: 256, timeoutMs: 120000 }).then(r => {
+  return w.du = exec(w.name, ['sh', '-c', `du -sxm /workspace /home/sandbox ${DISK_TMP} 2>/dev/null | awk '{s+=$1} END {print s+0}'`], { limit: 256, timeoutMs: 120000 }).then(r => {
     const text = r.stdout.toString().trim(), used = Number(text);
     if (!text || !Number.isFinite(used) || free == null) throw new Error('The size of the workspace could not be measured.');
     Object.assign(w, { used, free, at: Date.now(), duMs: Date.now() - t0, fails: 0 }); usage.set(w.name, used);
@@ -569,7 +571,7 @@ async function runOnce(b, spec, swept) {
     if (bs.state === 'failed' && !bs.told) { await exec(name, ['touch', `${TMP}/boot.told`]); return { ...about, setup: 'failed', code: bs.code, log: bs.log, ...refused() }; }
     st.booted = true;
   }
-  const t0 = Date.now(), go = () => exec(name, ['timeout', '-k', '3', String(t), 'bash', '-lc', String(b.command)], { timeoutMs: (t + 15) * 1000, env: userEnv(spec, name) });
+  const t0 = Date.now(), go = () => exec(name, ['timeout', '-k', '3', String(t), 'bash', '-lc', String(b.command)], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
   let r = await go();
   if (!swept && r.exit && /fork/.test(r.stderr) && /Resource temporarily unavailable|Cannot allocate memory/.test(r.stderr) && await crowded(name)) {
     const untouched = r.exit === 125 && !r.stdout.length;     // "timeout" itself could not start the command
@@ -655,6 +657,9 @@ async function reap() {
     const n = volBox(v);
     if ((v.Labels || {})['sleutel.scope'] !== 'shared' && !names.has(n) && !making.has(n)) await docker('DELETE', `/volumes/${v.Name}`).then(() => usage.delete(n), () => {});
   }
+  // A volume for temporary files goes with its container. One that stayed behind (a container removed by hand) goes here.
+  const stray = await docker('GET', `/volumes?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.tmp=1'], dangling: ['true'] }))}`).catch(() => ({}));
+  for (const v of stray.Volumes || []) if (now - (Date.parse(v.CreatedAt) || 0) > 600000) await docker('DELETE', `/volumes/${v.Name}`).catch(() => {});
   let dirs = []; try { dirs = fs.readdirSync(EGRESS_DIR); } catch {}
   for (const d of dirs) if (BOX.test(d) && !names.has(d) && !making.has(d)) forget(d);
   for (const k of [...lastUse.keys()]) if (!names.has(k) && !making.has(k)) forget(k);

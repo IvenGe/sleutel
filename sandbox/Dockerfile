@@ -17,8 +17,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -u 1000 -s /bin/bash sandbox \
     && mkdir -p /workspace && chown sandbox:sandbox /workspace \
     && npm config set prefix /home/sandbox/.npm-global --location=global \
-    # /var/tmp is the short name of the folder for temporary files in the home folder (see TMPDIR in runner.js).
-    && install -d -o sandbox -g sandbox /home/sandbox/.cache /home/sandbox/.cache/tmp && rm -rf /var/tmp && ln -s /home/sandbox/.cache/tmp /var/tmp \
     # Nothing in a sandbox may raise its rights: no file keeps a setuid or setgid bit.
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} +
 ENV PATH=/home/sandbox/.local/bin:/home/sandbox/.npm-global/bin:$PATH \

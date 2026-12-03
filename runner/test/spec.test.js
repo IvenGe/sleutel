@@ -65,7 +65,7 @@ test('the list of hosts', async () => {
 test('what the commands see', async () => {
   const s = await normSpec({ id: 'e1', net: 'limited', storage: 'disk', vars: { FOO: 'bar baz', HTTPS_PROXY: 'http://elsewhere' } });
   const env = userEnv(s);
-  assert.ok(env.includes('HTTPS_PROXY=http://127.0.0.1:3128') && env.includes('FOO=bar baz') && env.includes('SLEUTEL_ENV=e1') && env.includes('TMPDIR=/home/sandbox/.cache/tmp'));
+  assert.ok(env.includes('HTTPS_PROXY=http://127.0.0.1:3128') && env.includes('FOO=bar baz') && env.includes('SLEUTEL_ENV=e1') && env.includes('TMPDIR=/var/tmp'));
   assert.ok(!env.includes('HTTPS_PROXY=http://elsewhere'), 'what the runner sets cannot be replaced by a variable of the environment');
   assert.strictEqual(env.filter(x => x.startsWith('HTTPS_PROXY=')).length, 1);
   assert.ok(!userEnv(await normSpec({ net: 'open' })).some(x => /proxy/i.test(x)));
@@ -79,7 +79,8 @@ test('the container that is made', async () => {
   assert.deepStrictEqual(h.CapDrop, ['ALL']); assert.deepStrictEqual(h.SecurityOpt, ['no-new-privileges']);
   assert.ok(h.ReadonlyRootfs && h.Init); assert.strictEqual(lim.User, '1000:1000');
   assert.strictEqual(h.Memory, 2048 * 1048576); assert.strictEqual(h.MemorySwap, h.Memory, 'no swap on top'); assert.strictEqual(h.NanoCpus, 2e9);
-  assert.deepStrictEqual(h.Mounts.map(m => m.Target), ['/workspace', '/home/sandbox']);
+  assert.deepStrictEqual(h.Mounts.map(m => m.Target), ['/workspace', '/home/sandbox', '/var/tmp']);
+  assert.deepStrictEqual(h.Mounts.map(m => m.Source), ['sbx-00000000000000000000-ws', 'sbx-00000000000000000000-home', undefined], 'temporary files: a volume without a name, gone with the container');
   assert.ok(!('/workspace' in h.Tmpfs));
   const ram = boxConfig('sbx-00000000000000000001', 'abcdef12', await normSpec({ net: 'open' })).HostConfig;
   assert.strictEqual(ram.NetworkMode, 'sleutel_sandbox'); assert.ok(!ram.Binds && !ram.Mounts && '/workspace' in ram.Tmpfs);
