@@ -35,13 +35,15 @@ function post(route, body, token = TOKEN) {
     req.on('error', reject); req.end(data);
   });
 }
-// Runs a command and returns the answer; waits through "setup is still running" like the app does.
-async function run(command, extra = {}) {
-  for (let i = 0; i < 20; i++) {
+// Runs a command and returns the answer; waits through "setup is still running" like the app does. waited: the
+// steps it waited for (image: the extra software of the environment was being installed).
+async function run(command, extra = {}, waited = []) {
+  for (let scripts = 0, images = 0; scripts < 20 && images < 400;) {
     const r = await post('run', { owner: ME, session: 'chat-1', command, ...extra });
     if (r.status !== 200) return { status: r.status, error: r.json && r.json.error };
-    if (r.json.setup === 'running' || r.json.setup === 'ready') continue;
-    return r.json;
+    if (r.json.setup !== 'running' && r.json.setup !== 'ready') return r.json;
+    waited.push(r.json.step || 'scripts');
+    if (r.json.step === 'image') { images++; await sleep(1000); } else scripts++;
   }
   throw new Error('setup never finished');
 }
@@ -150,6 +152,40 @@ t('setup runs once, the start script at every start, and a failure is told once'
   const f = await run('echo ran', { env: bad });
   assert.strictEqual(f.setup, 'failed'); assert.strictEqual(f.code, 2); assert.match(f.log, /trying/); assert.doesNotMatch(f.log, /not reached/);
   assert.strictEqual((await run('echo ran', { env: bad })).stdout, 'ran\n', 'after that, commands run so the problem can be looked at');
+});
+
+t('commands start in the start folder of the environment, once it is there', async () => {
+  const a = await run('pwd', { env: { id: 'wd', workdir: '/workspace/proj/web', setup: 'mkdir -p /workspace/proj/web' } });
+  assert.strictEqual(a.stdout, '/workspace/proj/web\n');
+  const b = await run('pwd; cd /tmp && pwd', { env: { id: 'wd', workdir: '/workspace/not-there' } });
+  assert.strictEqual(b.stdout, '/workspace\n/tmp\n'); assert.strictEqual(b.box, a.box, 'the same sandbox: the folder is not part of what it is made of');
+});
+
+t('extra packages are installed once, into an image that sandboxes without network start from', { skip: OFFLINE && 'offline', timeout: 420000 }, async () => {
+  await post('stop', { owner: ME, wipe: true });
+  const st = (await post('status', { owner: ME })).json;
+  assert.ok(st.features.includes('packages') && st.features.includes('workdir')); assert.strictEqual(st.limits.packages, 40);
+  const env = { id: 'pkgs', net: 'none', apt: ['cowsay'], pip: ['humanize==4.9.0'], npm: ['cowsay@1.6.0'] }, waited = [];
+  const look = 'id -u; /usr/games/cowsay moo | sed -n 2p; python3 -c "import humanize; print(humanize.intcomma(1234567))"; command -v cowsay; find / -xdev -type f -perm /6000 2>/dev/null | wc -l; curl -s -m 3 https://example.com > /dev/null || echo no-network';
+  const a = await run(look, { env }, waited);
+  assert.ok(waited.includes('image'), 'the first command waits until the software is installed');
+  assert.strictEqual(a.stdout, '1000\n< moo >\n1,234,567\n/usr/local/bin/cowsay\n0\nno-network\n', a.stdout + a.stderr);
+  // The same list, in another order, for somebody else: the image is there already.
+  const again = [], b = await post('run', { owner: OTHER, session: 'chat-9', command: '/usr/games/cowsay moo | sed -n 2p', env: { id: 'other', apt: ['cowsay'], npm: ['cowsay@1.6.0'], pip: ['humanize==4.9.0'] } });
+  assert.strictEqual(b.json.stdout, '< moo >\n', JSON.stringify(b.json).slice(0, 300));
+  // The default environment is still the plain image.
+  assert.match((await run('ls /usr/games/cowsay 2>&1', {})).stdout, /No such file/);
+  // What cannot be installed is told, with the log, and not tried again at every command.
+  const bad = { id: 'nope', apt: ['zz-no-such-package-zz'] };
+  let f; for (let i = 0; i < 120; i++) { f = (await post('run', { owner: ME, session: 'chat-1', command: 'true', env: bad })).json; if (f.setup !== 'running') break; await sleep(1000); }
+  assert.strictEqual(f.setup, 'failed'); assert.strictEqual(f.step, 'image'); assert.match(f.log, /Unable to locate package zz-no-such-package-zz/);
+  const t0 = Date.now(), g = (await post('run', { owner: ME, session: 'chat-1', command: 'true', env: bad })).json;
+  assert.strictEqual(g.setup, 'failed'); assert.ok(Date.now() - t0 < 1500, 'the failure is remembered for a while');
+  const refused = await post('run', { owner: ME, session: 'chat-1', command: 'true', env: { id: 'x', apt: ['cowsay; id'] } });
+  assert.strictEqual(refused.status, 400);
+  // How much memory a sandbox holds is part of the detailed status.
+  const used = (await post('status', { owner: ME, detail: true })).json.sandboxes.find(x => x.box === a.box);
+  assert.ok(used.usedMemMb >= 0 && used.usedMemMb < used.memMb, JSON.stringify(used));
 });
 
 t('a shared environment is one sandbox for all chats, with a workspace that stays', async () => {

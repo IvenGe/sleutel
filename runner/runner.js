@@ -15,6 +15,8 @@
 //            open: the public internet (a separate Docker network; the host firewall keeps it away from this
 //                  server and from private addresses)
 //   setup    script that runs once when the workspace is made; start: script that runs every time it starts
+//   apt, pip, npm   extra packages, installed once into an image of their own that the sandboxes then start from
+//   workdir  the folder its commands start in
 //
 // Every sandbox: non-root user 1000, all capabilities dropped, no-new-privileges, read-only system, limits on
 // memory, CPU, processes and file size, removed after a while without use. A workspace on disk is watched and its
@@ -49,6 +51,9 @@ const MAX_STORED = envNum('MAX_WORKSPACES', 8);                          // work
 const MIN_FREE = envNum('MIN_FREE_MB', 5120);                           // the server's disk must keep this much free
 const PROBE = process.env.DISK_PROBE || '/probe';                       // any folder on the disk that holds Docker's volumes
 const SETUP_MAX_MIN = envNum('SETUP_MAX_MIN', 30), JOB_MAX_MIN = envNum('JOB_MAX_MIN', 120);
+// Images with the extra packages of environments: how many the server keeps (0 turns extra packages off), how long
+// installing may take, and after how many days without use one is removed.
+const MAX_BUILT = envNum('MAX_BUILT_IMAGES', 12), BUILD_MAX_MIN = envNum('BUILD_MAX_MIN', 20), BUILT_KEEP_DAYS = envNum('BUILT_KEEP_DAYS', 30);
 const MAX_OUT = 512 * 1024, USER = '1000:1000';
 if (!TOKEN && require.main === module) { console.error('RUNNER_TOKEN is required'); process.exit(1); }
 
@@ -166,7 +171,14 @@ async function memLimits() {
 }
 
 /* ---------------- environments ---------------- */
-const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, WORKDIR = /^\/(workspace|home\/sandbox)(\/[A-Za-z0-9._@+-]+)*$/;
+const BUILT = 'sleutel-sandbox-built', RECIPE = 1, MAX_PKGS = 40;
+const PKG = {
+  apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
+  pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
+  npm: /^(?:@[a-z0-9][a-z0-9._~-]{0,62}\/)?[a-z0-9][a-z0-9._~-]{0,62}(?:@[A-Za-z0-9^~][A-Za-z0-9.^~*+-]{0,30})?$/,
+};
+const PKG_EXAMPLE = { apt: 'ffmpeg', pip: 'requests or requests==2.32.3', npm: 'typescript or typescript@5.6' };
 // Turns what the request asked for into a complete description, or throws a 400 the user can read.
 async function normSpec(raw, legacyInternet) {
   const e = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -201,12 +213,26 @@ async function normSpec(raw, legacyInternet) {
     if (String(v).length > 8000 || /\0/.test(String(v))) throw bad(`The value of the variable ${k} is too long.`);
     vars.push(`${k}=${v}`);
   }
+  // Extra packages: names only, so that nothing else can end up in a command that runs as root (see "extra software").
+  const pk = {};
+  for (const kind of ['apt', 'pip', 'npm']) {
+    const names = [...new Set((Array.isArray(e[kind]) ? e[kind] : []).map(x => String(x).trim()).filter(Boolean))];
+    if (names.length > MAX_PKGS) throw bad(`An environment can have at most ${MAX_PKGS} ${kind} packages.`);
+    for (const x of names) if (!PKG[kind].test(x)) throw bad(`"${x.slice(0, 60)}" is not something ${kind} can install here. Give the name of a package, with a version if you like (${PKG_EXAMPLE[kind]}).`);
+    pk[kind] = names.sort();
+  }
+  const extra = pk.apt.length + pk.pip.length + pk.npm.length > 0;
+  if (extra && MAX_BUILT <= 0) throw bad('Extra packages for environments are turned off on this server.');
+  const workdir = e.workdir == null || e.workdir === '' ? '/workspace' : String(e.workdir).replace(/\/+$/, '');
+  if (workdir.length > 200 || !WORKDIR.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..')) throw bad('The start folder must be a folder in /workspace or /home/sandbox, with only letters, digits and . _ - + @ in its name.');
   const spec = {
-    id, image: image.key, ref: image.ref, net, hosts: rules, scope, storage,
+    id, image: image.key, ref: image.ref, net, hosts: rules, scope, storage, workdir,
     memMb: Math.round(range(e.memMb, 128, lim.one, Math.min(MEM, lim.one))), cpus: Math.round(range(e.cpus, 0.25, MAX_CPUS, CPUS) * 100) / 100,
     pids: Math.round(range(e.pids, 64, MAX_PIDS, 256)), diskMb: storage === 'disk' ? Math.round(range(e.diskMb, 256, MAX_DISK, Math.min(2048, MAX_DISK))) : 0,
     idleMin: Math.round(range(e.idleMin, 5, MAX_IDLE, IDLE_MIN)), setup, start, vars,
   };
+  // With extra packages the sandbox starts from an image made for that list of packages on this base image.
+  if (extra) { spec.build = { ...pk, baseId: image.id, hash: hash(JSON.stringify([RECIPE, image.id, pk.apt, pk.pip, pk.npm])).slice(0, 24) }; spec.ref = `${BUILT}:${spec.build.hash}`; }
   // A sandbox is made again when one of these changes (or its image is rebuilt); its workspace on disk is kept.
   spec.hash = hash(JSON.stringify([spec.ref, image.id, spec.net, spec.scope, spec.storage, spec.memMb, spec.cpus, spec.pids, spec.diskMb])).slice(0, 16);
   return spec;
@@ -491,6 +517,111 @@ async function diskReport(w) {
   return { usedMb: w.used, quotaMb: w.quota, ...(w.killed ? { killed: w.killed } : {}) };
 }
 
+/* ---------------- extra software ---------------- */
+// An environment can list extra packages (apt, pip, npm). They are installed once, in a container of their own that
+// is then kept as an image; the sandboxes of the environment start from that image and are as locked down as any
+// other, also when they have no network. The same list on the same base image gives the same image, whoever asks.
+// That container works as root, but without anybody's files, on the firewalled sandbox network, and with only the
+// rights a package manager needs. Of the request, only package names that were checked reach it.
+const BUILD_SH = `set -e
+export DEBIAN_FRONTEND=noninteractive PIP_ROOT_USER_ACTION=ignore PIP_PROGRESS_BAR=off PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+export NPM_CONFIG_PROGRESS=false NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false NO_COLOR=1
+show() { printf '%s' "$1" | tr '\\n' ' '; }
+if [ -n "$APT_PKGS" ]; then
+  echo "== System packages: $(show "$APT_PKGS")"
+  apt-get update -q
+  printf '%s\\n' "$APT_PKGS" | xargs -d '\\n' apt-get install -y -q --no-install-recommends
+  rm -rf /var/lib/apt/lists/*
+fi
+if [ -n "$PIP_PKGS" ]; then
+  echo "== Python packages: $(show "$PIP_PKGS")"
+  printf '%s\\n' "$PIP_PKGS" | xargs -d '\\n' pip install --no-input
+fi
+if [ -n "$NPM_PKGS" ]; then
+  echo "== npm packages: $(show "$NPM_PKGS")"
+  printf '%s\\n' "$NPM_PKGS" | xargs -d '\\n' npm install -g --prefix /usr/local
+fi
+rm -rf /root/.cache /root/.npm /tmp/* /var/tmp/* 2>/dev/null || true
+# Nothing in a sandbox may raise its rights: no file keeps a setuid or setgid bit.
+find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+echo "== The software is installed"
+`;
+const BORN = Date.now();
+const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
+const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
+let buildChain = Promise.resolve();              // one at a time
+// Docker's log stream without a terminal: frames of [stream, 0, 0, 0, length in 4 bytes] and then the text.
+function unframe(buf) {
+  const out = [];
+  for (let i = 0; i + 8 <= buf.length;) { const n = buf.readUInt32BE(i + 4); out.push(buf.subarray(i + 8, i + 8 + n)); i += 8 + n; }
+  return Buffer.concat(out).toString('utf8');
+}
+const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
+// Removes images with extra software that no sandbox uses: those nobody asked for in BUILT_KEEP_DAYS, and, when
+// room is needed, the ones unused longest. Returns how many are left.
+async function cleanBuilt(need = 0) {
+  const all = await docker('GET', `/images/json?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.built=1'] }))}`);
+  const used = new Set((await docker('GET', '/containers/json?all=1')).map(c => c.ImageID));
+  const tagOf = im => ((im.RepoTags || []).find(t => t.startsWith(BUILT + ':')) || '').slice(BUILT.length + 1);
+  const last = im => builtUse.get(tagOf(im)) || Math.max(BORN, im.Created * 1000);   // unknown after a restart: counted from then
+  let left = all.length;
+  for (const im of all.filter(im => !used.has(im.Id)).sort((a, b) => last(a) - last(b))) {
+    if (Date.now() - last(im) <= BUILT_KEEP_DAYS * 86400000 && left + need <= MAX_BUILT) continue;
+    await docker('DELETE', `/images/${im.Id}`).then(() => { left--; }, () => {});
+  }
+  return left;
+}
+async function build(spec, st) {
+  const b = spec.build, name = `sbx-build-${b.hash}`, mb = 1048576;
+  try {
+    if (await cleanBuilt(1) >= MAX_BUILT) throw fail(507, `The server keeps at most ${MAX_BUILT} images with extra software, and all of them are in use by sandboxes. Remove sandboxes that are not needed any more.`);
+    const free = freeMb(); if (free != null && free < MIN_FREE + 1024) throw fail(507, 'The disk of the server is nearly full, so the extra software cannot be installed right now.');
+    await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});             // left by a runner that was stopped halfway
+    const mem = Math.min((await memLimits()).one, 2048);
+    await docker('POST', `/containers/create?name=${name}`, {
+      Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
+      Env: [`APT_PKGS=${b.apt.join('\n')}`, `PIP_PKGS=${b.pip.join('\n')}`, `NPM_PKGS=${b.npm.join('\n')}`],
+      Labels: { 'sleutel.sandbox.image': '' },                   // the image made from this is not one to pick from the list
+      HostConfig: {
+        NetworkMode: NET, Init: true, CapDrop: ['ALL'], CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID', 'KILL', 'SYS_CHROOT', 'SETFCAP'], SecurityOpt: ['no-new-privileges'],
+        Memory: mem * mb, MemorySwap: mem * mb, NanoCpus: Math.round(MAX_CPUS * 1e9), PidsLimit: 512,
+        LogConfig: { Type: 'json-file', Config: { 'max-size': '2m', 'max-file': '1' } }, RestartPolicy: { Name: 'no' },
+      },
+    });
+    await docker('POST', `/containers/${name}/start`);
+    const until = Date.now() + BUILD_MAX_MIN * 60000;
+    let info, why = '';
+    for (;;) {
+      await sleep(1000);
+      info = await docker('GET', `/containers/${name}/json`);
+      st.log = await buildLog(name);
+      if (!info.State.Running) break;
+      const f = freeMb();
+      why = Date.now() > until ? `installing took longer than ${BUILD_MAX_MIN} minutes` : f != null && f < MIN_FREE ? 'the disk of the server is nearly full' : '';
+      if (why) { await docker('POST', `/containers/${name}/kill`).catch(() => {}); throw fail(500, `Stopped, because ${why}.`); }
+    }
+    if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: Date.now() }); return; }
+    const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1'].map(c => 'changes=' + encodeURIComponent(c)).join('&');
+    await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
+    builds.delete(b.hash);
+  } catch (e) {
+    if (!Number.isInteger(e.code)) console.error('build', e.message);
+    Object.assign(st, { state: 'failed', code: 1, at: Date.now(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (Number.isInteger(e.code) ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
+  } finally { await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {}); }
+}
+// null when the image of this environment is there, else how installing its software stands.
+async function builtReady(spec) {
+  const b = spec.build; builtUse.set(b.hash, Date.now());
+  if (await docker('GET', `/images/${spec.ref}/json`).catch(gone)) return null;
+  let st = builds.get(b.hash);
+  if (!st || (st.state === 'failed' && Date.now() - st.at > 120000)) {                    // what failed is tried again after two minutes
+    st = { state: 'running', at: Date.now(), code: 0, started: false, log: 'Waiting until the software of another environment is installed.' };
+    builds.set(b.hash, st);
+    buildChain = buildChain.then(() => { st.started = true; st.log = ''; return build(spec, st); }).catch(() => {});
+  }
+  return st;
+}
+
 /* ---------------- running things ---------------- */
 const safeName = n => String(n || 'file').split(/[\\/]/).pop().replace(/[^\w.\- ()]+/g, '_').slice(0, 120) || 'file';
 async function putFiles(name, files) {
@@ -541,6 +672,10 @@ async function sweep(name, spec) {
 }
 async function run(b, spec) {
   const name = boxName(b.owner, spec, b.session);
+  if (spec.build) {                                           // its image first; the command waits, like during a setup script
+    const st = await builtReady(spec);
+    if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), log: st.log };
+  }
   try { return await runOnce(b, spec, false); }
   catch (e) {
     const w = disks.get(name);
@@ -571,7 +706,9 @@ async function runOnce(b, spec, swept) {
     if (bs.state === 'failed' && !bs.told) { await exec(name, ['touch', `${TMP}/boot.told`]); return { ...about, setup: 'failed', code: bs.code, log: bs.log, ...refused() }; }
     st.booted = true;
   }
-  const t0 = Date.now(), go = () => exec(name, ['timeout', '-k', '3', String(t), 'bash', '-lc', String(b.command)], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
+  // The command starts in the start folder of the environment, or in /workspace when that folder is not there (yet).
+  const script = (spec.workdir !== '/workspace' ? `cd '${spec.workdir}' 2>/dev/null\n` : '') + String(b.command);
+  const t0 = Date.now(), go = () => exec(name, ['timeout', '-k', '3', String(t), 'bash', '-lc', script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
   let r = await go();
   if (!swept && r.exit && /fork/.test(r.stderr) && /Resource temporarily unavailable|Cannot allocate memory/.test(r.stderr) && await crowded(name)) {
     const untouched = r.exit === 125 && !r.stdout.length;     // "timeout" itself could not start the command
@@ -619,6 +756,11 @@ async function stop({ owner, box, env, wipe }) {
   }
   return { ok: true, removed: done.size };
 }
+// Memory a sandbox holds right now, in MB, without what the kernel only keeps as a cache of files.
+const memUse = name => docker('GET', `/containers/${name}/stats?stream=false&one-shot=true`).then(x => {
+  const m = x.memory_stats || {}, st = m.stats || {}, cache = st.inactive_file != null ? st.inactive_file : st.total_inactive_file || 0;
+  return m.usage ? Math.max(0, Math.round((m.usage - cache) / 1048576)) : null;
+}, () => null);
 // What this server offers, its limits, and the user's sandboxes and stored workspaces.
 async function status({ owner, detail }) {
   const imgs = [...(await images()).values()].filter(x => !x.missing).map(({ ref, id, missing, ...x }) => x), lim = await memLimits();
@@ -633,9 +775,13 @@ async function status({ owner, detail }) {
     if (!out.has(n)) out.set(n, { box: n, env: L['sleutel.env'] || 'default', scope: L['sleutel.scope'] || 'chat', state: 'stored', diskMb: +L['sleutel.disk'] || 0 });
     if (usage.has(n)) out.get(n).usedMb = usage.get(n);         // as last measured; unknown after a restart of this runner
   }
-  if (detail) for (const o of out.values()) if (o.state === 'running') o.setup = await bootState(o.box).then(x => x.state, () => 'none');
+  if (detail) for (const o of out.values()) if (o.state === 'running') {
+    o.setup = await bootState(o.box).then(x => x.state, () => 'none');
+    const used = await memUse(o.box); if (used != null) o.usedMemMb = used;
+  }
   return { ok: true, images: imgs, nets: nets(), storage: ['ram', ...(diskOk() ? ['disk'] : [])], sandboxes: [...out.values()],
-    limits: { memMb: lim.one, cpus: MAX_CPUS, pids: MAX_PIDS, diskMb: MAX_DISK, userDiskMb: MAX_USER_DISK, workspaces: MAX_STORED, idleMin: MAX_IDLE, perUser: MAX_PER_USER, commandSec: 600, jobMin: JOB_MAX_MIN, setupMin: SETUP_MAX_MIN },
+    features: ['workdir', 'usage', ...(MAX_BUILT > 0 ? ['packages'] : [])],
+    limits: { memMb: lim.one, cpus: MAX_CPUS, pids: MAX_PIDS, diskMb: MAX_DISK, userDiskMb: MAX_USER_DISK, workspaces: MAX_STORED, idleMin: MAX_IDLE, perUser: MAX_PER_USER, commandSec: 600, jobMin: JOB_MAX_MIN, setupMin: SETUP_MAX_MIN, packages: MAX_PKGS, buildMin: BUILD_MAX_MIN },
     defaults: { memMb: Math.min(MEM, lim.one), cpus: CPUS, pids: 256, diskMb: Math.min(2048, MAX_DISK), idleMin: IDLE_MIN } };
 }
 
@@ -660,6 +806,14 @@ async function reap() {
   // A volume for temporary files goes with its container. One that stayed behind (a container removed by hand) goes here.
   const stray = await docker('GET', `/volumes?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.tmp=1'], dangling: ['true'] }))}`).catch(() => ({}));
   for (const v of stray.Volumes || []) if (now - (Date.parse(v.CreatedAt) || 0) > 600000) await docker('DELETE', `/volumes/${v.Name}`).catch(() => {});
+  // Containers that were installing software for a runner that is gone, and images with software nobody uses.
+  const left = await docker('GET', `/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ name: ['sbx-build-'] }))}`).catch(() => []);
+  for (const c of left) {
+    if (!nameOf(c).startsWith('sbx-build-')) continue;
+    const st = builds.get(nameOf(c).slice('sbx-build-'.length));
+    if (!st || st.state !== 'running') await docker('DELETE', `/containers/${c.Id}?force=1&v=1`).catch(() => {});
+  }
+  if (MAX_BUILT > 0) await cleanBuilt().catch(() => {});
   let dirs = []; try { dirs = fs.readdirSync(EGRESS_DIR); } catch {}
   for (const d of dirs) if (BOX.test(d) && !names.has(d) && !making.has(d)) forget(d);
   for (const k of [...lastUse.keys()]) if (!names.has(k) && !making.has(k)) forget(k);

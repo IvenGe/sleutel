@@ -87,6 +87,37 @@ test('the container that is made', async () => {
   assert.strictEqual(boxConfig('sbx-00000000000000000002', 'abcdef12', await normSpec({})).HostConfig.NetworkMode, 'none');
 });
 
+test('extra packages: names only, and one image per list', async () => {
+  const a = await normSpec({ image: 'dev', apt: ['ffmpeg', 'libxml2-dev'], pip: ['requests==2.32.3', 'numpy>=1.26,<3', 'uvicorn[standard]'], npm: ['typescript@5.6', '@angular/cli', 'prettier@^3'] });
+  assert.match(a.ref, /^sleutel-sandbox-built:[a-f0-9]{24}$/, 'the sandbox starts from the image with the packages');
+  assert.deepStrictEqual(a.build.apt, ['ffmpeg', 'libxml2-dev']);
+  const b = await normSpec({ image: 'dev', npm: ['prettier@^3', '@angular/cli', 'typescript@5.6'], pip: ['uvicorn[standard]', 'numpy>=1.26,<3', 'requests==2.32.3'], apt: ['libxml2-dev', 'ffmpeg', 'ffmpeg'] });
+  assert.strictEqual(b.ref, a.ref, 'the order and doubles do not matter'); assert.strictEqual(b.hash, a.hash);
+  assert.notStrictEqual((await normSpec({ image: 'dev', apt: ['ffmpeg'] })).ref, a.ref);
+  assert.notStrictEqual((await normSpec({ apt: ['ffmpeg', 'libxml2-dev'], pip: a.build.pip, npm: a.build.npm })).ref, a.ref, 'another base image, another image');
+  assert.notStrictEqual((await normSpec({ image: 'dev', apt: ['ffmpeg'] })).hash, (await normSpec({ image: 'dev' })).hash, 'the sandbox is made again when the list changes');
+  const plain = await normSpec({ image: 'dev' });
+  assert.ok(!plain.build); assert.strictEqual(plain.ref, 'sleutel-sandbox-dev:latest');
+  // What could smuggle an option, a command, a file or another source into the installation is refused.
+  const bad = { apt: ['-o=x', 'ffmpeg;id', 'ffmpeg id', 'FFmpeg', '$(id)', 'a/b', 'x=1.0', 'a', '`id`'],
+    pip: ['--index-url=http://x', 'git+https://x/y', 'https://x/y.whl', './pkg', 'requests; id', 'requests @ file:///x', '-r', 'a b', 'requests==', '../x'],
+    npm: ['--registry=http://x', 'file:../x', 'git+ssh://x', 'left-pad; id', '@scope', 'http://x/y.tgz', 'a b', 'Upper', '../x', 'x@$(id)'] };
+  for (const [kind, list] of Object.entries(bad)) for (const x of list) await assert.rejects(normSpec({ [kind]: [x] }), e => e.code === 400 && /is not something/.test(e.message), `${kind}: ${x}`);
+  await assert.rejects(normSpec({ apt: [...Array(41)].map((_, i) => 'pkg' + i) }), /at most 40/);
+  assert.strictEqual((await normSpec({ apt: [...Array(40)].map((_, i) => 'pkg' + i) })).build.apt.length, 40);
+  assert.ok(!(await normSpec({ apt: 'ffmpeg', pip: null, npm: {} })).build, 'only lists count');
+});
+
+test('the start folder', async () => {
+  assert.strictEqual((await normSpec({})).workdir, '/workspace');
+  assert.strictEqual((await normSpec({ workdir: '/workspace/my-project/web/' })).workdir, '/workspace/my-project/web');
+  assert.strictEqual((await normSpec({ workdir: '/home/sandbox/x_1.2@a+b' })).workdir, '/home/sandbox/x_1.2@a+b');
+  for (const w of ['/etc', '/workspace/../etc', 'workspace', '/workspace/a b', "/workspace/a'b", '/workspace/$(id)', '/workspace/a;b', '/workspace/./a', '/workspacex', '/', '/workspace/' + 'a'.repeat(200)]) {
+    await assert.rejects(normSpec({ workdir: w }), e => e.code === 400 && /start folder/.test(e.message), w);
+  }
+  assert.strictEqual((await normSpec({ workdir: '/workspace/a' })).hash, (await normSpec({})).hash, 'changing it does not need a new sandbox');
+});
+
 test('sandbox names', async () => {
   const chat = await normSpec({ id: 'e1' }), shared = await normSpec({ id: 'e1', scope: 'shared' });
   assert.match(boxName('abcdef12', chat, 'chat-1'), /^sbx-[a-f0-9]{20}$/);
