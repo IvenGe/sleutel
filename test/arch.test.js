@@ -1,0 +1,140 @@
+'use strict';
+// The shape of the front end, checked without a browser.
+//   node --test test/arch.test.js
+// The modules under web/app are layered: a module may use its own layer and the layers below it, never one above.
+//   core      settings, storage, the chats in memory, sync: knows nothing of the screen
+//   chat      talking to the models: providers, request formats, the send loop
+//   ui files  the general parts of the screen, and the files made from a reply
+//   features sandbox   what Sleutel can do; they plug into the layers below
+//   main.js   the one place that knows every part and puts them together
+// A lower layer reaches a higher one only through what main.js hands it (a list, a listener), not by importing it.
+const test = require('node:test'), assert = require('node:assert');
+const fs = require('fs'), path = require('path');
+
+const ROOT = path.join(__dirname, '..'), APP = path.join(ROOT, 'web', 'app');
+const LAYER = { core: 0, chat: 1, ui: 2, files: 2, features: 3, sandbox: 3 };
+const TOP = ['main.js', 'testhook.js'];                       // these two may import anything; nothing imports them
+
+// Imports that still point up. This list may only get shorter: take a line out when the import is gone.
+const KNOWN_UPWARD = `
+chat/models.js -> ui/modes.js
+chat/send.js -> features/canvas.js
+chat/send.js -> features/compare.js
+chat/send.js -> features/costs.js
+chat/send.js -> features/council.js
+chat/send.js -> features/kb.js
+chat/send.js -> features/links.js
+chat/send.js -> features/mask.js
+chat/send.js -> features/memory.js
+chat/send.js -> features/plan.js
+chat/send.js -> features/voice.js
+chat/send.js -> sandbox/api.js
+chat/send.js -> sandbox/tool.js
+chat/send.js -> ui/composer.js
+chat/send.js -> ui/markdown.js
+chat/send.js -> ui/navigation.js
+chat/send.js -> ui/settings.js
+chat/send.js -> ui/sidebar.js
+chat/send.js -> ui/steps.js
+chat/send.js -> ui/thread.js
+chat/send.js -> ui/toast.js
+chat/system.js -> features/memory.js
+chat/system.js -> features/python.js
+chat/system.js -> features/visuals.js
+chat/versions.js -> ui/navigation.js
+chat/versions.js -> ui/thread.js
+chat/versions.js -> ui/toast.js
+core/save.js -> ui/toast.js
+core/sync.js -> chat/models.js
+core/sync.js -> ui/lock.js
+core/sync.js -> ui/navigation.js
+core/sync.js -> ui/theme.js
+core/sync.js -> ui/toast.js
+core/vault.js -> ui/toast.js
+ui/events.js -> features/plan.js
+ui/events.js -> features/prompts.js
+ui/events.js -> features/voice.js
+ui/markdown.js -> features/canvas.js
+ui/markdown.js -> features/python.js
+ui/markdown.js -> features/visuals.js
+ui/modes.js -> features/council.js
+ui/modes.js -> sandbox/api.js
+ui/modes.js -> sandbox/envs.js
+ui/navigation.js -> features/canvas.js
+ui/navigation.js -> features/plan.js
+ui/navigation.js -> features/private.js
+ui/plusmenu.js -> features/compare.js
+ui/plusmenu.js -> features/connectors.js
+ui/plusmenu.js -> features/council.js
+ui/plusmenu.js -> features/kb.js
+ui/plusmenu.js -> features/mask.js
+ui/plusmenu.js -> features/plan.js
+ui/plusmenu.js -> features/projects.js
+ui/plusmenu.js -> features/prompts.js
+ui/plusmenu.js -> features/save-tokens.js
+ui/plusmenu.js -> features/screenshot.js
+ui/plusmenu.js -> features/skills.js
+ui/plusmenu.js -> features/visuals.js
+ui/plusmenu.js -> sandbox/envs.js
+ui/plusmenu.js -> sandbox/menu.js
+ui/settings-pages.js -> features/costs.js
+ui/settings-pages.js -> features/memory.js
+ui/settings-pages.js -> features/shares.js
+ui/settings-pages.js -> features/tasks.js
+ui/settings-pages.js -> features/voice.js
+ui/settings-pages.js -> sandbox/settings.js
+ui/sidebar.js -> features/projects.js
+ui/sidebar.js -> features/shares.js
+ui/steps.js -> sandbox/tool.js
+ui/thread.js -> features/canvas.js
+ui/thread.js -> features/compare.js
+ui/thread.js -> features/mask.js
+ui/thread.js -> features/prompts.js
+ui/thread.js -> features/voice.js
+ui/thread.js -> sandbox/tool.js
+`.split('\n').map(s => s.trim()).filter(Boolean);
+
+function modules(dir = APP, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) modules(p, out); else if (e.name.endsWith('.js')) out.push(path.relative(APP, p).split(path.sep).join('/'));
+  }
+  return out.sort();
+}
+function importsOf(file) {
+  const text = fs.readFileSync(path.join(APP, file), 'utf8'), out = [];
+  const re = /^import\s*(?:[^'"]*?\sfrom\s*)?['"]([^'"]+)['"]/gm; let m;
+  while ((m = re.exec(text))) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
+  const dyn = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
+  while ((m = dyn.exec(text))) if (m[1].startsWith('.')) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
+  return out;
+}
+const layerOf = f => TOP.includes(f) ? 9 : LAYER[f.split('/')[0]];
+const files = modules();
+
+test('every module is in a known layer, and every import points at a module that exists', () => {
+  for (const f of files) {
+    assert.notStrictEqual(layerOf(f), undefined, `${f} is not in a folder this test knows: ${Object.keys(LAYER).join(', ')}`);
+    for (const to of importsOf(f)) assert.ok(files.includes(to), `${f} imports ${to}, which does not exist`);
+  }
+});
+
+test('nothing imports the two modules at the top (main.js itself loads the test hook)', () => {
+  for (const f of files) for (const to of importsOf(f)) assert.ok(!TOP.includes(to) || (f === 'main.js' && to === 'testhook.js'), `${f} imports ${to}`);
+});
+
+test('no module imports from a layer above its own', () => {
+  const up = [];
+  for (const f of files) for (const to of importsOf(f)) if (layerOf(f) < layerOf(to)) up.push(`${f} -> ${to}`);
+  const fresh = [...new Set(up)].filter(e => !KNOWN_UPWARD.includes(e));
+  assert.deepStrictEqual(fresh, [], 'new imports that point up a layer:\n  ' + fresh.join('\n  ') + '\nHand the lower module what it needs from main.js instead.');
+  const gone = KNOWN_UPWARD.filter(e => !up.includes(e));
+  assert.deepStrictEqual(gone, [], 'these imports are gone: take them out of KNOWN_UPWARD in this test:\n  ' + gone.join('\n  '));
+});
+
+test('the page preloads every module, and nothing that is not there', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const pre = [...html.matchAll(/<link rel="modulepreload" href="\/app\/([^"]+)">/g)].map(m => m[1]).sort();
+  assert.deepStrictEqual(pre, files, 'the modulepreload lines of index.html and the files under web/app differ');
+  assert.match(html, /<script type="module" src="\/app\/main\.js"><\/script>/);
+});
