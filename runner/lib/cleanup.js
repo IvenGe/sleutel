@@ -1,0 +1,59 @@
+'use strict';
+// The clean-up that runs every minute: it removes what is not used any more. Sandboxes that nobody used for
+// longer than their environment allows, workspaces on disk and proxy folders whose sandbox is gone, volumes for
+// temporary files that stayed behind, and what the runner still remembers about sandboxes that are gone.
+// It is also where the runner, after it was started again, picks up the watch on workspaces on disk.
+// One pass is a list of steps that run in a fixed order. The step for images with extra software belongs to
+// software.js and is handed in. This part decides what goes; boxes.js does the removing.
+const { BOX, nameOf, volBox, TMP } = require('./sandbox');
+
+// docker: one request to Docker. exec: runs a program in a sandbox. list, volumes: the sandboxes and volumes of
+// everybody (inventory.js). removeBox, forget: remove a sandbox, drop what is remembered about one (boxes.js).
+// armDisk: starts the watch on a workspace on disk (disk.js). tidySoftware(now): the step of software.js.
+// egress.names(): what is in the folder shared with the egress proxy. busy.has(name): the sandbox runs a command.
+// lastUse, idleMin, disks, usage, making: what the runner remembers per sandbox. IDLE_MIN, JOB_MAX_MIN: settings.
+// clock(): the time now. Returns reap(): one pass.
+module.exports = function createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
+  lastUse, idleMin, disks, usage, making, IDLE_MIN, JOB_MAX_MIN, clock }) {
+  // Something in the sandbox is still working: its scripts, or a background job started with the "job" helper.
+  const active = name => exec(name, ['sh', '-c', `for p in ${TMP}/boot.pid /tmp/.jobs/*.pid; do [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null && [ ! -f "\${p%.pid}.exit" ] && exit 0; done; exit 1`], { limit: 1024, timeoutMs: 20000 }).then(r => r.exit === 0, () => false);
+
+  // Every step gets the same pass: { now: when it began, cs: the sandboxes Docker listed then, names: their names }.
+  // A step that removes a sandbox takes its name out of names, for the steps after it.
+
+  // Sandboxes that were not used for longer than their environment allows. One that still works on something
+  // (see active) stays for as long as a background job may run.
+  async function idleSandboxes({ now, cs, names }) {
+    for (const c of cs) {
+      const n = nameOf(c), L = c.Labels || {}, idle = (idleMin.get(n) || +L['sleutel.idle'] || IDLE_MIN) * 60000, free = !busy.has(n) && !making.has(n);
+      if (!lastUse.has(n)) lastUse.set(n, now);                  // this runner restarted: give it a full idle period
+      const since = now - lastUse.get(n);
+      if (since > idle && free && !(c.State === 'running' && since <= idle + JOB_MAX_MIN * 60000 && await active(n))) { await removeBox(n, { scope: L['sleutel.scope'] }); names.delete(n); continue; }
+      // After a restart of this runner: pick up the watch on workspaces that something may still be writing to.
+      if (c.State === 'running' && +L['sleutel.disk'] && !disks.has(n) && free) await armDisk(n, null, +L['sleutel.disk']).catch(() => {});
+    }
+  }
+  // Left-overs: workspaces of per-chat sandboxes that are gone.
+  async function leftWorkspaces({ names }) {
+    for (const v of await volumes()) {
+      const n = volBox(v);
+      if ((v.Labels || {})['sleutel.scope'] !== 'shared' && !names.has(n) && !making.has(n)) await docker('DELETE', `/volumes/${v.Name}`).then(() => usage.delete(n), () => {});
+    }
+  }
+  // A volume for temporary files goes with its container. One that stayed behind (a container removed by hand) goes here.
+  async function strayTmpVolumes({ now }) {
+    const stray = await docker('GET', `/volumes?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.tmp=1'], dangling: ['true'] }))}`).catch(() => ({}));
+    for (const v of stray.Volumes || []) if (now - (Date.parse(v.CreatedAt) || 0) > 600000) await docker('DELETE', `/volumes/${v.Name}`).catch(() => {});
+  }
+  // Proxy folders without a sandbox, and what is still remembered about sandboxes that are gone.
+  function forgetGone({ names }) {
+    for (const d of egress.names()) if (BOX.test(d) && !names.has(d) && !making.has(d)) forget(d);
+    for (const k of [...lastUse.keys()]) if (!names.has(k) && !making.has(k)) forget(k);
+  }
+  const steps = [idleSandboxes, leftWorkspaces, strayTmpVolumes, ({ now }) => tidySoftware(now), forgetGone];
+
+  return async function reap() {
+    const now = clock(), cs = await list(), pass = { now, cs, names: new Set(cs.map(nameOf)) };
+    for (const step of steps) await step(pass);
+  };
+};
