@@ -33,7 +33,7 @@ beforeEach(() => plain());
 // A tab of these tests. A page that is in view asks the server for news every 30 seconds and then draws itself
 // again; a test that has a dialog open at that moment fails for a reason of its own (the last tests of this file
 // are about that). So these tabs say that they are in the background, where the page asks nothing by itself, and
-// the test decides when changes go to the server (stored) and when news comes back (news).
+// the test decides when changes go to the server (sent, stored) and when news comes back (news).
 const background = () => {
   Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
   document.addEventListener('blur', e => { if (e.target.id === 'input') window.inputLeft = performance.now(); }, true);   // for command(), below
@@ -41,9 +41,6 @@ const background = () => {
 async function tab(options) {
   const u = await open(app, options);
   await u.ctx.addInitScript(background); await u.page.evaluate(background);
-  // the page reads its list of shared links four seconds after it loads (see the test about sharing)
-  u.page.on('framenavigated', f => { if (f === u.page.mainFrame()) u.links = false; });
-  u.page.on('response', r => { if (/\/api\/shares$/.test(r.url())) u.links = true; });
   return u;
 }
 // A second device of the same person.
@@ -198,7 +195,7 @@ async function plain(u = ui) {
 
 /* ================= a new chat, and from one chat to another ================= */
 
-test('an account without chats says from the first moment that chats are kept on the other devices as well', { todo: 'the list is drawn before the page knows who is signed in, and says "in this browser" until something draws it again' }, async () => {
+test('an account without chats says from the first moment that chats are kept on the other devices as well', { todo: 'the list is drawn before the page knows who is signed in, and not again when it does' }, async () => {
   assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats yet. Conversations you start are kept here and on your other devices.');
 });
 
@@ -461,7 +458,8 @@ test('an archived chat leaves the list and the screen, and is kept under Archive
 });
 
 test('an archived chat is still found by searching, and marked as archived', async () => {
-  await chat('Nettle'); await menu('Nettle', 'Archive');
+  await chat('Nettle'); await chat('Nightshade'); await menu('Nettle', 'Archive');
+  assert.equal(await top(), 'Nightshade');                          // the chat that is open stays open
   await ui.page.fill('#search', 'nettle');
   assert.deepEqual((await sidebar())['1 result'], ['Nettle']);
   assert.equal(await link('Nettle').getAttribute('title'), 'Nettle (archived)');
@@ -558,11 +556,21 @@ test('chats with the word in their name come before chats that only mention it',
 test('names and messages are shown as text in the results, never as HTML', async () => {
   await say('say: Answer for Markup, with <b>bold</b> and <u>lines</u> inside'); await titled('Markup');
   await menu('Markup', 'Rename'); await ui.page.fill('.chat-rename', '<i>Markup</i> & more'); await ui.page.press('.chat-rename', 'Enter');
+  assert.ok((await listed()).includes('<i>Markup</i> & more')); assert.equal(await top(), '<i>Markup</i> & more');
   await ui.page.fill('#search', 'markup inside');
   const found = ui.page.locator('#chatList .chat-item .chat-link').last();
   assert.equal(await found.locator('.chat-title').innerText(), '<i>Markup</i> & more');
   assert.match(await found.locator('.chat-snip').innerText(), /with <b>bold<\/b> and <u>lines<\/u> inside/);
   assert.equal(await found.locator('i, b, u').count(), 0);
+});
+
+test('search marks the word that was found, also in Korean and when an accent is a character of its own', { todo: 'the place of the word is looked up in the text without accents, which is longer or shorter than the text itself' }, async () => {
+  await say('say: Answer for Seoul, 서울 여행 계획 for next year'); await titled('Seoul');
+  await ui.page.click('#newChat'); await say('say: Answer for Cafe, we met Ame\u0301lie at the station'); await titled('Cafe');
+  await ui.page.fill('#search', '여행');
+  assert.deepEqual(await link('Seoul').locator('.chat-snip mark').allInnerTexts(), ['여행']);
+  await ui.page.fill('#search', 'amelie');
+  assert.deepEqual(await link('Cafe').locator('.chat-snip mark').allInnerTexts(), ['Ame\u0301lie']);
 });
 
 test('#label in the search box finds the chats with that label, also by its first letters', async () => {
@@ -612,6 +620,8 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
   assert.ok(names.includes('Roses') && names.includes('Outsider'), names.join(', '));
   assert.equal(await link('Garden').getAttribute('title'), 'Show chats in Garden');
   await stored(s => { const p = s.projects.find(x => x.name === 'Garden'), c = s.chats.find(x => x.title === 'Roses'); return p && c && c.projectId === p.id; }, 'the chat in its project');
+  await link('Garden').click();                                     // a chat of the project stays open when its project is chosen
+  assert.equal(await top(), 'Garden / Roses');
 });
 
 test('the instructions of a project go to the model with every message, after the general instructions', async () => {
@@ -733,6 +743,8 @@ test('Private makes the next chat a private one, and can be turned off again', a
   assert.equal(await ui.page.innerText('#homeSub'), 'This chat is not saved in your history and is not synced to your other devices. It is gone as soon as you leave it.');
   await b.click();
   assert.notEqual(await ui.page.innerText('#greetText'), 'Private chat'); assert.ok(await ui.page.isHidden('#homeSub'));
+  await b.click(); await ui.page.click('#newChat');                 // New chat turns it off as well
+  assert.equal(await b.getAttribute('aria-pressed'), 'false');
   await chat('Public');
   assert.ok(await b.isHidden());                                    // only where a chat starts
   assert.ok((await listed()).includes('Public'));
@@ -776,6 +788,18 @@ test('a private chat is not told what Sleutel remembers, and nothing in it is re
     await chat('Afterwards');
     assert.match(told(asked().pop()), /# What you remember about the user\n[^\n]*\n- The user grows tulips\n/);
   } finally { await ui.sl(() => { window.__sl.S.memory.items = []; window.__sl.saveSettings(); }); }
+});
+
+test('a private chat is not in the file of exported chats', async () => {
+  await chat('Onlooker');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Undertone'); await titled('Undertone');
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-privacy');
+  const got = ui.page.waitForEvent('download'); got.catch(() => {});
+  await ui.page.click('#exportBtn'); await toast(/^Chats exported$/);
+  const file = JSON.parse(fs.readFileSync(await (await got).path(), 'utf8'));
+  assert.ok(file.chats.some(c => c.title === 'Onlooker')); assert.doesNotMatch(JSON.stringify(file), /Undertone/);
+  await ui.page.keyboard.press('Escape');
+  assert.equal(await top(), 'Undertone');                           // Settings did not end the private chat
 });
 
 test('/private starts a private chat from the message box; a private chat cannot be shared', async () => {
@@ -859,8 +883,12 @@ test('the menu of a chat: its entries, the keyboard, and how it closes', async (
   await r.hover(); await more.click(); await ui.page.mouse.click(900, 300);   // and so does a click next to it
   assert.equal(await m.count(), 0);
   await r.hover(); await more.click();
-  try { await ui.page.setViewportSize({ width: 1200, height: 900 }); await m.waitFor({ state: 'detached' }); }   // a menu does not stay behind where its button was
-  finally { await ui.page.setViewportSize({ width: 1280, height: 900 }); }
+  try {
+    await ui.page.setViewportSize({ width: 1280, height: 460 }); await m.waitFor({ state: 'detached' });   // a menu does not stay behind where its button was
+    await r.hover(); await more.click();                            // without room under its button, the menu opens above it
+    const box = await m.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 460, JSON.stringify(box));
+  } finally { await ui.page.setViewportSize({ width: 1280, height: 900 }); }
 });
 
 test('Download as Markdown gives the whole conversation as a text file', async () => {
@@ -898,8 +926,9 @@ test('Download as PDF gives the conversation as a .pdf file', async t => {
 
 test('Share link gives a public page with the chat, until sharing is stopped', async () => {
   await chat('Zinnias');
-  // The page reads its list of links four seconds after it loads, and would forget a link made at that very moment.
-  await until(() => ui.links, 'the page to have read its list of shared links');
+  // The page reads its list of links four seconds after it loads, and would forget a link made at that very
+  // moment. (A page that was not signed in by then does not read it; the second half is for that.)
+  await seen(ui, 'the page to have read its list of shared links', () => performance.getEntriesByType('resource').some(e => /\/api\/shares$/.test(e.name)) || performance.now() > 8000);
   await menu('Zinnias', 'Share link');
   assert.deepEqual(await question(), { title: 'Share this chat?', text: 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). You can stop sharing at any time.', yes: 'Create link' });
   await ui.page.click('#cfYes'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
@@ -961,6 +990,7 @@ test('a narrow screen starts with the sidebar out of view, also when it was in v
   await p.page.click('#openSide'); await side('open', p);
   await p.reload();
   await side('closed', p); assert.ok(!(await dimmed(p)));
+  assert.notEqual(await focused(p), 'input');                       // and the keyboard of a phone does not come up by itself
 });
 
 test('on a touch screen the ⋯ of a chat is there without pointing at it', async () => {
@@ -972,6 +1002,8 @@ test('on a touch screen the ⋯ of a chat is there without pointing at it', asyn
     assert.ok(await more.isVisible());
     await more.tap();
     assert.equal((await entries(t))[0], 'Pin');
+    const box = await t.page.locator('.menu').boundingBox();        // the button is at the right edge: the menu stays on the screen
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 800, JSON.stringify(box));
   } finally { await t.close(); }
 });
 
@@ -1089,6 +1121,19 @@ test('a branch stays in the project and keeps the labels of the chat it came fro
   assert.equal(await link('Branch of Seedlings').locator('.chat-tags').innerText(), '#spring');
 });
 
+test('while a reply is being written, its conversation cannot be edited or branched', async () => {
+  await chat('Sapling'); await say('slow: More about saplings ' + words(40));
+  await seen(ui, 'the first words of the reply', () => /More about saplings/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  const mine = ui.page.locator('.msg-user').first(), reply = ui.page.locator('.msg-assistant').first();
+  await mine.hover(); await mine.locator('[aria-label="Edit message"]').click();
+  await toast(/^Wait until the reply is finished$/);
+  assert.equal(await ui.page.locator('.edit-box').count(), 0);
+  await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click();
+  assert.equal(await top(), 'Sapling'); assert.ok(!(await listed()).includes('Branch of Sapling'));
+  await ui.page.click('#send');                                     // the stop button: the rest of the reply is not needed
+  await seen(ui, 'the reply to stop', () => document.getElementById('send').getAttribute('aria-label') === 'Send message');
+});
+
 test('a branch is still called a branch after the conversation went on in it', { todo: 'the model names it after its first reply, and it ends up with the name of the chat it came from' }, async () => {
   await chat('Roots'); await copy();
   await ask('say: Going on in the branch'); await ask('say: And on');
@@ -1118,7 +1163,7 @@ test('after the page is loaded again the sidebar is as it was, hidden when it wa
   await ui.reload();
   await side('closed');
   assert.deepEqual(await whole(), was);
-  assert.ok(await home()); assert.ok(await ui.page.isHidden('#privTag'));
+  assert.ok(await home()); assert.ok(await ui.page.isHidden('#privTag')); assert.equal(await focused(), 'input');
   assert.equal(await ui.sl(() => Object.keys(localStorage).some(k => /Fleeting/.test(localStorage.getItem(k)))), false);
   await ui.page.click('#openSide'); await side('open');
   await menu('Pinned one', 'Unpin');
