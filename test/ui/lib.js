@@ -86,9 +86,12 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
     page, ctx, errors, ready,
     // Types a message and sends it.
     async say(text) { await page.fill('#input', text); await page.click('#send'); },
-    // Waits until the last answer has ended (and matches re, when given); gives its text.
+    // Waits until the last answer has ended (and matches re, when given); gives its text. The Send button is the
+    // Stop button for as long as the page is busy with a reply: right after a click on Send the bubble of the new
+    // reply is there without its dot, so the dot alone would let this return with the reply before it.
     async reply(re, ms = 60000) {
-      await page.waitForFunction(src => { const m = [...document.querySelectorAll('.msg-assistant')].pop(); return !!m && !document.querySelector('#thread .live-dot') && (!src || new RegExp(src[0], src[1]).test(m.innerText)); },
+      await page.waitForFunction(src => { const m = [...document.querySelectorAll('.msg-assistant')].pop(), send = document.querySelector('#send');
+        return !!m && !document.querySelector('#thread .live-dot') && !(send && send.getAttribute('aria-label') === 'Stop reply') && (!src || new RegExp(src[0], src[1]).test(m.innerText)); },
         re ? [re.source, re.flags] : null, { timeout: ms, polling: 100 });
       return last();
     },
