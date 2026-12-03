@@ -546,7 +546,7 @@ rm -rf /root/.cache /root/.npm /tmp/* /var/tmp/* 2>/dev/null || true
 find / -xdev -type f -perm /6000 -exec chmod a-s {} +
 echo "== The software is installed"
 `;
-const BORN = Date.now();
+const BORN = Date.now(), INSTANCE = crypto.randomBytes(6).toString('hex');   // this start of the runner
 const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
 const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
 let buildChain = Promise.resolve();              // one at a time
@@ -557,16 +557,19 @@ function unframe(buf) {
   return Buffer.concat(out).toString('utf8');
 }
 const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
-// Removes images with extra software that no sandbox uses: those nobody asked for in BUILT_KEEP_DAYS, and, when
-// room is needed, the ones unused longest. Returns how many are left.
+// Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or was
+// rebuilt (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room is
+// needed, the ones unused longest. Returns how many are left.
 async function cleanBuilt(need = 0) {
   const all = await docker('GET', `/images/json?filters=${encodeURIComponent(JSON.stringify({ label: ['sleutel.built=1'] }))}`);
   const used = new Set((await docker('GET', '/containers/json?all=1')).map(c => c.ImageID));
+  const bases = new Set([...(await images()).values()].map(x => x.id).filter(Boolean));
+  const orphan = im => { const base = (im.Labels || {})['sleutel.base']; return !!base && bases.size > 0 && !bases.has(base); };
   const tagOf = im => ((im.RepoTags || []).find(t => t.startsWith(BUILT + ':')) || '').slice(BUILT.length + 1);
   const last = im => builtUse.get(tagOf(im)) || Math.max(BORN, im.Created * 1000);   // unknown after a restart: counted from then
   let left = all.length;
-  for (const im of all.filter(im => !used.has(im.Id)).sort((a, b) => last(a) - last(b))) {
-    if (Date.now() - last(im) <= BUILT_KEEP_DAYS * 86400000 && left + need <= MAX_BUILT) continue;
+  for (const im of all.filter(im => !used.has(im.Id)).sort((a, b) => orphan(b) - orphan(a) || last(a) - last(b))) {
+    if (!orphan(im) && Date.now() - last(im) <= BUILT_KEEP_DAYS * 86400000 && left + need <= MAX_BUILT) continue;
     await docker('DELETE', `/images/${im.Id}`).then(() => { left--; }, () => {});
   }
   return left;
@@ -581,7 +584,7 @@ async function build(spec, st) {
     await docker('POST', `/containers/create?name=${name}`, {
       Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
       Env: [`APT_PKGS=${b.apt.join('\n')}`, `PIP_PKGS=${b.pip.join('\n')}`, `NPM_PKGS=${b.npm.join('\n')}`],
-      Labels: { 'sleutel.sandbox.image': '' },                   // the image made from this is not one to pick from the list
+      Labels: { 'sleutel.sandbox.image': '', 'sleutel.runner': INSTANCE },   // the image made from this is not one to pick from the list
       HostConfig: {
         NetworkMode: NET, Init: true, CapDrop: ['ALL'], CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID', 'KILL', 'SYS_CHROOT', 'SETFCAP'], SecurityOpt: ['no-new-privileges'],
         Memory: mem * mb, MemorySwap: mem * mb, NanoCpus: Math.round(MAX_CPUS * 1e9), PidsLimit: 512,
@@ -601,7 +604,7 @@ async function build(spec, st) {
       if (why) { await docker('POST', `/containers/${name}/kill`).catch(() => {}); throw fail(500, `Stopped, because ${why}.`); }
     }
     if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: Date.now() }); return; }
-    const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1'].map(c => 'changes=' + encodeURIComponent(c)).join('&');
+    const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.baseId}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
     await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
     builds.delete(b.hash);
   } catch (e) {
@@ -670,22 +673,34 @@ async function sweep(name, spec) {
   const st = started.get(name); if (st) st.booted = false;
   await boot(name, spec);
 }
-async function run(b, spec) {
+// The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
+// so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped.
+const cancelled = ctl => { if (ctl && ctl.gone) throw fail(499, 'The request was cancelled.'); };
+async function run(b, spec, ctl) {
   const name = boxName(b.owner, spec, b.session);
+  cancelled(ctl);
   if (spec.build) {                                           // its image first; the command waits, like during a setup script
     const st = await builtReady(spec);
     if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), log: st.log };
   }
-  try { return await runOnce(b, spec, false); }
+  try { return await runOnce(b, spec, false, ctl); }
   catch (e) {
     const w = disks.get(name);
     if (w && w.killed) throw fail(507, `The sandbox was stopped because ${diskWhy(w)}. The files in it are kept.`);
     if (Number.isInteger(e.code) || !(await crowded(name))) throw e;
     await sweep(name, spec);                                  // the command had not started yet
-    return runOnce(b, spec, true);
+    return runOnce(b, spec, true, ctl);
   }
 }
-async function runOnce(b, spec, swept) {
+// Stops a command that is running: its shell wrote "<mark> <pid>" before it became "timeout", which leads a process
+// group of its own. The whole group gets the signal, so what the command started in the foreground goes with it;
+// jobs of the "job" helper have a group of their own and stay.
+const STOP_SH = `i=0; p=
+while [ $i -lt 30 ]; do { read -r m p < "$1"; } 2>/dev/null; [ "$m" = "$2" ] && break; p=; sleep 0.1; i=$((i+1)); done
+case "$p" in ''|*[!0-9]*) exit 0;; esac
+kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+exit 0`;
+async function runOnce(b, spec, swept, ctl) {
   const began = Date.now(), { name, gen, up } = await ensure(b.owner, b.session, spec);
   const about = { box: name, env: spec.id, gen, up }, w = disks.get(name);
   // The client left files out because it sent them before, but to a workspace that is gone by now: ask for them.
@@ -708,12 +723,17 @@ async function runOnce(b, spec, swept) {
   }
   // The command starts in the start folder of the environment, or in /workspace when that folder is not there (yet).
   const script = (spec.workdir !== '/workspace' ? `cd '${spec.workdir}' 2>/dev/null\n` : '') + String(b.command);
-  const t0 = Date.now(), go = () => exec(name, ['timeout', '-k', '3', String(t), 'bash', '-lc', script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
-  let r = await go();
+  // The shell only notes who it is (without starting anything, which a sandbox that is out of processes could not) and then becomes "timeout".
+  const mark = crypto.randomBytes(8).toString('hex'), pidFile = `${TMP}/cmd.pid`;
+  const t0 = Date.now(), go = () => exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
+  cancelled(ctl);
+  if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
+  let r;
+  try { r = await go(); } finally { if (ctl) ctl.stop = null; }
   if (!swept && r.exit && /fork/.test(r.stderr) && /Resource temporarily unavailable|Cannot allocate memory/.test(r.stderr) && await crowded(name)) {
     const untouched = r.exit === 125 && !r.stdout.length;     // "timeout" itself could not start the command
     await sweep(name, spec); swept = true;
-    if (untouched) r = await go();
+    if (untouched && !(ctl && ctl.gone)) r = await go();
   }
   lastUse.set(name, Date.now());
   const disk = w ? await diskReport(w) : null, killed = !!(w && w.killed);
@@ -775,12 +795,12 @@ async function status({ owner, detail }) {
     if (!out.has(n)) out.set(n, { box: n, env: L['sleutel.env'] || 'default', scope: L['sleutel.scope'] || 'chat', state: 'stored', diskMb: +L['sleutel.disk'] || 0 });
     if (usage.has(n)) out.get(n).usedMb = usage.get(n);         // as last measured; unknown after a restart of this runner
   }
-  if (detail) for (const o of out.values()) if (o.state === 'running') {
-    o.setup = await bootState(o.box).then(x => x.state, () => 'none');
-    const used = await memUse(o.box); if (used != null) o.usedMemMb = used;
-  }
+  if (detail) await Promise.all([...out.values()].filter(o => o.state === 'running').map(async o => {
+    const [setup, used] = await Promise.all([bootState(o.box).then(x => x.state, () => 'none'), memUse(o.box)]);
+    o.setup = setup; if (used != null) o.usedMemMb = used;
+  }));
   return { ok: true, images: imgs, nets: nets(), storage: ['ram', ...(diskOk() ? ['disk'] : [])], sandboxes: [...out.values()],
-    features: ['workdir', 'usage', ...(MAX_BUILT > 0 ? ['packages'] : [])],
+    features: ['workdir', 'usage', 'stop', ...(MAX_BUILT > 0 ? ['packages'] : [])],
     limits: { memMb: lim.one, cpus: MAX_CPUS, pids: MAX_PIDS, diskMb: MAX_DISK, userDiskMb: MAX_USER_DISK, workspaces: MAX_STORED, idleMin: MAX_IDLE, perUser: MAX_PER_USER, commandSec: 600, jobMin: JOB_MAX_MIN, setupMin: SETUP_MAX_MIN, packages: MAX_PKGS, buildMin: BUILD_MAX_MIN },
     defaults: { memMb: Math.min(MEM, lim.one), cpus: CPUS, pids: 256, diskMb: Math.min(2048, MAX_DISK), idleMin: IDLE_MIN } };
 }
@@ -810,8 +830,10 @@ async function reap() {
   const left = await docker('GET', `/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ name: ['sbx-build-'] }))}`).catch(() => []);
   for (const c of left) {
     if (!nameOf(c).startsWith('sbx-build-')) continue;
-    const st = builds.get(nameOf(c).slice('sbx-build-'.length));
-    if (!st || st.state !== 'running') await docker('DELETE', `/containers/${c.Id}?force=1&v=1`).catch(() => {});
+    const st = builds.get(nameOf(c).slice('sbx-build-'.length)), mine = (c.Labels || {})['sleutel.runner'] === INSTANCE;
+    // One of this start that is not known as running is a left-over. One of another start may belong to a second
+    // runner on the same Docker (a test machine): that one only goes when it is older than installing may take.
+    if (mine ? !(st && st.state === 'running') : now - c.Created * 1000 > (BUILD_MAX_MIN + 5) * 60000) await docker('DELETE', `/containers/${c.Id}?force=1&v=1`).catch(() => {});
   }
   if (MAX_BUILT > 0) await cleanBuilt().catch(() => {});
   let dirs = []; try { dirs = fs.readdirSync(EGRESS_DIR); } catch {}
@@ -824,7 +846,7 @@ const OWNER = /^[a-f0-9]{8,64}$/, SESSION = /^[A-Za-z0-9_-]{4,64}$/, ENV_ID = /^
 function body(req) {
   return new Promise((resolve, reject) => { const c = []; let n = 0; req.on('data', d => { n += d.length; if (n > 60e6) { reject(new Error('too large')); req.destroy(); } else c.push(d); }); req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString() || '{}')); } catch { reject(fail(400, 'bad json')); } }); });
 }
-const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const send = (res, code, obj) => { if (res.destroyed) return; res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 // One command at a time per sandbox: a second request for the same sandbox waits for the first.
 function queued(key, fn) {
   const prev = busy.get(key) || Promise.resolve(), p = prev.catch(() => {}).then(fn);
@@ -853,7 +875,9 @@ const server = http.createServer(async (req, res) => {
       if (!SESSION.test(b.session || '')) return send(res, 400, { error: 'session' });
       if (typeof b.command !== 'string' || !b.command.trim() || b.command.length > 100000) return send(res, 400, { error: 'command' });
       const spec = await normSpec(b.env, !!b.internet);
-      return send(res, 200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec)));
+      const ctl = { gone: false, stop: null };
+      res.on('close', () => { if (!res.writableEnded) { ctl.gone = true; if (ctl.stop) ctl.stop(); } });
+      return send(res, 200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec, ctl)));
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {

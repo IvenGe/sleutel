@@ -73,6 +73,8 @@ every command the browser sends its description along, and the runner checks and
 | Setting | Meaning |
 |---|---|
 | Image | What the sandbox starts from: `base`, `dev`, or an image of your own (below). |
+| Extra packages | System (apt), Python (pip) and npm packages on top of the image, by name. The server installs them once, into an image of its own for that list (below). |
+| Start folder | Where commands start, for example `/workspace/project`. Until that folder exists they start in `/workspace`. |
 | Sandboxes | *One per chat* (thrown away with its files after a while without use) or *one shared workspace* that all chats in the environment use and that is kept on the server until you reset it. |
 | Storage | In memory (RAM disks, about 1 GB) or on disk with a size limit. A shared workspace is always on disk. |
 | Network | *No network*, *limited* (only the listed hosts, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
@@ -80,6 +82,7 @@ every command the browser sends its description along, and the runner checks and
 | Setup script | Runs once, when the workspace is made: clone a repository, install packages. Progress shows in the chat, and the log is in Settings. A script that fails is tried again at the next start of the sandbox, so write it so that it can run twice. |
 | Start script | Runs every time the sandbox starts: start a database, for example. |
 | Variables | Set for every command. Not for passwords or keys: they are stored with the settings. |
+| Ask before a command runs | For this environment only: never, always, or for risky commands. Left alone, the general setting counts. |
 | Notes for the model | Added to what the model is told about its sandbox: where the code is, how to build and test it. |
 
 Two environments come with Sleutel:
@@ -91,11 +94,26 @@ Two environments come with Sleutel:
   script clones the repository to `/workspace/artex`, downloads the Go modules and npm packages and makes a
   PostgreSQL database for the tests; its start script starts that database. It is for reading, building and
   testing the code and reaches nothing else. It can be changed or deleted like any other environment; once
-  deleted it does not come back by itself.
+  deleted it does not come back by itself (*Add ARTEX again* in Settings brings it back).
 
-*Ask before a command runs* (Settings › Automation) makes the app show each command and wait for *Run* or *Skip*:
-never, always, or only for commands that look risky (pushing to a git server, sending data out, deleting a kept
-workspace, …). That list is a help, not a guarantee.
+More ways to get one, all in *Settings › Automation*:
+
+- **From a Git repository** – give the https address of a public repository (and a branch, if you like). Sleutel
+  proposes an environment for it: the dev image, a shared workspace on disk, a network limited to the package
+  registries and the host of the repository, a setup script that clones it and installs what it lists for npm,
+  pip, Go or Rust, and the checkout as start folder. The proposal opens in the editor; nothing is saved before
+  you say so there.
+- **Duplicate** and **Copy as JSON** in the editor of an environment, and **Import** to paste such a copy, here or
+  on another Sleutel. An import opens in the editor as well, so its scripts can be read before they are kept.
+
+*Ask before a command runs* makes the app show each command and wait for *Run* or *Skip*: never, always, or only
+for commands that look risky (pushing to a git server, sending data out, deleting a kept workspace, …). That list
+is a help, not a guarantee. There is a general setting and one per environment.
+
+**Terminal** (per environment in Settings, in the + menu under *Computer*, or `/terminal`) lets you run commands
+yourself: in the sandbox of the chat that is open, in the shared workspace of an environment, or in a sandbox of
+its own to try an environment out. It goes through the same checks, limits and activity log as the commands of
+the model. *Stop* there, and stopping a reply in a chat, also stops the command on the server.
 
 ### Images
 
@@ -116,6 +134,12 @@ USER 1000:1000
 The `hint` is what the model is told about the image. In every image, `job start NAME COMMAND` runs a command in
 the background and `job wait | log | list | stop` follow it, because one command may take 90 seconds at most.
 
+For a few extra packages no image has to be written: list them in the environment. The runner then makes an
+image `sleutel-sandbox-built:<hash>` from the chosen image plus those packages, the first time a command needs
+it; that command waits (the chat shows the log) and later sandboxes start from it at once, also without network.
+The same list on the same image gives the same image for every user. Such images are removed when their base
+image was rebuilt, when nobody used them for `BUILT_KEEP_DAYS`, or when there are more than `MAX_BUILT_IMAGES`.
+
 ### Safeguards
 
 - Every sandbox runs as non-root uid 1000 with all capabilities dropped, `no-new-privileges`, a read-only system
@@ -131,6 +155,13 @@ the background and `job wait | log | list | stop` follow it, because one command
   less than `MIN_FREE_MB` left, is stopped. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
   together.
 - A sandbox that ran out of processes (a fork bomb) is cleaned out instead of left unusable.
+- A command stops when the one who asked for it leaves (Stop in the app, a closed page), with what it started in
+  the foreground. Background jobs of the `job` helper stay.
+- Extra packages are the one thing that is installed as root, so that is kept apart: a container of its own from
+  the image, without anybody's files, on the firewalled sandbox network, with only the rights a package manager
+  needs, for at most `BUILD_MAX_MIN` minutes. Of the request only package names reach it, after a check that
+  leaves room for nothing else (no options, links or paths). The result has no setuid programs, and the
+  sandboxes that start from it are as locked down as any other.
 - Every sandbox and workspace belongs to one user; nobody else can run in it, read from it or remove it.
 - Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
   `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
@@ -145,6 +176,9 @@ What this does **not** do:
   stopped.
 - The model's commands are isolated by the Linux kernel that the VPS shares with its containers, not by a virtual
   machine.
+- Extra packages come from Debian, PyPI and npm as they are: Sleutel checks their names, not what is in them. A
+  package runs its install scripts as root in the build container, and its code later runs in the sandboxes of
+  the environment. List packages you would install on a computer of your own.
 
 ### Limits of the server
 
@@ -163,6 +197,8 @@ change.
 | `MAX_USER_DISK_MB`, `MAX_WORKSPACES` | 3 × `MAX_DISK_MB`, 8 | Per user: disk for all workspaces together, and how many |
 | `MIN_FREE_MB` | 5120 | Free space the server's disk keeps |
 | `SETUP_MAX_MIN`, `JOB_MAX_MIN` | 30, 120 | How long a setup script and a background job may run |
+| `MAX_BUILT_IMAGES` | 12 | Images with extra packages the server keeps; 0 turns extra packages off |
+| `BUILD_MAX_MIN`, `BUILT_KEEP_DAYS` | 20, 30 | How long installing extra packages may take; days an unused image with packages is kept |
 | `ALLOW_OPEN_NET` | 1 | 0: no open internet for sandboxes |
 
 ## Deploy
@@ -229,10 +265,11 @@ SLEUTEL_E2E=1 node --test runner/test/e2e.test.js
 ```
 
 runs the runner and the egress proxy against a real Docker daemon with the `sleutel-sandbox` image: isolation,
-time limits, files in and out, a fork bomb, a memory hog, the three network modes, setup and start scripts, a
-shared environment, the disk limit and the limit on sandboxes per user. It needs root (or a user that may use
-Docker and write the egress folder). `SLEUTEL_E2E_OFFLINE=1` skips the tests that need the internet;
-`SLEUTEL_E2E=slow` runs the three-minute test of the clean-up of unused sandboxes.
+time limits, stopping a command, files in and out, a fork bomb, a memory hog, the three network modes, setup and
+start scripts, the start folder, extra packages, a shared environment, the disk limit and the limit on sandboxes
+per user. It needs root (or a user that may use Docker and write the egress folder), and it is for a development
+machine: it removes the images with extra packages that were made there. `SLEUTEL_E2E_OFFLINE=1` skips the tests
+that need the internet; `SLEUTEL_E2E=slow` runs the three-minute test of the clean-up of unused sandboxes.
 
 ## Keyboard shortcuts
 

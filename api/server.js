@@ -491,10 +491,19 @@ async function handle(req, res) {
     else if (what === 'log') fwd = { owner, box };
     else if (what === 'stop') fwd = { owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, wipe: !!b.wipe };
     else fwd = { owner, detail: !!b.detail };
-    let r;
-    try { r = await fetch(RUNNER_URL + '/' + what, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': RUNNER_TOKEN }, body: JSON.stringify(fwd), signal: AbortSignal.timeout(110000) }); }
-    catch { return send(res, 502, { error: 'The sandbox service is not reachable.' }); }
-    const buf = Buffer.from(await r.arrayBuffer());
+    // When the browser gives up on a command (the user pressed Stop), the runner is told by closing its request too:
+    // it then stops the command instead of letting it run on in the sandbox.
+    const left = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) left.abort(); });
+    let r, buf;
+    try {
+      r = await fetch(RUNNER_URL + '/' + what, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': RUNNER_TOKEN }, body: JSON.stringify(fwd), signal: AbortSignal.any([AbortSignal.timeout(110000), left.signal]) });
+      buf = Buffer.from(await r.arrayBuffer());
+    } catch {
+      if (!left.signal.aborted) return send(res, 502, { error: 'The sandbox service is not reachable.' });
+      if (what === 'run') audit(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
+      return;
+    }
     if (what === 'run' || what === 'stop') audit(a.dir, what, fwd, r.status, buf);
     res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(what === 'file' ? { 'content-disposition': 'attachment' } : {}) });
     return res.end(buf);

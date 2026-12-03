@@ -9,7 +9,7 @@
 // of Docker's volumes, or point DISK_PROBE at any folder on the same disk.
 // SLEUTEL_E2E=slow runs only the test of the clean-up of unused sandboxes, which takes three minutes.
 // For a development machine, not the server people use: the runner started here looks after every Sleutel sandbox
-// of the Docker it talks to.
+// of the Docker it talks to, and the test removes the images with extra software that were made there.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -99,6 +99,34 @@ t('a command ends on time, also with something left running in the background', 
   assert.strictEqual(b.exit, 124); assert.strictEqual(b.timedOut, true); assert.strictEqual(b.stdout, 'a\n');
 });
 
+t('a command is stopped when the one who asked for it leaves, and jobs stay', async () => {
+  await run('job start keep sleep 100');
+  const t0 = Date.now();
+  await new Promise(resolve => {
+    const data = Buffer.from(JSON.stringify({ owner: ME, session: 'chat-1', command: 'sleep 51 & sleep 61; echo late > /tmp/after' }));
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/run', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': TOKEN } });
+    req.on('error', resolve); req.end(data);
+    setTimeout(() => req.destroy(), 1500);
+  });
+  // The next command of this sandbox does not have to wait for the minute the first one would have taken.
+  const r = await run('ps -eo args | grep -c "^sleep [56]1"; ls /tmp/after 2>/dev/null | wc -l; job list');
+  assert.ok(Date.now() - t0 < 20000, `the sandbox was free again after ${Date.now() - t0} ms`);
+  assert.match(r.stdout, /^0\n0\n/, 'the command and what it started are gone: ' + r.stdout);
+  assert.match(r.stdout, /job keep: still running/);
+  // One that leaves while it waits for its turn is not run at all.
+  const slow = run('sleep 4; echo first');
+  await sleep(300);
+  await new Promise(resolve => {
+    const data = Buffer.from(JSON.stringify({ owner: ME, session: 'chat-1', command: 'echo second > /tmp/second' }));
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/run', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': TOKEN } });
+    req.on('error', resolve); req.end(data);
+    setTimeout(() => req.destroy(), 500);
+  });
+  assert.strictEqual((await slow).stdout, 'first\n');
+  await sleep(500);
+  assert.strictEqual((await run('ls /tmp/second 2>/dev/null | wc -l; job stop keep > /dev/null')).stdout, '0\n');
+});
+
 t('files go in and come out, and only for their owner', async () => {
   const r = await run('cat "/workspace/data/note one.txt"; mkdir -p /workspace/out/sub; echo deep > /workspace/out/sub/d.txt', { files: [{ name: '../../etc/note one.txt', b64: Buffer.from('hello\n').toString('base64') }] });
   assert.strictEqual(r.stdout, 'hello\n'); assert.deepStrictEqual(r.files, [{ path: 'sub/d.txt', size: 5 }]);
@@ -163,12 +191,23 @@ t('commands start in the start folder of the environment, once it is there', asy
 
 t('extra packages are installed once, into an image that sandboxes without network start from', { skip: OFFLINE && 'offline', timeout: 420000 }, async () => {
   await post('stop', { owner: ME, wipe: true });
+  // Images from an earlier run would be found and used: start without them. (They are a cache; the runner makes them again.)
+  for (const id of new Set(execFileSync('docker', ['images', '-q', '--filter', 'label=sleutel.built=1']).toString().split('\n').filter(Boolean))) { try { execFileSync('docker', ['rmi', '-f', id], { stdio: 'ignore' }); } catch {} }
   const st = (await post('status', { owner: ME })).json;
   assert.ok(st.features.includes('packages') && st.features.includes('workdir')); assert.strictEqual(st.limits.packages, 40);
+  // An image with packages on a sandbox image that is gone (it was rebuilt): nothing can ask for it again.
+  const image = process.env.SANDBOX_IMAGE || 'sleutel-sandbox', old = 'sleutel-sandbox-built:e2e-old-base', has = ref => { try { execFileSync('docker', ['image', 'inspect', ref], { stdio: 'ignore' }); return true; } catch { return false; } };
+  execFileSync('docker', ['rm', '-f', 'sbx-e2e-old'], { stdio: 'ignore' });
+  execFileSync('docker', ['create', '--name', 'sbx-e2e-old', image, 'true'], { stdio: 'ignore' });
+  execFileSync('docker', ['commit', '--change', 'LABEL sleutel.built=1', '--change', 'LABEL sleutel.base=sha256:' + '0'.repeat(64), '--change', 'LABEL sleutel.sandbox.image=', 'sbx-e2e-old', old], { stdio: 'ignore' });
+  execFileSync('docker', ['rm', '-f', 'sbx-e2e-old'], { stdio: 'ignore' });
+  assert.ok(has(old));
   const env = { id: 'pkgs', net: 'none', apt: ['cowsay'], pip: ['humanize==4.9.0'], npm: ['cowsay@1.6.0'] }, waited = [];
   const look = 'id -u; /usr/games/cowsay moo | sed -n 2p; python3 -c "import humanize; print(humanize.intcomma(1234567))"; command -v cowsay; find / -xdev -type f -perm /6000 2>/dev/null | wc -l; curl -s -m 3 https://example.com > /dev/null || echo no-network';
   const a = await run(look, { env }, waited);
+  assert.notStrictEqual(a.setup, 'failed', 'the software could not be installed: ' + a.log);
   assert.ok(waited.includes('image'), 'the first command waits until the software is installed');
+  assert.ok(!has(old), 'the image on a base that is gone was removed');
   assert.strictEqual(a.stdout, '1000\n< moo >\n1,234,567\n/usr/local/bin/cowsay\n0\nno-network\n', a.stdout + a.stderr);
   // The same list, in another order, for somebody else: the image is there already.
   const again = [], b = await post('run', { owner: OTHER, session: 'chat-9', command: '/usr/games/cowsay moo | sed -n 2p', env: { id: 'other', apt: ['cowsay'], npm: ['cowsay@1.6.0'], pip: ['humanize==4.9.0'] } });

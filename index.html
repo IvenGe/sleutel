@@ -365,6 +365,15 @@ svg{display:block;flex:none}
 .pn-log{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);border-radius:8px;padding:10px 12px;max-height:55vh;overflow:auto}
 .pn-on{align-self:center;padding:0 6px;color:var(--accent);font-size:13px;white-space:nowrap}
 .pn-main code{font:12.5px var(--mono);color:var(--text);overflow-wrap:anywhere}
+.ed-sub{font:600 15px/1.3 var(--sans);margin:24px 0 -4px;padding-top:18px;border-top:1px solid var(--line)}
+.ed-acts{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 4px}
+.ed-acts .btn{height:32px;padding:0 12px;font-size:13px}
+.term-out{min-height:150px;height:42vh;max-height:none;margin:0 0 8px}
+.term-out:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.term-in{display:flex;gap:8px;align-items:center}
+.term-in>span{font:13px var(--mono);color:var(--muted)}
+.term-in .input{flex:1;min-width:0;font-family:var(--mono)}
+.term-state{min-height:1.4em;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .sbx-files{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:13px;color:var(--muted)}
 .steps-head .is-timed{font-variant-numeric:tabular-nums}
 .step-body{padding:0 14px 12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow-y:auto;font-size:13.5px;color:var(--muted)}
@@ -4098,12 +4107,23 @@ const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat.envId 
 const envName = e => e ? e.name || 'Environment' : 'Default';
 const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
 const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
-// What the server needs to know of an environment; the name and the notes for the model stay here.
+// Extra packages of an environment, per kind of package. The server checks the names again, by the same rules (runner/runner.js).
+const PKG_KINDS = [['apt', 'system'], ['pip', 'Python'], ['npm', 'npm']];
+const PKG_RULE = {
+  apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
+  pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
+  npm: /^(?:@[a-z0-9][a-z0-9._~-]{0,62}\/)?[a-z0-9][a-z0-9._~-]{0,62}(?:@[A-Za-z0-9^~][A-Za-z0-9.^~*+-]{0,30})?$/,
+};
+const PKG_EXAMPLE = { apt: 'ffmpeg', pip: 'polars or polars==1.9.0', npm: 'typescript or typescript@5.6' };
+const WORKDIR_RULE = /^\/(workspace|home\/sandbox)(\/[A-Za-z0-9._@+-]+)*$/;
+const envPkgs = e => PKG_KINDS.reduce((n, [k]) => n + (e && Array.isArray(e[k]) ? e[k].length : 0), 0);
+// What the server needs to know of an environment; the name, the notes for the model and when to ask stay here.
 const envSpec = e => ({ id: e.id, image: e.image || 'base', net: e.net || 'none', hosts: e.hosts || [], registries: !!e.registries, scope: e.scope === 'shared' ? 'shared' : 'chat', storage: e.storage === 'disk' ? 'disk' : 'ram',
-  memMb: e.memMb, cpus: e.cpus, pids: e.pids, diskMb: e.diskMb, idleMin: e.idleMin, setup: e.setup || '', start: e.start || '', vars: e.vars || {} });
+  memMb: e.memMb, cpus: e.cpus, pids: e.pids, diskMb: e.diskMb, idleMin: e.idleMin, setup: e.setup || '', start: e.start || '', vars: e.vars || {},
+  ...Object.fromEntries(PKG_KINDS.filter(([k]) => Array.isArray(e[k]) && e[k].length).map(([k]) => [k, e[k]])), ...(e.workdir ? { workdir: e.workdir } : {}) });
 // An environment that comes with Sleutel, as an option next to the default one: for working on the ARTEX project.
 // It builds and tests the code; its network reaches only GitHub and the package registries.
-const ARTEX_ENV = () => ({ id: 'artex', name: 'ARTEX', image: 'dev', scope: 'shared', storage: 'disk', diskMb: 8192, net: 'limited', registries: true, hosts: [], memMb: 4096, cpus: 2, pids: 1024, idleMin: 120,
+const ARTEX_ENV = () => ({ id: 'artex', name: 'ARTEX', image: 'dev', scope: 'shared', storage: 'disk', diskMb: 8192, net: 'limited', registries: true, hosts: [], memMb: 4096, cpus: 2, pids: 1024, idleMin: 120, workdir: '/workspace/artex',
   setup: `# Runs once, when the workspace of this environment is made. Safe to run again after a failure.
 [ -d /workspace/artex/.git ] || git clone https://github.com/BaaRai/ARTEX /workspace/artex
 cd /workspace/artex
@@ -4122,7 +4142,7 @@ fi`,
 pgrep -x postgres > /dev/null || rm -f ~/pg/postmaster.pid
 pg_ctl -D ~/pg -o "-k /tmp -c listen_addresses=localhost" -l ~/pg.log -w start`,
   vars: { ARTEX_PG_DSN: 'postgres://artex:testpass@localhost:5432/artextest?sslmode=disable' },
-  notes: `The ARTEX project (github.com/BaaRai/ARTEX: a Go module with a Next.js web UI in web/) is checked out in /workspace/artex, with its Go modules and npm packages already downloaded.
+  notes: `The ARTEX project (github.com/BaaRai/ARTEX: a Go module with a Next.js web UI in web/) is checked out in /workspace/artex, where your commands start, with its Go modules and npm packages already downloaded.
 Go: go build ./... && go vet ./... ; formatting: gofmt -l . ; tests: env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy go test -p 1 ./... (always -p 1: the packages share one database; without the proxy variables, because some tests open connections of their own that must not go through the proxy of this sandbox). The tests use the PostgreSQL 16 that the start script runs on localhost:5432; ARTEX_PG_DSN is set.
 Web UI, in web/: npx biome ci . ; npx tsc --noEmit ; npm run test:<name> (see package.json) ; npm run build:static. Shell scripts: shellcheck -S warning <files>.
 A full build takes a few minutes and the full test run much longer: start them with the job helper and test one package at a time where you can (go test ./config).
@@ -4155,8 +4175,9 @@ function sbxLoad(fresh, detail) {
   return sbxInfoBusy = p;
 }
 const sbxNew = () => !!(sbxInfo && Array.isArray(sbxInfo.images));   // false: the server is older and only knows the default sandbox
+const sbxHas = f => !!(sbxInfo && Array.isArray(sbxInfo.features) && sbxInfo.features.includes(f));   // packages, workdir, usage, stop
 const imageTitle = key => { const im = sbxNew() && sbxInfo.images.find(i => i.key === (key || 'base')); return im ? im.title : (key || 'base') === 'base' ? 'Base' : key === 'dev' ? 'Development' : key; };
-const envSummary = e => `${imageTitle(e.image)} image · ${NET_TEXT[envNet(e)]} · ${e.scope === 'shared' ? 'one workspace for all chats, kept on disk' : e.storage === 'disk' ? 'a sandbox per chat, on disk' : 'a sandbox per chat, in memory'}`;
+const envSummary = e => `${imageTitle(e.image)} image${envPkgs(e) ? ` with ${envPkgs(e)} extra package${envPkgs(e) > 1 ? 's' : ''}` : ''} · ${NET_TEXT[envNet(e)]} · ${e.scope === 'shared' ? 'one workspace for all chats, kept on disk' : e.storage === 'disk' ? 'a sandbox per chat, on disk' : 'a sandbox per chat, in memory'}`;
 
 /* ---- what the model is told ---- */
 const SBX_BASE = 'Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools';
@@ -4167,9 +4188,11 @@ function sandboxHint(chat) {
   const lim = (v, dflt, max) => Math.round(Math.min(+v || dflt, max || Infinity));
   const idle = lim(e && e.idleMin, d.idleMin || 60, cap.idleMin), mem = lim(e && e.memMb, d.memMb || 0, cap.memMb), room = disk ? lim(e.diskMb, d.diskMb || 2048, cap.diskMb) : 0;
   const reach = e ? [e.registries ? 'GitHub and the package registries of npm, PyPI, Go and Rust' : '', (e.hosts || []).slice(0, 40).join(', ')].filter(Boolean).join(', and ') : '';
+  const extra = e && sbxHas('packages') ? PKG_KINDS.map(([k, t]) => Array.isArray(e[k]) && e[k].length ? `${t} packages ${e[k].join(', ')}` : '').filter(Boolean).join('; ').slice(0, 1500) : '';
+  const dir = e && e.workdir && e.workdir !== '/workspace' && sbxHas('workdir') ? e.workdir : '';
   return '# Your sandbox computer\n' + [
-    `You can run commands with the run_command tool in an isolated Linux sandbox ${shared ? `that all chats of the user in the environment “${envName(e)}” share, so files and programs from their other chats can be there too` : 'that belongs to this chat'}. ${img && img.hint ? img.hint : `It has ${SBX_BASE}.`} You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.`,
-    '- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.',
+    `You can run commands with the run_command tool in an isolated Linux sandbox ${shared ? `that all chats of the user in the environment “${envName(e)}” share, so files and programs from their other chats can be there too` : 'that belongs to this chat'}. ${img && img.hint ? img.hint : `It has ${SBX_BASE}.`}${extra ? ` This environment also has, already installed: ${extra}${e.npm && e.npm.length ? ' (the npm packages are commands)' : ''}.` : ''} You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.`,
+    `- ${dir ? `Your commands start in ${dir}, or in /workspace as long as that folder does not exist` : 'Working folder: /workspace'}. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.`,
     net === 'open' ? '- It has internet access (public websites only).'
       : net === 'limited' ? `- Its network is limited to ${reach || 'the hosts the user listed'}, through a proxy that is already set up for curl, git, pip, npm and go (the HTTP_PROXY and HTTPS_PROXY variables). Every other host is refused with “Blocked by the network allowlist”. When you need a host that is refused, say which one, so the user can add it to this environment in Settings. A program or test that talks to servers it starts itself can trip over the proxy; run that one with “env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy COMMAND”.`
         : '- It has NO internet access.',
@@ -4230,7 +4253,10 @@ async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (e && !sbxNew()) await sbxLoad(true);
   if (e && !sbxNew()) return refuse(sbxInfo ? 'This environment needs a newer Sleutel server' : 'The server could not be reached to check the environment',
     sbxInfo ? `the environment “${envName(e)}” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.` : 'the Sleutel server could not be reached to check the environment of this chat. Try again in a moment.');
-  const mode = S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
+  if (e && envPkgs(e) && !sbxHas('packages')) await sbxLoad(true);
+  if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
+    `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings (Automation).`);
+  const mode = (e && e.approve) || S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
   if (why && !sbxAllow.has(msg)) {
     st.ask = why; queue();
     let answer;
@@ -4248,17 +4274,21 @@ async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const before = { gen: known.gen, up: known.up }, t0 = Date.now();
   let r;
   try {
-    for (let again = 0; ; ) {
-      let total = 0; const send = all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
+    for (let again = 0, building = false; ; ) {
+      // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
+      // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
+      let total = 0; const send = building ? [] : all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
       r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
-        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
-      if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); continue; }
-      send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known);
+        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
+      if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
+      building = r.step === 'image' && r.setup === 'running';
+      if (r.step !== 'image') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
-      // The environment's scripts are still at work: the command has not run yet. Show how far they are and ask again.
-      st.wait = r.setup === 'running' ? `The setup of ${e ? '“' + envName(e) + '”' : 'this environment'} is running. The end of its log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}` : 'Setup finished.'; queue();
+      // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
+      st.wait = r.setup !== 'running' ? 'Setup finished.'
+        : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
       if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
-      if (r.setup === 'running') await sbxPause(1500, signal);
+      if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
     }
   } catch (err) {
     if (err.name === 'AbortError') throw err;
@@ -4270,6 +4300,10 @@ async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const masked = t => maskOn(chat, prov) ? maskText(chat, t) : t;
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
+  if (r.setup === 'failed' && r.step === 'image') {
+    Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), done: true }); queue();
+    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.`);
+  }
   if (r.setup === 'failed') {
     Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
     return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings (Automation), and restart the sandbox there to run the setup again.`);
@@ -4324,7 +4358,9 @@ function openComputerMenu() {
     { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(current()), run: () => pickEnv('') },
     ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
     { heading: 'Manage' },
+    { label: 'Terminal', sub: current() ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, run: () => openTerminal(cur, current()) },
     { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
+    { label: 'New environment from a Git repository', icon: I.plus, run: () => sbxLoad().then(envFromRepo) },
     { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsTab('auto') },
   ], { note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
 }
@@ -4332,49 +4368,105 @@ function openComputerMenu() {
 /* ---- making and changing environments ---- */
 const HOST_RULE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}(:\d{1,5})?$/;
 const cleanHost = h => String(h).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
-async function editEnv(e) {
+// The parts of an environment that travel: what "Copy as JSON" gives and "Import" takes. Not its id.
+const ENV_KEYS = ['name', 'image', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'memMb', 'cpus', 'pids', 'idleMin', 'apt', 'pip', 'npm', 'workdir', 'setup', 'start', 'vars', 'approve', 'notes'];
+const exportEnv = e => ({ sleutel: 'environment', ...Object.fromEntries(ENV_KEYS.filter(k => e[k] != null && e[k] !== '' && !(Array.isArray(e[k]) && !e[k].length) && !(k === 'vars' && !Object.keys(e[k]).length)).map(k => [k, e[k]])) });
+// Reads what somebody pasted. Returns an environment to look at in the editor, where everything is checked again, or a sentence about what is wrong.
+function importEnv(text) {
+  let j; try { j = JSON.parse(text); } catch { return 'This is not JSON. Paste what “Copy as JSON” gave, from the first { to the last }.'; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return 'This is not the description of an environment.';
+  const str = k => typeof j[k] === 'string' ? j[k] : undefined, num = k => Number.isFinite(+j[k]) && j[k] !== '' && j[k] != null ? +j[k] : undefined, list = k => Array.isArray(j[k]) ? j[k].filter(x => typeof x === 'string').slice(0, 300) : [];
+  const vars = j.vars && typeof j.vars === 'object' && !Array.isArray(j.vars) ? Object.fromEntries(Object.entries(j.vars).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, String(v)])) : {};
+  const out = { name: str('name') || '', image: str('image') || 'base', scope: j.scope === 'shared' ? 'shared' : 'chat', storage: j.storage === 'disk' ? 'disk' : 'ram', net: ['none', 'limited', 'open'].includes(j.net) ? j.net : 'none', registries: !!j.registries, hosts: list('hosts'),
+    memMb: num('memMb'), cpus: num('cpus'), pids: num('pids'), diskMb: num('diskMb'), idleMin: num('idleMin'), apt: list('apt'), pip: list('pip'), npm: list('npm'), workdir: str('workdir') || '', setup: str('setup') || '', start: str('start') || '', vars,
+    approve: ['never', 'risky', 'always'].includes(j.approve) ? j.approve : '', notes: str('notes') || '' };
+  if (!out.name && !out.setup && !envPkgs(out) && !out.hosts.length && !out.notes) return 'This JSON does not describe an environment.';
+  return out;
+}
+// A name that no other environment has: "Name", "Name 2", "Name 3" …
+function freeEnvName(name) {
+  const taken = new Set(sbxEnvs().map(x => envName(x).toLowerCase())); let out = name.slice(0, 60);
+  for (let n = 2; taken.has(out.toLowerCase()); n++) out = `${name.slice(0, 56)} ${n}`;
+  return out;
+}
+// After the list of environments changed: keep it, and show it where it is on screen.
+function envsChanged() { saveSettings(); renderModes(); if ($('settings').open && setTab === 'auto') refreshTab(); }
+// e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when given.
+async function editEnv(e, preset) {
   const info = await sbxLoad();
   if (!info) { toast('The server could not be reached.'); return; }
   if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
-  const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n);
-  const values = e ? { ...e, hosts: (e.hosts || []).join('\n'), vars: Object.entries(e.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: e.storage === 'disk' ? 'disk' : 'ram' }
-    : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
+  const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n), canPkgs = sbxHas('packages'), canDir = sbxHas('workdir'), maxPkgs = cap.packages || 40;
+  const forForm = x => ({ ...x, hosts: (x.hosts || []).join('\n'), vars: Object.entries(x.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: x.storage === 'disk' ? 'disk' : 'ram',
+    ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '' });
+  const values = e || preset ? forForm(e || preset) : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
   const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
+  const askText = { never: 'Never: the model works on its own', risky: 'For commands that send data out or throw kept work away', always: 'Always: you approve every command' };
   openEditor({ title: e ? 'Edit environment' : 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
     fields: [
       { id: 'name', label: 'Name', placeholder: 'For example: Website project' },
-      { id: 'image', label: 'Image: what the sandbox starts with', type: 'select', options: [...info.images.map(i => [i.key, `${i.title}${i.about ? ': ' + i.about : ''}`]), ...(e && !info.images.some(i => i.key === (e.image || 'base')) ? [[e.image, `${imageTitle(e.image)} (not installed on this server)`, true]] : [])],
+      { id: 'hStart', type: 'heading', label: 'What a sandbox starts with' },
+      { id: 'image', label: 'Image', type: 'select', options: [...info.images.map(i => [i.key, `${i.title}${i.about ? ': ' + i.about : ''}`]), ...((e || preset) && !info.images.some(i => i.key === (values.image || 'base')) ? [[values.image, `${imageTitle(values.image)} (not installed on this server)`, true]] : [])],
         help: 'Images are built on the server by install.sh. Your own image works too: see the README.' },
+      { id: 'apt', label: 'Extra system packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'ffmpeg graphviz', help: 'Debian packages, as apt-get install takes them.' },
+      { id: 'pip', label: 'Extra Python packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'polars duckdb==1.1.3', help: 'From PyPI. A version can follow the name.' },
+      { id: 'npm', label: 'Extra npm packages', type: 'textarea', mono: true, height: 58, half: true, show: () => canPkgs, placeholder: 'typescript prettier', help: 'Installed as commands, for every project.' },
+      { id: 'workdir', label: 'Start folder', half: true, show: () => canDir, placeholder: '/workspace', help: 'Where commands start, for example /workspace/project.' },
+      { id: 'hPkgs', type: 'note', show: () => canPkgs || canDir, label: [canPkgs ? `Package names only, with spaces between them, at most ${maxPkgs} of a kind. The server installs them once, into an image of its own for this list: the first command waits for that, and after it every sandbox of the environment has them, also without network. Anything else, such as a download or a build, goes into the setup script.` : '',
+        canDir ? 'Until the start folder exists, commands start in /workspace.' : ''].filter(Boolean).join(' ') },
+      { id: 'hFiles', type: 'heading', label: 'Sandboxes and their files' },
       { id: 'scope', label: 'Sandboxes', type: 'select', half: true, options: [['chat', 'A separate sandbox for every chat'], ['shared', 'One sandbox for all chats, files are kept', !canDisk]],
         help: 'A shared sandbox keeps its workspace until you reset it: right for a project you keep working on.' },
       { id: 'storage', label: 'Files', type: 'select', half: true, show: v => v.scope !== 'shared', options: [['ram', 'In memory (about 1 GB)'], ['disk', 'On the disk of the server', !canDisk]],
         help: canDisk ? 'Either way they are gone when the sandbox of a chat is removed.' : 'Storing on disk is turned off on this server.' },
       { id: 'diskMb', label: 'Disk space, in MB', type: 'number', half: true, show: isDisk, placeholder: String(d.diskMb), attrs: { min: 256, max: cap.diskMb, step: 256 },
         help: `At most ${cap.diskMb} MB. A sandbox that goes over it is stopped; its files stay.` },
-      { id: 'net', label: 'Network', type: 'select', options: [['none', 'No network'], ['limited', `Limited: only the hosts below${has('limited') ? '' : ' (not available on this server)'}`, !has('limited')], ['open', `Open: the public internet${has('open') ? '' : ' (turned off on this server)'}`, !has('open')]],
+      { id: 'hNet', type: 'heading', label: 'Network' },
+      { id: 'net', label: 'What a sandbox may reach', type: 'select', options: [['none', 'No network'], ['limited', `Limited: only the hosts below${has('limited') ? '' : ' (not available on this server)'}`, !has('limited')], ['open', `Open: the public internet${has('open') ? '' : ' (turned off on this server)'}`, !has('open')]],
         help: 'Never reachable: the server itself, other sandboxes and private networks.' },
       { id: 'registries', label: 'Allow GitHub and the package registries (npm, PyPI, Go, Rust)', type: 'checkbox', show: v => v.net === 'limited' },
       { id: 'hosts', label: 'Other hosts it may reach', type: 'textarea', mono: true, height: 70, show: v => v.net === 'limited', placeholder: 'api.example.com\n*.example.org',
         help: 'One per line. *.example.org means every name under example.org. Ports 80 and 443, or add one: example.com:8443. This limits where a sandbox can connect; it does not make leaking data impossible, since allowed hosts such as GitHub accept uploads.' },
+      { id: 'hLimits', type: 'heading', label: 'Limits' },
       { id: 'memMb', label: 'Memory, in MB', type: 'number', half: true, placeholder: String(d.memMb), attrs: { min: 128, max: cap.memMb, step: 128 }, help: `At most ${cap.memMb} MB on this server.` },
       { id: 'cpus', label: 'Processors', type: 'number', half: true, placeholder: String(d.cpus), attrs: { min: 0.25, max: cap.cpus, step: 0.25 }, help: `At most ${cap.cpus}.` },
       { id: 'pids', label: 'Processes at the same time', type: 'number', half: true, placeholder: String(d.pids), attrs: { min: 64, max: cap.pids, step: 1 }, help: `At most ${cap.pids}. Builds and test runs need more than the usual ${d.pids}.` },
       { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
+      { id: 'hScripts', type: 'heading', label: 'Scripts and variables' },
       { id: 'setup', label: 'Setup script', type: 'textarea', mono: true, placeholder: 'git clone https://github.com/you/project /workspace/project\ncd /workspace/project && npm ci',
         help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace under “On the server” to run it again.` },
       { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
       { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value', help: 'One per line. Every command sees them, and so does the model: do not put passwords or keys here. They are kept with your settings, also when encryption is on.' },
+      { id: 'hChat', type: 'heading', label: 'In a chat' },
+      { id: 'approve', label: 'Ask before a command runs', type: 'select', options: [['', `As for all environments (${askText[S.sandbox.approve || 'never'].split(':')[0].toLowerCase()})`], ...Object.entries(askText)],
+        help: 'For this environment only. You get the command to read, with Run and Skip.' },
       { id: 'notes', label: 'Notes for the model', type: 'textarea', height: 90, placeholder: 'For example: the project is in /workspace/project. Run the tests with npm test.', help: 'Told to the model in every chat that uses this environment.' },
     ],
+    actions: e ? [
+      ['Duplicate', close => { const copy = { ...JSON.parse(JSON.stringify(e)), id: 'e' + uid(), name: freeEnvName(envName(e) + ' copy') }; S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`); }],
+      ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
+      ['Terminal', close => { close(); openTerminal(e); }],
+    ] : null,
     onDelete: e ? async () => {
-      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it go back to the default environment.', 'Delete environment'))) return;
+      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return;
       S.sandbox.envs = sbxEnvs().filter(x => x !== e); if (S.sandbox.env === e.id) S.sandbox.env = '';
-      saveSettings(); renderModes(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => { if ($('settings').open && setTab === 'auto') refreshTab(); });
+      envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => { if ($('settings').open && setTab === 'auto') refreshTab(); });
       toast('Environment deleted');
     } : null,
     onSave: v => {
       if (!v.name) return 'Give the environment a name.';
       if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return 'Another environment already has this name.';
+      if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return 'Pick an image that is installed on this server.';
+      const pk = {};
+      for (const [k, kind] of PKG_KINDS) {
+        const names = canPkgs ? [...new Set(v[k].split(/[\s,]+/).filter(Boolean))] : (e && e[k]) || [];
+        const wrong = names.find(n => !PKG_RULE[k].test(n));
+        if (wrong) return `“${wrong.slice(0, 60)}” cannot be in the list of ${kind} packages. Write names only, with a version if you like: ${PKG_EXAMPLE[k]}.`;
+        if (names.length > maxPkgs) return `There are ${names.length} ${kind} packages in the list; an environment can have at most ${maxPkgs}.`;
+        pk[k] = names;
+      }
+      const workdir = canDir ? v.workdir.replace(/\/+$/, '') : (e && e.workdir) || '';
+      if (workdir && (workdir.length > 200 || !WORKDIR_RULE.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..'))) return 'The start folder has to be /workspace or a folder in it, such as /workspace/project (the home folder /home/sandbox works too). Names can have letters, digits and . _ - + @.';
       const hosts = [...new Set(v.hosts.split(/[\s,]+/).map(cleanHost).filter(Boolean))];
       const badHost = hosts.find(h => !HOST_RULE.test(h) || /^[\d.]+(:\d+)?$/.test(h));
       if (v.net === 'limited' && badHost) return `“${badHost.slice(0, 60)}” is not a host name. Write it like example.com or *.example.com.`;
@@ -4389,12 +4481,121 @@ async function editEnv(e) {
       if (v.setup.length > 20000) return 'The setup script is longer than 20,000 characters.';
       if (v.start.length > 4000) return 'The start script is longer than 4,000 characters.';
       const num = (x, lo, hi, step) => { const n = Number(x); return x !== '' && Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n)) / step) * step : undefined; };
-      const out = { name: v.name.slice(0, 60), image: v.image, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
+      const out = { name: v.name.slice(0, 60), image: v.image, ...pk, workdir: workdir === '/workspace' ? '' : workdir, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
         memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
-        setup: v.setup, start: v.start, vars, notes: v.notes.slice(0, 4000) };
+        setup: v.setup, start: v.start, vars, approve: askText[v.approve] ? v.approve : '', notes: v.notes.slice(0, 4000) };
       if (e) Object.assign(e, out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
-      saveSettings(); renderModes(); toast('Environment saved');
+      envsChanged(); toast(envPkgs(out) ? 'Environment saved. Its extra packages are installed when the first command runs.' : 'Environment saved');
     } });
+}
+
+// An environment for working on a project from a Git server. It is not saved here: it opens in the editor, to look at and change first.
+function envFromRepo() {
+  openEditor({ title: 'Environment from a Git repository', saveLabel: 'Continue', width: 560,
+    fields: [
+      { id: 'url', label: 'Address of the repository', type: 'url', placeholder: 'https://github.com/owner/project', help: 'A public repository, over https. The next step shows the environment that Sleutel proposes for it; nothing is saved before you say so there.' },
+      { id: 'branch', label: 'Branch or tag', placeholder: 'Leave empty for the main branch' },
+    ],
+    onSave: v => {
+      const m = /^https:\/\/([A-Za-z0-9.-]+)(:\d{1,5})?((?:\/[A-Za-z0-9._~%+-]+)+)\/?$/.exec(v.url);
+      if (!m || !HOST_RULE.test(m[1].toLowerCase())) return 'Give the https address of the repository, such as https://github.com/owner/project, without a name or password in it.';
+      if (v.branch && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(v.branch)) return 'This cannot be the name of a branch or tag.';
+      const preset = repoEnv(`https://${m[1].toLowerCase()}${m[2] || ''}${m[3]}`, m[1].toLowerCase() + (m[2] || ''), v.branch);
+      setTimeout(() => editEnv(null, preset), 0);            // after this dialog has closed
+    } });
+}
+function repoEnv(url, host, branch) {
+  const info = sbxNew() ? sbxInfo : null, cap = info ? info.limits : {}, has = n => !info || info.nets.includes(n), canDisk = !info || info.storage.includes('disk');
+  const dir = url.split('/').pop().replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 60) || 'project', at = `/workspace/${dir}`;
+  const onGithub = host === 'github.com' || host === 'www.github.com';
+  return { name: freeEnvName(dir), image: !info || info.images.some(i => i.key === 'dev') ? 'dev' : 'base', scope: canDisk ? 'shared' : 'chat', storage: canDisk ? 'disk' : 'ram', diskMb: Math.min(4096, cap.diskMb || 4096),
+    net: has('limited') ? 'limited' : has('open') ? 'open' : 'none', registries: true, hosts: onGithub ? [] : [host], memMb: Math.min(2048, cap.memMb || 2048), pids: Math.min(512, cap.pids || 512), workdir: at,
+    setup: `# Runs once, when the workspace of this environment is made. Safe to run again after a failure.
+[ -d ${at}/.git ] || git clone${branch ? ` --branch '${branch}'` : ''} '${url}' ${at}
+cd ${at}
+# What the project asks for, as far as it says so itself. Change this to how the project wants it.
+if [ -f package-lock.json ]; then npm ci --no-audit --no-fund
+elif [ -f package.json ]; then npm install --no-audit --no-fund; fi
+if [ -f requirements.txt ]; then pip install --user -r requirements.txt; fi
+if [ -f go.mod ] && command -v go > /dev/null; then go mod download; fi
+if [ -f Cargo.toml ] && command -v cargo > /dev/null; then cargo fetch; fi`,
+    start: '', vars: {}, notes: `The project ${url}${branch ? ` (${branch})` : ''} is checked out in ${at}, where your commands start. The setup script has installed what the project lists for npm, pip, Go or Rust, as far as it has such a list. Look at its README for how to build and test it.` };
+}
+// An environment that was copied as JSON, here or on another Sleutel. It opens in the editor too.
+function envImport() {
+  openEditor({ title: 'Import an environment', saveLabel: 'Continue', width: 560,
+    fields: [{ id: 'json', label: 'The environment, as JSON', type: 'textarea', mono: true, height: 220, placeholder: '{ "sleutel": "environment", "name": … }',
+      help: 'Paste what “Copy as JSON” in the editor of an environment gave. The next step shows all of it, to read before you create it: its scripts will run in a sandbox on your server.' }],
+    onSave: v => {
+      const preset = importEnv(v.json); if (typeof preset === 'string') return preset;
+      preset.name = freeEnvName(preset.name || 'Imported');
+      setTimeout(() => editEnv(null, preset), 0);
+    } });
+}
+
+/* ---- a terminal of your own ---- */
+// The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
+// With a chat it is the sandbox of that chat; without one, a sandbox for trying things (or the shared workspace).
+const termHistory = [];
+function openTerminal(e, chat) {
+  if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  if (chat && envGone(chat)) { toast('The environment of this chat no longer exists. Pick another one first.'); return; }
+  const session = chat ? chat.id : 'terminal', shared = !!e && e.scope === 'shared';
+  let busy = null, at = termHistory.length, draft = '';
+  openPanel(`Terminal · ${envName(e)}`, b => {
+    const note = el('p', 'pn-note'), out = el('pre', 'pn-log term-out'), form = el('form', 'term-in'), sign = el('span'), inp = el('input', 'input'), go = pbtn('Run', ev => { if (busy) { ev.preventDefault(); busy.abort(); } }, 'btn btn-primary'), state = el('p', 'pn-note term-state'), files = el('div');
+    note.textContent = `${shared ? `You are in the workspace that all chats in “${envName(e)}” share.` : chat ? 'You are in the sandbox of the chat that is open.' : `You are in a sandbox of its own, for trying things out in the ${e ? `environment “${envName(e)}”` : 'default environment'}.`} What you run is in the activity log, like the commands of the model. A command may take 90 seconds; start longer work with “job start NAME COMMAND”.`;
+    out.tabIndex = 0; out.setAttribute('role', 'log'); out.setAttribute('aria-label', 'Output of your commands');
+    sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
+    state.setAttribute('role', 'status');
+    form.append(sign, inp, go); b.append(note, out, form, state, files);
+    const print = t => { out.textContent = (out.textContent + t).slice(-200000); out.scrollTop = out.scrollHeight; };
+    const line = t => print(`[${t}]\n`);
+    async function runIt(command) {
+      const ctl = busy = new AbortController(), t0 = Date.now();
+      go.textContent = 'Stop'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = ''; print(`$ ${command}\n`);
+      try {
+        let r;
+        for (;;) {
+          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}), files: [] }, ctl.signal);
+          if (r.setup !== 'running' && r.setup !== 'ready') break;
+          state.textContent = r.setup !== 'running' ? 'Setup finished.' : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
+          if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
+          if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
+        }
+        const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
+        if (r.setup === 'failed') {
+          print(String(r.log || '').trim() + '\n');
+          line(r.step === 'image' ? 'the extra packages of this environment could not be installed, so the command was not run' : `the setup script stopped with exit code ${r.code}; the command was not run, your next one will be`);
+        } else {
+          const text = [r.stdout, r.stderr].filter(Boolean).map(t => t.endsWith('\n') ? t : t + '\n').join('');
+          print(text + (r.cut ? '[the output was cut off]\n' : ''));
+          if (r.disk && r.disk.killed) line(`the sandbox was stopped: ${r.disk.killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${r.disk.quotaMb} MB`}`);
+          else if (r.timedOut) line('stopped: it took longer than 90 seconds');
+          else if (r.exit) line(`exit code ${r.exit}`);
+          if (r.swept) line('the sandbox was out of processes and was cleaned out');
+          if (Array.isArray(r.files) && r.files.length) files.appendChild(sandboxFilesEl(chat || { id: session }, { sandboxBox: r.box, sandboxFiles: r.files.slice(0, 30) }));
+        }
+        if (blocked.length) line('refused by the network list: ' + blocked.join(', '));
+      } catch (err) {
+        line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up') : err.message || 'the server could not be reached');
+      }
+      state.textContent = '';
+      if (busy === ctl) { busy = null; go.textContent = 'Run'; go.classList.add('btn-primary'); if (inp.isConnected) inp.focus(); }
+    }
+    go.type = 'submit';
+    form.addEventListener('submit', ev => {
+      ev.preventDefault(); const command = inp.value.trim(); if (busy || !command) return;
+      if (termHistory[termHistory.length - 1] !== command) termHistory.push(command); if (termHistory.length > 100) termHistory.shift();
+      at = termHistory.length; draft = ''; inp.value = ''; runIt(command);
+    });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowUp' && at > 0) { if (at === termHistory.length) draft = inp.value; inp.value = termHistory[--at]; ev.preventDefault(); }
+      else if (ev.key === 'ArrowDown' && at < termHistory.length) { at++; inp.value = at === termHistory.length ? draft : termHistory[at]; ev.preventDefault(); }
+    });
+    requestAnimationFrame(() => inp.focus());
+  });
+  $('panel').addEventListener('close', () => { if (busy) busy.abort(); }, { once: true });   // closing it stops what still runs
 }
 
 /* ---- Settings › Automation ---- */
@@ -4408,7 +4609,7 @@ function fillSandbox(box) {
   const ask = el('div', 'field'), al = el('label'), sel = el('select'); al.textContent = 'Ask before a command runs'; al.htmlFor = sel.id = 'sbxApprove';
   [['never', 'Never: the model works on its own'], ['risky', 'For commands that send data out or throw kept work away'], ['always', 'Always: you approve every command']].forEach(([v, t]) => { const o = el('option'); o.value = v; o.textContent = t; sel.appendChild(o); });
   sel.value = S.sandbox.approve || 'never'; sel.addEventListener('change', () => { S.sandbox.approve = sel.value; saveSettings(); });
-  const ah = el('p', 'help'); ah.textContent = 'You get the command to read, with Run and Skip. Whatever you choose here, a command can never do more than its sandbox allows.';
+  const ah = el('p', 'help'); ah.textContent = 'You get the command to read, with Run and Skip. An environment can have its own choice. Whatever you choose, a command can never do more than its sandbox allows.';
   ask.append(al, sel, ah); box.appendChild(ask);
 
   const head = el('div', 'set-sub'); head.textContent = 'Environments'; box.appendChild(head);
@@ -4416,9 +4617,12 @@ function fillSandbox(box) {
   const forNew = S.sandbox.env || '';
   const row = (title, sub, acts) => { const r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), a = el('div', 'pn-acts'); b.textContent = title; s.textContent = sub; main.append(b, s); a.append(...acts); r.append(main, a); box.appendChild(r); };
   const use = id => { if (forNew === id) { const s = el('span', 'pn-on'); s.textContent = 'Used for new chats'; return s; } return pbtn('Use', () => { pickEnv(id); refreshTab(); }); };
-  row('Default', `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, [use(''), pbtn(S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', () => { S.sandbox.internet = !S.sandbox.internet; saveSettings(); refreshTab(); })]);
-  sbxEnvs().forEach(e => row(envName(e), envSummary(e), [use(e.id), pbtn('Edit', () => editEnv(e))]));
-  const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('New environment', () => editEnv(null), 'btn btn-primary')); box.appendChild(foot);
+  row('Default', `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, [use(''), pbtn('Terminal', () => openTerminal(null)), pbtn(S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', () => { S.sandbox.internet = !S.sandbox.internet; saveSettings(); refreshTab(); })]);
+  sbxEnvs().forEach(e => row(envName(e), envSummary(e) + (e.approve ? ` · asks ${e.approve === 'always' ? 'before every command' : e.approve === 'risky' ? 'before risky commands' : 'nothing'}` : ''), [use(e.id), pbtn('Terminal', () => openTerminal(e)), pbtn('Edit', () => editEnv(e))]));
+  const foot = el('div', 'pn-foot'); foot.append(pbtn('New environment', () => editEnv(null), 'btn btn-primary'), pbtn('From a Git repository', () => sbxLoad().then(envFromRepo)), pbtn('Import', envImport));
+  // The one that came with Sleutel can be brought back after it was deleted.
+  if (!envById('artex') && (S.sandbox.seeded || {}).artex) foot.appendChild(pbtn('Add ARTEX again', () => { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; const a = ARTEX_ENV(); a.name = freeEnvName(a.name); S.sandbox.envs.push(a); envsChanged(); toast('The ARTEX environment is back'); }));
+  box.appendChild(foot);
 
   const h2 = el('div', 'set-sub'); h2.textContent = 'On the server'; box.appendChild(h2);
   const srv = el('div'); box.appendChild(srv); fillSandboxServer(srv);
@@ -4431,8 +4635,8 @@ async function fillSandboxServer(box) {
   box.textContent = '';
   if (!info) { note('The sandbox on the server could not be reached.'); return; }
   if (!sbxNew()) { note('This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.'); box.appendChild(pbtn('Remove my sandboxes', async () => { try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch { toast('The server could not be reached.'); } })); return; }
-  const missing = sbxEnvs().filter(e => !info.images.some(i => i.key === (e.image || 'base')) || !info.nets.includes(e.net || 'none') || ((e.scope === 'shared' || e.storage === 'disk') && !info.storage.includes('disk')));
-  if (missing.length) note(`${missing.map(e => '“' + envName(e) + '”').join(', ')} cannot run on this server as ${missing.length > 1 ? 'they are' : 'it is'} set up: ${missing.length > 1 ? 'they need' : 'it needs'} an image, a network mode or disk storage that is not installed here. Run install.sh on the server again, or edit the environment.`);
+  const missing = sbxEnvs().filter(e => !info.images.some(i => i.key === (e.image || 'base')) || !info.nets.includes(e.net || 'none') || ((e.scope === 'shared' || e.storage === 'disk') && !info.storage.includes('disk')) || (envPkgs(e) && !sbxHas('packages')));
+  if (missing.length) note(`${missing.map(e => '“' + envName(e) + '”').join(', ')} cannot run on this server as ${missing.length > 1 ? 'they are' : 'it is'} set up: ${missing.length > 1 ? 'they need' : 'it needs'} an image, a network mode, disk storage or extra packages that this server does not offer. Run install.sh on the server again, or edit the environment.`);
   const cap = info.limits, list = info.sandboxes || [];
   const act = async (body, done) => { try { await sbxCall('stop', body); sbxState.clear(); toast(done); } catch (err) { toast(err.message || 'The server could not be reached.'); } if (box.isConnected) fillSandboxServer(box); };
   if (!list.length) note('No sandboxes right now. One is made when a command runs.');
@@ -4440,7 +4644,7 @@ async function fillSandboxServer(box) {
     const e = envById(s.env), shared = s.scope === 'shared', r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), sp = el('span'), acts = el('div', 'pn-acts');
     b.textContent = `${s.env === 'default' ? 'Default' : e ? envName(e) : 'An environment that was deleted'} · ${shared ? 'shared workspace' : 'sandbox of one chat'}`;
     sp.textContent = [s.state === 'running' ? (s.busy ? 'running a command' : 'running') : s.state === 'stored' ? 'not running, files kept' : 'stopped', s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : '',
-      s.memMb ? `${s.memMb} MB memory` : '', s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
+      s.memMb ? (s.usedMemMb != null ? `memory: ${s.usedMemMb} of ${s.memMb} MB` : `${s.memMb} MB memory`) : '', s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
       s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
     main.append(b, sp);
     if (s.state === 'running') acts.appendChild(pbtn('Setup log', () => openSetupLog(s)));
@@ -4481,20 +4685,24 @@ async function openSandboxLog() {
   fill(null);
   try { fill(await SYNC.api('GET', '/sandbox/audit')); } catch { fill(null, 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.'); }
 }
-SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') });
-try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs }); } catch {}
+SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
+  { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
+try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
 function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
 
 /* ================= editor dialog (projects, skills, connectors) ================= */
 // A field is a line of text by default. Other kinds: type 'textarea' (mono: for scripts), 'select' (options: [value,
 // label, unavailable]), 'checkbox', or an input type such as 'number'. half: two fields share a row. show(values)
-// decides whether a field is there, given what the other fields say now.
-function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, width = 500 }) {
+// decides whether a field is there, given what the other fields say now. Between the fields: type 'heading' starts
+// a group, type 'note' is a line of explanation. actions: [label, fn(close)] are extra buttons under the fields.
+function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, width = 500 }) {
   const d = $('editor'), body = $('edBody'); $('edTitle').textContent = title; $('edSave').textContent = saveLabel; body.textContent = '';
   d.style.width = `min(${width}px,calc(100vw - 32px))`;
-  const all = () => { const v = {}; fields.forEach(f => { const n = $('ed-' + f.id); v[f.id] = f.type === 'checkbox' ? n.checked : n.value.trim(); }); return v; };
+  const plain = f => f.type === 'heading' || f.type === 'note';
+  const all = () => { const v = {}; fields.forEach(f => { if (plain(f)) return; const n = $('ed-' + f.id); v[f.id] = f.type === 'checkbox' ? n.checked : n.value.trim(); }); return v; };
   let pair = null;
   fields.forEach(f => {
+    if (plain(f)) { const t = el(f.type === 'heading' ? 'div' : 'p', f.type === 'heading' ? 'ed-sub' : 'pn-note'); t.id = 'edf-' + f.id; t.textContent = f.label; if (f.type === 'heading') { t.setAttribute('role', 'heading'); t.setAttribute('aria-level', '3'); } pair = null; body.appendChild(t); return; }
     const w = el('div', 'field'); w.id = 'edf-' + f.id;
     let inp;
     if (f.type === 'checkbox') {
@@ -4520,8 +4728,9 @@ function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, on
   });
   const fit = () => { const v = all(); fields.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
   body.onchange = fields.some(f => f.show) ? fit : null; fit();
-  const err = el('p', 'key-status bad'); err.setAttribute('role', 'alert'); body.appendChild(err);
   const close = () => { d.close(); $('edSave').onclick = $('edDelete').onclick = body.onchange = null; };
+  if (actions && actions.length) { const row = el('div', 'ed-acts'); actions.forEach(([label, fn]) => row.appendChild(pbtn(label, () => fn(close)))); body.appendChild(row); }
+  const err = el('p', 'key-status bad'); err.setAttribute('role', 'alert'); body.appendChild(err);
   $('edDelete').hidden = !onDelete;
   $('edDelete').onclick = async () => { close(); if (onDelete) await onDelete(); };
   $('edSave').onclick = () => { const problem = onSave(all()); if (problem) { err.textContent = problem; err.scrollIntoView({ block: 'nearest' }); return; } close(); };

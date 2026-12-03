@@ -144,6 +144,9 @@ IDLE_MIN=60
 # MAX_IDLE_MIN=720       the longest an environment may keep an unused sandbox
 # SETUP_MAX_MIN=30       how long a setup script may run
 # JOB_MAX_MIN=120        how long a background job may run
+# MAX_BUILT_IMAGES=12    images with extra packages of environments that are kept; 0 turns extra packages off
+# BUILD_MAX_MIN=20       how long installing the extra packages of an environment may take
+# BUILT_KEEP_DAYS=30     an image with extra packages that nobody used this long is removed
 # ALLOW_OPEN_NET=0       no open internet for sandboxes: only "no network" and "limited"
 ENV
 fi
