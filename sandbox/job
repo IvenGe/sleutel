@@ -1,0 +1,101 @@
+#!/bin/bash
+# job: run long commands in the background of this sandbox and look at them later.
+# Part of the Sleutel sandbox images. The state lives in /tmp/.jobs and is gone when the sandbox restarts.
+# The Sleutel runner looks in the same folder to see whether a sandbox is still working.
+D=/tmp/.jobs
+MAX=${JOB_MAX_SEC:-7200}                 # a job is stopped after this many seconds
+LIMIT=$((16 * 1024 * 1024))              # and after this much output
+RUNNING_MAX=8
+
+usage() {
+  cat <<'EOF'
+Usage:
+  job start NAME COMMAND...   run COMMAND (a shell command line) in the background
+  job wait NAME [SECONDS]     wait until it ends, at most SECONDS (default 45), and print its new output
+  job log NAME [LINES]        print the last LINES of its output (default 100)
+  job list                    all jobs and how they stand
+  job stop NAME               stop it
+
+Use a job for anything that takes longer than a command may, and for servers that must keep running.
+"job wait" exits with the exit code of the job, or with 75 while the job is still running.
+EOF
+}
+die() { echo "job: $*" >&2; exit 2; }
+check_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$ ]] || die "\"$1\" cannot be the name of a job: use letters, digits, - _ and . (at most 40)"; }
+known() { [ -f "$D/$1.pid" ] || { echo "job: there is no job called $1 (see: job list)" >&2; exit 3; }; }
+running() { [ -f "$D/$1.pid" ] && [ ! -f "$D/$1.exit" ] && kill -0 "$(cat "$D/$1.pid")" 2>/dev/null; }
+state() {
+  local n=$1 t0; t0=$(stat -c %Y "$D/$n.pid")
+  if [ -f "$D/$n.exit" ]; then echo "[job $n: ended with exit code $(cat "$D/$n.exit") after $(( $(stat -c %Y "$D/$n.exit") - t0 )) s]"
+  elif running "$n"; then echo "[job $n: still running, $(( $(date +%s) - t0 )) s so far]"
+  else echo "[job $n: gone without an exit code (it was killed)]"; fi
+}
+
+case "${1:-}" in
+  start)
+    n=${2:-}; check_name "$n"; shift 2
+    [ $# -gt 0 ] || die "give the command to run: job start $n COMMAND..."
+    mkdir -p "$D"
+    running "$n" && { echo "job: $n is still running. Stop it first (job stop $n) or use another name." >&2; exit 1; }
+    count=0; for p in "$D"/*.pid; do [ -f "$p" ] || continue; b=${p##*/}; running "${b%.pid}" && count=$((count + 1)); done
+    [ "$count" -lt "$RUNNING_MAX" ] || { echo "job: $RUNNING_MAX jobs are running already. Stop one first (job list)." >&2; exit 1; }
+    rm -f "$D/$n.exit" "$D/$n.seen" "$D/$n.pid"; : > "$D/$n.log"; printf '%s\n' "$*" > "$D/$n.cmd"
+    # Its own session, so that "job stop" can find everything the command started.
+    JOB_DIR=$D JOB_NAME=$n JOB_CMD=$* JOB_MAX=$MAX JOB_LIMIT=$LIMIT setsid bash -c '
+      echo $$ > "$JOB_DIR/$JOB_NAME.pid"
+      timeout -k 10 "$JOB_MAX" bash -lc "$JOB_CMD" < /dev/null 2>&1 | head -c "$JOB_LIMIT" >> "$JOB_DIR/$JOB_NAME.log"
+      rc=${PIPESTATUS[0]}
+      [ "$rc" = 124 ] && echo "[job: stopped after $JOB_MAX seconds, the longest a job may run]" >> "$JOB_DIR/$JOB_NAME.log"
+      [ "$(stat -c %s "$JOB_DIR/$JOB_NAME.log")" -ge "$JOB_LIMIT" ] && printf "\n[job: the output limit was reached; no more output is kept]\n" >> "$JOB_DIR/$JOB_NAME.log"
+      echo "$rc" > "$JOB_DIR/$JOB_NAME.exit"
+    ' > /dev/null 2>&1 < /dev/null &
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$D/$n.pid" ] && break; sleep 0.1; done
+    [ -s "$D/$n.pid" ] || { echo "job: $n could not be started" >&2; exit 1; }
+    echo "Started job $n. Look at it with: job wait $n | job log $n | job stop $n"
+    ;;
+  wait)
+    n=${2:-}; check_name "$n"; known "$n"
+    secs=${3:-45}; [[ $secs =~ ^[0-9]{1,5}$ ]] || die "the number of seconds to wait must be a number"
+    end=$(( $(date +%s) + secs ))
+    while running "$n" && [ "$(date +%s)" -lt "$end" ]; do sleep 1; done
+    seen=$(cat "$D/$n.seen" 2>/dev/null); [[ $seen =~ ^[0-9]+$ ]] || seen=0
+    size=$(stat -c %s "$D/$n.log" 2>/dev/null || echo 0); [ "$seen" -le "$size" ] || seen=0
+    new=$((size - seen))
+    if [ "$new" -gt 8000 ]; then echo "[$((new - 8000)) bytes of earlier output left out; all of it: job log $n]"; tail -c 8000 "$D/$n.log"
+    elif [ "$new" -gt 0 ]; then tail -c "$new" "$D/$n.log"; fi
+    echo "$size" > "$D/$n.seen"
+    [ "$new" -gt 0 ] && [ -n "$(tail -c 1 "$D/$n.log")" ] && echo
+    state "$n"
+    if [ -f "$D/$n.exit" ]; then exit "$(cat "$D/$n.exit")"; elif running "$n"; then exit 75; else exit 1; fi
+    ;;
+  log)
+    n=${2:-}; check_name "$n"; known "$n"
+    lines=${3:-100}; [[ $lines =~ ^[0-9]{1,6}$ ]] || die "the number of lines must be a number"
+    tail -n "$lines" "$D/$n.log"
+    [ -s "$D/$n.log" ] && [ -n "$(tail -c 1 "$D/$n.log")" ] && echo
+    state "$n"
+    ;;
+  list|ls|status|"")
+    any=0
+    for p in "$D"/*.pid; do
+      [ -f "$p" ] || continue; any=1; b=${p##*/}; n=${b%.pid}
+      printf '%s  %s\n' "$(state "$n")" "$(head -c 160 "$D/$n.cmd" 2>/dev/null | head -n 1)"
+    done
+    [ "$any" = 1 ] || echo "No jobs. Start one with: job start NAME COMMAND..."
+    ;;
+  stop)
+    n=${2:-}; check_name "$n"; known "$n"
+    if running "$n"; then
+      sid=$(cat "$D/$n.pid")
+      pkill -TERM -s "$sid" 2>/dev/null
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do running "$n" || break; sleep 0.2; done
+      pkill -KILL -s "$sid" 2>/dev/null
+      [ -f "$D/$n.exit" ] || echo 143 > "$D/$n.exit"
+      echo "Stopped job $n."
+    else
+      echo "Job $n was not running."; state "$n"
+    fi
+    ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,114 @@
+'use strict';
+// Tests for the egress proxy. Run with: node --test runner/test/*.test.js
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const net = require('net');
+const { parseRule, matcher, privateIp, publicLookup, createProxy, target, REGISTRIES } = require('../egress');
+
+const listen = server => new Promise(r => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+// Sends raw bytes to the proxy and returns everything that comes back until the other side closes (or `until` matches).
+function raw(port, text, until) {
+  return new Promise((resolve, reject) => {
+    const s = net.connect(port, '127.0.0.1'); let buf = '';
+    s.on('connect', () => s.write(text));
+    s.on('data', d => { buf += d; if (until && until.test(buf)) { s.destroy(); resolve(buf); } });
+    s.on('close', () => resolve(buf)); s.on('error', reject);
+    setTimeout(() => { s.destroy(); resolve(buf); }, 4000).unref();
+  });
+}
+// Every name resolves to this machine, so the tests need no internet. The real lookup is tested on its own below.
+const local = (host, opts, cb) => { if (typeof opts === 'function') { cb = opts; opts = {}; } return opts && opts.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4); };
+
+test('host rules', () => {
+  assert.deepStrictEqual(parseRule(' GitHub.com '), { host: 'github.com', sub: false, port: 0, text: 'github.com' });
+  assert.deepStrictEqual(parseRule('*.Example.org.'), { host: 'example.org', sub: true, port: 0, text: '*.example.org' });
+  assert.strictEqual(parseRule('https://api.example.com/v1/x').text, 'api.example.com');
+  assert.strictEqual(parseRule('example.com:8443').port, 8443);
+  for (const bad of ['', 'localhost', '10.0.0.1', '1.2.3.4:80', '*', '*.com', 'a..b.com', 'exa mple.com', 'example.com:0', 'example.com:99999', '-a.example.com', '[::1]', 'http://'])
+    assert.strictEqual(parseRule(bad), null, bad);
+  assert.ok(REGISTRIES.every(parseRule), 'every built-in registry host is a valid rule');
+});
+
+test('matching', () => {
+  const allow = matcher(['github.com', '*.example.org', 'odd.example.net:8443']);
+  assert.ok(allow('github.com', 443)); assert.ok(allow('GitHub.com.', 80));
+  assert.ok(!allow('github.com', 22), 'only 443 and 80 without an explicit port');
+  assert.ok(!allow('api.github.com', 443), 'no subdomains unless asked');
+  assert.ok(!allow('evilgithub.com', 443)); assert.ok(!allow('github.com.evil.io', 443));
+  assert.ok(allow('a.example.org', 443)); assert.ok(allow('a.b.example.org', 443));
+  assert.ok(!allow('example.org', 443), 'the wildcard is for subdomains only');
+  assert.ok(!allow('badexample.org', 443));
+  assert.ok(allow('odd.example.net', 8443)); assert.ok(!allow('odd.example.net', 443));
+  assert.ok(!allow('127.0.0.1', 443)); assert.ok(!allow('::1', 443)); assert.ok(!allow('', 443));
+  assert.ok(!matcher([])('github.com', 443), 'an empty list allows nothing');
+});
+
+test('private addresses', () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:127.0.0.1'])
+    assert.ok(privateIp(ip), ip);
+  for (const ip of ['1.1.1.1', '8.8.8.8', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8'])
+    assert.ok(!privateIp(ip), ip);
+});
+
+test('the real lookup refuses names that point at this machine', async () => {
+  const err = await new Promise(r => publicLookup('localhost', {}, e => r(e)));
+  assert.strictEqual(err && err.code, 'EPRIVATE');
+});
+
+test('CONNECT targets', () => {
+  assert.deepStrictEqual(target('Example.com:443'), { host: 'example.com', port: 443 });
+  assert.deepStrictEqual(target('[::1]:8080'), { host: '::1', port: 8080 });
+  for (const bad of ['example.com', 'example.com:', ':443', 'a b:443', 'example.com:70000', 'http://example.com:80/', ''])
+    assert.strictEqual(target(bad), null, bad);
+});
+
+test('tunnels only to allowed hosts', async t => {
+  const echo = net.createServer(s => { s.on('data', d => s.write('echo:' + d)); s.on('error', () => {}); });
+  const echoPort = await listen(echo);
+  const blocked = [];
+  const proxy = createProxy({ allow: matcher([`ok.test:${echoPort}`]), lookup: local, onBlocked: (h, p) => blocked.push(`${h}:${p}`) });
+  const port = await listen(proxy);
+  t.after(() => { echo.close(); proxy.close(); proxy.closeAllConnections(); });
+
+  const ok = await raw(port, `CONNECT ok.test:${echoPort} HTTP/1.1\r\nHost: ok.test:${echoPort}\r\n\r\nhello`, /echo:hello/);
+  assert.match(ok, /^HTTP\/1\.1 200 /); assert.match(ok, /echo:hello/);
+
+  const no = await raw(port, `CONNECT evil.test:${echoPort} HTTP/1.1\r\nHost: evil.test\r\n\r\n`);
+  assert.match(no, /^HTTP\/1\.1 403 /); assert.match(no, /x-sleutel-egress: blocked/); assert.match(no, /evil\.test/);
+  assert.deepStrictEqual(blocked, [`evil.test:${echoPort}`]);
+
+  assert.match(await raw(port, `CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\n\r\n`), /^HTTP\/1\.1 403 /, 'an address instead of a name is refused');
+  assert.match(await raw(port, `CONNECT ok.test:1 HTTP/1.1\r\n\r\n`), /^HTTP\/1\.1 403 /, 'another port of an allowed host is refused');
+  assert.match(await raw(port, 'CONNECT nonsense HTTP/1.1\r\n\r\n'), /^HTTP\/1\.1 400 /);
+});
+
+test('a name that resolves to a private address is refused even when it is on the list', async t => {
+  const proxy = createProxy({ allow: () => true });          // the real lookup
+  const port = await listen(proxy);
+  t.after(() => { proxy.close(); proxy.closeAllConnections(); });
+  const r = await raw(port, 'CONNECT localhost:443 HTTP/1.1\r\n\r\n');
+  assert.match(r, /^HTTP\/1\.1 403 /); assert.match(r, /not on the public internet/);
+});
+
+test('plain http goes through for allowed hosts only', async t => {
+  const seen = [];
+  const web = http.createServer((req, res) => { seen.push({ url: req.url, host: req.headers.host, via: req.headers['proxy-connection'] }); let n = 0; req.on('data', d => { n += d.length; }); req.on('end', () => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(`hello ${req.method} ${n}`); }); });
+  const webPort = await listen(web);
+  const proxy = createProxy({ allow: matcher([`ok.test:${webPort}`]), lookup: local });
+  const port = await listen(proxy);
+  t.after(() => { web.close(); proxy.close(); proxy.closeAllConnections(); });
+  const get = (url, opts = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: url, method: opts.method || 'GET', headers: { host: new URL(url).host, 'proxy-connection': 'keep-alive', ...(opts.headers || {}) } }, res => { let b = ''; res.on('data', d => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, body: b, headers: res.headers })); });
+    req.on('error', reject); req.end(opts.body);
+  });
+  const ok = await get(`http://ok.test:${webPort}/a/b?c=1`);
+  assert.strictEqual(ok.status, 200); assert.strictEqual(ok.body, 'hello GET 0');
+  assert.deepStrictEqual(seen[0], { url: '/a/b?c=1', host: `ok.test:${webPort}`, via: undefined });
+  const post = await get(`http://ok.test:${webPort}/up`, { method: 'POST', body: 'x'.repeat(5000) });
+  assert.strictEqual(post.body, 'hello POST 5000');
+  const no = await get(`http://evil.test:${webPort}/`);
+  assert.strictEqual(no.status, 403); assert.strictEqual(no.headers['x-sleutel-egress'], 'blocked');
+  assert.strictEqual((await get(`http://127.0.0.1:${webPort}/`)).status, 403);
+  assert.strictEqual(seen.length, 2, 'refused requests never reach the web server');
+});

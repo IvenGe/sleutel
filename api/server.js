@@ -167,6 +167,39 @@ function decodeBody(buf, type) {
 const fetchCount = new Map();   // per user: at most 60 pages a minute
 function fetchAllowed(email) { const now = Date.now(), l = (fetchCount.get(email) || []).filter(t => now - t < 60000); if (l.length >= 60) return false; l.push(now); fetchCount.set(email, l); return true; }
 
+/* ---------------- sandbox: limits and the log ---------------- */
+// Sandbox commands: at most 120 a minute per person, and a log per person of what was run on the server.
+const runCount = new Map();
+function runAllowed(email) { const now = Date.now(), l = (runCount.get(email) || []).filter(t => now - t < 60000); if (l.length >= 120) return false; l.push(now); runCount.set(email, l); return true; }
+const auditFile = dir => path.join(dir, 'sandbox-log.jsonl');
+// With encryption on, the server keeps nothing readable of a chat, so the log leaves out the commands themselves.
+const lockSeen = new Map();
+function locked(dir) {
+  const c = lockSeen.get(dir); if (c && Date.now() - c.at < 30000) return c.lock;
+  const lock = !!((readJson(path.join(dir, 'settings.json'), null) || {}).data || {}).lock;
+  lockSeen.set(dir, { at: Date.now(), lock }); return lock;
+}
+function audit(dir, what, fwd, status, buf) {
+  try {
+    const e = { t: Date.now(), what };
+    if (what === 'stop') Object.assign(e, { box: fwd.box, env: fwd.env, wipe: fwd.wipe || undefined });
+    else {
+      let j = {}; try { j = JSON.parse(buf.toString('utf8')); } catch {}
+      if (j.resend || j.setup === 'running' || j.setup === 'ready') return;          // the command did not run yet
+      Object.assign(e, { chat: fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: locked(dir) ? undefined : fwd.command.slice(0, 2000) });
+      if (status !== 200) e.error = String(j.error || status).slice(0, 300);
+      else if (j.setup === 'failed') e.error = 'setup failed with exit code ' + j.code;
+      else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: j.blocked, killed: (j.disk && j.disk.killed) || undefined });
+    }
+    const f = auditFile(dir);
+    try { if (fs.statSync(f).size > 1024 * 1024) { const l = fs.readFileSync(f, 'utf8').split('\n'); fs.writeFileSync(f, l.slice(Math.floor(l.length / 2)).join('\n'), { mode: 0o600 }); } } catch {}
+    fs.appendFileSync(f, JSON.stringify(e) + '\n', { mode: 0o600 });
+  } catch (err) { console.error('sandbox log', err.message); }
+}
+function auditRead(dir) {
+  try { return fs.readFileSync(auditFile(dir), 'utf8').split('\n').filter(Boolean).slice(-300).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse(); } catch { return []; }
+}
+
 /* ---------------- scheduled tasks: run on the server, the answer is added to a chat ---------------- */
 const BASES = { anthropic: process.env.BASE_ANTHROPIC || 'https://api.anthropic.com/v1', openai: process.env.BASE_OPENAI || 'https://api.openai.com/v1', deepseek: process.env.BASE_DEEPSEEK || 'https://api.deepseek.com' };
 function zoned(ms, tz) {   // the wall-clock parts of an instant in a time zone
@@ -438,17 +471,32 @@ async function handle(req, res) {
   }
 
   // Sandbox computer: commands from the chat model run in a locked-down container (see runner/runner.js).
-  const sb = /^\/sandbox\/(run|file|stop|status)$/.exec(p);
+  // The browser says which environment a command runs in; the runner checks and caps everything in it.
+  if (p === '/sandbox/audit' && req.method === 'GET') return send(res, 200, { entries: auditRead(a.dir), text: !locked(a.dir) });
+  if (p === '/sandbox/audit' && req.method === 'DELETE') { try { fs.unlinkSync(auditFile(a.dir)); } catch {} return send(res, 200, { ok: true }); }
+  const sb = /^\/sandbox\/(run|file|log|stop|status)$/.exec(p);
   if (sb && req.method === 'POST') {
     if (!RUNNER_URL || !RUNNER_TOKEN) return send(res, 503, { error: 'The sandbox is not installed on the server. Run install.sh again.' });
-    const b = await body(req), owner = path.basename(a.dir);
-    if (sb[1] !== 'stop' && sb[1] !== 'status' && !ID.test(b.session || '')) return send(res, 400, { error: 'session' });
-    const fwd = { owner, session: b.session, ...(sb[1] === 'run' ? { command: String(b.command || ''), timeout: Math.min(90, Math.max(1, +b.timeout || 60)), internet: !!b.internet, files: Array.isArray(b.files) ? b.files.slice(0, 30) : [] } : {}), ...(sb[1] === 'file' ? { path: String(b.path || '') } : {}) };
+    const b = await body(req), owner = path.basename(a.dir), what = sb[1];
+    const box = typeof b.box === 'string' ? b.box.slice(0, 64) : undefined, session = ID.test(b.session || '') ? b.session : undefined;
+    let fwd;
+    if (what === 'run') {
+      if (!session) return send(res, 400, { error: 'session' });
+      if (!runAllowed(email)) return send(res, 429, { error: 'Too many commands in a minute. Wait a moment.' });
+      const env = b.env && typeof b.env === 'object' && !Array.isArray(b.env) ? b.env : undefined;
+      if (env && JSON.stringify(env).length > 65536) return send(res, 400, { error: 'The description of this environment is too large.' });
+      fwd = { owner, session, command: String(b.command || ''), timeout: Math.min(90, Math.max(1, +b.timeout || 60)), internet: !!b.internet, files: Array.isArray(b.files) ? b.files.slice(0, 30) : [],
+        env, gen: typeof b.gen === 'string' ? b.gen.slice(0, 40) : undefined, has: Math.max(0, Math.min(1000, +b.has || 0)) };
+    } else if (what === 'file') fwd = { owner, box, session, path: String(b.path || '') };
+    else if (what === 'log') fwd = { owner, box };
+    else if (what === 'stop') fwd = { owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, wipe: !!b.wipe };
+    else fwd = { owner, detail: !!b.detail };
     let r;
-    try { r = await fetch(RUNNER_URL + '/' + sb[1], { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': RUNNER_TOKEN }, body: JSON.stringify(fwd), signal: AbortSignal.timeout(110000) }); }
+    try { r = await fetch(RUNNER_URL + '/' + what, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': RUNNER_TOKEN }, body: JSON.stringify(fwd), signal: AbortSignal.timeout(110000) }); }
     catch { return send(res, 502, { error: 'The sandbox service is not reachable.' }); }
     const buf = Buffer.from(await r.arrayBuffer());
-    res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(sb[1] === 'file' ? { 'content-disposition': 'attachment' } : {}) });
+    if (what === 'run' || what === 'stop') audit(a.dir, what, fwd, r.status, buf);
+    res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(what === 'file' ? { 'content-disposition': 'attachment' } : {}) });
     return res.end(buf);
   }
 

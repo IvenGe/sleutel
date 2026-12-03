@@ -357,6 +357,14 @@ svg{display:block;flex:none}
 .cmd-body pre.cmd-in{color:var(--accent)}
 .cmd-body .cmd-exit{display:block;margin-top:6px;color:var(--faint);font-size:12px}
 .cmd-body .cmd-exit.is-bad{color:var(--danger)}
+.cmd-body .cmd-note{display:block;margin-top:4px;color:var(--muted);font-size:12px}
+.cmd-ask{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.cmd-ask span{flex-basis:100%;color:var(--text);font-size:13px}
+.cmd-ask .btn{height:30px;padding:0 12px;font-size:13px}
+.field textarea.code,.pn-log{font:12.5px/1.5 var(--mono)}
+.pn-log{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);border-radius:8px;padding:10px 12px;max-height:55vh;overflow:auto}
+.pn-on{align-self:center;padding:0 6px;color:var(--accent);font-size:13px;white-space:nowrap}
+.pn-main code{font:12.5px var(--mono);color:var(--text);overflow-wrap:anywhere}
 .sbx-files{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:13px;color:var(--muted)}
 .steps-head .is-timed{font-variant-numeric:tabular-nums}
 .step-body{padding:0 14px 12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow-y:auto;font-size:13.5px;color:var(--muted)}
@@ -903,7 +911,7 @@ function writeChatsLocal() {
 // With encryption on, everything sent is sealed with the passphrase key first: the server only ever sees ciphertext.
 const SYNC = (() => {
   const meta = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, read(LS_SYNC, {}));
-  let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, carry = [];
+  let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [];
   const tooBig = new Set();
   const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
   const hash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; };
@@ -1037,7 +1045,7 @@ const SYNC = (() => {
       if (carry.length) { carry.forEach(c => { if (!chats.some(x => x.id === c.id)) chats.push(c); }); carry = []; changed = true; }
       meta.since = r.now; saveMeta();
       if (changed) { writeChatsLocal(); renderAll(); }
-      lastOk = Date.now(); paint('ok');
+      lastOk = Date.now(); pulled = true; paint('ok');
     } catch (e) { paint(e.auth ? 'expired' : 'offline'); }
     finally { busy = false; }
     if (again) { again = false; pull(); return; }
@@ -1080,7 +1088,7 @@ const SYNC = (() => {
   }
   function forgetDevice() { forget(ACCT); try { localStorage.removeItem('sleutel.account'); } catch {} location.href = '/cdn-cgi/access/logout'; }
   const wrap = async v => S.lock ? { enc: await seal(v, vaultKey) } : v;
-  return { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT, api, open, wrap, paused };
+  return { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT, api, open, wrap, paused, fresh: () => pulled };   // fresh: this account's settings have arrived from the server
 })();
 
 /* ================= theme + chrome ================= */
@@ -1808,11 +1816,15 @@ function stepsEl(m, live) {
       if (st.error) sub = st.error === 'max_uses_exceeded' ? 'search limit reached' : `search failed (${st.error})`;
       if (st.results && st.results.length) { body = el('div', 'step-body'); st.results.slice(0, 12).forEach(r => { if (!/^https?:/i.test(r.url)) return; const a = el('a'); a.href = r.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = r.title; const h = el('span'); h.textContent = hostOf(r.url); a.appendChild(h); body.appendChild(a); }); }
     } else if (st.t === 'cmd') {
-      label = st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') : 'Running a command'; sub = (st.command || '').split('\n')[0].slice(0, 90);
+      const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live;
+      label = asking ? 'Wants to run a command' : waiting ? 'Setting up the environment' : st.skipped || (st.ask && !st.done) ? 'Command not run' : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') : 'Running a command'; sub = (st.command || '').split('\n')[0].slice(0, 90);
       body = el('div', 'step-body cmd-body');
       const pin = el('pre', 'cmd-in'); pin.textContent = '$ ' + (st.command || ''); body.appendChild(pin);
+      if (asking) { body.appendChild(sandboxAskEl(st)); box.open = true; }
+      if (waiting) { const pw = el('pre'); pw.textContent = st.wait; body.appendChild(pw); }
       if (st.output) { const po = el('pre'); po.textContent = st.output; body.appendChild(po); }
-      if (st.done) { const ex = el('span', 'cmd-exit' + (st.exit ? ' is-bad' : '')); ex.textContent = st.error ? st.error : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`; body.appendChild(ex); }
+      if (st.done) { const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : '')); ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`; body.appendChild(ex); }
+      if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
     } else if (st.t === 'agent') {
       label = st.label; sub = st.reason || '';
       if (st.text) { body = el('div', 'step-body'); body.textContent = st.text; }
@@ -1825,7 +1837,7 @@ function stepsEl(m, live) {
     const l = el('span', 'step-label'); l.textContent = label; row.appendChild(l);
     if (sub) { const sp = el('span', 'step-sub'); sp.textContent = sub; row.appendChild(sp); }
     if (body) row.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
-    if (body) { const su = uiOf(st); keepOpen(wrap, su, false); keepScroll(body, su, isLive); }
+    if (body) { const su = uiOf(st); keepOpen(wrap, su, false); keepScroll(body, su, isLive); if (st.t === 'cmd' && st.ask && live && !st.done) wrap.open = true; }   // a question to the user is never folded away
     wrap.appendChild(row); if (body) wrap.appendChild(body); box.appendChild(wrap);
   });
   return box;
@@ -2184,7 +2196,11 @@ async function runAssistant(chat, opts = {}) {
     if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
     if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
     const sbx = sandboxReady(chat, prov) && !opts.noTools;
-    if (sbx) sys = [sys, sandboxHint()].filter(Boolean).join('\n\n');
+    if (sbx) {
+      // The hint names what the server offers; wait for that the first time, but never long.
+      if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
+      sys = [sys, sandboxHint(chat)].filter(Boolean).join('\n\n');
+    }
     const effort = routed && prov !== 'local' ? capEffort(S.effort, level) : S.effort, okKey = `${api}:${model}:${effort}`;
     let common, url = baseOf(prov), head = headers(prov, keyOf(prov));
     if (api === 'anthropic') {
@@ -3976,7 +3992,7 @@ const SET_TABS = [
   ['look', 'Appearance', () => I.palette, 'Theme, colour, text size and width.'],
   ['memory', 'Memory', () => I.brain, 'What Sleutel remembers about you across chats.'],
   ['usage', 'Usage & costs', () => I.coin, 'What your use of the AI services costs.'],
-  ['auto', 'Automation', () => I.clock, 'The sandbox computer, scheduled tasks and shared links.'],
+  ['auto', 'Automation', () => I.clock, 'The sandbox computer and its environments, scheduled tasks and shared links.'],
   ['privacy', 'Privacy & data', () => I.shield, 'Encryption, backups and deleting your chats.'],
   ['account', 'Account', () => I.globe, 'Your account and sync between devices.'],
 ];
@@ -4056,99 +4072,451 @@ function keepScroll(body, u, live) {
 const clock = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 function liveLabel(steps) {
   const last = steps[steps.length - 1] || {};
+  if (steps.some(x => x.t === 'cmd' && x.ask && !x.done)) return 'Waiting for your OK…';
+  if (steps.some(x => x.t === 'cmd' && x.wait && !x.done)) return 'Setting up the environment…';
   return last.t === 'think' && !last.done ? 'Thinking…' : last.t === 'search' && !last.done ? 'Searching the web…' : last.t === 'agent' ? 'Agents discussing…' : last.t === 'tool' && !last.done ? 'Using a tool…' : last.t === 'cmd' && !last.done ? 'Running a command…' : 'Working…';
 }
 setInterval(() => document.querySelectorAll('.steps-head .is-timed').forEach(h => { if (h.isConnected) h.textContent = h.dataset.base + ' ' + clock(Date.now() - +h.dataset.t0); }), 1000);
 /* ================= sandbox computer ================= */
+// Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
+// from, what it may reach on the network, how much memory, CPU and disk it gets, and the scripts that prepare it.
+// The server checks and caps all of that (runner/runner.js). A chat without an environment of your own uses the
+// built-in default: a fresh sandbox per chat, in memory.
 if (!S.sandbox || typeof S.sandbox !== 'object') S.sandbox = { on: false, internet: true };
 const SANDBOX_MAX_ROUNDS = 30;
-const RUN_TOOL = { name: 'run_command', description: 'Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands for this chat (working folder /workspace).',
+const RUN_TOOL = { name: 'run_command', description: 'Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).',
   parameters: { type: 'object', properties: { command: { type: 'string', description: 'The bash command or script to run.' }, timeout_seconds: { type: 'integer', description: 'Time limit, 1 to 90 seconds (default 60).' } }, required: ['command'] } };
 const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat);
-function sandboxHint() {
-  return `# Your sandbox computer
-You can run commands with the run_command tool in an isolated Linux sandbox that belongs to this chat (Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools; you are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g).
-- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.
-- ${S.sandbox.internet ? 'It has internet access (public websites only).' : 'It has NO internet access.'} Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.
-- The sandbox is deleted after an hour without use; it cannot see the user's own computer or the server.
-- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don't paste long raw output.`;
+
+/* ---- environments ---- */
+const sbxEnvs = () => Array.isArray(S.sandbox.envs) ? S.sandbox.envs : [];
+const envById = id => sbxEnvs().find(e => e && e.id === id) || null;
+// The environment of a chat: the one it ran its first command in, else the one picked for new chats. null: the default.
+const envOfChat = chat => envById(chat && typeof chat.envId === 'string' ? chat.envId : S.sandbox.env || '');
+const envName = e => e ? e.name || 'Environment' : 'Default';
+const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
+const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
+// What the server needs to know of an environment; the name and the notes for the model stay here.
+const envSpec = e => ({ id: e.id, image: e.image || 'base', net: e.net || 'none', hosts: e.hosts || [], registries: !!e.registries, scope: e.scope === 'shared' ? 'shared' : 'chat', storage: e.storage === 'disk' ? 'disk' : 'ram',
+  memMb: e.memMb, cpus: e.cpus, pids: e.pids, diskMb: e.diskMb, idleMin: e.idleMin, setup: e.setup || '', start: e.start || '', vars: e.vars || {} });
+// An environment that comes with Sleutel, as an option next to the default one: for working on the ARTEX project.
+// It builds and tests the code; its network reaches only GitHub and the package registries.
+const ARTEX_ENV = () => ({ id: 'artex', name: 'ARTEX', image: 'dev', scope: 'shared', storage: 'disk', diskMb: 8192, net: 'limited', registries: true, hosts: [], memMb: 4096, cpus: 2, pids: 1024, idleMin: 120,
+  setup: `# Runs once, when the workspace of this environment is made. Safe to run again after a failure.
+[ -d /workspace/artex/.git ] || git clone https://github.com/BaaRai/ARTEX /workspace/artex
+cd /workspace/artex
+go mod download
+(cd web && npm ci --no-audit --no-fund)
+# A PostgreSQL of its own for the tests, like the one in the project's CI.
+if [ ! -f ~/pg/PG_VERSION ]; then
+  rm -rf ~/pg && printf 'testpass\\n' > /tmp/pgpass
+  initdb -D ~/pg -U artex --pwfile=/tmp/pgpass --auth-local=trust --auth-host=scram-sha-256 > /dev/null
+  rm /tmp/pgpass
+  pg_ctl -D ~/pg -o "-k /tmp -c listen_addresses=localhost" -l ~/pg.log -w start
+  createdb -h /tmp -U artex artextest
+  pg_ctl -D ~/pg -m fast -w stop
+fi`,
+  start: `# Runs every time the sandbox starts: the database for the tests.
+pgrep -x postgres > /dev/null || rm -f ~/pg/postmaster.pid
+pg_ctl -D ~/pg -o "-k /tmp -c listen_addresses=localhost" -l ~/pg.log -w start`,
+  vars: { ARTEX_PG_DSN: 'postgres://artex:testpass@localhost:5432/artextest?sslmode=disable' },
+  notes: `The ARTEX project (github.com/BaaRai/ARTEX: a Go module with a Next.js web UI in web/) is checked out in /workspace/artex, with its Go modules and npm packages already downloaded.
+Go: go build ./... && go vet ./... ; formatting: gofmt -l . ; tests: env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy go test -p 1 ./... (always -p 1: the packages share one database; without the proxy variables, because some tests open connections of their own that must not go through the proxy of this sandbox). The tests use the PostgreSQL 16 that the start script runs on localhost:5432; ARTEX_PG_DSN is set.
+Web UI, in web/: npx biome ci . ; npx tsc --noEmit ; npm run test:<name> (see package.json) ; npm run build:static. Shell scripts: shellcheck -S warning <files>.
+A full build takes a few minutes and the full test run much longer: start them with the job helper and test one package at a time where you can (go test ./config).
+This sandbox is for reading, building and testing the code. It reaches GitHub and the package registries and nothing else, and it is not for scanning or attacking anything.` });
+// Environments that come with Sleutel are added once, so one that was deleted stays deleted. Not before the settings
+// of this account have arrived from the server: adding to an older copy would overwrite the newer one there.
+function seedEnvs() {
+  if (!SYNC.on() || !SYNC.fresh() || SYNC.paused()) return;
+  const seeded = S.sandbox.seeded || {};
+  if (seeded.artex) return;
+  if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = [];
+  if (!envById('artex')) S.sandbox.envs.push(ARTEX_ENV());
+  S.sandbox.seeded = { ...seeded, artex: 1 }; saveSettings();
 }
-const sbxSent = new Map();   // chat id -> when its attached files were last put in the sandbox
+
+/* ---- what the server offers ---- */
+async function sbxCall(route, body, signal) {
+  const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
+  const j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status });
+  return j;
+}
+// Images, network modes, limits and this user's sandboxes. Kept for a minute; detail also asks how each sandbox's setup stands.
+let sbxInfo = null, sbxInfoAt = 0, sbxInfoBusy = null;
+function sbxLoad(fresh, detail) {
+  if (!SYNC.on()) return Promise.resolve(null);
+  if (!fresh && sbxInfo && Date.now() - sbxInfoAt < 60000) return Promise.resolve(sbxInfo);
+  if (sbxInfoBusy && !fresh) return sbxInfoBusy;
+  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); return j; }, () => null).finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
+  return sbxInfoBusy = p;
+}
+const sbxNew = () => !!(sbxInfo && Array.isArray(sbxInfo.images));   // false: the server is older and only knows the default sandbox
+const imageTitle = key => { const im = sbxNew() && sbxInfo.images.find(i => i.key === (key || 'base')); return im ? im.title : (key || 'base') === 'base' ? 'Base' : key === 'dev' ? 'Development' : key; };
+const envSummary = e => `${imageTitle(e.image)} image · ${NET_TEXT[envNet(e)]} · ${e.scope === 'shared' ? 'one workspace for all chats, kept on disk' : e.storage === 'disk' ? 'a sandbox per chat, on disk' : 'a sandbox per chat, in memory'}`;
+
+/* ---- what the model is told ---- */
+const SBX_BASE = 'Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools';
+function sandboxHint(chat) {
+  const e = envOfChat(chat), info = sbxNew() ? sbxInfo : null, d = info ? info.defaults : {}, cap = info ? info.limits : {};
+  const img = info ? info.images.find(i => i.key === ((e && e.image) || 'base')) : null;
+  const net = envNet(e), shared = !!e && e.scope === 'shared', disk = shared || (!!e && e.storage === 'disk');
+  const lim = (v, dflt, max) => Math.round(Math.min(+v || dflt, max || Infinity));
+  const idle = lim(e && e.idleMin, d.idleMin || 60, cap.idleMin), mem = lim(e && e.memMb, d.memMb || 0, cap.memMb), room = disk ? lim(e.diskMb, d.diskMb || 2048, cap.diskMb) : 0;
+  const reach = e ? [e.registries ? 'GitHub and the package registries of npm, PyPI, Go and Rust' : '', (e.hosts || []).slice(0, 40).join(', ')].filter(Boolean).join(', and ') : '';
+  return '# Your sandbox computer\n' + [
+    `You can run commands with the run_command tool in an isolated Linux sandbox ${shared ? `that all chats of the user in the environment “${envName(e)}” share, so files and programs from their other chats can be there too` : 'that belongs to this chat'}. ${img && img.hint ? img.hint : `It has ${SBX_BASE}.`} You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.`,
+    '- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.',
+    net === 'open' ? '- It has internet access (public websites only).'
+      : net === 'limited' ? `- Its network is limited to ${reach || 'the hosts the user listed'}, through a proxy that is already set up for curl, git, pip, npm and go (the HTTP_PROXY and HTTPS_PROXY variables). Every other host is refused with “Blocked by the network allowlist”. When you need a host that is refused, say which one, so the user can add it to this environment in Settings. A program or test that talks to servers it starts itself can trip over the proxy; run that one with “env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy COMMAND”.`
+        : '- It has NO internet access.',
+    info ? '- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND” runs it in the background, “job wait NAME [SECONDS]” waits and prints its new output (exit code 75 means it is still running), and there are “job log NAME”, “job list” and “job stop NAME”.'
+      : '- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.',
+    disk ? `- ${shared ? `The workspace is kept on the server between chats: after ${idle} minutes without use the programs in it stop, the files stay.` : `The sandbox and its files are deleted after ${idle} minutes without use.`} /workspace and the home folder may hold ${room} MB together; going over that stops everything that runs in the sandbox.`
+      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in memory (about 1 GB).`,
+    mem ? `- It has ${mem} MB of memory; a program that needs more is killed (exit code 137).` : '',
+    '- It cannot see the user\'s own computer or the server.',
+    e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
+    e && e.notes ? `- About this environment, from the user:\n${e.notes}` : '',
+    '- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don\'t paste long raw output.',
+  ].filter(Boolean).join('\n');
+}
+
+/* ---- asking before a command runs ---- */
+// With "risky", Sleutel asks for commands that reach outside the sandbox or throw away work that is kept. The list
+// is a help, not a guarantee: a command can do these things in ways no list can see. "Always" asks for every command.
+const RISKS = [
+  ['out', /\bgit\s+(push|send-email)\b/, 'pushes to a git server'],
+  ['out', /\b(curl|wget|http|https|xh)\b[^|;&\n]*\s(-X\s*(POST|PUT|PATCH|DELETE)|--request[= ]\s*(POST|PUT|PATCH|DELETE)|-d\b|--data\S*|-F\b|--form\S*|-T\b|--upload-file|--post-data|--post-file|--body-data|--body-file|--method)/i, 'sends data to a website'],
+  ['out', /\b(scp|sftp|rsync|ssh|nc|ncat|netcat|telnet|ftp|lftp)\s/, 'connects to another computer'],
+  ['out', /\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgh\s+\w+\s+(create|merge|delete|close|edit|comment)\b/, 'publishes or changes something online'],
+  ['kept', /\brm\s+(-\w+\s+)*-\w*[rR]\w*\s+(-\w+\s+)*(--\s+)?["']?(\/workspace|~|\/home\/sandbox|\$HOME|\.|\*)\/?\*?["']?(\s|;|&|$)/, 'deletes a whole workspace or home folder'],
+  ['kept', /\bgit\s+(reset\s+--hard|clean\s+-\w*f)|\bdropdb\b|\bdrop\s+(database|table|schema)\b/i, 'throws work away that cannot be brought back'],
+];
+function riskOf(command, e) {
+  const out = envNet(e) !== 'none', kept = !!e && e.scope === 'shared';
+  const hit = RISKS.find(([kind, re]) => (kind === 'out' ? out : kept) && re.test(command));
+  return hit ? hit[2] : '';
+}
+const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
+function sandboxAskEl(st) {
+  const w = el('div', 'cmd-ask'), why = el('span'), go = v => () => { const a = uiOf(st).answer; if (a) a(v); };
+  why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
+  w.append(why, pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), pbtn('Run all in this reply', go('all')));
+  return w;
+}
+
+/* ---- running a command ---- */
+const sbxState = new Map();         // chat + environment -> { gen, up, sigs: the attachments that are in that sandbox, at }
 const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
+const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+const sbxPause = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal && signal.aborted) return reject(aborted());
+  const t = setTimeout(resolve, ms); if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(aborted()); }, { once: true });
+});
 async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const st = c.st || {}; st.done = false;
   if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
   const command = unmaskText(chat, String(c.input.command || '')); st.command = command; queue();
   if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
-  let files = [];
-  if (!sbxSent.has(chat.id) || Date.now() - sbxSent.get(chat.id) > 50 * 60000) {
-    let total = 0; files = runFiles(chat).filter(f => (total += f.bytes.length) <= 20e6).map(f => ({ name: f.name, b64: bytesToB64(f.bytes) }));
+  const e = envOfChat(chat);
+  if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
+  const mode = S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
+  if (why && !sbxAllow.has(msg)) {
+    st.ask = why; queue();
+    let answer;
+    try {
+      answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
+    } finally { delete st.ask; uiOf(st).answer = null; }
+    if (answer === 'all') sbxAllow.add(msg);
+    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    queue();
   }
+  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again.
+  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat), sig = f => f.name + ':' + f.bytes.length;
+  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0 };
+  if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
+  const before = { gen: known.gen, up: known.up }, t0 = Date.now();
   let r;
   try {
-    const res = await fetch('/api/sandbox/run', { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' },
-      body: JSON.stringify({ session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, files }) });
-    r = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    if (!res.ok) throw new Error(r.error || `HTTP ${res.status}`);
-  } catch (e) {
-    if (e.name === 'AbortError') throw e;
-    st.error = 'The sandbox could not run it: ' + e.message; st.done = true; queue();
-    return `The sandbox could not run the command: ${e.message}`;
+    for (let again = 0; ; ) {
+      let total = 0; const send = all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
+      r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
+        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
+      if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); continue; }
+      send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known);
+      if (r.setup !== 'running' && r.setup !== 'ready') break;
+      // The environment's scripts are still at work: the command has not run yet. Show how far they are and ask again.
+      st.wait = r.setup === 'running' ? `The setup of ${e ? '“' + envName(e) + '”' : 'this environment'} is running. The end of its log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}` : 'Setup finished.'; queue();
+      if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
+      if (r.setup === 'running') await sbxPause(1500, signal);
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; st.done = true; queue();
+    return `The sandbox could not run the command: ${err.message}`;
   }
-  sbxSent.set(chat.id, Date.now());
+  delete st.wait;
+  if (r.box) msg.sandboxBox = r.box;
+  const masked = t => maskOn(chat, prov) ? maskText(chat, t) : t;
+  const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
+  const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
+  if (r.setup === 'failed') {
+    Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
+    return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings (Automation), and restart the sandbox there to run the setup again.`);
+  }
+  const d = r.disk || null, killed = d ? d.killed : '', notes = [];
+  if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
+  else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
+  if (killed) notes.push(`Note: the sandbox was stopped, with everything running in it, because ${killed === 'server' ? 'the disk of the server is nearly full' : `its workspace went over the disk limit of ${d.quotaMb} MB`}. The files are kept (${d.usedMb} MB now). Remove what is not needed before you write more.`);
+  else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
+  else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
+  if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
+  if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
+  if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).`);
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
-  Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true });
+  Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : ''].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
-  const masked = t => maskOn(chat, prov) ? maskText(chat, t) : t;
-  return masked(`exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
+  return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
 }
-async function sandboxDownload(chat, f) {
+async function sandboxDownload(chat, m, f) {
   try {
-    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ session: chat.id, path: f.path }) });
+    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path: f.path } : { session: chat.id, path: f.path }) });
     if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
     const url = URL.createObjectURL(await res.blob()), a = el('a'); a.href = url; a.download = f.path.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-  } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after an hour without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
+  } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
 }
 function sandboxFilesEl(chat, m) {
   const w = el('div', 'sbx-files'), t = el('span'); t.textContent = 'From the sandbox:'; w.appendChild(t);
-  m.sandboxFiles.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${f.path} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, f)); w.appendChild(b); });
+  m.sandboxFiles.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${f.path} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, m, f)); w.appendChild(b); });
   return w;
 }
+
+/* ---- turning it on and choosing an environment ---- */
 function toggleSandbox() {
   if (!S.sandbox.on && !SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
 }
+// Picking an environment counts for the chat that is open and for new chats; other chats stay where they were.
+function pickEnv(id) {
+  if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  const c = current(); S.sandbox.env = id; S.sandbox.on = true;
+  if (c) { c.envId = id; saveChats(); }
+  saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
+}
+function openComputerMenu() {
+  seedEnvs(); sbxLoad();
+  const cur = envOfChat(current());
+  subMenu([
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, checked: !!S.sandbox.on, run: () => toggleSandbox() },
+    { heading: 'Environment' },
+    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur, run: () => pickEnv('') },
+    ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
+    { heading: 'Manage' },
+    { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
+    { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsTab('auto') },
+  ], { note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
+}
+
+/* ---- making and changing environments ---- */
+const HOST_RULE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}(:\d{1,5})?$/;
+const cleanHost = h => String(h).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+async function editEnv(e) {
+  const info = await sbxLoad();
+  if (!info) { toast('The server could not be reached.'); return; }
+  if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
+  const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n);
+  const values = e ? { ...e, hosts: (e.hosts || []).join('\n'), vars: Object.entries(e.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: e.storage === 'disk' ? 'disk' : 'ram' }
+    : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
+  const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
+  openEditor({ title: e ? 'Edit environment' : 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
+    fields: [
+      { id: 'name', label: 'Name', placeholder: 'For example: Website project' },
+      { id: 'image', label: 'Image: what the sandbox starts with', type: 'select', options: [...info.images.map(i => [i.key, `${i.title}${i.about ? ': ' + i.about : ''}`]), ...(e && !info.images.some(i => i.key === (e.image || 'base')) ? [[e.image, `${imageTitle(e.image)} (not installed on this server)`, true]] : [])],
+        help: 'Images are built on the server by install.sh. Your own image works too: see the README.' },
+      { id: 'scope', label: 'Sandboxes', type: 'select', half: true, options: [['chat', 'A separate sandbox for every chat'], ['shared', 'One sandbox for all chats, files are kept', !canDisk]],
+        help: 'A shared sandbox keeps its workspace until you reset it: right for a project you keep working on.' },
+      { id: 'storage', label: 'Files', type: 'select', half: true, show: v => v.scope !== 'shared', options: [['ram', 'In memory (about 1 GB)'], ['disk', 'On the disk of the server', !canDisk]],
+        help: canDisk ? 'Either way they are gone when the sandbox of a chat is removed.' : 'Storing on disk is turned off on this server.' },
+      { id: 'diskMb', label: 'Disk space, in MB', type: 'number', half: true, show: isDisk, placeholder: String(d.diskMb), attrs: { min: 256, max: cap.diskMb, step: 256 },
+        help: `At most ${cap.diskMb} MB. A sandbox that goes over it is stopped; its files stay.` },
+      { id: 'net', label: 'Network', type: 'select', options: [['none', 'No network'], ['limited', `Limited: only the hosts below${has('limited') ? '' : ' (not available on this server)'}`, !has('limited')], ['open', `Open: the public internet${has('open') ? '' : ' (turned off on this server)'}`, !has('open')]],
+        help: 'Never reachable: the server itself, other sandboxes and private networks.' },
+      { id: 'registries', label: 'Allow GitHub and the package registries (npm, PyPI, Go, Rust)', type: 'checkbox', show: v => v.net === 'limited' },
+      { id: 'hosts', label: 'Other hosts it may reach', type: 'textarea', mono: true, height: 70, show: v => v.net === 'limited', placeholder: 'api.example.com\n*.example.org',
+        help: 'One per line. *.example.org means every name under example.org. Ports 80 and 443, or add one: example.com:8443. This limits where a sandbox can connect; it does not make leaking data impossible, since allowed hosts such as GitHub accept uploads.' },
+      { id: 'memMb', label: 'Memory, in MB', type: 'number', half: true, placeholder: String(d.memMb), attrs: { min: 128, max: cap.memMb, step: 128 }, help: `At most ${cap.memMb} MB on this server.` },
+      { id: 'cpus', label: 'Processors', type: 'number', half: true, placeholder: String(d.cpus), attrs: { min: 0.25, max: cap.cpus, step: 0.25 }, help: `At most ${cap.cpus}.` },
+      { id: 'pids', label: 'Processes at the same time', type: 'number', half: true, placeholder: String(d.pids), attrs: { min: 64, max: cap.pids, step: 1 }, help: `At most ${cap.pids}. Builds and test runs need more than the usual ${d.pids}.` },
+      { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
+      { id: 'setup', label: 'Setup script', type: 'textarea', mono: true, placeholder: 'git clone https://github.com/you/project /workspace/project\ncd /workspace/project && npm ci',
+        help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace under “On the server” to run it again.` },
+      { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
+      { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value', help: 'One per line. Every command sees them, and so does the model: do not put passwords or keys here. They are kept with your settings, also when encryption is on.' },
+      { id: 'notes', label: 'Notes for the model', type: 'textarea', height: 90, placeholder: 'For example: the project is in /workspace/project. Run the tests with npm test.', help: 'Told to the model in every chat that uses this environment.' },
+    ],
+    onDelete: e ? async () => {
+      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it go back to the default environment.', 'Delete environment'))) return;
+      S.sandbox.envs = sbxEnvs().filter(x => x !== e); if (S.sandbox.env === e.id) S.sandbox.env = '';
+      saveSettings(); renderModes(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => { if ($('settings').open && setTab === 'auto') refreshTab(); });
+      toast('Environment deleted');
+    } : null,
+    onSave: v => {
+      if (!v.name) return 'Give the environment a name.';
+      if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return 'Another environment already has this name.';
+      const hosts = [...new Set(v.hosts.split(/[\s,]+/).map(cleanHost).filter(Boolean))];
+      const badHost = hosts.find(h => !HOST_RULE.test(h) || /^[\d.]+(:\d+)?$/.test(h));
+      if (v.net === 'limited' && badHost) return `“${badHost.slice(0, 60)}” is not a host name. Write it like example.com or *.example.com.`;
+      if (v.net === 'limited' && !hosts.length && !v.registries) return 'List at least one host or allow the package registries. For a sandbox that reaches nothing, pick “No network”.';
+      const vars = {};
+      for (const line of v.vars.split('\n')) {
+        if (!line.trim() || line.trim().startsWith('#')) continue;
+        const m = /^\s*([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/.exec(line);
+        if (!m) return `“${line.trim().slice(0, 40)}” is not a variable. Write one per line, as NAME=value.`;
+        vars[m[1]] = m[2];
+      }
+      if (v.setup.length > 20000) return 'The setup script is longer than 20,000 characters.';
+      if (v.start.length > 4000) return 'The start script is longer than 4,000 characters.';
+      const num = (x, lo, hi, step) => { const n = Number(x); return x !== '' && Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n)) / step) * step : undefined; };
+      const out = { name: v.name.slice(0, 60), image: v.image, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
+        memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
+        setup: v.setup, start: v.start, vars, notes: v.notes.slice(0, 4000) };
+      if (e) Object.assign(e, out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
+      saveSettings(); renderModes(); toast('Environment saved');
+    } });
+}
+
+/* ---- Settings › Automation ---- */
 function fillSandbox(box) {
   box.textContent = '';
-  const p = el('p', 'pn-note'); p.textContent = 'With Computer on (+ menu), the model can run commands in its own Linux container on your server: run code, convert files, test things. Every chat gets its own container: no access to your server or your files, limited memory and CPU, deleted after an hour without use.'; box.appendChild(p);
+  const p = el('p', 'pn-note'); p.textContent = 'With Computer on (+ menu), the model can run commands in a Linux sandbox on your server: run code, convert files, build and test things. A sandbox cannot reach your server or your files, runs as an ordinary user with limits on memory, processor, processes and disk, and is removed after a while without use.'; box.appendChild(p);
+  if (!SYNC.on()) { const n = el('p', 'pn-note'); n.textContent = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.'; box.appendChild(n); return; }
+  seedEnvs();
   const mk = (label, checked, fn) => { const l = el('label', 'checkline'), cb = el('input'); cb.type = 'checkbox'; cb.checked = checked; cb.addEventListener('change', () => fn(cb.checked)); l.append(cb, document.createTextNode(' ' + label)); box.appendChild(l); };
-  mk('Use the computer in chats', !!S.sandbox.on, v => { S.sandbox.on = v && SYNC.on(); saveSettings(); renderModes(); if (v && !SYNC.on()) { toast('Needs the Sleutel server'); refreshTab(); } });
-  mk('Allow internet access in the sandbox (public websites only)', !!S.sandbox.internet, v => { S.sandbox.internet = v; saveSettings(); });
-  const foot = el('div', 'pn-foot');
-  foot.appendChild(pbtn('Reset my sandboxes', async () => { try { await SYNC.api('POST', '/sandbox/stop', {}); sbxSent.clear(); toast('All your sandboxes were removed. The next command starts a fresh one.'); } catch { toast('The server could not be reached.'); } }));
-  box.appendChild(foot);
+  mk('Use the computer in chats', !!S.sandbox.on, v => { S.sandbox.on = v; saveSettings(); renderModes(); });
+  const ask = el('div', 'field'), al = el('label'), sel = el('select'); al.textContent = 'Ask before a command runs'; al.htmlFor = sel.id = 'sbxApprove';
+  [['never', 'Never: the model works on its own'], ['risky', 'For commands that send data out or throw kept work away'], ['always', 'Always: you approve every command']].forEach(([v, t]) => { const o = el('option'); o.value = v; o.textContent = t; sel.appendChild(o); });
+  sel.value = S.sandbox.approve || 'never'; sel.addEventListener('change', () => { S.sandbox.approve = sel.value; saveSettings(); });
+  const ah = el('p', 'help'); ah.textContent = 'You get the command to read, with Run and Skip. Whatever you choose here, a command can never do more than its sandbox allows.';
+  ask.append(al, sel, ah); box.appendChild(ask);
+
+  const head = el('div', 'set-sub'); head.textContent = 'Environments'; box.appendChild(head);
+  const pe = el('p', 'pn-note'); pe.textContent = 'An environment decides what a sandbox starts with (image, setup script) and what it gets and may reach (memory, disk, network). Pick one in the + menu under Computer; a chat stays in the environment it started in.'; box.appendChild(pe);
+  const forNew = S.sandbox.env || '';
+  const row = (title, sub, acts) => { const r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), a = el('div', 'pn-acts'); b.textContent = title; s.textContent = sub; main.append(b, s); a.append(...acts); r.append(main, a); box.appendChild(r); };
+  const use = id => { if (forNew === id) { const s = el('span', 'pn-on'); s.textContent = 'Used for new chats'; return s; } return pbtn('Use', () => { pickEnv(id); refreshTab(); }); };
+  row('Default', `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, [use(''), pbtn(S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', () => { S.sandbox.internet = !S.sandbox.internet; saveSettings(); refreshTab(); })]);
+  sbxEnvs().forEach(e => row(envName(e), envSummary(e), [use(e.id), pbtn('Edit', () => editEnv(e))]));
+  const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('New environment', () => editEnv(null), 'btn btn-primary')); box.appendChild(foot);
+
+  const h2 = el('div', 'set-sub'); h2.textContent = 'On the server'; box.appendChild(h2);
+  const srv = el('div'); box.appendChild(srv); fillSandboxServer(srv);
 }
-SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() });
-try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox }); } catch {}
+async function fillSandboxServer(box) {
+  const note = t => { const p = el('p', 'pn-note'); p.textContent = t; box.appendChild(p); return p; };
+  box.textContent = ''; note('Loading…');
+  const info = await sbxLoad(true, true);
+  if (!box.isConnected) return;
+  box.textContent = '';
+  if (!info) { note('The sandbox on the server could not be reached.'); return; }
+  if (!sbxNew()) { note('This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.'); box.appendChild(pbtn('Remove my sandboxes', async () => { try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch { toast('The server could not be reached.'); } })); return; }
+  const missing = sbxEnvs().filter(e => !info.images.some(i => i.key === (e.image || 'base')) || !info.nets.includes(e.net || 'none') || ((e.scope === 'shared' || e.storage === 'disk') && !info.storage.includes('disk')));
+  if (missing.length) note(`${missing.map(e => '“' + envName(e) + '”').join(', ')} cannot run on this server as ${missing.length > 1 ? 'they are' : 'it is'} set up: ${missing.length > 1 ? 'they need' : 'it needs'} an image, a network mode or disk storage that is not installed here. Run install.sh on the server again, or edit the environment.`);
+  const cap = info.limits, list = info.sandboxes || [];
+  const act = async (body, done) => { try { await sbxCall('stop', body); sbxState.clear(); toast(done); } catch (err) { toast(err.message || 'The server could not be reached.'); } if (box.isConnected) fillSandboxServer(box); };
+  if (!list.length) note('No sandboxes right now. One is made when a command runs.');
+  list.forEach(s => {
+    const e = envById(s.env), shared = s.scope === 'shared', r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), sp = el('span'), acts = el('div', 'pn-acts');
+    b.textContent = `${s.env === 'default' ? 'Default' : e ? envName(e) : 'An environment that was deleted'} · ${shared ? 'shared workspace' : 'sandbox of one chat'}`;
+    sp.textContent = [s.state === 'running' ? (s.busy ? 'running a command' : 'running') : s.state === 'stored' ? 'not running, files kept' : 'stopped', s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : '',
+      s.memMb ? `${s.memMb} MB memory` : '', s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
+      s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
+    main.append(b, sp);
+    if (s.state === 'running') acts.appendChild(pbtn('Setup log', () => openSetupLog(s)));
+    if (shared && s.state !== 'stored') acts.appendChild(pbtn('Stop', () => act({ box: s.box }, 'Stopped. Its files are kept; the next command starts it again.')));
+    if (shared) acts.appendChild(pbtn('Reset', async () => { if (await confirmDialog('Reset this workspace?', 'All files in it are deleted. The next command makes a new one and runs the setup script again.', 'Reset workspace')) act({ box: s.box, wipe: true }, 'The workspace was reset.'); }, 'btn btn-danger'));
+    else acts.appendChild(pbtn('Remove', () => act({ box: s.box, wipe: true }, 'The sandbox was removed.'), 'btn btn-danger'));
+    r.append(main, acts); box.appendChild(r);
+  });
+  const foot = el('div', 'pn-foot');
+  if (list.length) foot.appendChild(pbtn('Stop all', () => act({}, 'All your sandboxes were stopped. Shared workspaces keep their files.')));
+  foot.append(pbtn('Activity log', openSandboxLog), pbtn('Refresh', () => fillSandboxServer(box)));
+  box.appendChild(foot);
+  note(`Limits of this server: ${cap.perUser} sandboxes at a time; per sandbox at most ${cap.memMb} MB memory, ${cap.cpus} processors${cap.diskMb ? ` and ${cap.diskMb} MB disk; ${cap.workspaces} stored workspaces of ${cap.userDiskMb} MB together` : ''}. Images: ${info.images.map(i => i.title).join(', ')}.`).style.marginTop = '12px';
+}
+function openSetupLog(s) {
+  const show = (text, state) => openPanel('Setup log', b => {
+    const p = el('p', 'pn-note'); p.textContent = state; b.appendChild(p);
+    if (text) { const pre = el('pre', 'pn-log'); pre.textContent = text; b.appendChild(pre); requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; }); }
+  });
+  show('', 'Loading…');
+  sbxCall('log', { box: s.box }).then(j => show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
+    err => show('', err.message || 'The server could not be reached.'));
+}
+async function openSandboxLog() {
+  const fill = (j, problem) => openPanel('Sandbox activity', b => {
+    const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it does not keep the commands themselves'}.` : 'Loading…'); b.appendChild(p);
+    if (!j) return;
+    if (!j.entries.length) { const n = el('p', 'pn-note'); n.textContent = 'Nothing yet.'; b.appendChild(n); }
+    j.entries.forEach(x => {
+      const r = el('div', 'pn-row'), main = el('div', 'pn-main'), cmd = el('code'), s = el('span'), e = envById(x.env);
+      cmd.textContent = x.what === 'stop' ? (x.wipe ? 'Sandbox removed, with its files' : 'Sandbox stopped') : x.cmd != null ? x.cmd.split('\n')[0].slice(0, 200) + (x.cmd.includes('\n') || x.cmd.length > 200 ? ' …' : '') : '(command not kept)';
+      s.textContent = [new Date(x.t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }), x.env ? (x.env === 'default' ? 'Default' : e ? envName(e) : x.env) : '',
+        x.error ? x.error : x.what === 'run' ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${x.ms != null ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '', x.killed ? 'stopped: over a disk limit' : '', x.blocked && x.blocked.length ? 'refused: ' + x.blocked.join(', ') : ''].filter(Boolean).join(' · ');
+      main.append(cmd, s); r.appendChild(main); b.appendChild(r);
+    });
+    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch { toast('The server could not be reached.'); } openSandboxLog(); })); b.appendChild(foot);
+  });
+  fill(null);
+  try { fill(await SYNC.api('GET', '/sandbox/audit')); } catch { fill(null, 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.'); }
+}
+SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') });
+try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs }); } catch {}
 function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
 
 /* ================= editor dialog (projects, skills, connectors) ================= */
-function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete }) {
+// A field is a line of text by default. Other kinds: type 'textarea' (mono: for scripts), 'select' (options: [value,
+// label, unavailable]), 'checkbox', or an input type such as 'number'. half: two fields share a row. show(values)
+// decides whether a field is there, given what the other fields say now.
+function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, width = 500 }) {
   const d = $('editor'), body = $('edBody'); $('edTitle').textContent = title; $('edSave').textContent = saveLabel; body.textContent = '';
+  d.style.width = `min(${width}px,calc(100vw - 32px))`;
+  const all = () => { const v = {}; fields.forEach(f => { const n = $('ed-' + f.id); v[f.id] = f.type === 'checkbox' ? n.checked : n.value.trim(); }); return v; };
+  let pair = null;
   fields.forEach(f => {
-    const w = el('div', 'field'), lab = el('label'); lab.textContent = f.label; lab.htmlFor = 'ed-' + f.id;
-    const inp = el(f.type === 'textarea' ? 'textarea' : 'input', f.type === 'textarea' ? '' : 'input'); inp.id = 'ed-' + f.id;
-    if (f.type && f.type !== 'textarea') inp.type = f.type; if (f.type === 'textarea') inp.style.minHeight = '130px';
-    inp.placeholder = f.placeholder || ''; inp.value = values[f.id] || ''; inp.autocomplete = 'off'; inp.spellcheck = f.type === 'textarea';
-    w.append(lab, inp); if (f.help) { const h = el('p', 'help'); h.textContent = f.help; w.appendChild(h); }
-    body.appendChild(w);
+    const w = el('div', 'field'); w.id = 'edf-' + f.id;
+    let inp;
+    if (f.type === 'checkbox') {
+      const l = el('label', 'checkline'); l.style.fontWeight = '400'; inp = el('input'); inp.type = 'checkbox'; inp.checked = !!values[f.id];
+      l.append(inp, document.createTextNode(' ' + f.label)); w.appendChild(l);
+    } else {
+      const lab = el('label'); lab.textContent = f.label; lab.htmlFor = 'ed-' + f.id;
+      if (f.type === 'select') {
+        inp = el('select');
+        f.options.forEach(([value, text, off]) => { const o = el('option'); o.value = value; o.textContent = text; o.disabled = !!off; inp.appendChild(o); });
+        inp.value = values[f.id] != null && values[f.id] !== '' ? values[f.id] : f.options[0][0];
+      } else {
+        inp = el(f.type === 'textarea' ? 'textarea' : 'input', f.type === 'textarea' ? (f.mono ? 'code' : '') : 'input');
+        if (f.type && f.type !== 'textarea') inp.type = f.type; if (f.type === 'textarea') inp.style.minHeight = (f.height || 130) + 'px';
+        inp.placeholder = f.placeholder || ''; inp.value = values[f.id] != null ? values[f.id] : ''; inp.autocomplete = 'off'; inp.spellcheck = f.type === 'textarea' && !f.mono;
+        Object.entries(f.attrs || {}).forEach(([k, x]) => inp.setAttribute(k, x));
+      }
+      w.append(lab, inp);
+    }
+    inp.id = 'ed-' + f.id;
+    if (f.help) { const h = el('p', 'help'); h.textContent = f.help; w.appendChild(h); }
+    if (f.half) { if (!pair || pair.children.length > 1) { pair = el('div', 'two'); body.appendChild(pair); } pair.appendChild(w); } else { pair = null; body.appendChild(w); }
   });
+  const fit = () => { const v = all(); fields.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
+  body.onchange = fields.some(f => f.show) ? fit : null; fit();
   const err = el('p', 'key-status bad'); err.setAttribute('role', 'alert'); body.appendChild(err);
-  const close = () => { d.close(); $('edSave').onclick = $('edDelete').onclick = null; };
+  const close = () => { d.close(); $('edSave').onclick = $('edDelete').onclick = body.onchange = null; };
   $('edDelete').hidden = !onDelete;
   $('edDelete').onclick = async () => { close(); if (onDelete) await onDelete(); };
-  $('edSave').onclick = () => { const v = {}; fields.forEach(f => { v[f.id] = $('ed-' + f.id).value.trim(); }); const problem = onSave(v); if (problem) { err.textContent = problem; return; } close(); };
+  $('edSave').onclick = () => { const problem = onSave(all()); if (problem) { err.textContent = problem; err.scrollIntoView({ block: 'nearest' }); return; } close(); };
   $('edCancel').onclick = $('edClose').onclick = close;
   d.showModal(); $('ed-' + fields[0].id).focus();
 }
@@ -4192,7 +4560,7 @@ function openPlusMenu() {
     { label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', run: openCouncilMenu },
     { label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : ' ', run: openMaskMenu },
     { label: 'Compare models', sub: 'Answers from 2 or 3 models side by side', icon: I.cols, right: S.compare.on ? 'On' : ' ', run: openCompareMenu },
-    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, checked: !!S.sandbox.on, run: () => toggleSandbox() },
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right: S.sandbox.on ? envName(envOfChat(c)) : ' ', run: openComputerMenu },
     ...(pr ? [{ label: 'Project files', sub: `Files Sleutel searches in ${pr.name}`, icon: I.doc, right: pr.kb && pr.kb.length ? String(pr.kb.length) : ' ', run: () => openKnowledge(pr) }] : []),
     { heading: 'Web' },
     { label: 'Research', sub: 'Many searches, then a report with sources', icon: I.research, checked: !!S.research, run: () => { S.research = !S.research; saveSettings(); renderModes(); } },
@@ -4259,7 +4627,7 @@ function renderModes() {
   if (S.saveTokens) { const can = ready('local') && S.provider !== 'local'; pill(S.saveExtreme ? 'Extreme saving' : 'Save tokens', !can, can ? 'Your local model answers first and passes on what it cannot handle' : S.provider === 'local' ? 'You already picked a local model, so everything stays on your computer' : 'Connect a local model in Settings to use this', () => { S.saveTokens = false; S.saveExtreme = false; saveSettings(); renderModes(); }); }
   if (S.planMode) pill('Work plan', false, 'Your request is turned into a plan of steps that are done one by one', () => { S.planMode = false; saveSettings(); renderModes(); });
   if (S.council.on) pill(`${S.council.agents.length} agents${mixOn() && mixServices(current()).length > 1 ? ', mixed' : ''}`, false, `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`, () => { S.council.on = false; saveSettings(); renderModes(); });
-  if (S.sandbox.on) pill('Computer', !SYNC.on(), SYNC.on() ? 'Sleutel can run commands in an isolated Linux sandbox' : 'Needs the Sleutel server', () => { S.sandbox.on = false; saveSettings(); renderModes(); });
+  if (S.sandbox.on) { const env = envOfChat(c); pill(env ? `Computer: ${envName(env)}` : 'Computer', !SYNC.on(), SYNC.on() ? `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}` : 'Needs the Sleutel server', () => { S.sandbox.on = false; saveSettings(); renderModes(); }); }
   if (S.compare.on) pill('Compare', false, 'Other models answer too, side by side', () => { S.compare.on = false; saveSettings(); renderModes(); });
   if (S.mask.on) pill('Privacy mask', false, 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', () => { S.mask.on = false; saveSettings(); renderModes(); });
   if (S.research) pill('Research', !ok, why, () => { S.research = false; saveSettings(); renderModes(); });
