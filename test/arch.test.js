@@ -51,9 +51,6 @@ core/vault.js -> ui/toast.js
 ui/events.js -> features/plan.js
 ui/events.js -> features/prompts.js
 ui/events.js -> features/voice.js
-ui/markdown.js -> features/canvas.js
-ui/markdown.js -> features/python.js
-ui/markdown.js -> features/visuals.js
 ui/modes.js -> features/council.js
 ui/modes.js -> sandbox/api.js
 ui/modes.js -> sandbox/envs.js

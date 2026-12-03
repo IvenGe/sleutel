@@ -86,7 +86,12 @@ SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or of
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk } from './ui/steps.js';
 import { sandboxAskEl } from './sandbox/tool.js';
+import { setBlockKinds } from './ui/markdown.js';
+import { imageBlock, visualBlock } from './features/visuals.js';
+import { canvasBlock } from './features/canvas.js';
+import { pythonBlock } from './features/python.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
+setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
 // ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();

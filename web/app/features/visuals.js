@@ -118,6 +118,17 @@ export function visualCard(raw, kind, file, codeWrap) {
   card.append(head, frame);
   return card;
 }
+// For the list of block kinds that main.js gives to ui/markdown.js: a finished block of Mermaid, SVG or a page of
+// HTML is shown as the picture it draws, with the code folded away inside the card.
+const visualKindOf = b => b.lang === 'mermaid' || /\.mmd$/i.test(b.file) ? 'mermaid' : b.lang === 'svg' || /\.svg$/i.test(b.file) || (b.lang === 'xml' && /^\s*<svg[\s>]/i.test(b.raw)) ? 'svg'
+  : (b.lang === 'html' || /\.html?$/i.test(b.file)) && /<(svg|div|section|body|table|canvas|style|main|header)[\s>]/i.test(b.raw) ? 'html' : '';
+export const visualBlock = {
+  wants: b => b.final && !!visualKindOf(b),
+  extend(b, { wrap }) {
+    const kind = visualKindOf(b), card = visualCard(b.raw, kind, b.named ? b.file.split('/').pop() : { mermaid: 'diagram.mmd', svg: 'drawing.svg', html: 'page.html' }[kind], wrap);
+    wrap.replaceWith(card); card.appendChild(wrap); wrap.hidden = true;
+  },
+};
 /* ---- images: ```image blocks are drawn by the user's OpenAI image model ---- */
 async function imageModel(force) {
   if (!force && S.imageModel && Array.isArray(S.imageModels) && S.imageModels.includes(S.imageModel)) return S.imageModel;
@@ -186,6 +197,8 @@ export function imageCard(raw, final) {
   card.append(body, pr);
   return card;
 }
+// For the list of block kinds that main.js gives to ui/markdown.js: a block that describes an image is shown as that image.
+export const imageBlock = { wants: b => b.lang === 'image' || b.lang === 'imagine' || b.lang === 'picture', draw: b => imageCard(b.raw, b.final) };
 /* ---- the Create menu: starters for the things above ---- */
 function starter(text) { const i = $('input'); i.value = text + (i.value.trim() ? i.value.trim() : ''); i.focus(); i.setSelectionRange(i.value.length, i.value.length); autosize(); }
 export function openCreateMenu() {

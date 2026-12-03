@@ -21,6 +21,14 @@ export function openCanvas(chat, { title, kind, lang, text, file }) {
   canvasView = chat.canvas.kind === 'doc' && text ? 'view' : 'edit';
   saveChats(); paintCanvas();
 }
+// For the list of block kinds that main.js gives to ui/markdown.js: a finished block in a message gets a button that
+// opens it in the canvas. A document opens as text to read, code as code; a sheet has no place in the canvas.
+export const canvasBlock = {
+  wants: b => b.final && !!b.ctx && b.doc !== 'xlsx',
+  buttons: b => [b.doc
+    ? { label: 'Canvas', icon: I.canvasIco, run: () => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: 'doc', text: b.raw, file: b.file }) }
+    : { label: 'Canvas', icon: I.canvasIco, title: 'Open in the canvas to edit with Sleutel', run: () => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: /^(markdown|md|text|txt|plain)$/i.test(b.lang || '') || /\.(md|txt)$/i.test(b.file) ? 'doc' : 'code', lang: b.lang, text: b.raw, file: b.file }) }],
+};
 export function canvasNote(chat) {
   const cv = chat.canvas, t = cv.versions[cv.vi].text;
   return `The user has "${cv.title}" open in a canvas next to the chat (${cv.kind === 'code' ? 'code' + (cv.lang ? ', ' + cv.lang : '') : 'document'}). Its current text:\n<canvas>\n${t.slice(0, 60000)}\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.`;
