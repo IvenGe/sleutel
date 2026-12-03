@@ -1,7 +1,8 @@
 // The rules of sync: which version of the settings, of the projects and of a chat wins when this device and the
-// server differ, what a delete on another device does here, and what is too big to send. Every function only looks
-// at what it is given and answers. None changes what it is given, and nothing here touches the page, the storage,
-// the network or the clock: core/sync.js asks, and does what the answer says.
+// server differ, what a delete on another device does here, and what is too big to send.
+
+// Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
+// the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
 
 /* ---- Has it changed here since the last sync? ---- */
 

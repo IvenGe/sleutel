@@ -1,7 +1,8 @@
 // Sync with the Sleutel server: chats, projects and settings are kept the same on every device of this person.
-// This module pulls and pushes. The calls to the server are in server.js, who is signed in is in account.js, the
-// sealing of what goes over the line in wire.js, the copy in this browser in local.js, and the rules that say
-// which version wins in sync-merge.js.
+// This module pulls and pushes; every other job of sync has a module of its own.
+
+// The calls to the server are in server.js, who is signed in is in account.js, the sealing of what goes over the
+// line in wire.js, the copy in this browser in local.js, and the rules that say which version wins in sync-merge.js.
 import { emit } from './events.js';
 import { ACCT, LS_SYNC, read } from './storage.js';
 import { app } from './app.js';

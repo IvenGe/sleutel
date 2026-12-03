@@ -126,6 +126,28 @@ test('no module imports from a layer above its own', () => {
   assert.deepStrictEqual(gone, [], 'these imports are gone: take them out of KNOWN_UPWARD in this test:\n  ' + gone.join('\n  '));
 });
 
+// What the lower layers tell (core/events.js) is heard by the listeners main.js adds. For none of it to be missed,
+// nothing may be told before they are there. So no module tells anything while it loads, the modules load in one go
+// (a module that waits while it loads would let timers and answers of the server in between), and main.js adds
+// every listener before it starts the app. A statement at the start of a line is one its module runs while it loads.
+const linesOf = f => fs.readFileSync(path.join(APP, f), 'utf8').split('\n');
+
+test('nothing is told before main.js listens: no module tells or waits while it loads', () => {
+  const TELLS = /^(emit|ensureModel|refreshModels|saveChats)\(|^SYNC\.(init|pull|push|resume|signOut)\(/;
+  const WAITS = /^(await\b|for await\b|(export\s+)?(const|let|var)\s+([\w$]+|\{[^}=]*\}|\[[^\]=]*\])\s*=\s*await\b)/;
+  for (const f of files) linesOf(f).forEach((line, i) => {
+    assert.ok(f === 'main.js' || !TELLS.test(line), `${f}:${i + 1} tells something while the module loads, before main.js has added its listeners`);
+    assert.ok(!WAITS.test(line), `${f}:${i + 1} waits while the module loads: the modules have to load in one go`);
+  });
+});
+
+test('main.js adds its listeners before it starts the app', () => {
+  const STARTS = /^(applyTheme|paintChrome|buildKeyBlocks|paintUser|ensureModel|setSide|renderAll|refreshModels)\(|^SYNC\.init\(/;
+  const lines = linesOf('main.js'), start = lines.findIndex(l => STARTS.test(l));
+  assert.notStrictEqual(start, -1, 'main.js no longer starts the app with a call this test knows: name its first call in STARTS');
+  lines.forEach((l, i) => assert.ok(!/^on\(/.test(l) || i < start, `main.js:${i + 1} adds a listener after the app was started on line ${start + 1}: what is told before it is missed`));
+});
+
 test('the page preloads every module, and nothing that is not there', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const pre = [...html.matchAll(/<link rel="modulepreload" href="\/app\/([^"]+)">/g)].map(m => m[1]).sort();
