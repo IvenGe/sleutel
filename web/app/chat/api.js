@@ -1,10 +1,21 @@
-// A request to an AI service: its headers, and what an error from the service means in plain words.
+// A request to an AI service: its headers, one question with one whole answer, and what an error from the
+// service means in plain words.
 import { PROVIDERS } from '../core/providers.js';
-import { S } from '../core/settings.js';
+import { baseOf, keyOf, S } from '../core/settings.js';
+import { splitThink } from '../core/message.js';
+import { formatFor } from './formats/index.js';
 
-export const headers = (p, key) => p === 'anthropic'
-  ? { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
-  : key ? { 'content-type': 'application/json', 'authorization': 'Bearer ' + key } : { 'content-type': 'application/json' };
+export const headers = (p, key) => PROVIDERS[p].headers(key);
+// One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
+// thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,
+// temperature, quick), and signal to give up. An answer that is an error is thrown, as apiError makes it.
+export async function ask(p, q) {
+  const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
+  const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
+  if (!res.ok) throw await apiError(res, p);
+  const got = call.read(await res.json());
+  return { text: splitThink(got.text).text, usage: got.usage };
+}
 export async function apiError(res, p) {
   let detail = '';
   try { const j = await res.json(); detail = j?.error?.message || j?.message || ''; } catch {}
@@ -14,7 +25,7 @@ export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
   if (e.dropped != null) return `The connection to ${P.name} dropped while the reply was being written (after ${e.dropped} s), also after trying again twice. This mostly happens with very long thinking at Max effort or on an unstable connection. Choose Retry, or pick a lower effort under the message box.`;
-  if (p === 'local') {
+  if (P.onDevice) {
     if (e.name === 'TypeError') return `Could not connect to your local model at ${S.localUrl || 'the address in Settings'}. Check that the server is running and that it lets this page connect: start Ollama with OLLAMA_ORIGINS=* or turn on “Enable CORS” in LM Studio's server settings.`;
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';

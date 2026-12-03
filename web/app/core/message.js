@@ -1,5 +1,5 @@
 // How a message is read: its answer, its reasoning, and the text the person typed without the files attached.
-
+// Nothing here touches the screen or what is stored, so the request formats and the tests can use it as it is.
 export const splitThink = t => { const m = t.match(/^\s*<think>([\s\S]*?)(?:<\/think>\s*|$)/i); return m ? { think: m[1].trim(), text: t.slice(m[0].length) } : { think: '', text: t }; };
 const rawText = m => m.content.map(b => b.text || '').join('');
 export const answerOf = m => splitThink(rawText(m)).text;               // some local models write <think>…</think> into the reply itself

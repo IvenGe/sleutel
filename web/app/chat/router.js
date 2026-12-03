@@ -1,9 +1,9 @@
 // Saving tokens: a local model decides which model should answer, and can shorten the conversation first.
 import { COST, keyOfModel, PIDS, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
-import { baseOf, keyOf, ready, S } from '../core/settings.js';
-import { answerOf, plainText, splitThink } from '../core/chats.js';
+import { ready, S } from '../core/settings.js';
+import { answerOf, plainText } from '../core/chats.js';
 import { allModels, modelList } from './models.js';
-import { apiError, headers } from './api.js';
+import { ask } from './api.js';
 import { WANTS_FILE } from './system.js';
 
 export const routerModel = () => { const l = modelList('local'); return (l.find(m => m.id === S.saveLocal) || l[0] || { id: '' }).id; };
@@ -36,11 +36,8 @@ export async function routeQuestion(history, signal, options) {
   const model = routerModel();
   const lines = history.slice(-7).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.role === 'user' ? plainText(m) : answerOf(m)).slice(0, 1200)}`);
   const latest = lines.pop() || '';
-  const ask = `Today is ${new Date().toISOString().slice(0, 10)}.\n\n${lines.length ? `Conversation so far:\n${lines.join('\n')}\n\n` : ''}Latest message:\n${latest}${/qwen/i.test(model) ? ' /no_think' : ''}`;
-  const res = await fetch(baseOf('local') + '/chat/completions', { method: 'POST', headers: headers('local', keyOf('local')), signal,
-    body: JSON.stringify({ model, stream: false, temperature: 0, max_tokens: 1500, messages: [{ role: 'system', content: routerPrompt(options) }, { role: 'user', content: ask }] }) });
-  if (!res.ok) throw await apiError(res, 'local');
-  const j = await res.json(), text = splitThink((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '').text;
+  const question = `Today is ${new Date().toISOString().slice(0, 10)}.\n\n${lines.length ? `Conversation so far:\n${lines.join('\n')}\n\n` : ''}Latest message:\n${latest}${/qwen/i.test(model) ? ' /no_think' : ''}`;
+  const { text } = await ask('local', { model, system: routerPrompt(options), text: question, limit: 1500, temperature: 0, signal });
   let d = null; const m = text.match(/\{[\s\S]*?\}/); if (m) { try { d = JSON.parse(m[0]); } catch {} }
   const word = String((d && (d.model || d.route)) || text).toLowerCase();
   let pick = options.find(o => o.key.toLowerCase() === word.trim()) || options.filter(o => word.includes(o.key.toLowerCase())).sort((x, y) => y.key.length - x.key.length)[0];
@@ -65,11 +62,8 @@ export async function shortenHistory(chat, history, signal) {
   if (!had || had.n < earlier.length) {
     const fresh = earlier.slice(had ? had.n : 0).map(line).join('\n');
     const model = routerModel();
-    const res = await fetch(baseOf('local') + '/chat/completions', { method: 'POST', headers: headers('local', keyOf('local')), signal,
-      body: JSON.stringify({ model, stream: false, temperature: 0, max_tokens: 2500, messages: [{ role: 'system', content: BRIEF_PROMPT },
-        { role: 'user', content: `${had ? `Summary so far:\n${had.text}\n\nNew messages since then:\n` : 'Conversation:\n'}${fresh}${/qwen/i.test(model) ? ' /no_think' : ''}` }] }) });
-    if (!res.ok) throw await apiError(res, 'local');
-    const j = await res.json(); notes = splitThink((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '').text.trim();
+    const question = `${had ? `Summary so far:\n${had.text}\n\nNew messages since then:\n` : 'Conversation:\n'}${fresh}${/qwen/i.test(model) ? ' /no_think' : ''}`;
+    notes = (await ask('local', { model, system: BRIEF_PROMPT, text: question, limit: 2500, temperature: 0, signal })).text.trim();
     if (!notes) throw new Error('empty summary');
     chat.brief = { n: earlier.length, text: notes };
   }

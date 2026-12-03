@@ -1,10 +1,9 @@
 // The privacy mask: private values are replaced before a message leaves this device, and put back in the reply.
 import { I } from '../core/icons.js';
-import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
-import { splitThink } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
-import { headers } from '../chat/api.js';
+import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
 import { openEditor } from '../ui/editor.js';
@@ -115,10 +114,11 @@ export function maskMessages(chat, prov, msgs) {                                
 }
 export async function detectNames(chat, text, signal, allowed) {                            // ask the local model which names and organisations appear
   const model = routerModel(); if (!model || !text.trim()) return [];
-  const res = await fetch(baseOf('local') + '/chat/completions', { method: 'POST', headers: headers('local', keyOf('local')), signal,
-    body: JSON.stringify({ model, stream: false, temperature: 0, max_tokens: 400, messages: [{ role: 'system', content: 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.' }, { role: 'user', content: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : '') }] }) });
-  if (!res.ok) return [];
-  const j = await res.json(), t = splitThink((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '').text, m = t.match(/\[[\s\S]*?\]/);
+  const system = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';
+  let t;
+  try { t = (await ask('local', { model, system, text: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: 400, temperature: 0, signal })).text; }
+  catch (e) { if (e.status) return []; throw e; }                    // the local server said no: no names, but no failure either
+  const m = t.match(/\[[\s\S]*?\]/);
   try { return (JSON.parse(m ? m[0] : '[]') || []).filter(x => typeof x === 'string' && x.trim().length > 1 && x.length < 60 && (allowed ? allowed.includes(x) : text.includes(x))); } catch { return []; }
 }
 export function openMaskMenu() {

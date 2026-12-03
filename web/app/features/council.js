@@ -2,14 +2,13 @@
 import { I } from '../core/icons.js';
 import { $, uid } from '../core/dom.js';
 import { ALL, keyOfModel, PROVIDERS } from '../core/providers.js';
-import { baseOf, keyOf, ready, S } from '../core/settings.js';
-import { current, splitThink } from '../core/chats.js';
+import { ready, S } from '../core/settings.js';
+import { current } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { closeMenu, openMenu } from '../ui/menu.js';
 import { modelList, modelName } from '../chat/models.js';
-import { apiError, explain, headers } from '../chat/api.js';
-import { toApiMessages } from '../chat/formats.js';
+import { ask, explain } from '../chat/api.js';
 import { systemText } from '../chat/system.js';
 import { MASK_HINT, maskFiles, maskMessages, maskOn, maskText, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
@@ -51,15 +50,9 @@ export async function askOnce(chat, sendChat, prov, model, system, signal, maxTo
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
   const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;
-  const msgs = maskMessages(chat, prov, toApiMessages(sendChat, prov));
-  const res = prov === 'anthropic'
-    ? await fetch(baseOf(prov) + '/messages', { method: 'POST', headers: headers(prov, keyOf(prov)), signal, body: JSON.stringify({ model, max_tokens: maxTokens, system: sys, messages: msgs }) })
-    : await fetch(baseOf(prov) + '/chat/completions', { method: 'POST', headers: headers(prov, keyOf(prov)), signal, body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: sys }, ...msgs] }) });
-  if (!res.ok) throw await apiError(res, prov);
-  const j = await res.json();
-  try { const u = j.usage || {}; addSpend(prov, model, { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) || u.prompt_tokens || 0, out: u.output_tokens || u.completion_tokens || 0 }); } catch {}
-  const text = j.choices ? ((j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '') : (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
-  return splitThink(text).text.trim();
+  const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => maskMessages(chat, prov, part), room: maxTokens, signal });
+  try { addSpend(prov, model, usage); } catch {}
+  return text.trim();
 }
 export async function runCouncil(chat, sendChat, step, queue, signal) {
   const agents = S.council.agents.slice(0, 5), rounds = Math.min(3, Math.max(1, +S.council.rounds || 2)), panel = agents.map(a => a.name).join(', ');
