@@ -133,6 +133,7 @@ test('no module imports from a layer above its own', () => {
 const linesOf = f => fs.readFileSync(path.join(APP, f), 'utf8').split('\n');
 
 test('nothing is told before main.js listens: no module tells or waits while it loads', () => {
+  // TELLS names emit and the functions that tell today. When you make another function tell, add it here.
   const TELLS = /^(emit|ensureModel|refreshModels|saveChats)\(|^SYNC\.(init|pull|push|resume|signOut)\(/;
   const WAITS = /^(await\b|for await\b|(export\s+)?(const|let|var)\s+([\w$]+|\{[^}=]*\}|\[[^\]=]*\])\s*=\s*await\b)/;
   for (const f of files) linesOf(f).forEach((line, i) => {
