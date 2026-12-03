@@ -17,14 +17,38 @@ test('addresses on the public internet are not', () => {
     assert.equal(privateIp(ip), false, ip);
 });
 
+test('of 192.0.x.x only the two small ranges that are set apart are private: the rest is ordinary internet', () => {
+  for (const ip of ['192.0.0.1', '192.0.0.255', '192.0.2.1', '192.0.2.255']) assert.equal(privateIp(ip), true, ip);
+  for (const ip of ['192.0.78.9', '192.0.73.2', '192.0.1.1', '192.0.3.1', '192.0.32.8', '192.0.255.255']) assert.equal(privateIp(ip), false, ip);      // 192.0.78.9: where WordPress.com answers
+});
+
 test('what is not a whole IPv4 address counts as private', () => {
-  for (const ip of ['', 'example.com', '1.2.3', '1.2.3.4.5', '256.1.1.1', '1.2.3.x', '-1.2.3.4']) assert.equal(privateIp(ip), true, JSON.stringify(ip));
+  for (const ip of ['', 'example.com', '1.2.3', '1.2.3.4.5', '256.1.1.1', '1.2.3.x', '-1.2.3.4', '1..2.3', '1.2.3.', ' 1.2.3.4', '0x8.8.8.8', '1e0.2.3.4', '08.8.8.8']) assert.equal(privateIp(ip), true, JSON.stringify(ip));
 });
 
 test('IPv6: this machine, local networks and special ranges are private, the rest is not', () => {
   for (const ip of ['::', '::1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'fe90::1', 'fea0::1', 'febf::1', 'ff02::1', '64:ff9b::1.2.3.4', '2001:db8::1', '2001:DB8::1', '100::1', 'FE80::1'])
     assert.equal(privateIp(ip), true, ip);
-  for (const ip of ['2606:4700:4700::1111', '2a00:1450:4007:80c::200e', '2001:4860:4860::8888', 'fec0::1']) assert.equal(privateIp(ip), false, ip);
+  for (const ip of ['2606:4700:4700::1111', '2a00:1450:4007:80c::200e', '2001:4860:4860::8888', '2001:db80::1', '2620:fe::fe', '3ffe::1']) assert.equal(privateIp(ip), false, ip);
+});
+
+test('IPv6: older ways to write an inside address are private as well', () => {
+  // site-local addresses (fec0::/10), an IPv4 address written the old way (::a.b.c.d), and a 6to4 tunnel to a private IPv4 address
+  for (const ip of ['fec0::1', 'feff::1', '::127.0.0.1', '::7f00:1', '::10.1.2.3', '::8.8.8.8', '2002:7f00:1::', '2002:a00:1::1', '2002:c0a8:101:1::1', '2002:a9fe:a9fe::'])
+    assert.equal(privateIp(ip), true, ip);
+  assert.equal(privateIp('2002:808:808::1'), false);      // a tunnel to a public address is as public as that address
+});
+
+test('IPv6: everything outside the public range 2000::/3 is private, and so are the ranges in it that are set apart', () => {
+  for (const ip of ['1::1', '100:0:0:1::1', '400::1', '1fff::1', '4000::1', '8000::1', 'e000::1', '64:ff9b:1::1', '::ffff:0:1.2.3.4', '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '2001:1ff::1', '3fff::1', '3fff:fff::1'])
+    assert.equal(privateIp(ip), true, ip);
+  for (const ip of ['2000::1', '2001:200::1', '3fff:1000::1', '3ffe:ffff::1']) assert.equal(privateIp(ip), false, ip);
+});
+
+test('IPv6: an address is judged the same however it is written', () => {
+  for (const ip of ['0:0:0:0:0:0:0:1', '0000:0000:0000:0000:0000:0000:0000:0001', '::0:1', '0::1', 'FE80:0:0:0:0:0:0:1', 'fe80::1%eth0', '2001:0db8:0:0:0:0:0:1', '0:0:0:0:0:ffff:7f00:1', '0:0:0:0:0:FFFF:127.0.0.1', '::ffff:7f00:1'])
+    assert.equal(privateIp(ip), true, ip);
+  for (const ip of ['2606:4700:4700:0:0:0:0:1111', '2606:4700:4700:0000:0000:0000:0000:1111', '::ffff:808:808', '0:0:0:0:0:ffff:8.8.8.8']) assert.equal(privateIp(ip), false, ip);
 });
 
 test('an IPv4 address written as IPv6 is judged as the IPv4 address', () => {

@@ -747,10 +747,11 @@ test('an address inside the network is not read in IPv6 either', async () => {
     'http://[ff02::1]/', 'http://[::]/', 'http://[64:ff9b::7f00:1]/', 'http://[2001:db8::1]/', 'http://[100::1]/', 'https://[::1]/'], 502, INSIDE);
 });
 
-test('older ways to write an inside address in IPv6 are refused as well', { todo: 'site-local addresses (fec0::) and IPv4-compatible ones (::127.0.0.1) are not on the list: the API tries to connect' }, async () => {
+test('older ways to write an inside address in IPv6 are refused as well', async () => {
   const p = who();
   const answers = await Promise.all(['http://[::127.0.0.1]/', 'http://[fec0::1]/'].map(url => page(p, url, { signal: AbortSignal.timeout(3000) }).then(r => r.json.error, () => 'no answer in 3 seconds')));
   assert.deepEqual(answers, [INSIDE, INSIDE]);
+  await notRead(p, ['http://[2002:7f00:1::]/', 'http://[2002:a9fe:a9fe::1]/', 'http://[::10.1.2.3]/', 'http://[feff::1]/', 'http://[2001::1]/', 'http://[1::1]/', 'http://[0:0:0:0:0:ffff:7f00:1]/'], 502, INSIDE);      // a 6to4 tunnel to a private address, and what lies outside the public range
 });
 
 test('only http and https addresses are read, and none with a password in it', async () => {
@@ -775,6 +776,7 @@ test('a web page is read for the user: its text, its type and its address', { sk
   const p = who(online), n = web.seen.length;
   assert.deepEqual(await read(p, 'http://web.test/hello'), { url: 'http://web.test/hello', status: 200, type: 'text/html', cut: false, text: '<html><title>Hi</title><body>Hello é</body></html>' });
   assert.deepEqual(await read(p, 'http://203.0.113.7/json'), { url: 'http://203.0.113.7/json', status: 200, type: 'application/json', cut: false, text: '{"a":1}' });
+  assert.equal((await read(p, 'http://192.0.78.9/json')).text, '{"a":1}');      // of 192.0.x.x only 192.0.0.x and 192.0.2.x are set apart; this is where WordPress.com answers
   const { host, headers } = web.seen[n];
   assert.equal(host, 'web.test'); assert.match(headers['user-agent'], /Sleutel/); assert.equal(headers['accept-encoding'], 'gzip, deflate, br');
   for (const h of ['cookie', 'authorization', 'cf-access-jwt-assertion', 'x-sleutel', 'referer']) assert.equal(headers[h], undefined, 'nothing of the user goes along: ' + h);
