@@ -54,11 +54,17 @@ test('without settings the model gets no keys, only the note about the task, in 
 });
 
 test('memory that is switched off or empty is left out', async () => {
-  for (const memory of [{ on: false, items: [{ text: 'x' }] }, { on: true, items: [] }, { on: true }]) {
+  for (const memory of [{ on: false, items: [{ text: 'x' }] }, { on: true, items: [] }, { on: true }, { on: true, items: [null, {}, { text: 5 }, { text: '' }, 'text'] }, { on: true, items: 'none' }]) {
     const { tasks, asked } = setup({ settings: { memory } });
-    await tasks.runTask(ANN, task());
+    assert.equal((await tasks.runTask(ANN, task())).ok, true, JSON.stringify(memory));
     assert.ok(!asked[0][3].includes('What you remember'), JSON.stringify(memory));
   }
+});
+
+test('what is no note in the memory of the user is passed over, and the task runs with the notes that are', async () => {
+  const { tasks, asked } = setup({ settings: { memory: { on: true, items: [null, { text: 'Likes tea' }, {}, { text: 7 }] } } });
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);      // it used to fail with "Cannot read properties of null", written into the chat
+  assert.equal(asked[0][3].split('\n\n')[0], '# What you remember about the user\n- Likes tea');
 });
 
 test('what an answer cost is passed on for the count of costs: the day in the time zone of the task, the service, the model and the tokens', async () => {

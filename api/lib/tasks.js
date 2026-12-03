@@ -40,7 +40,8 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       let result;
       try {
         const set = settingsOf(dir);
-        const facts = set.memory && set.memory.on && Array.isArray(set.memory.items) && set.memory.items.length ? `# What you remember about the user\n${set.memory.items.map(x => '- ' + x.text).join('\n')}` : '';
+        const items = set.memory && set.memory.on && Array.isArray(set.memory.items) ? set.memory.items.filter(x => x && typeof x.text === 'string' && x.text) : [];      // what is no note is passed over
+        const facts = items.length ? `# What you remember about the user\n${items.map(x => '- ' + x.text).join('\n')}` : '';
         const when = new Date(now()).toLocaleString('en-GB', { timeZone: zoneOf(task), dateStyle: 'full', timeStyle: 'short' });
         const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
         result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);
