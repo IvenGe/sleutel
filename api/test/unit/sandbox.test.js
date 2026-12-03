@@ -1,0 +1,160 @@
+'use strict';
+// The sandbox, seen from the API (lib/sandbox.js): what is passed on to the runner for each kind of request,
+// what is refused, what is logged, and what the caller gets back, with a made-up runner.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createSandbox = require('../../lib/sandbox');
+const { fakeRes, call } = require('./fakes');
+
+const account = { dir: '/data/users/0123abcd' };
+const settled = () => new Promise(r => setImmediate(r));
+// answer: what the runner gives: { status, type, body }, or an Error (it cannot be reached).
+function setup({ answer = { status: 200, type: 'application/json', body: '{"exit":0}' }, runnerUrl = 'http://runner:8790', runnerToken = 'secret' } = {}) {
+  const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, hold: null };
+  const fetch = async (url, options) => {
+    sent.push({ url, method: options.method, headers: options.headers, body: JSON.parse(options.body), raw: options.body });
+    if (s.hold) await new Promise((resolve, reject) => { s.hold.then(resolve); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
+    if (s.answer instanceof Error) throw s.answer;
+    return { status: s.answer.status, headers: { get: name => (name === 'content-type' ? s.answer.type || null : null) }, arrayBuffer: async () => new TextEncoder().encode(s.answer.body).buffer };
+  };
+  const sandbox = createSandbox({ runnerUrl, runnerToken, fetch, allowed: email => { limit.asked.push(email); return limit.ok; }, record: (...a) => recorded.push(a) });
+  const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
+  const post = (what, body, more = {}) => call(sandbox, 'POST', '/sandbox/' + what, { account, email: 'ann@example.com', body, ...more });
+  return { sent, recorded, limit, s, sandbox, hold, post };
+}
+
+test('a command goes to the runner with the name of its owner, and the answer of the runner goes back as it is', async () => {
+  const { post, sent } = setup({ answer: { status: 200, type: 'application/json; charset=utf-8', body: '{"exit":0,"out":"hi"}' } });
+  const r = await post('run', { session: 'chat-1', command: 'echo hi' });
+  assert.deepEqual(sent, [{ url: 'http://runner:8790/run', method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': 'secret' },
+    body: { owner: '0123abcd', session: 'chat-1', command: 'echo hi', timeout: 60, internet: false, files: [], has: 0 }, raw: sent[0].raw }]);
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(r.res.headers, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  assert.equal(r.res.text, '{"exit":0,"out":"hi"}');
+  assert.equal(r.status, undefined);                              // not answered as JSON of the API's own
+});
+
+test('a failure of the runner is passed on as it is, and an answer without a type counts as JSON', async () => {
+  const { post } = setup({ answer: { status: 409, body: '{"error":"The sandbox is busy."}' } });
+  const r = await post('run', { session: 'chat-1', command: 'ls' });
+  assert.equal(r.res.status, 409); assert.equal(r.res.headers['content-type'], 'application/json'); assert.equal(r.res.text, '{"error":"The sandbox is busy."}');
+});
+
+test('run: every field is cut to size before it goes on', async () => {
+  const { post, sent } = setup();
+  await post('run', { session: 'chat-1', command: 12345, timeout: 9999, internet: 'yes', files: Array.from({ length: 50 }, (x, n) => ({ n })), env: { id: 'python', image: 'x' }, gen: 'g'.repeat(100), has: 5000, owner: 'someone-else', box: 'ignored' });
+  await post('run', { session: 'chat-1', timeout: -5, files: 'no list', env: ['no', 'object'], gen: 7, has: -3 });
+  await post('run', { session: 'chat-1', timeout: 'abc', env: 'python', has: 'abc' });
+  const [a, b, c] = sent.map(x => x.body);
+  assert.deepEqual([a.owner, a.command, a.timeout, a.internet, a.files.length, a.env, a.gen.length, a.has, 'box' in a], ['0123abcd', '12345', 90, true, 30, { id: 'python', image: 'x' }, 40, 1000, false]);
+  assert.deepEqual(b, { owner: '0123abcd', session: 'chat-1', command: '', timeout: 1, internet: false, files: [], has: 0 });
+  assert.deepEqual(c, { owner: '0123abcd', session: 'chat-1', command: '', timeout: 60, internet: false, files: [], has: 0 });
+});
+
+test('run is refused without a usable chat id, above the limit, and with too large an environment: in that order', async () => {
+  const { post, sent, limit } = setup(), large = { id: 'x', setup: 's'.repeat(70000) };
+  for (const session of [undefined, 'abc', '../x/y', 'x'.repeat(65)]) {
+    const r = await post('run', { session, command: 'ls', env: large });
+    assert.equal(r.status, 400); assert.deepEqual(r.body, { error: 'session' });
+  }
+  assert.deepEqual(limit.asked, []);                               // a request without a chat does not count for the limit
+  let r = await post('run', { session: 'chat-1', command: 'ls', env: large });
+  assert.equal(r.status, 400); assert.deepEqual(r.body, { error: 'The description of this environment is too large.' });
+  assert.deepEqual(limit.asked, ['ann@example.com']);              // but this one did
+  limit.ok = false;
+  r = await post('run', { session: 'chat-1', command: 'ls', env: large });
+  assert.equal(r.status, 429); assert.deepEqual(r.body, { error: 'Too many commands in a minute. Wait a moment.' });
+  assert.equal(sent.length, 0);
+});
+
+test('only commands count for the limit', async () => {
+  const { post, limit, sent } = setup();
+  limit.ok = false;
+  for (const what of ['file', 'log', 'stop', 'status']) assert.equal((await post(what, { session: 'chat-1' })).res.status, 200, what);
+  assert.deepEqual(limit.asked, []); assert.equal(sent.length, 4);
+});
+
+test('file, log, stop and status: what each passes on', async () => {
+  const { post, sent } = setup();
+  await post('file', { box: 'box-1', session: 'chat-1', path: '/work/out.csv', command: 'dropped' });
+  await post('log', { box: 'b'.repeat(100), session: 'chat-1' });
+  await post('stop', { box: 'box-1', env: 'e'.repeat(100), wipe: 1 });
+  await post('stop', { box: 5, env: { id: 'x' } });
+  await post('status', { detail: 'yes', box: 'box-1' });
+  await post('status', {});
+  assert.deepEqual(sent.map(x => [x.url.split('/').pop(), x.body]), [
+    ['file', { owner: '0123abcd', box: 'box-1', session: 'chat-1', path: '/work/out.csv' }],
+    ['log', { owner: '0123abcd', box: 'b'.repeat(64) }],
+    ['stop', { owner: '0123abcd', box: 'box-1', env: 'e'.repeat(64), wipe: true }],
+    ['stop', { owner: '0123abcd', wipe: false }],
+    ['status', { owner: '0123abcd', detail: true }],
+    ['status', { owner: '0123abcd', detail: false }]]);
+});
+
+test('a file comes back as something to save, not to show', async () => {
+  const { post } = setup({ answer: { status: 200, type: 'text/html', body: '<script>alert(1)</script>' } });
+  const r = await post('file', { box: 'box-1', path: '/work/page.html' });
+  assert.deepEqual(r.res.headers, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': 'attachment' });
+  for (const what of ['run', 'log', 'stop', 'status']) assert.equal('content-disposition' in (await post(what, { session: 'chat-1' })).res.headers, false, what);
+});
+
+test('commands and stops are written in the log of the user, with what was sent and what came back', async () => {
+  const { post, recorded } = setup({ answer: { status: 200, type: 'application/json', body: '{"exit":3}' } });
+  await post('run', { session: 'chat-1', command: 'false' });
+  await post('stop', { box: 'box-1' });
+  await post('file', { box: 'box-1', path: '/x' }); await post('log', { box: 'box-1' }); await post('status', {});
+  assert.equal(recorded.length, 2);
+  assert.deepEqual(recorded[0].slice(0, 4), ['/data/users/0123abcd', 'run', { owner: '0123abcd', session: 'chat-1', command: 'false', timeout: 60, internet: false, files: [], env: undefined, gen: undefined, has: 0 }, 200]);
+  assert.equal(recorded[0][4].toString(), '{"exit":3}');
+  assert.deepEqual(recorded[1].slice(0, 4), ['/data/users/0123abcd', 'stop', { owner: '0123abcd', box: 'box-1', env: undefined, wipe: false }, 200]);
+});
+
+test('without a runner the sandbox says it is not installed, before anything is read', async () => {
+  for (const off of [{ runnerUrl: '' }, { runnerToken: '' }]) {
+    const { post, sent, limit } = setup(off);
+    const r = await post('run', Object.assign(new Error('bad json'), { code: 400 }));
+    assert.equal(r.status, 503); assert.deepEqual(r.body, { error: 'The sandbox is not installed on the server. Run install.sh again.' });
+    assert.equal(r.bodyReads, 0); assert.equal(sent.length, 0); assert.deepEqual(limit.asked, []);
+  }
+});
+
+test('a runner that cannot be reached is a 502, and nothing is logged', async () => {
+  const { post, recorded } = setup({ answer: new TypeError('fetch failed') });
+  const r = await post('run', { session: 'chat-1', command: 'ls' });
+  assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' }); assert.deepEqual(recorded, []);
+});
+
+test('when the caller gives up on a command, the runner is told, and the log says it was cancelled', async () => {
+  const { post, recorded, hold, sent } = setup(); hold();
+  const res = fakeRes(), going = post('run', { session: 'chat-1', command: 'sleep 60' }, { res });
+  await settled(); assert.equal(sent.length, 1);
+  res.emit('close');                                               // the browser closed the connection
+  const r = await going;
+  assert.equal(r.status, undefined); assert.equal(res.status, null);      // nobody is left to answer
+  assert.equal(recorded.length, 1);
+  assert.deepEqual(recorded[0].slice(0, 2), ['/data/users/0123abcd', 'run']); assert.equal(recorded[0][3], 499);
+  assert.equal(recorded[0][4].toString(), '{"error":"cancelled before it ended"}');
+});
+
+test('a caller who gives up on anything else is not logged', async () => {
+  for (const what of ['stop', 'file', 'log', 'status']) {
+    const { post, recorded, hold } = setup(); hold();
+    const res = fakeRes(), going = post(what, { box: 'box-1' }, { res });
+    await settled(); res.emit('close'); await going;
+    assert.deepEqual(recorded, [], what); assert.equal(res.status, null);
+  }
+});
+
+test('a connection that closes after the answer went out changes nothing', async () => {
+  const { post, recorded } = setup();
+  const r = await post('run', { session: 'chat-1', command: 'ls' });
+  r.res.emit('close');
+  assert.equal(recorded.length, 1); assert.equal(recorded[0][3], 200);
+});
+
+test('the routes are the kinds of request, nothing else', async () => {
+  const { post, sandbox } = setup();
+  for (const what of ['run', 'file', 'log', 'stop', 'status']) assert.equal((await post(what, { session: 'chat-1' })).found, true, what);
+  for (const what of ['audit', 'constructor', 'run/', 'RUN', 'exec', '']) assert.equal((await post(what, {})).found, false, what);
+  assert.equal((await call(sandbox, 'GET', '/sandbox/status', { account })).found, false);
+});

@@ -1,0 +1,117 @@
+'use strict';
+// Keeping the devices of a user the same (lib/storage.js): /sync, /settings, /projects and /batch, on records
+// kept in memory, with revision numbers that simply count up.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createStorage = require('../../lib/storage');
+const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
+
+function setup() {
+  const clock = fakeClock(1000), files = fakeFiles(); let rev = 100;
+  const storage = createStorage({ files, nextRev: () => ++rev, lastRev: () => rev, now: clock.now });
+  return { clock, files, storage, account: () => fakeAccount(files) };
+}
+
+test('PUT /settings and /projects keep the record whole under a new revision number', async () => {
+  const { files, storage, account } = setup();
+  let r = await call(storage, 'PUT', '/settings', { account: account(), body: { data: { theme: 'dark' } } });
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { rev: 101 });
+  assert.deepEqual(files.disk.get('/users/ann/settings.json'), { rev: 101, data: { theme: 'dark' } });
+  r = await call(storage, 'PUT', '/projects', { account: account(), body: { data: [] } });
+  assert.deepEqual(r.body, { rev: 102 }); assert.deepEqual(files.disk.get('/users/ann/projects.json'), { rev: 102, data: [] });
+  r = await call(storage, 'PUT', '/settings', { account: account(), body: { data: null } });      // null is something, too
+  assert.deepEqual(files.disk.get('/users/ann/settings.json'), { rev: 103, data: null });
+});
+
+test('PUT without data is refused and changes nothing', async () => {
+  const { files, storage, account } = setup();
+  const r = await call(storage, 'PUT', '/settings', { account: account(), body: { other: 1 } });
+  assert.equal(r.status, 400); assert.deepEqual(r.body, { error: 'data missing' }); assert.equal(files.disk.size, 0);
+});
+
+test('only settings and projects can be put this way', async () => {
+  const { storage, account } = setup();
+  for (const path of ['/index', '/meta', '/tasks', '/settings/', '/settingsx']) assert.equal((await call(storage, 'PUT', path, { account: account(), body: { data: 1 } })).found, false, path);
+});
+
+test('POST /batch saves chats that changed and remembers the ones that were thrown away', async () => {
+  const { files, storage, account } = setup();
+  let r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'One' }, { id: 'chat-2', title: 'Two' }] } });
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { revs: { 'chat-1': 101, 'chat-2': 102 }, now: 102 });
+  assert.deepEqual(files.disk.get('/users/ann/chats/chat-1.json'), { rev: 101, data: { id: 'chat-1', title: 'One' } });
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-1': 101, 'chat-2': 102 }, deleted: {} });
+  r = await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1', 'never-seen'] } });
+  assert.deepEqual(r.body, { revs: { 'chat-1': 103, 'never-seen': 104 }, now: 104 });
+  assert.equal(files.disk.has('/users/ann/chats/chat-1.json'), false);
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-2': 102 }, deleted: { 'chat-1': 103, 'never-seen': 104 } });
+  r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Back' }] } });      // a chat that comes back is no longer thrown away
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-2': 102, 'chat-1': 105 }, deleted: { 'never-seen': 104 } });
+});
+
+test('POST /batch: put and del in one request, puts first', async () => {
+  const { files, storage, account } = setup();
+  const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }], del: ['chat-1'] } });
+  assert.deepEqual(r.body, { revs: { 'chat-1': 102 }, now: 102 });
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: {}, deleted: { 'chat-1': 102 } });
+});
+
+test('POST /batch skips what has no usable id and still answers', async () => {
+  const { files, storage, account } = setup();
+  const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [null, {}, { id: 'abc' }, { id: '../../etc/passwd' }, { id: 'x'.repeat(65) }, { id: 'good-id' }], del: [null, '', 'a/b', '..'] } });
+  assert.deepEqual(r.body, { revs: { 'good-id': 101 }, now: 101 });
+  assert.deepEqual([...files.disk.keys()].sort(), ['/users/ann/chats/good-id.json', '/users/ann/index.json']);
+});
+
+test('POST /batch with nothing in it saves the index as it is', async () => {
+  const { files, storage, account } = setup();
+  for (const body of [{}, { put: 'no list', del: { no: 'list' } }]) {
+    const r = await call(storage, 'POST', '/batch', { account: account(), body });
+    assert.deepEqual(r.body, { revs: {}, now: 100 });
+  }
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: {}, deleted: {} });
+});
+
+test('GET /sync gives everything to a device that has nothing yet', async () => {
+  const { storage, account, clock } = setup();
+  await call(storage, 'PUT', '/settings', { account: account(), body: { data: { theme: 'dark' } } });      // 101
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });      // 102, 103
+  await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'] } });      // 104
+  clock.set(5000);
+  const r = await call(storage, 'GET', '/sync', { account: account() });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { now: 5000, chats: [{ rev: 102, data: { id: 'chat-1' } }], deleted: ['chat-2'], settings: { rev: 101, data: { theme: 'dark' } } });
+  assert.equal(r.bodyReads, 0);
+});
+
+test('GET /sync gives only what changed after the number the device saw last', async () => {
+  const { storage, account } = setup();
+  await call(storage, 'PUT', '/settings', { account: account(), body: { data: 1 } });      // 101
+  await call(storage, 'PUT', '/projects', { account: account(), body: { data: 2 } });      // 102
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });      // 103, 104
+  await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-0'] } });      // 105
+  const sync = async since => (await call(storage, 'GET', '/sync', { account: account(), query: 'since=' + since })).body;
+  assert.deepEqual(await sync(101), { now: 1000, chats: [{ rev: 103, data: { id: 'chat-1' } }, { rev: 104, data: { id: 'chat-2' } }], deleted: ['chat-0'], projects: { rev: 102, data: 2 } });
+  assert.deepEqual(await sync(103), { now: 1000, chats: [{ rev: 104, data: { id: 'chat-2' } }], deleted: ['chat-0'] });
+  assert.deepEqual(await sync(105), { now: 1000, chats: [], deleted: [] });
+});
+
+test('GET /sync: "now" is the last revision number when that is ahead of the clock', async () => {
+  const { storage, account, clock } = setup();
+  clock.set(50);
+  assert.equal((await call(storage, 'GET', '/sync', { account: account() })).body.now, 100);
+  clock.set(101);
+  assert.equal((await call(storage, 'GET', '/sync', { account: account() })).body.now, 101);
+});
+
+test('GET /sync: a "since" that is not a number counts as 0', async () => {
+  const { storage, account } = setup();
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }] } });
+  for (const since of ['abc', '-5', '', 'NaN']) assert.equal((await call(storage, 'GET', '/sync', { account: account(), query: 'since=' + since })).body.chats.length, 1, since);
+});
+
+test('GET /sync skips a chat that is in the index but whose record is gone', async () => {
+  const { files, storage, account } = setup();
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });
+  files.disk.delete('/users/ann/chats/chat-1.json');
+  assert.deepEqual((await call(storage, 'GET', '/sync', { account: account() })).body.chats, [{ rev: 102, data: { id: 'chat-2' } }]);
+});

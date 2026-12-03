@@ -1,0 +1,65 @@
+'use strict';
+// The sandbox computer, seen from the API: commands from the chat model run in a locked-down container, which a
+// separate service (the runner, see runner/runner.js) looks after. The API only passes requests on: it checks
+// who asks, puts the owner's name on the request, cuts every field to size and gives back what the runner
+// answered. The browser says which environment a command runs in; the runner checks and caps everything in it.
+// Not here: the log of what ran (audit.js), and the sandbox itself (the runner).
+const path = require('path');
+const { ID } = require('./ids');
+
+// runnerUrl, runnerToken: where the runner is and the secret it wants. fetch: what makes the request.
+// allowed(email): may this person run one more command? record(dir, what, fwd, status, buf): writes in the user's log.
+module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed, record, timeoutMs = 110000 }) {
+  const envOf = b => b.env && typeof b.env === 'object' && !Array.isArray(b.env) ? b.env : undefined;
+  // The kinds of request, by the last part of their address. For each kind:
+  //   forward(b, who): what the runner gets. b: what the browser sent; who: { owner, box, session, email }.
+  //   refuse(b, who): when there is one, it is asked first; it gives [status, message] to stop the request there.
+  //   logged: the answer of the runner is written in the user's log; loggedWhenLeft: so is a caller who gave up.
+  //   attachment: the answer is a file to save, not something to show.
+  const kinds = {
+    run: {
+      logged: true, loggedWhenLeft: true,
+      refuse(b, { session, email }) {
+        if (!session) return [400, 'session'];
+        if (!allowed(email)) return [429, 'Too many commands in a minute. Wait a moment.'];
+        const env = envOf(b);
+        if (env && JSON.stringify(env).length > 65536) return [400, 'The description of this environment is too large.'];
+        return null;
+      },
+      forward: (b, { owner, session }) => ({ owner, session, command: String(b.command || ''), timeout: Math.min(90, Math.max(1, +b.timeout || 60)), internet: !!b.internet, files: Array.isArray(b.files) ? b.files.slice(0, 30) : [],
+        env: envOf(b), gen: typeof b.gen === 'string' ? b.gen.slice(0, 40) : undefined, has: Math.max(0, Math.min(1000, +b.has || 0)) }),
+    },
+    file: { attachment: true, forward: (b, { owner, box, session }) => ({ owner, box, session, path: String(b.path || '') }) },
+    log: { forward: (b, { owner, box }) => ({ owner, box }) },
+    stop: { logged: true, forward: (b, { owner, box }) => ({ owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, wipe: !!b.wipe }) },
+    status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail }) },
+  };
+
+  const routes = [
+    ['POST', new RegExp('^/sandbox/(' + Object.keys(kinds).join('|') + ')$'), async ({ email, account: a, match, body, reply, res }) => {
+      if (!runnerUrl || !runnerToken) return reply(503, { error: 'The sandbox is not installed on the server. Run install.sh again.' });
+      const b = await body(), owner = path.basename(a.dir), what = match[1], kind = kinds[what];
+      const box = typeof b.box === 'string' ? b.box.slice(0, 64) : undefined, session = ID.test(b.session || '') ? b.session : undefined;
+      const who = { owner, box, session, email }, no = kind.refuse ? kind.refuse(b, who) : null;
+      if (no) return reply(no[0], { error: no[1] });
+      const fwd = kind.forward(b, who);
+      // When the browser gives up on a command (the user pressed Stop), the runner is told by closing its request too:
+      // it then stops the command instead of letting it run on in the sandbox.
+      const left = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) left.abort(); });
+      let r, buf;
+      try {
+        r = await fetch(runnerUrl + '/' + what, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': runnerToken }, body: JSON.stringify(fwd), signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), left.signal]) });
+        buf = Buffer.from(await r.arrayBuffer());
+      } catch {
+        if (!left.signal.aborted) return reply(502, { error: 'The sandbox service is not reachable.' });
+        if (kind.loggedWhenLeft) record(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
+        return;
+      }
+      if (kind.logged) record(a.dir, what, fwd, r.status, buf);
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(kind.attachment ? { 'content-disposition': 'attachment' } : {}) });
+      return res.end(buf);
+    }],
+  ];
+  return { routes };
+};

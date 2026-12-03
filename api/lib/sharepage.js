@@ -1,0 +1,49 @@
+'use strict';
+// The page that shows a shared chat: the chat as one HTML page that needs nothing else (no scripts, no files of
+// its own), with the answers' Markdown turned into HTML. Only text in, text out: nothing here reads or keeps
+// anything. Everything a user wrote is escaped, because anyone with the link opens this page.
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function inline(t) {
+  return esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer nofollow" target="_blank">$1</a>');
+}
+function mdHtml(md) {
+  const out = [], lines = String(md || '').replace(/\r/g, '').split('\n'); let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    const f = /^```(\S*)\s*(.*)$/.exec(l);
+    if (f) { const buf = []; i++; while (i < lines.length && !/^```\s*$/.test(lines[i])) buf.push(lines[i++]); i++; out.push(`<div class="code">${f[2] || f[1] ? `<div class="code-h">${esc(f[2] || f[1])}</div>` : ''}<pre>${esc(buf.join('\n'))}</pre></div>`); continue; }
+    const h = /^(#{1,4})\s+(.*)$/.exec(l); if (h) { out.push(`<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l)) { const rows = []; while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]); const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const body = rows.filter(r => !/^\s*\|[\s:|-]+\|\s*$/.test(r)); out.push('<div class="tw"><table>' + body.map((r, k) => '<tr>' + cells(r).map(c => k ? `<td>${inline(c)}</td>` : `<th>${inline(c)}</th>`).join('') + '</tr>').join('') + '</table></div>'); continue; }
+    if (/^\s*([-*•]|\d+[.)])\s+/.test(l)) { const ord = /^\s*\d/.test(l), items = []; while (i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*•]|\d+[.)])\s+/, '')); out.push(`<${ord ? 'ol' : 'ul'}>${items.map(x => `<li>${inline(x)}</li>`).join('')}</${ord ? 'ol' : 'ul'}>`); continue; }
+    if (/^>\s?/.test(l)) { const q = []; while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, '')); out.push(`<blockquote>${inline(q.join(' '))}</blockquote>`); continue; }
+    if (!l.trim()) { i++; continue; }
+    const p = []; while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*•]|\d+[.)])\s|>)/.test(lines[i])) p.push(lines[i++]); out.push(`<p>${inline(p.join('\n')).replace(/\n/g, '<br>')}</p>`);
+  }
+  return out.join('\n');
+}
+function sharePage(sh) {
+  const msgs = (sh.chat.messages || []).map(m => m.role === 'user'
+    ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
+    : `<div class="a">${mdHtml(m.text)}${m.model ? `<div class="meta">${esc(m.model)}</div>` : ''}</div>`).join('\n');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>${esc(sh.chat.title || 'Shared chat')} · Sleutel</title><style>
+:root{color-scheme:light dark;--bg:#faf9f5;--tx:#1f1e1d;--mu:#6b6a66;--ln:#e5e3dc;--sf:#f0eee6;--ac:#c96442}
+@media (prefers-color-scheme:dark){:root{--bg:#262624;--tx:#ece9e1;--mu:#a3a097;--ln:#3b3a37;--sf:#30302e;--ac:#d97757}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.65 ui-serif,Georgia,serif}
+header{border-bottom:1px solid var(--ln);padding:14px 18px;font:600 15px system-ui,sans-serif;display:flex;gap:10px;align-items:center}header span{color:var(--mu);font-weight:400;font-size:13px;margin-left:auto}
+main{max-width:46rem;margin:0 auto;padding:24px 16px 80px}.u{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin:26px 0}
+.bubble{background:var(--sf);border-radius:16px;padding:10px 15px;max-width:85%;font:15.5px/1.55 system-ui,sans-serif;white-space:normal;overflow-wrap:anywhere}
+.file{font:12.5px system-ui,sans-serif;color:var(--mu);border:1px solid var(--ln);border-radius:8px;padding:3px 8px}
+.a{margin:18px 0;overflow-wrap:anywhere}.meta{font:12px system-ui,sans-serif;color:var(--mu);margin-top:6px}
+.code{border:1px solid var(--ln);border-radius:10px;overflow:hidden;margin:12px 0}.code-h{font:12px ui-monospace,monospace;color:var(--mu);padding:6px 12px;border-bottom:1px solid var(--ln)}
+pre{margin:0;padding:12px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace}code{font:.88em ui-monospace,monospace;background:var(--sf);padding:1px 4px;border-radius:4px}
+.tw{overflow:auto}table{border-collapse:collapse;font:14px system-ui,sans-serif;margin:10px 0}td,th{border:1px solid var(--ln);padding:6px 10px;text-align:left}
+a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;padding-left:12px;color:var(--mu)}footer{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;padding:20px}
+</style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(new Date(sh.at).toLocaleDateString('en-GB', { dateStyle: 'long' }))}</span></header>
+<main>${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.</footer></body></html>`;
+}
+
+module.exports = { esc, inline, mdHtml, sharePage };
