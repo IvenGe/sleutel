@@ -55,6 +55,10 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
 | `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |
 
+Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
+`ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
+are kept and pick up again at the next visit.
+
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth).

@@ -5,9 +5,12 @@
 const path = require('path');
 const crypto = require('crypto');
 
-// dir: the folder that holds the folders of all users.
-module.exports = function createAccounts({ dir: usersDir, files, now }) {
+// dir: the folder that holds the folders of all users. mayEnter(email): could this address still sign in, as far
+// as the server can tell? awayDays: after so many days without a visit, the server does no more work for someone.
+module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30 }) {
   const userDir = email => path.join(usersDir, crypto.createHash('sha256').update(email).digest('hex').slice(0, 32));
+  const metaFile = dir => path.join(dir, 'meta.json');
+  const day = ms => new Date(ms).toISOString().slice(0, 10);      // the day of a moment, in UTC: 2026-03-27
 
   // The account in a folder: the index of its chats (as it is now) and where its records are.
   function at(dir) {
@@ -20,16 +23,30 @@ module.exports = function createAccounts({ dir: usersDir, files, now }) {
       blob: name => path.join(dir, name + '.json'),
     };
   }
-  // The account of someone who is signed in. It is made the first time they are seen.
+  // The account of someone who is signed in. It is made the first time they are seen, and it keeps the day they
+  // were seen last (written once a day at most), so the server knows for whom it still has to do work.
   function open(email) {
-    const dir = userDir(email);
-    if (!files.exists(path.join(dir, 'meta.json'))) files.writeJson(path.join(dir, 'meta.json'), { email, createdAt: new Date(now()).toISOString() });
+    const dir = userDir(email), meta = files.readJson(metaFile(dir), null), today = day(now());
+    if (!meta) files.writeJson(metaFile(dir), { email, createdAt: new Date(now()).toISOString(), seenAt: today });
+    else if (meta.seenAt !== today) files.writeJson(metaFile(dir), { ...meta, seenAt: today });
     return at(dir);
   }
-  // The folders of all users, for work that is not done for someone who is signed in (the scheduler).
+  // The folders of all users.
   const dirs = () => files.names(usersDir).map(u => path.join(usersDir, u));
+  // The folders of the users the server still works for while they are not there (the scheduler): people who
+  // could still sign in and who came by in the last awayDays days. Without this, the tasks of someone who left
+  // would run for good, on the key of the site, with nobody who can see or stop them.
+  function activeDirs() {
+    return dirs().filter(dir => {
+      const meta = files.readJson(metaFile(dir), null);
+      if (!meta || typeof meta.email !== 'string' || !mayEnter(meta.email)) return false;
+      // A folder from before the day was kept: it counts from now, so nobody's tasks stop at an upgrade.
+      if (meta.seenAt === undefined) { files.writeJson(metaFile(dir), { ...meta, seenAt: day(now()) }); return true; }
+      return now() - Date.parse(meta.seenAt) < (awayDays + 1) * 86400e3;      // the day is kept, not the hour: the day itself still counts
+    });
+  }
   // The settings the user saved in the app; nothing when there are none.
   const settingsOf = dir => (files.readJson(path.join(dir, 'settings.json'), null) || {}).data || {};
 
-  return { open, at, dirs, settingsOf };
+  return { open, at, dirs, activeDirs, settingsOf };
 };

@@ -158,10 +158,13 @@ async function inside() {
 }
 
 // Loaded into an API before the server: that process reads the time from a file, so a test can set its clock.
+// With SLEUTEL_TEST_ROUND (milliseconds) the scheduler of that API goes round that often instead of every half minute.
 const CLOCK = `'use strict';
 const fs = require('fs'), Real = Date, file = process.env.SLEUTEL_TEST_CLOCK;
 const now = () => { try { const t = +fs.readFileSync(file, 'utf8'); if (t) return t; } catch {} return Real.now(); };
 globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } };
+const round = +process.env.SLEUTEL_TEST_ROUND, every = setInterval;
+if (round) globalThis.setInterval = (fn, ms, ...more) => every(fn, ms === 30000 ? round : ms, ...more);
 `;
 // The clock of such an API stands still at what was set last. The file is replaced in one step, never half written.
 const clockIn = file => when => { const t = typeof when === 'number' ? when : Date.parse(when); fs.writeFileSync(file + '.new', String(t)); fs.renameSync(file + '.new', file); return t; };
@@ -1196,6 +1199,46 @@ test('the scheduler runs a task when its time has come, once', { skip: SLOW }, a
   } finally { await app.stop(); }
 });
 
+// An API of its own with the scheduler on, a clock that the test sets, and a round every 40 ms instead of every
+// half minute. dir: the data folder, so the API can be stopped and started again on the same data.
+function scheduled(name, start, dir = fs.mkdtempSync(path.join(tmp, 'data-'))) {
+  const file = path.join(tmp, 'clock-' + name), set = clockIn(file); set(start);
+  const env = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SITE_ANTHROPIC_KEY: 'site-key-for-tests', NO_SCHEDULER: '', SLEUTEL_TEST_CLOCK: file, SLEUTEL_TEST_ROUND: '40' };
+  return { set, dir, start: (more = {}) => api({ ...env, ...more }, { args: ['--require', clockScript], dir }) };
+}
+const rounds = () => sleep(250);      // long enough for the scheduler of such an API to go round a few times
+
+test('the scheduler does no work for someone who could no longer sign in, or who has not come by for a month', async () => {
+  const s = scheduled('who-left', '2026-03-27T10:15:30Z'), say = name => `say: At noon, for ${name}.`, sent = name => sentTo(say(name)).length;
+  let app = await s.start({ NO_SCHEDULER: '1' });
+  try {
+    // three people each have a daily task for noon in Brussels; none of them saved a key, so the key of the site pays
+    for (const name of ['owner', 'former', 'away']) await save(who(app, name + '@example.com'), [task('tick-' + name, { time: '12:00', prompt: say(name) })]);
+    await app.stop();
+    app = await s.start({ ALLOWED_EMAILS: 'owner@example.com, away@example.com' });      // "former" left and was taken off the list
+    const owner = who(app, 'owner@example.com'), former = who(app, 'former@example.com'), away = who(app, 'away@example.com');
+    assert.equal((await former.get('/me')).status, 401);
+    s.set('2026-03-27T11:00:05Z');                                                         // noon
+    await until(() => sent('owner') === 1 && sent('away') === 1, 'the tasks of the people who are still there'); await rounds();
+    assert.equal(sent('former'), 0, 'the task of someone who can no longer sign in ran, on the key of the site');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(former.dir, 'tasks.json'), 'utf8')).tasks.map(t => [t.enabled, t.lastRun, t.lastResult]), [[true, undefined, undefined]]);      // her task is kept as it was
+
+    s.set('2026-04-15T12:00:00Z'); await ok(owner.get('/me'));                              // the owner comes by now and then, "away" never does
+    await until(() => sent('owner') === 2 && sent('away') === 2, 'the runs of 19 days later');
+    s.set('2026-04-28T12:00:00Z');                                                         // 32 days after "away" was seen last
+    await until(() => sent('owner') === 3, 'the task of the owner'); await rounds();
+    assert.equal(sent('away'), 2, 'the task of someone who has not come by for a month ran');
+    await ok(away.get('/me'));                                                             // back again: the task picks up, once
+    await until(() => sent('away') === 3, 'the task of who came back'); await rounds();
+    assert.equal(sent('away'), 3); assert.equal((await taskOf(away, 'tick-away')).lastResult, 'ok');
+
+    await app.stop();
+    app = await s.start();                                                                 // the list is taken away again: Cloudflare decides alone, and "former" may come in
+    await ok(who(app, 'former@example.com').get('/me'));
+    await until(() => sent('former') === 1, 'the task of who is let in again');
+  } finally { await app.stop(); }
+});
+
 /* ---------------- shared links ---------------- */
 const MARKDOWN = ['# Title one', '## Sub **bold**', 'A paragraph with **bold**, *italic*, `code <b>` and a [link](https://example.com/a?b=1&c="2") and [bad](javascript:alert(1)).', 'second line of it', '',
   '- one', '- two <i>x</i>', '', '1. first', '2) second', '', '> quoted', '> more', '', '| a | b |', '|---|---|', '| 1 | <u>2</u> |', '', '```js <run>.js', 'const x = "<script>alert(1)</script>";', '```', '',
@@ -1522,6 +1565,9 @@ test('the data folder of an installation that has been in use is read as it is',
   assert.deepEqual([entries.length, entries[0].cmd, entries[298].cmd], [299, 'echo 304', 'echo 5']);
   const r = await ok(p.post('/batch', { put: [chat('chat-new')] }));      // what is written now comes after everything that was there
   assert.ok(r.revs['chat-new'] > 1700000000007); assert.deepEqual(ids(await p.sync(1700000000007)), ['chat-new']);
+  // the note in the folder says who and since when, as before; the day of the last visit was not kept then and is added
+  const { seenAt, ...meta } = JSON.parse(fs.readFileSync(path.join(p.dir, 'meta.json'), 'utf8'));
+  assert.deepEqual(meta, { email: OLD.email, createdAt: '2023-11-14T22:13:20.000Z' }); assert.ok([-1, 0, 1].some(d => seenAt === new Date(Date.now() + d * 86400e3).toISOString().slice(0, 10)), seenAt);
 });
 
 test('everything of a person is kept in a folder of their own, in files that only the server can read', async () => {
@@ -1536,7 +1582,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
   for (const f of walk(p.dir)) assert.equal(fs.statSync(path.join(p.dir, f)).mode & 0o777, f.endsWith('/') ? 0o700 : 0o600, f);
   assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700); assert.equal(fs.statSync(shared).mode & 0o777, 0o600);
   assert.equal(path.basename(p.dir), crypto.createHash('sha256').update(p.email).digest('hex').slice(0, 32));      // the folder is named after the address, not by it
-  assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now());
+  assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now()); assert.match(file('meta.json').seenAt, /^\d{4}-\d\d-\d\d$/);
   assert.deepEqual(file('index.json'), { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } });
   assert.deepEqual(file('chats/chat-0001.json'), { rev: put.revs['chat-0001'], data: mine });
   assert.deepEqual(file('settings.json'), { rev: set.rev, data: { theme: 'dark' } }); assert.deepEqual(file('projects.json'), { rev: pro.rev, data: [{ id: 'proj-1' }] });
