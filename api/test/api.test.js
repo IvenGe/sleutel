@@ -120,6 +120,7 @@ async function internet() {
       '/deflate': () => page(200, { ...plain, 'content-encoding': 'deflate' }, zlib.deflateSync('deflated')),
       '/png': () => page(200, { 'content-type': 'image/png' }, Buffer.from([137, 80, 78, 71])),
       '/pdf': () => page(200, { 'content-type': 'application/pdf' }, '%PDF-1.4'),
+      '/pdf-called-text': () => page(200, { 'content-type': 'text/x-pdf' }, '%PDF-1.4'),
       '/json': () => page(200, { 'content-type': 'application/json' }, '{"a":1}'),
       '/feed': () => page(200, { 'content-type': 'application/rss+xml; charset=utf-8' }, '<rss/>'),
       '/notype': () => page(200, {}, 'what is this'),
@@ -673,6 +674,7 @@ test('what is not text comes as base64', { skip: NET }, async () => {
   const p = who(online);
   assert.deepEqual(await read(p, 'http://web.test/png'), { url: 'http://web.test/png', status: 200, type: 'image/png', cut: false, base64: 'iVBORw==' });
   assert.deepEqual(await read(p, 'http://web.test/pdf'), { url: 'http://web.test/pdf', status: 200, type: 'application/pdf', cut: false, base64: Buffer.from('%PDF-1.4').toString('base64') });
+  assert.deepEqual(await read(p, 'http://web.test/pdf-called-text'), { url: 'http://web.test/pdf-called-text', status: 200, type: 'text/x-pdf', cut: false, base64: Buffer.from('%PDF-1.4').toString('base64') });      // a PDF is a file, whatever the site calls it
   assert.deepEqual(await read(p, 'http://web.test/notype'), { url: 'http://web.test/notype', status: 200, type: '', cut: false, base64: Buffer.from('what is this').toString('base64') });
   assert.deepEqual(await read(p, 'http://web.test/feed'), { url: 'http://web.test/feed', status: 200, type: 'application/rss+xml', cut: false, text: '<rss/>' });
 });
@@ -990,7 +992,7 @@ test('every run adds to the same chat, and brings that chat back when it was del
   const del = await ok(p.post('/batch', { del: ['chat-of-mine'] }));
   await runNow(p, 'task-again');
   const s = await p.sync(del.now);
-  assert.deepEqual(s.deleted, []); assert.deepEqual(s.chats.map(x => [x.data.id, x.data.title, x.data.messages.length, x.data.taskId]), [['chat-of-mine', 'Task task-again', 2, 'task-again']]);
+  assert.deepEqual([s.deleted, (await p.sync()).deleted], [[], []]); assert.deepEqual(s.chats.map(x => [x.data.id, x.data.title, x.data.messages.length, x.data.taskId]), [['chat-of-mine', 'Task task-again', 2, 'task-again']]);
   assert.equal((await taskOf(p, 'task-again')).chatId, 'chat-of-mine');
 });
 

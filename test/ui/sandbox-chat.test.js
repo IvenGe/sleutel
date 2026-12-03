@@ -405,7 +405,7 @@ test('with the privacy mask on the model gets a placeholder, the sandbox the rea
   assert.deepEqual(mine[1].results.map(main), [ok('to ⟦EMAIL-1⟧\n')]);
   const [s] = await steps();
   assert.deepEqual([s.command, s.output], ['$ echo to anna@example.com', 'to anna@example.com\n']);
-  assert.match(text, /Result: exit code: 0 --- stdout --- to anna@example\.com/);
+  assert.match(text, /Result: exit code: 0\s+--- stdout ---\s+to anna@example\.com/);
 });
 
 /* ---------------- chats and their sandboxes ---------------- */
@@ -768,7 +768,7 @@ test('the activity log lists what ran in the sandboxes, newest first', { skip },
   assert.match(about(/^echo begun > /), / · Default · cancelled before it ended$/);
   assert.match(about(/^echo line-one …$/), / · Default · exit code 0, /);
   assert.ok(rows.some(r => r[0] === 'Sandbox stopped'), 'Stop all is in the log');
-  assert.ok(!rows.some(r => /never-runs|needs-an-answer|round-31/.test(r[0])), 'what did not run is not in the log');
+  assert.ok(!rows.some(r => /never-runs|waiting-for-an-answer|round-31/.test(r[0])), 'what did not run is not in the log');
   await page.click('#pnClose'); await page.click('#setClose');
 });
 
