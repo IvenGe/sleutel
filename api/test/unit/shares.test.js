@@ -83,6 +83,34 @@ test('withdrawing a link removes the copy and the entry in the list', async () =
   assert.equal(serve(shares, '/share/' + one).status, 404);
 });
 
+test('when a chat is deleted, every link to it is taken back, and the links to other chats stay', async () => {
+  const { shares, files, account } = setup(), share = async c => (await call(shares, 'POST', '/share', { account: account(), body: { chat: c } })).body.id;
+  const one = await share(chat()), again = await share(chat({ title: 'Shared twice' })), other = await share(chat({ id: 'chat-2' })), loose = await share(chat({ id: undefined }));
+  assert.equal(shares.dropChat(account(), 'chat-1'), 2);
+  for (const id of [one, again]) { assert.equal(files.disk.has(`/data/shares/${id}.json`), false); assert.equal(serve(shares, '/share/' + id).status, 404); }
+  for (const id of [other, loose]) assert.equal(serve(shares, '/share/' + id).status, 200);
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => [x.id, x.chatId]), [[other, 'chat-2'], [loose, '']]);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), [other, loose]);
+});
+
+test('deleting a chat that was never shared, or of someone else, takes nothing back and writes nothing', async () => {
+  const { shares, files, account } = setup();
+  const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id, before = JSON.stringify([...files.disk]);
+  assert.equal(shares.dropChat(account(), 'chat-9'), 0);
+  assert.equal(shares.dropChat(account('/users/bob'), 'chat-1'), 0);      // Bob deletes a chat of his own with the same id
+  assert.equal(shares.dropChat(account(), ''), 0);                         // a link that names no chat belongs to no chat
+  assert.equal(JSON.stringify([...files.disk]), before); assert.equal(serve(shares, '/share/' + id).status, 200);
+});
+
+test('a list of links that cannot be read does not stop a chat from being deleted', () => {
+  const { shares, files, account } = setup();
+  for (const record of [null, {}, { list: 'none' }, { list: [null, 'text', { chatId: 'chat-1' }, { id: '../../users/ann/index', chatId: 'chat-1' }] }]) {
+    files.disk.set('/users/ann/shares.json', record); files.disk.set('/users/ann/index.json', { chats: {}, deleted: {} });
+    assert.doesNotThrow(() => shares.dropChat(account(), 'chat-1'), JSON.stringify(record));
+    assert.equal(files.disk.has('/users/ann/index.json'), true);            // and nothing but copies of links is ever removed
+  }
+});
+
 test('only the one who shared a chat can withdraw the link', async () => {
   const { shares, files, account } = setup();
   const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;

@@ -1306,6 +1306,24 @@ test('a shared link that is taken back shows nothing anymore', async () => {
   const again = await p.del('/share/' + gone.id); assert.equal(again.status, 404); assert.deepEqual(again.json, { error: 'Not found' });
 });
 
+test('when a chat is deleted, its shared links stop working', async () => {
+  const p = who(), other = who(), secret = { id: 'chat-secret', title: 'Shared then deleted', messages: [{ role: 'user', text: 'the secret plan is to move in March' }] };
+  await ok(p.post('/batch', { put: [chat('chat-secret'), chat('chat-kept'), chat('chat-both')] })); await ok(other.post('/batch', { put: [chat('chat-secret')] }));
+  const one = await share(p, secret), two = await share(p, { ...secret, title: 'Shared twice' }), kept = await share(p, { id: 'chat-kept', title: 'Kept', messages: [{ role: 'user', text: 'stays' }] });
+  const loose = await share(p, { title: 'Of no chat', messages: [{ role: 'user', text: 'stays too' }] }), theirs = await share(other, secret);      // someone else has a chat with the same id
+  assert.ok((await call(main, 'GET', one.url)).text.includes('the secret plan is to move in March'));
+  await ok(p.post('/batch', { del: ['chat-secret', 'chat-never-shared'] }));      // "will be removed from all your devices"
+  for (const gone of [one, two]) { const r = await call(main, 'GET', gone.url); assert.equal(r.status, 404); assert.equal(r.text.includes('secret plan'), false); assert.match(r.text, /This shared chat does not exist \(anymore\)\./); }
+  for (const stays of [kept, loose, theirs]) assert.equal((await call(main, 'GET', stays.url)).status, 200);
+  assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => s.id), [kept.id, loose.id]); assert.deepEqual((await ok(other.get('/shares'))).shares.map(s => s.id), [theirs.id]);
+  assert.equal(fs.existsSync(path.join(main.dataDir, 'shares', one.id + '.json')), false);
+  const both = await share(p, { id: 'chat-both', title: 'Sent and deleted in one go', messages: [{ role: 'user', text: 'x' }] });
+  await ok(p.post('/batch', { put: [chat('chat-both', { title: 'Changed' })], del: ['chat-both'] }));
+  assert.equal((await call(main, 'GET', both.url)).status, 404);
+  await ok(p.post('/batch', { put: [chat('chat-kept', { title: 'Only changed' })] }));      // a chat that changes keeps its link
+  assert.equal((await call(main, 'GET', kept.url)).status, 200);
+});
+
 test('a shared link that does not exist is a "not found" page, with the same careful headers', async () => {
   const p = who(), made = await share(p, { title: 'Here', messages: [{ role: 'user', text: 'one' }] });
   for (const url of ['/share/' + 'x'.repeat(20), '/share/short', '/share/' + 'x'.repeat(33), '/share/', '/share/..%2F..%2Fusers', made.url + '/x', made.url + '.json', '/share/' + made.id.slice(0, 19)]) {

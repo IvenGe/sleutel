@@ -1,7 +1,7 @@
 'use strict';
 // Shared chats: a read-only copy of a chat that anyone with the link can open. Here: the copies on disk, the
-// list each user has of their own links, the public page, and the routes to make, list and withdraw a link.
-// Not here: what the page looks like (sharepage.js).
+// list each user has of their own links, the public page, the routes to make, list and withdraw a link, and
+// taking back the links of a chat that is deleted. Not here: what the page looks like (sharepage.js).
 const path = require('path');
 const crypto = require('crypto');
 const { isId } = require('./ids');
@@ -24,6 +24,17 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
     res.writeHead(200, head); res.end(html);
   }
 
+  // Takes back every link to one chat of this user. For when that chat is deleted: who deletes a chat means it to
+  // be gone, also for the people who have a link to it. Gives how many links there were.
+  function dropChat(a, chatId) {
+    const idx = files.readJson(a.blob('shares'), null), list = idx && Array.isArray(idx.list) ? idx.list : [];
+    const gone = list.filter(x => x && x.chatId === chatId);
+    if (!chatId || !gone.length) return 0;
+    for (const x of gone) if (typeof x.id === 'string' && SHARE_ID.test(x.id)) files.remove(path.join(sharesDir, x.id + '.json'));
+    files.writeJson(a.blob('shares'), { ...idx, list: list.filter(x => !gone.includes(x)) });
+    return gone.length;
+  }
+
   const routes = [
     ['GET', '/shares', ({ account: a, reply }) => reply(200, { shares: files.readJson(a.blob('shares'), { list: [] }).list })],
     ['POST', '/share', async ({ account: a, body, reply }) => {
@@ -43,5 +54,5 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
     }],
   ];
   // The page is public: server.js decides that it is answered without signing in.
-  return { publicPage: { under: '/share/', serve: servePublic }, routes };
+  return { publicPage: { under: '/share/', serve: servePublic }, dropChat, routes };
 };

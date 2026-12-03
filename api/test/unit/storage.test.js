@@ -48,6 +48,15 @@ test('POST /batch saves chats that changed and remembers the ones that were thro
   assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-2': 102, 'chat-1': 105 }, deleted: { 'never-seen': 104 } });
 });
 
+test('POST /batch tells of every chat that is deleted, for what has to go with it', async () => {
+  const told = [], clock = fakeClock(1000), files = fakeFiles(); let rev = 100;
+  const storage = createStorage({ files, nextRev: () => ++rev, lastRev: () => rev, now: clock.now, chatDeleted: (a, id) => told.push([a.dir, id]) });
+  await call(storage, 'POST', '/batch', { account: fakeAccount(files), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }, { id: 'chat-3' }], del: ['chat-2'] } });
+  assert.deepEqual(told, [['/users/ann', 'chat-2']]);                    // a chat that is stored or changed is not deleted
+  await call(storage, 'POST', '/batch', { account: fakeAccount(files), body: { del: ['chat-1', 'never-seen', null, 'a/b', 12345] } });
+  assert.deepEqual(told, [['/users/ann', 'chat-2'], ['/users/ann', 'chat-1'], ['/users/ann', 'never-seen']]);      // only what can be the id of a chat
+});
+
 test('POST /batch: put and del in one request, puts first', async () => {
   const { files, storage, account } = setup();
   const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }], del: ['chat-1'] } });

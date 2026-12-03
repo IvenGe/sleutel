@@ -50,7 +50,7 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `GET /api/kb` | Knowledge base (project files) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
 | `GET/PUT /api/tasks`, `POST /api/tasks/:id/run` | Scheduled prompts (hourly/daily/weekdays/weekend, time-zone aware). They run on the server and append the answer to a chat. |
-| `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links |
+| `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links. Deleting a chat (`POST /api/batch`) takes back its links too. |
 | `GET /share/:id` | Public shared-chat page (needs a Cloudflare Access *Bypass* rule for `/share` and `/icons`) |
 | `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
 | `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |

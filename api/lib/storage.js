@@ -6,7 +6,8 @@
 const { isId } = require('./ids');
 
 // nextRev(): the next revision number. lastRev(): the last one that was given out.
-module.exports = function createStorage({ files, nextRev, lastRev, now }) {
+// chatDeleted(account, id): told of every chat a user deletes, for what else has to go with it (its public links).
+module.exports = function createStorage({ files, nextRev, lastRev, now, chatDeleted = () => {} }) {
   const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
   const routes = [
     ['GET', '/sync', ({ account: a, query, reply }) => {
@@ -38,7 +39,7 @@ module.exports = function createStorage({ files, nextRev, lastRev, now }) {
       }
       for (const id of Array.isArray(b.del) ? b.del : []) {
         if (!isId(id)) continue;
-        files.remove(a.chatFile(id));
+        files.remove(a.chatFile(id)); chatDeleted(a, id);
         const rev = nextRev();
         delete a.idx.chats[id]; a.idx.deleted[id] = rev; revs[id] = rev;
       }
