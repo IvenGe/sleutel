@@ -49,6 +49,21 @@ test('a chat without messages cannot be shared', async () => {
   assert.equal(files.disk.size, 0);
 });
 
+test('a chat with a message that is no message cannot be shared', async () => {
+  const { shares, files, account } = setup();
+  for (const messages of [[null], [{ role: 'user', text: 'fine' }, null], ['text'], [7], [{ role: 'user', text: 'fine' }, undefined]]) {
+    const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: { messages } } });
+    assert.equal(r.status, 400, JSON.stringify(messages)); assert.deepEqual(r.body, { error: 'Every message of a shared chat has to be an object.' });
+  }
+  assert.equal(files.disk.size, 0);
+});
+
+test('the id of the chat is kept with the link only when it is a text that can be an id', async () => {
+  const { shares, files, account } = setup();
+  for (const id of [12345, ['chat-1'], null, 'a b']) await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id }) } });
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.chatId), ['', '', '', '']);
+});
+
 test('GET /shares lists the links of the user, and none for someone who never shared', async () => {
   const { shares, account } = setup();
   assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] });

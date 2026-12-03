@@ -5,7 +5,7 @@
 // answered. The browser says which environment a command runs in; the runner checks and caps everything in it.
 // Not here: the log of what ran (audit.js), and the sandbox itself (the runner).
 const path = require('path');
-const { ID } = require('./ids');
+const { isId } = require('./ids');
 
 // runnerUrl, runnerToken: where the runner is and the secret it wants. fetch: what makes the request.
 // allowed(email): may this person run one more command? record(dir, what, fwd, status, buf): writes in the user's log.
@@ -39,7 +39,7 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
     ['POST', new RegExp('^/sandbox/(' + Object.keys(kinds).join('|') + ')$'), async ({ email, account: a, match, body, reply, res }) => {
       if (!runnerUrl || !runnerToken) return reply(503, { error: 'The sandbox is not installed on the server. Run install.sh again.' });
       const b = await body(), owner = path.basename(a.dir), what = match[1], kind = kinds[what];
-      const box = typeof b.box === 'string' ? b.box.slice(0, 64) : undefined, session = ID.test(b.session || '') ? b.session : undefined;
+      const box = typeof b.box === 'string' ? b.box.slice(0, 64) : undefined, session = isId(b.session) ? b.session : undefined;
       const who = { owner, box, session, email }, no = kind.refuse ? kind.refuse(b, who) : null;
       if (no) return reply(no[0], { error: no[1] });
       const fwd = kind.forward(b, who);

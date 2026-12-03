@@ -44,15 +44,25 @@ test('a body that is not JSON fails with the status to answer with: 400', async 
   }
 });
 
-test('a body over the limit fails with 413 and the request is cut off; one of exactly the limit is fine', async () => {
-  const big = fakeReq(), tooBig = createBodyReader(10)(big);
-  big.emit('data', Buffer.from('"123456')); assert.equal(big.destroyed, false);
-  big.emit('data', Buffer.from('7890"'));
+test('a body over the limit fails with 413 once it has come in whole, and is not kept; one of exactly the limit is fine', async () => {
+  const big = fakeReq(), tooBig = createBodyReader(10)(big); let settled = false; tooBig.catch(() => {}).then(() => { settled = true; });
+  big.emit('data', Buffer.from('{"a":"1')); big.emit('data', Buffer.from('2345"}')); big.emit('data', Buffer.from(' '.repeat(1000)));
+  await new Promise(r => setImmediate(r));
+  assert.equal(settled, false); assert.equal(big.destroyed, false);      // the caller is still sending: it would not hear an answer yet, and a cut connection says nothing
+  big.emit('end');
   await assert.rejects(tooBig, e => { assert.equal(e.message, 'too large'); assert.equal(e.code, 413); return true; });
-  assert.equal(big.destroyed, true);
+  assert.equal(big.destroyed, false);
   const fits = fakeReq(), ok = createBodyReader(10)(fits);
-  fits.emit('data', Buffer.from('"12345678"')); fits.emit('end');
-  assert.equal(await ok, '12345678');
+  fits.emit('data', Buffer.from('{"a":"12"}')); fits.emit('end');
+  assert.deepEqual(await ok, { a: '12' });
+});
+
+test('a body that is JSON but no object fails with 400: no route has to deal with null, a list, a text or a number', async () => {
+  for (const text of ['null', '[]', '[{"a":1}]', '"text"', '12', 'true', 'false', '0']) {
+    const req = fakeReq(), got = createBodyReader(1000)(req);
+    req.emit('data', Buffer.from(text)); req.emit('end');
+    await assert.rejects(got, e => { assert.equal(e.message, 'The body has to be a JSON object.', text); assert.equal(e.code, 400); return true; });
+  }
 });
 
 test('a request that breaks off while its body is read fails with the failure of the connection', async () => {

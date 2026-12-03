@@ -4,7 +4,7 @@
 // Not here: what the page looks like (sharepage.js).
 const path = require('path');
 const crypto = require('crypto');
-const { ID } = require('./ids');
+const { isId } = require('./ids');
 const { sharePage } = require('./sharepage');
 
 // dir: the folder that holds the copies, one file per link.
@@ -29,10 +29,11 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
     ['POST', '/share', async ({ account: a, body, reply }) => {
       const b = await body(), c = b.chat || {};
       if (!Array.isArray(c.messages) || !c.messages.length) return reply(400, { error: 'Nothing to share' });
+      if (c.messages.some(m => !m || typeof m !== 'object')) return reply(400, { error: 'Every message of a shared chat has to be an object.' });
       const clean = { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) };
       const id = crypto.randomBytes(15).toString('base64url'), at = now();
       files.writeJson(path.join(sharesDir, id + '.json'), { at, owner: path.basename(a.dir), chat: clean });
-      const idx = files.readJson(a.blob('shares'), { list: [] }); idx.list.push({ id, title: clean.title, chatId: ID.test(c.id || '') ? c.id : '', at }); files.writeJson(a.blob('shares'), idx);
+      const idx = files.readJson(a.blob('shares'), { list: [] }); idx.list.push({ id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }); files.writeJson(a.blob('shares'), idx);
       return reply(200, { id, url: '/share/' + id });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {

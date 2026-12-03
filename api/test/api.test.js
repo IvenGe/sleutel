@@ -455,22 +455,35 @@ test('a body that is not JSON is refused; no body at all counts as an empty one'
 });
 
 test('a body over MAX_BODY_MB is not taken in, one under it is', async () => {
-  const big = await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] }).then(r => r.status, () => 'cut off');
-  assert.ok(big === 'cut off' || big === 413, 'the answer was ' + big);
+  const big = await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] });
+  assert.equal(big.status, 413, big.text); assert.deepEqual(big.json, { error: 'too large' });
   await ok(call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-that-fits', text: 'x'.repeat(900 * 1024) }] }));
   assert.deepEqual(ids(await ok(call(dev, 'GET', '/api/sync'))).filter(id => /^chat-(too-big|that-fits)$/.test(id)), ['chat-that-fits']);
 });
 
-test('a body over MAX_BODY_MB gets an answer that says so', { todo: 'the connection is cut without the 413 the server means to send' }, async () => {
-  assert.equal((await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] })).status, 413);
+test('a body over MAX_BODY_MB gets an answer that says so, also when it comes in pieces over a connection that is used once', async () => {
+  // The way nginx passes an upload on: all of the body first, then it listens for the answer, on a connection of its own.
+  const piece = Buffer.alloc(64 * 1024, 'x'), pieces = 48, got = await new Promise((resolve, reject) => {
+    const sock = net.connect(dev.port, '127.0.0.1'); let text = '', lost = null;
+    sock.on('error', e => { lost = e.code; }); sock.on('data', d => { text += d; }); sock.on('close', () => resolve({ text, lost }));
+    sock.setTimeout(20000, () => { sock.destroy(); reject(new Error('no answer to a body that is too large')); });
+    sock.write(`POST /api/batch HTTP/1.1\r\nHost: sleutel\r\nConnection: close\r\nContent-Type: application/json\r\nX-Sleutel: 1\r\nContent-Length: ${piece.length * pieces}\r\n\r\n`);
+    let n = 0; const more = () => { if (n++ < pieces) sock.write(piece, () => setTimeout(more, 2)); }; more();
+  });
+  assert.match(got.text, /^HTTP\/1\.1 413 /, `the connection was lost (${got.lost}) or the answer was another: ${got.text.slice(0, 80)}`); assert.ok(got.text.includes('{"error":"too large"}'), got.text);
+  assert.equal((await call(dev, 'GET', '/api/health')).status, 200);
 });
 
-test('a body that is JSON but no object is refused with a 400', { todo: 'null gets "500 Server error"' }, async () => {
-  const p = who();
-  for (const [method, route] of [['PUT', '/settings'], ['POST', '/batch'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch']]) {
-    const r = await call(main, method, '/api' + route, 'null', { token: p.token });
-    assert.equal(r.status, 400, `${method} ${route} answers ${r.status} ${r.text}`);
+test('a body that is JSON but no object is refused with a 400', async () => {
+  const p = who(), n = runner.asked.length;
+  for (const [method, route] of [['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['PUT', '/kb/doc-0001'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch'], ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'],
+    ['POST', '/sandbox/stop'], ['POST', '/sandbox/status']]) {
+    for (const body of ['null', '[]', '[{"data":1}]', '"text"', '12', 'true']) {
+      const r = await call(main, method, '/api' + route, body, { token: p.token });
+      assert.equal(r.status, 400, `${method} ${route} with ${body} answers ${r.status} ${r.text}`); assert.deepEqual(r.json, { error: 'The body has to be a JSON object.' });
+    }
   }
+  assert.equal(runner.asked.length, n); assert.deepEqual({ ...await p.sync(), now: 0 }, { now: 0, chats: [], deleted: [] });      // nothing was passed on, nothing was stored
 });
 
 test('a caller that leaves in the middle of an upload does not stop the server', async () => {
@@ -1221,8 +1234,24 @@ test('a chat without messages cannot be shared', async () => {
   assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
 });
 
-test('a shared chat with a message that is no message is refused with a 400', { todo: 'answers "500 Server error"' }, async () => {
-  assert.equal((await who().post('/share', { chat: { messages: [null] } })).status, 400);
+test('a shared chat with a message that is no message is refused with a 400', async () => {
+  const p = who();
+  for (const messages of [[null], [{ role: 'user', text: 'fine' }, null], ['text'], [7]]) {
+    const r = await p.post('/share', { chat: { messages } });
+    assert.equal(r.status, 400, JSON.stringify(messages)); assert.deepEqual(r.json, { error: 'Every message of a shared chat has to be an object.' });
+  }
+  assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
+});
+
+test('an id that is no text is no id: a number or a list is not stored as a chat, a task or the chat of a link, and is no chat for the sandbox', async () => {
+  const p = who(), n = asked(p).length;
+  const r = await ok(p.post('/batch', { put: [{ id: 12345, title: 'A number' }, { id: ['abcd'], title: 'A list' }, chat('good-chat')], del: [12345, ['good-chat']] }));
+  assert.deepEqual(Object.keys(r.revs), ['good-chat']); assert.deepEqual(ids(await p.sync()), ['good-chat']); assert.deepEqual(fs.readdirSync(path.join(p.dir, 'chats')), ['good-chat.json']);
+  assert.deepEqual((await save(p, [task(12345), task(['abcd']), task('task-good')])).map(t => t.id), ['task-good']);      // a task under a number could never be started: the address of "run now" is a text
+  await share(p, { id: 12345, messages: [{ role: 'user', text: 'x' }] });
+  assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => s.chatId), ['']);
+  const run = await sandbox(p, 'run', { session: 12345, command: 'ls' });
+  assert.equal(run.status, 400); assert.deepEqual(run.json, { error: 'session' }); assert.equal(asked(p).length, n);
 });
 
 /* ---------------- the sandbox computer ---------------- */

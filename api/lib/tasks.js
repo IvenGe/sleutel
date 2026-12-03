@@ -4,7 +4,7 @@
 // scheduler's round over all users, and the routes /tasks. Not here: the time maths (schedule.js), how a model
 // service is asked (models.js), and the timer that starts a round (server.js).
 const path = require('path');
-const { ID } = require('./ids');
+const { isId } = require('./ids');
 const { nextRun } = require('./schedule');
 
 // userDirs(): the folders of all users. accountAt(dir): the chats in a folder and their index.
@@ -26,7 +26,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     } catch (e) { result = { error: String(e.message || e).slice(0, 400) }; }
     finally { runningTasks.delete(tag); }
     // add to the chat of this task (the index is read only now: the user may have changed chats while the model was busy)
-    const at = now(), chatId = task.chatId && ID.test(task.chatId) ? task.chatId : ('task' + task.id).slice(0, 60);
+    const at = now(), chatId = isId(task.chatId) ? task.chatId : ('task' + task.id).slice(0, 60);
     const a = accountAt(dir), file = a.chatFile(chatId), old = files.readJson(file, null);
     const chat = old && old.data && !old.data.enc ? old.data : { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
     if (old && old.data && old.data.enc) return { error: 'The chat is encrypted.' };
@@ -61,12 +61,12 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     ['GET', '/tasks', ({ account: a, reply }) => reply(200, { tasks: tasksOf(a.dir), now: now() })],
     ['PUT', '/tasks', async ({ account: a, body, reply }) => {
       const b = await body(), old = tasksOf(a.dir);
-      const list = (Array.isArray(b.tasks) ? b.tasks : []).slice(0, 30).filter(t => t && ID.test(t.id || '')).map(t => {
+      const list = (Array.isArray(b.tasks) ? b.tasks : []).slice(0, 30).filter(t => t && isId(t.id)).map(t => {
         const o = old.find(x => x.id === t.id) || {};
         const x = { id: t.id, title: String(t.title || 'Taak').slice(0, 80), prompt: String(t.prompt || '').slice(0, 20000), time: /^\d{1,2}:\d{2}$/.test(t.time || '') ? t.time : '08:00',
           repeat: ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'].includes(t.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? t.days.filter(d => d >= 1 && d <= 7).slice(0, 7) : [],
           tz: typeof t.tz === 'string' && t.tz.length < 60 ? t.tz : 'Europe/Brussels', provider: services.includes(t.provider) ? t.provider : 'anthropic', model: String(t.model || '').slice(0, 120),
-          web: t.web !== false, enabled: t.enabled !== false, chatId: ID.test(t.chatId || '') ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult };
+          web: t.web !== false, enabled: t.enabled !== false, chatId: isId(t.chatId) ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult };
         try { Intl.DateTimeFormat('en', { timeZone: x.tz }); } catch { x.tz = 'Europe/Brussels'; }
         const same = o.time === x.time && o.repeat === x.repeat && String(o.days) === String(x.days) && o.tz === x.tz && o.enabled === x.enabled;
         x.nextRun = x.enabled ? (same && o.nextRun ? o.nextRun : nextRun(x, now())) : null;

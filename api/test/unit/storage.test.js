@@ -62,6 +62,14 @@ test('POST /batch skips what has no usable id and still answers', async () => {
   assert.deepEqual([...files.disk.keys()].sort(), ['/users/ann/chats/good-id.json', '/users/ann/index.json']);
 });
 
+test('POST /batch: an id that is no text is no id, also when it would read as one', async () => {
+  const { files, storage, account } = setup();
+  const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 12345 }, { id: ['abcd'] }, { id: { toString: 'x' } }, { id: true }, 'text', 7, { id: 'good-id' }], del: [12345, ['good-id'], {}, true] } });
+  assert.deepEqual(r.body, { revs: { 'good-id': 101 }, now: 101 });
+  assert.deepEqual([...files.disk.keys()].sort(), ['/users/ann/chats/good-id.json', '/users/ann/index.json']);
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'good-id': 101 }, deleted: {} });
+});
+
 test('POST /batch with nothing in it saves the index as it is', async () => {
   const { files, storage, account } = setup();
   for (const body of [{}, { put: 'no list', del: { no: 'list' } }]) {

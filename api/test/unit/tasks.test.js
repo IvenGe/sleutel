@@ -273,6 +273,13 @@ test('PUT /tasks drops tasks without a usable id and everything after the 30th',
   assert.deepEqual((await call(tasks, 'PUT', '/tasks', { account: account(), body: {} })).body, { tasks: [] });
 });
 
+test('PUT /tasks: an id that is no text is no id, so every task that is kept can be started by its name', async () => {
+  const { tasks, account, stored } = setup();
+  const r = await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [{ id: 12345 }, { id: ['abcd'] }, { id: true }, 'text', 7, { id: 'good-one', chatId: 67890 }, { id: 'with-chat', chatId: ['chat-1'] }] } });
+  assert.deepEqual(r.body.tasks.map(t => [t.id, t.chatId]), [['good-one', undefined], ['with-chat', undefined]]); assert.equal(stored().length, 2);
+  assert.equal((await call(tasks, 'POST', '/tasks/good-one/run', { account: account() })).status, 200);
+});
+
 test('PUT /tasks: what the server knows about a task is not taken from the browser', async () => {
   const { tasks, store, account } = setup();
   store([task({ chatId: 'tasktask-1', lastRun: 111, lastResult: 'ok', nextRun: 222 })]);

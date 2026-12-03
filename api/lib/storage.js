@@ -3,7 +3,7 @@
 // since the revision number it saw last. Here: the routes for that (/sync, /settings, /projects, /batch).
 // Chats are kept one record each; the settings and the list of projects are each kept whole.
 // Not here: where a user's records are (accounts.js) and how revision numbers are given out (revisions.js).
-const { ID } = require('./ids');
+const { isId } = require('./ids');
 
 // nextRev(): the next revision number. lastRev(): the last one that was given out.
 module.exports = function createStorage({ files, nextRev, lastRev, now }) {
@@ -31,13 +31,13 @@ module.exports = function createStorage({ files, nextRev, lastRev, now }) {
     ['POST', '/batch', async ({ account: a, body, reply }) => {
       const b = await body(), revs = {};
       for (const c of Array.isArray(b.put) ? b.put : []) {
-        if (!c || !ID.test(c.id || '')) continue;
+        if (!c || !isId(c.id)) continue;
         const rev = nextRev();
         files.writeJson(a.chatFile(c.id), { rev, data: c });
         a.idx.chats[c.id] = rev; delete a.idx.deleted[c.id]; revs[c.id] = rev;
       }
       for (const id of Array.isArray(b.del) ? b.del : []) {
-        if (!ID.test(id || '')) continue;
+        if (!isId(id)) continue;
         files.remove(a.chatFile(id));
         const rev = nextRev();
         delete a.idx.chats[id]; a.idx.deleted[id] = rev; revs[id] = rev;
