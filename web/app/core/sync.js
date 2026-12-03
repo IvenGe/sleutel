@@ -1,185 +1,175 @@
 // Sync with the Sleutel server: chats, projects and settings are kept the same on every device of this person.
+// This module pulls and pushes. The calls to the server are in server.js, who is signed in is in account.js, the
+// sealing of what goes over the line in wire.js, the copy in this browser in local.js, and the rules that say
+// which version wins in sync-merge.js.
 import { emit } from './events.js';
-import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, read } from './storage.js';
+import { ACCT, LS_SYNC, read } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
-import { LS_VAULT, saveVault, seal, unseal, vaultTimer } from './vault.js';
-import { saveProjects, saveSettingsLocal, writeChatsLocal } from './save.js';
+import { api } from './server.js';
+import { addressIn, forgetDevice, switchAccount } from './account.js';
+import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
+import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
+import { carriedBack, deleteApplies, deletedHere, isChat, keysOfBoth, localChatWins, lockTag, secretsOf, secretsToUse, settingsToTake, settingsVerdict,
+  signature, syncable, syncedSettings, unknownTo, uploadSteps } from './sync-merge.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
 // With encryption on, everything sent is sealed with the passphrase key first: the server only ever sees ciphertext.
-export const SYNC = (() => {
-  const meta = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, read(LS_SYNC, {}));
-  let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [];
-  const tooBig = new Set();
-  const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
-  const hash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; };
-  const lockTag = () => S.lock ? S.lock.salt : '';                     // a new passphrase or lock state re-sends everything
-  const plainSet = () => { const { sideClosed, ...rest } = S; return rest; };   // the sidebar state stays per device
-  const sigOf = c => hash(lockTag() + JSON.stringify(c));
-  const setSig = () => hash(lockTag() + JSON.stringify(plainSet()));
-  const projSig = () => hash(lockTag() + JSON.stringify(app.projects));
-  const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
-  const wireSettings = async () => { const d = plainSet(); return S.lock ? { ...d, keys: {}, localKey: '', connectors: [], memory: { on: S.memory.on, items: [] }, vault: await seal({ keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }, app.vaultKey) } : d; };
-  const wireChat = async c => S.lock ? { id: c.id, updatedAt: c.updatedAt, enc: await seal(c, app.vaultKey) } : c;
-  const wireProjects = async () => S.lock ? { enc: await seal(app.projects, app.vaultKey) } : app.projects;
-  const open = async x => { if (x && x.enc) { if (!app.vaultKey) return null; try { return await unseal(x.enc, app.vaultKey); } catch { return null; } } return x; };
-  async function api(method, path, body) {
-    const r = await fetch('/api' + path, { method, credentials: 'same-origin', redirect: 'manual', cache: 'no-store',
-      headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined });
-    if (r.type === 'opaqueredirect' || r.status === 401) throw Object.assign(new Error('signed out'), { auth: true });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) throw Object.assign(new Error('no api'), { noApi: true });
-    return r.json();
+
+// What this browser remembers of the last sync: the server's clock at the last pull (since), and the signatures of
+// every chat (sig), of the settings (set) and of the projects (proj) as they last went up or came down.
+const meta = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, read(LS_SYNC, {}));
+const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
+// on: this account syncs. busy: a pull or a push is under way, and again: another one was asked for meanwhile.
+// pulled: a pull has succeeded since the page loaded. carry: the chats this device had before it joined an
+// encrypted account, kept until it is unlocked.
+let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [];
+const toldTooBig = new Set();
+
+const sigOf = c => signature(lockTag(S), c);
+const setSig = () => signature(lockTag(S), syncedSettings(S));
+const projSig = () => signature(lockTag(S), app.projects);
+const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
+const streamingHere = id => app.streaming && app.streaming.chatId === id;   // the chat that is being answered right now is left alone
+
+// Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
+function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
+
+async function init() {
+  if (location.protocol === 'file:') { setState('local'); return; }
+  let me;
+  try { me = await api('GET', '/me'); }
+  catch (e) { setState(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
+  const email = addressIn(me);
+  if (!email) { setState('local'); return; }
+  if (email !== ACCT) { switchAccount(email); return; }
+  on = true; setState(paused() ? 'locked' : 'syncing');
+  if (app.chats.some(c => c._slim)) meta.since = 0;          // fetch the full copies of chats this browser had to shorten
+  await pull();
+  // From here on: pull every half minute while the page is looked at, and when it is looked at again or the network
+  // is back. Push when the page is put away.
+  setInterval(() => { if (document.visibilityState === 'visible') pull(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else push(); });
+  window.addEventListener('online', () => pull());
+}
+
+// Takes the server's settings in place of this device's. S is changed, never replaced: every part of the app holds
+// on to it. mix: the keys only this device has are kept.
+async function takeSettings(theirs, mix) {
+  const mine = secretsOf(S), { values, vault, lockOff } = settingsToTake(S, theirs);
+  if (lockOff) delete S.lock;
+  Object.assign(S, values);
+  if (S.lock) { const opened = vault && app.vaultKey ? await open({ enc: vault }) : null; Object.assign(S, secretsToUse(opened, mine)); }
+  if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
+  if (!S.lock && app.vaultKey) { leaveVault(); schedule(); }          // encryption turned off elsewhere
+  writeSettingsLocal();
+}
+function takeProjects(theirs) {
+  // Changed here since the last sync: the list here only gains what it does not know. Otherwise the server's replaces it.
+  if (projSig() !== meta.proj) { const isNew = unknownTo(app.projects); theirs.forEach(p => { if (isNew(p)) app.projects.push(p); }); }
+  else { app.projects = theirs; meta.proj = projSig(); }
+  writeProjectsLocal();
+}
+// The three below say whether anything changed here.
+function takeChat(theirs) {
+  if (streamingHere(theirs.id)) return false;
+  const i = app.chats.findIndex(c => c.id === theirs.id), mine = app.chats[i];
+  if (localChatWins(mine, theirs, meta.sig[theirs.id], sigOf)) return false;   // newer edits here win
+  theirs.messages.forEach(m => { delete m.pending; });
+  if (mine) app.chats[i] = theirs; else app.chats.push(theirs);
+  meta.sig[theirs.id] = sigOf(theirs); return true;
+}
+function takeDelete(id) {
+  const i = app.chats.findIndex(c => c.id === id);
+  let gone = false;
+  if (i >= 0 && deleteApplies(app.chats[i], meta.sig[id], sigOf)) {
+    if (streamingHere(id)) app.streaming.controller.abort();
+    app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null; gone = true;
   }
-  // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
-  function paint(s) { state = s; emit('sync-state-changed', s, lastOk); }
-  function forget(email) { try { Object.keys(localStorage).filter(k => k.startsWith(`sleutel.u.${email}.`)).forEach(k => localStorage.removeItem(k)); } catch {} }
-  function switchAccount(email) {
-    try {
-      if (!ACCT) {
-        // First sign-in in this browser: what is already here becomes this account's and is uploaded.
-        ['settings.v1', 'chats.v1', 'projects.v1', 'vault.v1'].forEach(n => {
-          const v = localStorage.getItem('sleutel.' + n);
-          if (v != null && localStorage.getItem(`sleutel.u.${email}.${n}`) == null) localStorage.setItem(`sleutel.u.${email}.${n}`, v);
-          localStorage.removeItem('sleutel.' + n);
-        });
-      } else forget(ACCT);   // someone else signed in: the previous account's copy is on the server, drop it here
-      localStorage.setItem('sleutel.account', email);
-    } catch {}
-    location.reload();
-  }
-  async function init() {
-    if (location.protocol === 'file:') { paint('local'); return; }
-    let me;
-    try { me = await api('GET', '/me'); }
-    catch (e) { paint(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
-    const email = String(me && me.email || '').toLowerCase();
-    if (!email) { paint('local'); return; }
-    if (email !== ACCT) { switchAccount(email); return; }
-    on = true; paint(paused() ? 'locked' : 'syncing');
-    if (app.chats.some(c => c._slim)) meta.since = 0;          // fetch the full copies of chats this browser had to shorten
-    await pull();
-    setInterval(() => { if (document.visibilityState === 'visible') pull(); }, 30000);
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else push(); });
-    window.addEventListener('online', () => pull());
-  }
-  // Settings from the server replace this device's, except the sidebar state; with encryption the keys come from the sealed vault.
-  async function applySettings(sv, mergeKeys) {
-    const side = S.sideClosed, mine = { keys: { ...S.keys }, localKey: S.localKey, connectors: S.connectors, memory: S.memory };
-    const vault = sv.vault; delete sv.vault;
-    if (!('lock' in sv)) delete S.lock;                                // encryption turned off elsewhere
-    Object.assign(S, sv); S.sideClosed = side; if (!S.memory || !Array.isArray(S.memory.items)) S.memory = mine.memory || { on: true, items: [] };
-    if (S.lock) {
-      const v = vault && app.vaultKey ? await open({ enc: vault }) : null;
-      if (v) { S.keys = v.keys || {}; S.localKey = v.localKey || ''; S.connectors = Array.isArray(v.connectors) ? v.connectors : []; if (v.memory) S.memory = v.memory; }
-      else Object.assign(S, mine);
+  delete meta.sig[id];
+  return gone;
+}
+function takeCarried() {
+  if (!carry.length) return false;
+  carriedBack(app.chats, carry).forEach(c => app.chats.push(c)); carry = [];
+  return true;
+}
+
+async function pull() {
+  if (!on || paused()) { if (on) setState('locked'); return; }
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
+    let changed = false;
+    if (r.settings && r.settings.data) {
+      const theirs = { ...r.settings.data }, verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first);
+      if (verdict === 'relock') {
+        // Encryption was turned on, or the passphrase changed, on another device: unlock with that passphrase here.
+        if (first) carry = app.chats.filter(syncable);   // chats this device had before joining, merged after unlocking
+        await takeSettings(theirs, false);
+        dropLocalCopy();
+        Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
+        busy = false; emit('chats-changed'); setState('locked'); emit('passphrase-needed'); return;
+      }
+      if (verdict !== 'keep') {
+        await takeSettings(theirs, verdict === 'mix');
+        if (verdict !== 'mix') meta.set = setSig();
+        emit('settings-replaced'); changed = true;
+      }
     }
-    if (mergeKeys) S.keys = { ...mine.keys, ...S.keys };                // keep keys only this device had
-    if (!S.lock && app.vaultKey) { app.vaultKey = null; clearTimeout(vaultTimer); try { localStorage.removeItem(LS_VAULT); } catch {} writeChatsLocal(); saveProjects(); }   // encryption turned off elsewhere
-    saveSettingsLocal();
-  }
-  async function pull() {
-    if (!on || paused()) { if (on) paint('locked'); return; }
-    if (busy) { again = true; return; }
-    busy = true;
-    try {
-      const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
-      let changed = false;
-      if (r.settings && r.settings.data) {
-        const sv = { ...r.settings.data }, dirty = setSig() !== meta.set;
-        const lockMoved = JSON.stringify(sv.lock || null) !== JSON.stringify(S.lock || null);
-        if (sv.lock && lockMoved && (!dirty || first)) {
-          // Encryption was turned on, or the passphrase changed, on another device: unlock with that passphrase here.
-          if (first) carry = app.chats.filter(c => !c.private && !c._slim);   // chats this device had before joining, merged after unlocking
-          await applySettings(sv, false);
-          app.vaultKey = null; clearTimeout(vaultTimer); app.chats = []; app.projects = []; app.currentId = null;
-          try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ); localStorage.removeItem(LS_VAULT); } catch {}
-          Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
-          busy = false; emit('chats-changed'); paint('locked'); emit('passphrase-needed'); return;
-        }
-        if (!dirty || first) {
-          await applySettings(sv, first && dirty);
-          if (!(first && dirty)) meta.set = setSig();
-          emit('settings-replaced'); changed = true;
-        }
-      }
-      if (r.projects && r.projects.data !== undefined) {
-        const pd = await open(r.projects.data);
-        if (Array.isArray(pd)) {
-          if (projSig() !== meta.proj) { const ids = new Set(app.projects.map(p => p.id)); pd.forEach(p => { if (!ids.has(p.id)) app.projects.push(p); }); }
-          else { app.projects = pd; meta.proj = projSig(); }
-          if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} }
-          changed = true;
-        }
-      }
-      for (const rec of r.chats || []) {
-        const sc = await open(rec.data); if (!sc || !sc.id || !Array.isArray(sc.messages)) continue;
-        if (app.streaming && app.streaming.chatId === sc.id) continue;
-        const i = app.chats.findIndex(c => c.id === sc.id), lc = app.chats[i];
-        if (lc && !lc._slim && meta.sig[sc.id] !== sigOf(lc) && (lc.updatedAt || 0) >= (sc.updatedAt || 0)) continue;   // newer edits here win
-        sc.messages.forEach(m => { delete m.pending; });
-        if (lc) app.chats[i] = sc; else app.chats.push(sc);
-        meta.sig[sc.id] = sigOf(sc); changed = true;
-      }
-      for (const id of r.deleted || []) {
-        const i = app.chats.findIndex(c => c.id === id);
-        if (i >= 0) {
-          const lc = app.chats[i];
-          if (!meta.sig[id] || meta.sig[id] === sigOf(lc)) {
-            if (app.streaming && app.streaming.chatId === id) app.streaming.controller.abort();
-            app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null; changed = true;
-          }
-        }
-        delete meta.sig[id];
-      }
-      if (carry.length) { carry.forEach(c => { if (!app.chats.some(x => x.id === c.id)) app.chats.push(c); }); carry = []; changed = true; }
-      meta.since = r.now; saveMeta();
-      if (changed) { writeChatsLocal(); emit('chats-changed'); }
-      lastOk = Date.now(); pulled = true; paint('ok');
-    } catch (e) { paint(e.auth ? 'expired' : 'offline'); }
-    finally { busy = false; }
-    if (again) { again = false; pull(); return; }
-    schedule(0);
-  }
-  async function push() {
-    if (!on || paused()) return;
-    if (busy) { again = true; return; }
-    clearTimeout(timer); busy = true;
-    try {
-      const ss = setSig();
-      if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
-      const ps = projSig();
-      if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
-      const sigs = {}, put = [];
-      for (const c of app.chats) {
-        if (c.private || c._slim || (app.streaming && app.streaming.chatId === c.id)) continue;
-        const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
-      }
-      const live = new Set(app.chats.map(c => c.id)), del = Object.keys(meta.sig).filter(id => !live.has(id));
-      const send = async (p, d) => { await api('POST', '/batch', { put: p, del: d }); p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta(); };
-      let batch = [], size = 0;
-      for (const c of put) {
-        const n = JSON.stringify(c).length;
-        if (n > 95e6) { if (!tooBig.has(c.id)) { tooBig.add(c.id); emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.'); } continue; }   // Cloudflare limit: 100 MB per request
-        if (batch.length && size + n > 8e6) { await send(batch, []); batch = []; size = 0; }
-        batch.push(c); size += n;
-      }
-      if (batch.length || del.length) await send(batch, del);
-      lastOk = Date.now(); paint('ok');
-    } catch (e) { paint(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
-    finally { busy = false; }
-    if (again) { again = false; pull(); }
-  }
-  function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
-  function resume() { if (on) pull(); }
-  async function signOut() {
-    if (on) { try { await push(); } catch {} }
-    forgetDevice();
-  }
-  function forgetDevice() { forget(ACCT); try { localStorage.removeItem('sleutel.account'); } catch {} location.href = '/cdn-cgi/access/logout'; }
-  const wrap = async v => S.lock ? { enc: await seal(v, app.vaultKey) } : v;
-  return { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT, api, open, wrap, paused, fresh: () => pulled };   // fresh: this account's settings have arrived from the server
-})();
+    if (r.projects && r.projects.data !== undefined) {
+      const theirs = await open(r.projects.data);
+      if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
+    }
+    for (const rec of r.chats || []) { const theirs = await open(rec.data); if (isChat(theirs) && takeChat(theirs)) changed = true; }
+    for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
+    if (takeCarried()) changed = true;
+    meta.since = r.now; saveMeta();
+    if (changed) { writeChatsLocal(); emit('chats-changed'); }
+    lastOk = Date.now(); pulled = true; setState('ok');
+  } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
+  finally { busy = false; }
+  if (again) { again = false; pull(); return; }
+  schedule(0);
+}
+async function push() {
+  if (!on || paused()) return;
+  if (busy) { again = true; return; }
+  clearTimeout(timer); busy = true;
+  try {
+    const ss = setSig();
+    if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
+    const ps = projSig();
+    if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
+    const sigs = {}, put = [];
+    for (const c of app.chats) {
+      if (!syncable(c) || streamingHere(c.id)) continue;
+      const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
+    }
+    const send = async (p, d) => {
+      await api('POST', '/batch', { put: p, del: d });
+      p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
+    };
+    for (const step of uploadSteps(put, deletedHere(meta.sig, app.chats))) {
+      if (!step.tooBig) { await send(step.put, step.del); continue; }
+      if (toldTooBig.has(step.tooBig.id)) continue;
+      toldTooBig.add(step.tooBig.id);
+      emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
+    }
+    lastOk = Date.now(); setState('ok');
+  } catch (e) { setState(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
+  finally { busy = false; }
+  if (again) { again = false; pull(); }
+}
+function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
+function resume() { if (on) pull(); }
+async function signOut() {
+  if (on) { try { await push(); } catch {} }
+  forgetDevice();
+}
+
+// What the rest of the app uses of sync. fresh: this account's settings have arrived from the server.
+export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
+  api, open, wrap, paused, fresh: () => pulled };
