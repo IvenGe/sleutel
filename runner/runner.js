@@ -43,6 +43,9 @@ const createNets = require('./lib/nets');
 const createStorage = require('./lib/storage');
 const createSpec = require('./lib/spec');
 const createContainer = require('./lib/container');
+const createSetup = require('./lib/setup');
+const createDisk = require('./lib/disk');
+const createBoxes = require('./lib/boxes');
 const { MAX_PKGS, BUILD_SH, buildEnv } = require('./lib/packages');
 const { hash, fail, range, envList } = require('./lib/util');
 const { USER, MAX_OUT, BASE_ENV, BOX, boxName, nameOf, VOLS, volBox, TMP, KEEP, DISK_TMP, BUILT } = require('./lib/sandbox');
@@ -54,6 +57,12 @@ const { PORT, SOCK, TOKEN, IMAGE, NET, ALLOW_OPEN, EGRESS_DIR, EGRESS_HOST, IDLE
 if (!TOKEN && require.main === module) { console.error('RUNNER_TOKEN is required'); process.exit(1); }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const lastUse = new Map();                       // sandbox name -> time
+const idleMin = new Map();                       // sandbox name -> minutes without use after which it is removed
+const started = new Map();                       // sandbox name -> { at: container start it was prepared for, booted, gen, up }
+const usage = new Map();                         // sandbox name -> MB in its workspace on disk, as last measured
+const disks = new Map();                         // sandbox name -> the watch on its workspace on disk
+const making = new Set();                        // sandbox names being created right now
 const { docker, exec: dockerExec } = createDocker({ SOCK });
 const { exec, put } = createExec({ dockerExec });
 const clock = () => Date.now();
@@ -64,240 +73,14 @@ const freeMb = createFreeSpace({ PROBE });
 let images = createImages({ docker, IMAGE, clock });
 let memLimits = createMemory({ docker, MEM, MAX_MEM, TOTAL_MEM });
 const nets = createNets({ ALLOW_OPEN, NET, egress });
+const log = (...a) => console.error(...a);
+const { makeVolumes, armDisk, watchDisks, diskReport, diskWhy } = createDisk({ docker, exec, volumes, freeMb, busy, disks, usage, started, MAX_USER_DISK, MAX_STORED, MIN_FREE, clock, sleep, log });
 const stores = createStorage({ docker, freeMb, makeVolumes, armDisk, MAX_DISK });
 const { normSpec, userEnv } = createSpec({ images: () => images(), memLimits: () => memLimits(), nets, stores, MEM, CPUS, MAX_CPUS, MAX_PIDS, IDLE_MIN, MAX_IDLE, MAX_BUILT, JOB_MAX_MIN });
 const boxConfig = createContainer({ nets, stores });
-
-/* ---------------- what this server offers ---------------- */
-/* ---------------- sandboxes ---------------- */
-const lastUse = new Map();                       // sandbox name -> time
-const idleMin = new Map();                       // sandbox name -> minutes without use after which it is removed
-const started = new Map();                       // sandbox name -> { at: container start it was prepared for, booted, gen, up }
-const usage = new Map();                         // sandbox name -> MB in its workspace on disk, as last measured
-const disks = new Map();                         // sandbox name -> the watch on its workspace on disk
-const making = new Set();                        // sandbox names being created right now
-function forget(name) {
-  lastUse.delete(name); idleMin.delete(name); started.delete(name); disks.delete(name);
-  egress.remove(name);
-}
-// Removes a sandbox. Its workspace on disk goes too, unless it belongs to a shared environment (then only with wipe).
-async function removeBox(name, { wipe = false, scope } = {}) {
-  if (scope === undefined) { const info = await docker('GET', `/containers/${name}/json`).catch(() => null); scope = info ? info.Config.Labels['sleutel.scope'] : 'shared'; }
-  try { await docker('DELETE', `/containers/${name}?force=1&v=1`); } catch {}
-  forget(name);
-  if (wipe || scope !== 'shared') { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
-}
-// Keeps a user within the number of sandboxes and the server within its memory, by removing that user's sandboxes
-// that have been unused longest. A workspace of a shared environment survives this; only its processes stop.
-async function makeRoom(owner, spec) {
-  const all = await list(), lim = await memLimits();
-  const age = c => lastUse.get(nameOf(c)) || c.Created * 1000;
-  const mine = all.filter(c => c.Labels['sleutel.owner'] === owner).sort((a, b) => age(a) - age(b));
-  const drop = async c => { await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'] }); mine.splice(mine.indexOf(c), 1); all.splice(all.indexOf(c), 1); };
-  while (mine.length >= MAX_PER_USER) {
-    const c = mine.find(x => !busy.has(nameOf(x)));
-    if (!c) throw fail(429, `All ${MAX_PER_USER} of your sandboxes are running a command. Wait for one to finish.`);
-    await drop(c);
-  }
-  const inUse = () => all.filter(c => c.State === 'running').reduce((n, c) => n + (+c.Labels['sleutel.mem'] || MEM), 0);
-  while (inUse() + spec.memMb > lim.total) {
-    const c = mine.find(x => x.State === 'running' && !busy.has(nameOf(x)));
-    if (!c) throw fail(503, 'The server has no memory left for another sandbox right now. Try again in a few minutes.');
-    await drop(c);
-  }
-}
-// The disk limits of a user's other workspaces: what is in force now, or else what they were made with.
-async function otherQuotas(name, owner) {
-  const boxes = new Map();
-  for (const v of await volumes(owner)) { const b = volBox(v); if (b !== name) boxes.set(b, (disks.get(b) || {}).quota || +(v.Labels || {})['sleutel.disk'] || 0); }
-  return boxes;
-}
-async function quotaRoom(name, owner, quota) {
-  const used = [...(await otherQuotas(name, owner)).values()].reduce((n, x) => n + x, 0);
-  if (used + quota > MAX_USER_DISK) throw fail(507, `Your workspaces on the server may take ${MAX_USER_DISK} MB together, and ${used} MB of that is given to your other workspaces. Remove a workspace in Settings or lower the disk limit of this environment.`);
-}
-// Makes the two volumes of a workspace on disk. Returns true when the workspace was already there.
-async function makeVolumes(name, owner, spec) {
-  const kept = (await volumes(owner)).some(v => volBox(v) === name);
-  if (!kept) {
-    const n = (await otherQuotas(name, owner)).size, free = freeMb();
-    if (n >= MAX_STORED) throw fail(507, `You already have ${n} workspaces stored on the server, which is the most allowed. Remove one in Settings first.`);
-    if (free == null || free < MIN_FREE + 256) throw fail(507, 'The disk of the server is nearly full, so no new workspace can be made right now.');
-    await quotaRoom(name, owner, spec.diskMb);
-  }
-  for (const s of VOLS) await docker('POST', '/volumes/create', { Name: `${name}-${s}`, Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': owner, 'sleutel.env': spec.id, 'sleutel.scope': spec.scope, 'sleutel.disk': String(spec.diskMb) } });
-  return kept;
-}
-async function ensure(owner, session, spec) {
-  const name = boxName(owner, spec, session);
-  try { return await ensureOnce(name, owner, spec); }
-  catch (e) {
-    // A container can stop under our hands (it was just killed, Docker restarted). When that is what happened, start over once.
-    const info = Number.isInteger(e.code) ? null : await docker('GET', `/containers/${name}/json`).catch(() => null);
-    if (!info || info.State.Running) throw e;
-    return ensureOnce(name, owner, spec);
-  }
-}
-async function ensureOnce(name, owner, spec) {
-  const net = nets.get(spec.net), store = stores.get(spec.storage);
-  let info = await docker('GET', `/containers/${name}/json`).catch(gone);
-  // Something that needs a new container changed (image, network, limits): make it again. A workspace on disk stays.
-  if (info && info.Config.Labels['sleutel.spec'] !== spec.hash) { await removeBox(name, { scope: 'shared' }); info = null; }
-  if (info && !info.State.Running) { try { await docker('POST', `/containers/${name}/start`); info = await docker('GET', `/containers/${name}/json`); } catch { await removeBox(name, { scope: 'shared' }); info = null; } }
-  if (!info) {
-    making.add(name);
-    let kept = true;                                                     // never remove a workspace that was there before
-    try {
-      await makeRoom(owner, spec);
-      net.use(name, spec);
-      kept = await store.make(name, owner, spec);
-      await docker('POST', `/containers/create?name=${name}`, boxConfig(name, owner, spec));
-      await docker('POST', `/containers/${name}/start`);
-      info = await docker('GET', `/containers/${name}/json`);
-    } catch (e) {
-      await removeBox(name, { scope: kept ? 'shared' : spec.scope }).catch(() => {});
-      throw e;
-    } finally { making.delete(name); }
-  } else net.use(name, spec);
-  lastUse.set(name, Date.now()); idleMin.set(name, spec.idleMin);
-  await store.arm(name, owner, spec);
-  let st = started.get(name);
-  if (!st || st.at !== info.State.StartedAt) {
-    await prepare(name, spec);
-    // up changes when the processes in the sandbox are gone (a new start), gen when its files are gone too.
-    const up = hash(info.Id + info.State.StartedAt).slice(0, 12);
-    const gen = await store.gen(name, up);
-    started.set(name, st = { at: info.State.StartedAt, since: Date.parse(info.State.StartedAt) || Date.now(), booted: false, gen, up });
-  }
-  return { name, gen: st.gen, up: st.up };
-}
-// Runs once for every start of a sandbox's container (also after this runner restarted: every step can be repeated).
-async function prepare(name, spec) {
-  const net = nets.get(spec.net);
-  const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${TMP}${net.door}`], { limit: 256 });
-  if (r.exit !== 0) {
-    await removeBox(name, { scope: 'shared' });
-    throw net.doorError(r.exit) || fail(500, 'The sandbox could not be prepared.');
-  }
-  await boot(name, spec);
-}
-
-/* ---------------- setup and start scripts ---------------- */
-// The scripts run in the background, as one "boot job" per start of the container, because setting up can take
-// much longer than one request may. Its state lives in the sandbox: TMP is emptied at every start, KEEP is part of
-// the home folder and so stays with a workspace on disk.
-const BOOT_SH = `# Written by the Sleutel runner: the setup script (once per workspace), then the start script (every start).
-# Both run in a login shell and stop at the first command that fails.
-cd /workspace || exit 1
-K=${KEEP}; T=${TMP}
-if [ -f $T/setup.todo ]; then
-  echo "== Setting up this environment"
-  bash -lc 'set -e; . "$0"' $K/setup.sh; rc=$?
-  if [ $rc -ne 0 ]; then echo "== The setup script stopped with exit code $rc"; cp $T/boot.log $K/setup.log 2>/dev/null; exit $rc; fi
-  cp $T/setup.todo $K/setup.sha; rm -f $T/setup.todo
-  echo "== Setup finished"
-  cp $T/boot.log $K/setup.log 2>/dev/null
-fi
-if [ -s $T/start.sh ]; then
-  echo "== Running the start script"
-  bash -lc 'set -e; . "$0"' $T/start.sh; rc=$?
-  if [ $rc -ne 0 ]; then echo "== The start script stopped with exit code $rc"; exit $rc; fi
-fi
-exit 0
-`;
-async function boot(name, spec) {
-  const r = await exec(name, ['sh', '-c', `[ -f ${TMP}/boot.pid ] && echo started; cat ${KEEP}/setup.sha 2>/dev/null`], { limit: 4096 });
-  const lines = r.stdout.toString().split('\n').map(x => x.trim()).filter(Boolean);
-  if (lines[0] === 'started') return;                       // this start of the container already has its boot job
-  const todo = !!spec.setup.trim() && !lines.length;        // set up once; a changed script runs again after a rebuild
-  if (!todo && !spec.start.trim()) return;
-  if (todo) { await put(name, `${KEEP}/setup.sh`, spec.setup); await put(name, `${TMP}/setup.todo`, hash(spec.setup).slice(0, 16) + '\n'); }
-  await put(name, `${TMP}/start.sh`, spec.start.trim() ? spec.start : '');
-  await put(name, `${TMP}/boot.sh`, BOOT_SH);
-  await exec(name, ['bash', '-c', `echo $$ > ${TMP}/boot.pid; timeout -k 10 ${SETUP_MAX_MIN * 60} bash ${TMP}/boot.sh > ${TMP}/boot.log 2>&1; echo $? > ${TMP}/boot.exit`], { detach: true, env: userEnv(spec) });
-}
-// none: nothing to run / running / ok / failed (with the exit code). told: the failure was already reported once.
-async function bootState(name) {
-  const r = await exec(name, ['sh', '-c', `cd ${TMP} 2>/dev/null || { echo none; exit 0; }
-if [ ! -f boot.exit ] && [ -f boot.pid ] && ! kill -0 "$(cat boot.pid)" 2>/dev/null; then sleep 1; [ -f boot.exit ] || echo 137 > boot.exit; fi
-if [ -f boot.exit ]; then echo "done $(cat boot.exit)"; elif [ -f boot.pid ]; then echo running; else echo none; fi
-[ -f boot.told ] && echo told || echo untold
-tail -c 3000 boot.log 2>/dev/null`], { limit: 8192 });
-  const text = r.stdout.toString('utf8'), nl1 = text.indexOf('\n'), nl2 = text.indexOf('\n', nl1 + 1);
-  const first = (nl1 < 0 ? text : text.slice(0, nl1)).trim(), m = /^done (-?\d+)/.exec(first), log = nl2 < 0 ? '' : text.slice(nl2 + 1);
-  if (m) return +m[1] === 0 ? { state: 'ok', log } : { state: 'failed', code: +m[1], log, told: text.slice(nl1 + 1, nl2).trim() === 'told' };
-  return { state: first === 'running' ? 'running' : 'none', log };
-}
-async function waitBoot(name, ms) {
-  const until = Date.now() + ms;
-  for (;;) { const s = await bootState(name); if (s.state !== 'running' || Date.now() >= until) return s; await sleep(1500); }
-}
-
-/* ---------------- disk limit ---------------- */
-// Docker volumes have no size limit of their own, so the runner watches workspaces on disk itself. It reads the free
-// space of the server's disk every second or so (which costs nothing, through PROBE); when that drops, the sandboxes
-// that may have caused it are measured with du. A sandbox that takes its workspace over the limit, or keeps writing
-// when the server's disk has less than MIN_FREE_MB left, is stopped with everything that runs in it. So the limit
-// is soft: what can be written in a few seconds may still get through. A workspace that is already over its limit
-// can run commands, so that it can be cleaned up, as long as it does not grow further.
-const SLACK_MB = 64;
-// One measurement at a time per sandbox. The free space is read before du starts, so that what is written while du
-// runs counts as growth afterwards.
-function measure(w) {
-  if (w.du) return w.du;
-  const t0 = Date.now(), free = freeMb();
-  return w.du = exec(w.name, ['sh', '-c', `du -sxm /workspace /home/sandbox ${DISK_TMP} 2>/dev/null | awk '{s+=$1} END {print s+0}'`], { limit: 256, timeoutMs: 120000 }).then(r => {
-    const text = r.stdout.toString().trim(), used = Number(text);
-    if (!text || !Number.isFinite(used) || free == null) throw new Error('The size of the workspace could not be measured.');
-    Object.assign(w, { used, free, at: Date.now(), duMs: Date.now() - t0, fails: 0 }); usage.set(w.name, used);
-    return used;
-  }).finally(() => { w.du = null; });
-}
-const overDisk = (w, used, free) => used > w.cap ? 'quota' : free != null && free < MIN_FREE && used > w.base + SLACK_MB ? 'server' : '';
-const diskWhy = w => w.killed === 'server' ? 'the disk of the server is nearly full' : `its workspace went over the disk limit of ${w.quota} MB`;
-async function stopDisk(w, why, used) {
-  if (w.off) return;
-  Object.assign(w, { killed: why, off: true, used }); usage.set(w.name, used); started.delete(w.name);
-  console.error(`disk: stopped ${w.name}, ${why === 'quota' ? `workspace of ${used} MB over its limit of ${w.quota} MB` : `server disk nearly full (${freeMb()} MB free)`}`);
-  await docker('POST', `/containers/${w.name}/kill`).catch(() => {});
-  await Promise.race([docker('POST', `/containers/${w.name}/wait?condition=not-running`).catch(() => {}), sleep(10000)]);   // until it has really stopped
-}
-// Called before a sandbox with a workspace on disk gets work to do.
-async function armDisk(name, owner, quota) {
-  let w = disks.get(name);
-  if (!w) w = { name, quota: 0, used: null, free: null, at: 0, duMs: 0, fails: 0, base: 0, cap: Infinity, killed: '', off: false, du: null };
-  if (owner && w.quota !== quota) await quotaRoom(name, owner, quota);
-  const free = freeMb(), guess = w.used == null || free == null ? null : w.used + Math.max(0, w.free - free);
-  // The last measurement plus what the disk lost since then is the most it can hold now. Measure when that is not good enough.
-  const used = guess == null || guess > quota - 4 * SLACK_MB || free < MIN_FREE + 1024 || Date.now() - w.at > 600000 ? await measure(w) : guess;
-  // Over the limit is allowed (see above), far over it is not: that takes more than one command that got stopped.
-  if (used > quota * 2 + 1024) throw fail(507, `This workspace holds ${used} MB, far more than its limit of ${quota} MB. Raise the disk limit of the environment, or reset its workspace in Settings.`);
-  Object.assign(w, { quota, base: used, cap: Math.max(quota, used) + SLACK_MB, killed: '', off: false });
-  disks.set(name, w);
-  return w;
-}
-function watchDisks() {
-  const free = freeMb(), now = Date.now(); if (free == null) return;
-  for (const w of disks.values()) {
-    if (w.off || w.du || w.used == null) continue;
-    const grown = Math.max(0, w.free - free), guess = w.used + grown, over = overDisk(w, guess, free);
-    // Measure at once when it may be over; while a command runs, as long as the disk changes; else after it clearly grew.
-    const wait = over ? Math.max(500, 2 * w.duMs) : busy.has(w.name) && free !== w.free ? Math.max(10000, 6 * w.duMs) : grown >= 16 ? 30000 : Infinity;
-    if (now - w.at < wait) continue;
-    measure(w).then(used => { const why = overDisk(w, used, freeMb()); if (why) return stopDisk(w, why, used); }, e => {
-      w.at = Date.now();
-      if (e.status === 409 || e.status === 404) w.off = true;                   // not running any more
-      else if (++w.fails >= 2 && over) return stopDisk(w, over, guess);          // cannot be measured and looks over: stop it
-    }).catch(() => {});
-  }
-}
-// For the answer to a command: where the workspace stands now.
-async function diskReport(w) {
-  if (!w.off && (freeMb() !== w.free || Date.now() - w.at > 60000)) {
-    await Promise.race([measure(w).then(used => { const why = overDisk(w, used, freeMb()); if (why) return stopDisk(w, why, used); }).catch(() => {}), sleep(1500)]);
-  }
-  return { usedMb: w.used, quotaMb: w.quota, ...(w.killed ? { killed: w.killed } : {}) };
-}
+const { boot, bootState, waitBoot, bootLog } = createSetup({ exec, put, userEnv, owned, SETUP_MAX_MIN, clock, sleep });
+const { ensure, removeBox, forget, stop } = createBoxes({ docker, exec, list, volumes, memLimits: () => memLimits(), nets, stores, boxConfig, boot, egress, busy,
+  lastUse, idleMin, started, disks, usage, making, MAX_PER_USER, MEM, clock });
 
 /* ---------------- extra software ---------------- */
 // An environment can list extra packages (apt, pip, npm). They are installed once, in a container of their own that
@@ -494,25 +277,6 @@ async function readFile({ owner, box, path: p0 }) {
   if (r.exit !== 0) throw fail(404, 'not found');
   lastUse.set(box, Date.now());
   return r.stdout;
-}
-async function bootLog({ owner, box }) {
-  const info = await owned(owner, box);
-  if (!info.State.Running) return { state: 'stopped', log: '' };
-  const bs = await bootState(box);
-  if (bs.log) return { state: bs.state, code: bs.code, log: bs.log };
-  const kept = await exec(box, ['sh', '-c', `tail -c 3000 ${KEEP}/setup.log 2>/dev/null`], { limit: 8192 });
-  return { state: bs.state, log: kept.stdout.toString('utf8') };
-}
-// Removes sandboxes of a user: one (box), those of one environment (env), or all. Workspaces of shared
-// environments are only removed with wipe.
-async function stop({ owner, box, env, wipe }) {
-  const want = (name, labels) => box ? name === box : env ? (labels || {})['sleutel.env'] === env : true, done = new Set();
-  for (const c of await list(owner)) if (want(nameOf(c), c.Labels)) { await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'], wipe: !!wipe }); done.add(nameOf(c)); }
-  for (const v of await volumes(owner)) {
-    const n = volBox(v);
-    if (want(n, v.Labels) && (wipe || (v.Labels || {})['sleutel.scope'] !== 'shared') && !making.has(n)) await docker('DELETE', `/volumes/${v.Name}`).then(() => { done.add(n); usage.delete(n); }, () => {});
-  }
-  return { ok: true, removed: done.size };
 }
 // Memory a sandbox holds right now, in MB, without what the kernel only keeps as a cache of files.
 const memUse = name => docker('GET', `/containers/${name}/stats?stream=false&one-shot=true`).then(x => {
