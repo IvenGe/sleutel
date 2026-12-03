@@ -38,7 +38,7 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-document.addEventListener('keydown', e => {
+function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
   if (mod && e.shiftKey && k === 'o') { e.preventDefault(); newChat(); }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
@@ -56,4 +56,5 @@ document.addEventListener('keydown', e => {
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === 'Escape' && e.target === $('input') && app.streaming && $('slash').hidden && !dlg && !menuEl) { e.preventDefault(); app.streaming.controller.abort(); }
-});
+}
+export function wireShortcuts() { document.addEventListener('keydown', onKey); }

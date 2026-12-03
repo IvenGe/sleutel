@@ -23,8 +23,8 @@ if (!Array.isArray(S.prompts)) S.prompts = [
 let commands = [];
 export function setSlashCommands(list) { commands = list; }
 let slashSel = 0, slashItems = [];
-export function slashClose() { $('slash').hidden = true; slashItems = []; }
-export function slashUpdate() {
+function slashClose() { $('slash').hidden = true; slashItems = []; }
+function slashUpdate() {
   const v = $('input').value, m = v.match(/^\/([\p{L}\p{N}_-]*)$/u);
   if (!m) { slashClose(); return; }
   const q = m[1].toLowerCase();
@@ -35,7 +35,7 @@ export function slashUpdate() {
   slashItems.forEach((x, k) => { const b = el('button'); b.type = 'button'; b.setAttribute('role', 'option'); if (k === slashSel) b.classList.add('is-sel'); const nb = el('b'); nb.textContent = '/' + x.name; const ns = el('span'); ns.textContent = x.note; b.append(nb, ns); b.addEventListener('mousedown', e => { e.preventDefault(); slashPick(x); }); box.appendChild(b); });
   box.hidden = false;
 }
-export function slashKey(e) {
+function slashKey(e) {
   if ($('slash').hidden || !slashItems.length) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); slashSel = (slashSel + (e.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length; slashUpdate(); }
   else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); slashPick(slashItems[slashSel]); }
@@ -51,6 +51,13 @@ function slashPick(x) {
   openEditor({ title: '/' + x.name, saveLabel: 'Put in the message box', values: {},
     fields: fields.map(f => ({ id: f.replace(/[^\p{L}\p{N}_-]/gu, '_'), label: f[0].toUpperCase() + f.slice(1), type: /text|code|notes/i.test(f) ? 'textarea' : 'text' })),
     onSave: v => { const by = {}; fields.forEach(f => { by[f] = v[f.replace(/[^\p{L}\p{N}_-]/gu, '_')]; }); inp.value = fill(by); autosize(); setTimeout(() => inp.focus()); } });
+}
+// The list lives on the message box. It follows what is typed there, takes the arrow keys, Enter, Tab and Esc while it is
+// open, and closes a moment after the box loses the focus, unless the focus went to the list itself.
+export function wireSlash() {
+  $('input').addEventListener('input', slashUpdate);
+  $('input').addEventListener('keydown', slashKey, true);
+  $('input').addEventListener('blur', () => setTimeout(() => { if (!$('slash').contains(document.activeElement)) slashClose(); }, 150));
 }
 export function editPrompt(p, init) {
   openEditor({ title: p ? 'Edit prompt' : 'New prompt', saveLabel: p ? 'Save prompt' : 'Add prompt', values: p || init || {},

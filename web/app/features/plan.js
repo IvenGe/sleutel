@@ -113,6 +113,8 @@ export function paintPlan() {
   } else b('Remove plan', '', () => { delete c.plan; saveChats(); renderAll(); });
   box.appendChild(acts);
 }
+// The button that shows how far a plan is while its panel is put away brings the panel back.
+export function wirePlanButton() { $('planBtn').addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } }); }
 // The line of the + menu that opens the menu of Work plan.
 export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : ' ', run: openPlanMenu });
 // Work plan as a pill above the message box.

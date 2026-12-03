@@ -24,5 +24,7 @@ export function paintPrivate() {
   if (inPrivate) document.title = 'Private chat – Sleutel';
   paintUser();
 }
+// The Private button of a new chat: the chat that starts next is private, or not after all.
+export function wirePrivateButton() { $('privBtn').addEventListener('click', () => { app.privateNext = !app.privateNext; renderAll(); $('input').focus(); }); }
 // The / command that starts a private chat. A new chat always starts as an ordinary one, so it is made private after that.
 export const privateCommand = { name: 'private', note: 'start a private chat', run: () => { newChat(); app.privateNext = true; renderAll(); } };

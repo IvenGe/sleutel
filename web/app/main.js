@@ -34,7 +34,7 @@ import { branchCommand, renderThread } from './ui/thread.js';
 import { newCommand, renderAll, setPainters } from './ui/navigation.js';
 import { filesEntry } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
-import { dropPrivate, paintPrivate, privateCommand } from './features/private.js';
+import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
 import { projectEntry, projectPill } from './features/projects.js';
 import { skillPills, skillsEntry } from './features/skills.js';
 import { connectorPills, connectorsEntry } from './features/connectors.js';
@@ -42,10 +42,10 @@ import { saveTokensEntry, saveTokensPill } from './features/save-tokens.js';
 import { screenshotEntry } from './features/screenshot.js';
 import { maskEntry, maskPill } from './features/mask.js';
 import { agentsCommand, councilEntry, councilPill } from './features/council.js';
-import { paintPlan, planCommand, planEntry, planPill } from './features/plan.js';
+import { paintPlan, planCommand, planEntry, planPill, wirePlanButton } from './features/plan.js';
 import { createEntry, diagramCommand, imageCommand, slidesCommand } from './features/visuals.js';
-import { voiceSettings } from './features/voice.js';
-import { promptsCommand, promptsEntry, setSlashCommands } from './features/prompts.js';
+import { voiceSettings, wireMic } from './features/voice.js';
+import { promptsCommand, promptsEntry, setSlashCommands, wireSlash } from './features/prompts.js';
 import { canvasCommand, paintCanvas } from './features/canvas.js';
 import { memoryCommand, memorySettings } from './features/memory.js';
 import { filesCommand, projectFilesEntry } from './features/kb.js';
@@ -73,9 +73,9 @@ import { renderModes, setPills } from './ui/modes.js';
 import { showUnlock } from './ui/lock.js';
 import './ui/backup.js';
 import { buildKeyBlocks, settingsEntry } from './ui/settings.js';
-import './ui/modelmenu.js';
-import { shortcutsCommand } from './ui/shortcuts.js';
-import { input } from './ui/events.js';
+import { wireModelButton } from './ui/modelmenu.js';
+import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
+import { input, wirePage } from './ui/events.js';
 import './testhook.js';
 
 // The + menu: its lines, group by group, and the note under it.
@@ -105,6 +105,10 @@ setSettingsPages([
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
+// The buttons, boxes and keys. A feature wires its own controls. The / list comes before the page: on the message box it
+// has to hear a key before the box grows and before Enter sends the message.
+wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
+wirePage(); wireModelButton(); wireShortcuts();
 
 applyTheme();
 paintChrome();

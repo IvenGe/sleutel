@@ -51,9 +51,6 @@ core/sync.js -> ui/navigation.js
 core/sync.js -> ui/theme.js
 core/sync.js -> ui/toast.js
 core/vault.js -> ui/toast.js
-ui/events.js -> features/plan.js
-ui/events.js -> features/prompts.js
-ui/events.js -> features/voice.js
 ui/markdown.js -> features/canvas.js
 ui/markdown.js -> features/python.js
 ui/markdown.js -> features/visuals.js
