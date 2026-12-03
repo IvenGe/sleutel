@@ -16,8 +16,12 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
     const sh = m && SHARE_ID.test(m[1]) ? files.readJson(path.join(sharesDir, m[1] + '.json'), null) : null;
     const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
       'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
-    if (!sh) { res.writeHead(404, head); return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>'); }
-    res.writeHead(200, head); res.end(sharePage(sh));
+    // The page is made before the answer begins, so a copy that cannot be shown (a damaged file) never leaves half
+    // an answer behind: for the visitor it is a link that is not there.
+    let html = null;
+    try { if (sh && sh.chat && typeof sh.chat === 'object') html = sharePage(sh); } catch {}
+    if (html === null) { res.writeHead(404, head); return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>'); }
+    res.writeHead(200, head); res.end(html);
   }
 
   const routes = [

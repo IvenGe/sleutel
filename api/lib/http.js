@@ -38,13 +38,24 @@ function createRouter() {
   };
 }
 
+// Is this the code of a failure that says which HTTP status to answer with? Failures of the disk and the network
+// carry text in their code (ENOSPC, ECONNRESET), and Node's own carry names (ERR_INVALID_URL): none of those is a status.
+const isStatus = code => Number.isInteger(code) && code >= 400 && code <= 599;
+
 // Turns the handler of the whole API into what http.createServer takes. A handler that fails is logged, and the
 // caller gets the status the failure carries in its code (see readBody), or a 500 that says nothing more.
-// Known problem, kept as it was: a failure whose code is not a number (ECONNRESET when an upload is cut off,
-// ENOSPC when the disk is full) makes send fail in turn, and that ends the whole process.
+// Whatever fails, it ends here: one request that goes wrong must never end the process for everyone else.
 function listener(handle, log) {
   return (req, res) => {
-    handle(req, res).catch(e => { log(e); send(res, e.code || 500, { error: e.code ? e.message : 'Server error' }); });
+    new Promise(resolve => resolve(handle(req, res))).catch(e => {
+      try { log(e); } catch {}
+      try {
+        // An answer that has begun cannot be taken back: the connection is closed, so the caller sees that it broke off.
+        if (res.headersSent) return res.destroy();
+        const status = isStatus(e && e.code) ? e.code : 500;
+        send(res, status, { error: status === 500 ? 'Server error' : e.message });
+      } catch { try { res.destroy(); } catch {} }
+    });
   };
 }
 

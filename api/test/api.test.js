@@ -219,6 +219,13 @@ async function call(app, method, route, body, { token, headers = {}, plain = fal
   }
 }
 const ok = async answer => { const r = await answer; assert.equal(r.status, 200, r.text); return r.json; };
+// One request line exactly as it is given, without the tidying a client does to an address. Gives the status of the
+// answer and its text as it came over the line; a server that says nothing gets status 0.
+const raw = (app, line) => new Promise((resolve, reject) => {
+  const sock = net.connect(app.port, '127.0.0.1', () => sock.write(`${line} HTTP/1.1\r\nHost: sleutel\r\nConnection: close\r\n\r\n`)); let got = '';
+  sock.setTimeout(10000, () => sock.destroy()); sock.on('data', d => { got += d; }); sock.on('error', reject);
+  sock.on('close', () => resolve({ status: +(/^HTTP\/1\.1 (\d{3})/.exec(got) || [0, 0])[1], text: got.slice(got.indexOf('\r\n\r\n') + 4) }));
+});
 // A person for one test: an address of their own, a token for it, and the requests of the page under /api.
 let people = 0;
 function who(app = main, email = app.dev ? app.email : `person-${++people}@example.com`) {
@@ -425,6 +432,18 @@ test('an address the API does not know gets a 404', async () => {
   assert.deepEqual(await ok(call(main, 'GET', '/me', undefined, { token: p.token })), { email: p.email });      // the routes also answer without /api in front
 });
 
+test('a request line that is no address at all gets a 400 from anyone, and the server stays up', async () => {
+  const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one' });      // an API of its own: before this was cured, it went down
+  try {
+    for (const line of ['GET //', 'GET //[/../share/x', 'POST //[', 'GET //x:99999/share/' + 'x'.repeat(20)]) {      // nginx passes such a path on the way it came
+      const r = await raw(app, line);
+      assert.equal(r.status, 400, line); assert.ok(r.text.includes('{"error":"Bad request"}'), r.text);
+    }
+    assert.equal((await raw(app, 'GET //share/' + 'x'.repeat(20))).status, 401);      // an address after all, of another host: not the public page
+    assert.equal((await call(app, 'GET', '/api/health')).status, 200); assert.equal(app.child.exitCode, null);
+  } finally { await app.stop(); }
+});
+
 test('a body that is not JSON is refused; no body at all counts as an empty one', async () => {
   const p = who();
   for (const body of ['{"put":', 'put=1', '{"put":[]}}']) { const r = await p.post('/batch', body); assert.equal(r.status, 400, body); assert.deepEqual(r.json, { error: 'bad json' }); }
@@ -451,8 +470,8 @@ test('a body that is JSON but no object is refused with a 400', { todo: 'null ge
   }
 });
 
-test('a caller that leaves in the middle of an upload does not stop the server', { todo: 'the API process exits: the error of the broken upload is used as an HTTP status' }, async () => {
-  const app = await api({ DEV_EMAIL: 'left@example.com' });      // an API of its own, because this one goes down
+test('a caller that leaves in the middle of an upload does not stop the server', async () => {
+  const app = await api({ DEV_EMAIL: 'left@example.com' });      // an API of its own: before this was cured, it went down
   try {
     const sock = net.connect(app.port, '127.0.0.1'); sock.on('error', () => {});
     const taken = new Promise(done => sock.on('data', d => { if (/100 continue/i.test(String(d))) done(); }));
@@ -465,8 +484,8 @@ test('a caller that leaves in the middle of an upload does not stop the server',
   } finally { await app.stop(); }
 });
 
-test('when the disk refuses a write, the caller gets a 500 and the server stays up', { todo: 'the API process exits: the error code of the disk is used as an HTTP status' }, async () => {
-  const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own, because this one goes down
+test('when the disk refuses a write, the caller gets a 500 and the server stays up', async () => {
+  const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own: before this was cured, it went down
   try {
     await ok(p.get('/me'));
     fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk

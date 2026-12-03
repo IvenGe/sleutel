@@ -10,7 +10,8 @@ const { send } = require('./http');
 // publicPages: what is answered without signing in, each { under: start of the address, serve(res, pathname) }.
 module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, publicPages }) {
   return async function handle(req, res) {
-    const url = new URL(req.url, 'http://x');
+    // Anyone can send any request line, also one that is no address at all ("GET //"): that is a bad request.
+    let url; try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, { error: 'Bad request' }); }
     const p = url.pathname.replace(/^\/api/, '') || '/';
     if (p === '/health') return send(res, 200, { ok: true });
     if (req.method === 'GET') for (const page of publicPages) if (url.pathname.startsWith(page.under)) return page.serve(res, url.pathname);   // public: no sign-in

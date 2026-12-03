@@ -100,9 +100,13 @@ test('a link that does not exist, or is not a link at all, gives a page that say
   }
 });
 
-test('known problem, kept as it is: a copy on disk without a chat fails after the answer was begun', () => {
-  const { shares, files } = setup(), res = fakeRes();
-  files.disk.set('/data/shares/' + 'a'.repeat(20) + '.json', {});
-  assert.throws(() => shares.publicPage.serve(res, '/share/' + 'a'.repeat(20)), TypeError);
-  assert.equal(res.status, 200); assert.equal(res.writableEnded, false);
+test('a copy on disk that cannot be shown is a link that is not there: no answer is begun and then left half', () => {
+  const { shares, files } = setup(), id = 'a'.repeat(20);
+  for (const damaged of [{}, { at: 1 }, { at: 1, chat: null }, { at: 1, chat: 'text' }, { at: 1, chat: { messages: 'text' } }, { at: 1, chat: { messages: [null] } }, null, 'text', []]) {
+    files.disk.set(`/data/shares/${id}.json`, damaged);
+    let res; assert.doesNotThrow(() => { res = serve(shares, '/share/' + id); }, JSON.stringify(damaged));
+    assert.equal(res.status, 404, JSON.stringify(damaged)); assert.equal(res.writableEnded, true); assert.match(res.text, /This shared chat does not exist \(anymore\)\./);
+  }
+  files.disk.set(`/data/shares/${id}.json`, { at: 1, chat: {} });      // a copy without messages is an empty page, as before
+  assert.equal(serve(shares, '/share/' + id).status, 200);
 });

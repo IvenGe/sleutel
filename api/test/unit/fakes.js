@@ -31,12 +31,17 @@ function fakeAccount(files, dir = '/users/ann') {
 }
 
 // An answer to a request that only remembers what was written to it. res.emit('close') plays a caller who left.
+// Like the real one it refuses a status that is no status, and knows whether the answer has begun or was cut off.
 function fakeRes() {
   const res = new EventEmitter();
   return Object.assign(res, {
-    status: null, headers: null, text: null, writableEnded: false,
-    writeHead(status, headers) { res.status = status; res.headers = headers; },
+    status: null, headers: null, text: null, writableEnded: false, headersSent: false, destroyed: false,
+    writeHead(status, headers) {
+      if (!Number.isInteger(status) || status < 100 || status > 999) throw Object.assign(new RangeError('Invalid status code: ' + status), { code: 'ERR_HTTP_INVALID_STATUS_CODE' });
+      res.status = status; res.headers = headers; res.headersSent = true;
+    },
     end(b) { res.text = b === undefined ? '' : String(b); res.writableEnded = true; },
+    destroy() { res.destroyed = true; },
   });
 }
 
