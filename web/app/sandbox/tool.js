@@ -149,6 +149,8 @@ async function sandboxDownload(chat, m, f) {
     const url = URL.createObjectURL(await res.blob()), a = el('a'); a.href = url; a.download = f.path.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
 }
+// For the parts under a reply (a list that main.js gives to ui/message.js): the files a command left to download.
+export const sandboxFilesPart = ({ chat, m }) => m.sandboxFiles && m.sandboxFiles.length ? sandboxFilesEl(chat, m) : null;
 export function sandboxFilesEl(chat, m) {
   const w = el('div', 'sbx-files'), t = el('span'); t.textContent = 'From the sandbox:'; w.appendChild(t);
   m.sandboxFiles.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${f.path} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, m, f)); w.appendChild(b); });

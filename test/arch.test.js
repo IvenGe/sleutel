@@ -40,21 +40,6 @@ chat/send.js -> ui/toast.js
 chat/system.js -> features/memory.js
 chat/system.js -> features/python.js
 chat/system.js -> features/visuals.js
-chat/versions.js -> ui/navigation.js
-chat/versions.js -> ui/thread.js
-chat/versions.js -> ui/toast.js
-ui/markdown.js -> features/canvas.js
-ui/markdown.js -> features/python.js
-ui/markdown.js -> features/visuals.js
-ui/sidebar.js -> features/projects.js
-ui/sidebar.js -> features/shares.js
-ui/steps.js -> sandbox/tool.js
-ui/thread.js -> features/canvas.js
-ui/thread.js -> features/compare.js
-ui/thread.js -> features/mask.js
-ui/thread.js -> features/prompts.js
-ui/thread.js -> features/voice.js
-ui/thread.js -> sandbox/tool.js
 `.split('\n').map(s => s.trim()).filter(Boolean);
 
 function modules(dir = APP, out = []) {

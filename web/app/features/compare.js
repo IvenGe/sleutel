@@ -44,6 +44,8 @@ export function compareEl(chat, m) {
   });
   w.append(head, grid); return w;
 }
+// For the parts under a reply (a list that main.js gives to ui/message.js): the answers of the other models.
+export const comparePart = ({ chat, m }) => m.compare && m.compare.length ? compareEl(chat, m) : null;
 function pickCompare(chat, m, k) {
   if (app.streaming) { toast('Wait until the reply is finished'); return; }
   const c = m.compare[k], old = { prov: m.provider || S.provider, model: m.model, text: answerOf(m) };

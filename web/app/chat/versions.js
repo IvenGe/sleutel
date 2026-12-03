@@ -1,50 +1,33 @@
-// Versions of a conversation: an earlier answer or an edited question keeps its own branch.
-import { I } from '../core/icons.js';
-import { el } from '../core/dom.js';
-import { app } from '../core/app.js';
-import { plainText } from '../core/chats.js';
-import { saveChats } from '../core/save.js';
-import { toast } from '../ui/toast.js';
-import { runAssistant } from './send.js';
-import { renderThread } from '../ui/thread.js';
-import { renderAll } from '../ui/navigation.js';
+// Versions of a conversation: an earlier answer or an edited question keeps its own branch. Only the rules are here:
+// nothing in this module paints, saves or sends, so it is tested without a page (test/unit/versions.test.js).
+// A message with versions carries `versions`, one tail of the conversation per version, and `vi`, the one that is shown.
 
 export const stripV = m => { const { versions, vi, ...rest } = m; return rest; };
 export const tailFrom = (chat, i) => chat.messages.slice(i).map((m, k) => k === 0 ? stripV(m) : m);
-function setTail(chat, i, versions, vi) { chat.messages = [...chat.messages.slice(0, i), { ...versions[vi][0], versions, vi }, ...versions[vi].slice(1)]; }
-function branchAt(chat, i, newTail) {
+export function setTail(chat, i, versions, vi) { chat.messages = [...chat.messages.slice(0, i), { ...versions[vi][0], versions, vi }, ...versions[vi].slice(1)]; }
+// A new version from message i on: what is there now is kept as a version, and newTail becomes the one that is shown.
+export function branchAt(chat, i, newTail) {
   const cur = chat.messages[i], versions = cur.versions ? cur.versions.slice() : [];
   versions[cur.versions ? cur.vi : 0] = tailFrom(chat, i);
   versions.push(newTail); setTail(chat, i, versions, versions.length - 1);
 }
-function switchVersion(chat, i, dir) {
-  if (app.streaming) return;
+// One version back (dir -1) or on (dir 1) for message i; at either end it stays on the version it shows.
+export function stepVersion(chat, i, dir) {
   const cur = chat.messages[i], versions = cur.versions.slice();
   versions[cur.vi] = tailFrom(chat, i);
   setTail(chat, i, versions, Math.max(0, Math.min(versions.length - 1, cur.vi + dir)));
-  saveChats(); renderAll();
 }
-export function verSwitch(chat, m, i, acts) {
-  if (!m.versions || m.versions.length < 2) return;
-  const w = el('span', 'ver'), a = el('button', '', I.left), b = el('button', '', I.right), t = el('span');
-  a.setAttribute('aria-label', 'Previous version'); b.setAttribute('aria-label', 'Next version');
-  t.textContent = `${m.vi + 1}/${m.versions.length}`; a.disabled = m.vi === 0; b.disabled = m.vi === m.versions.length - 1;
-  a.addEventListener('click', () => switchVersion(chat, i, -1)); b.addEventListener('click', () => switchVersion(chat, i, 1));
-  w.append(a, t, b); acts.appendChild(w);
-}
-export function editMessage(chat, i, box) {
-  if (app.streaming) { toast('Wait until the reply is finished'); return; }
-  const m = chat.messages[i], wrap = el('div', 'edit-box'), ta = el('textarea'); ta.value = plainText(m); ta.setAttribute('aria-label', 'Edit your message');
-  const row = el('div', 'btn-row'), cancel = el('button', 'btn'), send = el('button', 'btn btn-primary');
-  cancel.type = send.type = 'button'; cancel.textContent = 'Cancel'; send.textContent = 'Send';
-  row.append(cancel, send); wrap.append(ta, row); box.replaceWith(wrap); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
-  cancel.addEventListener('click', () => renderThread());
-  const go = async () => {
-    const text = ta.value.trim(); if (!text) return;
-    const content = [...m.content.filter(b => b.fileName), { type: 'text', text }];
-    branchAt(chat, i, [{ role: 'user', content }]); chat.updatedAt = Date.now(); saveChats();
-    await runAssistant(chat);
-  };
-  send.addEventListener('click', go);
-  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } if (e.key === 'Escape') renderThread(); });
+// What the switch under a message has to say, or null for a message that has only one version.
+export const versionsOf = m => !m.versions || m.versions.length < 2 ? null
+  : { label: `${m.vi + 1}/${m.versions.length}`, first: m.vi === 0, last: m.vi === m.versions.length - 1 };
+// A question after it was edited: the new text, with the files that were attached to it.
+export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), { type: 'text', text }] });
+// A branch of a chat: a new chat with the messages up to and including index i, as they are shown now. The copies
+// lose their other versions and the answers of Compare models; a reply that is still being written is left out.
+export function branchOf(chat, i, id, now) {
+  const messages = chat.messages.slice(0, i + 1).filter(m => !m.pending).map(m => { const c = JSON.parse(JSON.stringify(stripV(m))); delete c.compare; return c; });
+  const nc = { id, title: ('Branch of ' + String(chat.title || 'chat').replace(/^(Branch of )+/, '')).slice(0, 60), pinned: false, createdAt: now, updatedAt: now, messages, branchOf: chat.id };
+  ['projectId', 'private', 'labels'].forEach(k => { if (chat[k] != null) nc[k] = JSON.parse(JSON.stringify(chat[k])); });
+  if (chat.maskMap) nc.maskMap = { ...chat.maskMap };
+  return nc;
 }

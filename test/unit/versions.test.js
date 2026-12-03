@@ -1,0 +1,161 @@
+'use strict';
+// The rules of versions (web/app/chat/versions.js), checked without a browser.
+//   node --test test/unit/*.test.js
+// A message that has versions carries `versions` (one tail of the conversation per version) and `vi` (the one shown).
+const test = require('node:test'), assert = require('node:assert');
+const path = require('path'), { pathToFileURL } = require('url');
+
+const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js')));
+const user = (text, extra) => ({ role: 'user', content: [{ type: 'text', text }], ...extra });
+const reply = (text, extra) => ({ role: 'assistant', content: [{ type: 'text', text }], ...extra });
+const texts = chat => chat.messages.map(m => m.content.map(b => b.text || b.fileName).join('+'));
+const copy = v => JSON.parse(JSON.stringify(v));
+
+test('the module needs no page: it imports nothing', async () => {
+  const src = require('fs').readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js'), 'utf8');
+  assert.doesNotMatch(src, /^\s*import\s/m);
+  assert.doesNotMatch(src, /\b(document|window|localStorage)\b/);
+  assert.deepStrictEqual(Object.keys(await load()).sort(), ['branchAt', 'branchOf', 'editedQuestion', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
+});
+
+test('stripV takes the versions off a message and leaves the message itself alone', async () => {
+  const { stripV } = await load();
+  const m = reply('a', { versions: [[reply('a')], [reply('b')]], vi: 0, usage: { in: 1, out: 2 } });
+  assert.deepStrictEqual(stripV(m), reply('a', { usage: { in: 1, out: 2 } }));
+  assert.strictEqual(m.versions.length, 2);
+  assert.deepStrictEqual(stripV(user('q')), user('q'));
+});
+
+test('tailFrom gives the messages from i on, the first without its versions, the rest as they are', async () => {
+  const { tailFrom } = await load();
+  const later = reply('a2', { versions: [[reply('a2')], [reply('other')]], vi: 0 });
+  const chat = { messages: [user('q1'), reply('a1', { versions: [[reply('a1'), user('q2'), later]], vi: 0 }), user('q2'), later] };
+  const tail = tailFrom(chat, 1);
+  assert.deepStrictEqual(tail[0], reply('a1'));
+  assert.strictEqual(tail[1], chat.messages[2]);
+  assert.strictEqual(tail[2], later, 'a later message keeps its own versions');
+  assert.deepStrictEqual(tailFrom(chat, 4), []);
+});
+
+test('setTail puts one version in place of everything from i on', async () => {
+  const { setTail } = await load();
+  const chat = { messages: [user('q1'), reply('a1'), user('q2'), reply('a2')] };
+  const versions = [[reply('a1'), user('q2'), reply('a2')], [reply('b1')]];
+  setTail(chat, 1, versions, 1);
+  assert.deepStrictEqual(texts(chat), ['q1', 'b1']);
+  assert.strictEqual(chat.messages[1].versions, versions);
+  assert.strictEqual(chat.messages[1].vi, 1);
+  assert.strictEqual(versions[1][0].versions, undefined, 'the stored version itself is not changed');
+  setTail(chat, 1, versions, 0);
+  assert.deepStrictEqual(texts(chat), ['q1', 'a1', 'q2', 'a2']);
+  assert.strictEqual(chat.messages[1].vi, 0);
+});
+
+test('branchAt keeps what is there as the first version and shows the new tail', async () => {
+  const { branchAt } = await load();
+  const chat = { messages: [user('q1'), reply('a1'), user('q2'), reply('a2')] };
+  branchAt(chat, 2, [user('q2 edited')]);
+  assert.deepStrictEqual(texts(chat), ['q1', 'a1', 'q2 edited']);
+  const m = chat.messages[2];
+  assert.strictEqual(m.vi, 1);
+  assert.deepStrictEqual(m.versions, [[user('q2'), reply('a2')], [user('q2 edited')]]);
+  // The reply to the edited question arrives, and the question is edited once more.
+  chat.messages.push(reply('a2 edited'));
+  branchAt(chat, 2, [user('q2 third')]);
+  assert.deepStrictEqual(texts(chat), ['q1', 'a1', 'q2 third']);
+  assert.strictEqual(chat.messages[2].vi, 2);
+  assert.deepStrictEqual(chat.messages[2].versions, [[user('q2'), reply('a2')], [user('q2 edited'), reply('a2 edited')], [user('q2 third')]]);
+});
+
+test('branchAt from an earlier version saves that version where it was and adds the new one at the end', async () => {
+  const { branchAt, stepVersion } = await load();
+  const chat = { messages: [user('q'), reply('one')] };
+  branchAt(chat, 1, [reply('two')]);
+  branchAt(chat, 1, [reply('three')]);
+  stepVersion(chat, 1, -1); stepVersion(chat, 1, -1);
+  assert.deepStrictEqual(texts(chat), ['q', 'one']);
+  chat.messages.push(user('follow-up'));
+  branchAt(chat, 1, [reply('four')]);
+  assert.strictEqual(chat.messages[1].vi, 3);
+  assert.deepStrictEqual(chat.messages[1].versions.map(v => v.map(m => m.content[0].text)), [['one', 'follow-up'], ['two'], ['three'], ['four']]);
+});
+
+test('stepVersion walks through the versions, keeps what was added to the one on screen, and stops at both ends', async () => {
+  const { branchAt, stepVersion } = await load();
+  const chat = { messages: [user('q'), reply('one')] };
+  branchAt(chat, 1, [reply('two')]);
+  chat.messages.push(user('more'), reply('even more'));
+  stepVersion(chat, 1, -1);
+  assert.deepStrictEqual(texts(chat), ['q', 'one']);
+  assert.strictEqual(chat.messages[1].vi, 0);
+  stepVersion(chat, 1, -1);
+  assert.strictEqual(chat.messages[1].vi, 0, 'there is nothing before the first version');
+  stepVersion(chat, 1, 1);
+  assert.deepStrictEqual(texts(chat), ['q', 'two', 'more', 'even more']);
+  stepVersion(chat, 1, 1);
+  assert.strictEqual(chat.messages[1].vi, 1, 'there is nothing after the last version');
+  assert.deepStrictEqual(texts(chat), ['q', 'two', 'more', 'even more']);
+  assert.strictEqual(chat.messages[1].versions.length, 2);
+});
+
+test('versions inside versions: a later message keeps its own versions when an earlier one is switched', async () => {
+  const { branchAt, stepVersion } = await load();
+  const chat = { messages: [user('q1'), reply('a1'), user('q2'), reply('a2')] };
+  branchAt(chat, 3, [reply('a2 again')]);
+  branchAt(chat, 0, [user('q1 edited')]);
+  assert.deepStrictEqual(texts(chat), ['q1 edited']);
+  stepVersion(chat, 0, -1);
+  assert.deepStrictEqual(texts(chat), ['q1', 'a1', 'q2', 'a2 again']);
+  assert.strictEqual(chat.messages[3].vi, 1);
+  stepVersion(chat, 3, -1);
+  assert.deepStrictEqual(texts(chat), ['q1', 'a1', 'q2', 'a2']);
+});
+
+test('versionsOf says what the switch shows, and nothing for a message with one version', async () => {
+  const { versionsOf } = await load();
+  assert.strictEqual(versionsOf(reply('a')), null);
+  assert.strictEqual(versionsOf(reply('a', { versions: [[reply('a')]], vi: 0 })), null);
+  assert.deepStrictEqual(versionsOf(reply('a', { versions: [[], [], []], vi: 0 })), { label: '1/3', first: true, last: false });
+  assert.deepStrictEqual(versionsOf(reply('a', { versions: [[], [], []], vi: 1 })), { label: '2/3', first: false, last: false });
+  assert.deepStrictEqual(versionsOf(reply('a', { versions: [[], [], []], vi: 2 })), { label: '3/3', first: false, last: true });
+});
+
+test('an edited question keeps its files and gets the new text', async () => {
+  const { editedQuestion } = await load();
+  const img = { type: 'image', fileName: 'a.png', source: { media_type: 'image/png', data: 'AAAA' } }, doc = { type: 'text', text: '<file name="n.txt">\nx\n</file>', fileName: 'n.txt' };
+  const m = { role: 'user', content: [img, doc, { type: 'text', text: 'old' }], planStep: true, versions: [], vi: 0 };
+  const q = editedQuestion(m, 'new');
+  assert.deepStrictEqual(q, { role: 'user', content: [img, doc, { type: 'text', text: 'new' }] });
+  assert.strictEqual(q.content[0], img, 'the files are the same objects, not copies');
+  assert.deepStrictEqual(editedQuestion(user('old'), 'new'), user('new'));
+});
+
+test('a branch of a chat: the messages up to i as shown, without versions, Compare answers or a reply in the making', async () => {
+  const { branchOf } = await load();
+  const chat = {
+    id: 'c1', title: 'Trip', pinned: true, archived: true, createdAt: 1, updatedAt: 2, projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Iven' }, canvas: { title: 'x' },
+    messages: [user('q1'), reply('a1', { versions: [[reply('a1')], [reply('other')]], vi: 0, compare: [{ model: 'm', text: 't' }], usage: { in: 1, out: 1 } }), user('q2'), reply('', { pending: true })],
+  };
+  const before = copy(chat);
+  const nc = branchOf(chat, 3, 'new-id', 1234);
+  assert.deepStrictEqual(chat, before, 'the chat itself is not touched');
+  assert.deepStrictEqual(nc, {
+    id: 'new-id', title: 'Branch of Trip', pinned: false, createdAt: 1234, updatedAt: 1234,
+    messages: [user('q1'), reply('a1', { usage: { in: 1, out: 1 } }), user('q2')], branchOf: 'c1', projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Iven' },
+  });
+  assert.deepStrictEqual(Object.keys(nc), ['id', 'title', 'pinned', 'createdAt', 'updatedAt', 'messages', 'branchOf', 'projectId', 'private', 'labels', 'maskMap'], 'stored in this order');
+  assert.notStrictEqual(nc.messages[0], chat.messages[0]);
+  assert.notStrictEqual(nc.labels, chat.labels);
+  assert.notStrictEqual(nc.maskMap, chat.maskMap);
+  assert.deepStrictEqual(branchOf(chat, 0, 'x', 5).messages, [user('q1')]);
+});
+
+test('the title of a branch: one "Branch of", at most 60 characters, and a name for a chat without one', async () => {
+  const { branchOf } = await load();
+  const of = title => branchOf({ id: 'c', title, messages: [] }, 0, 'n', 1);
+  assert.strictEqual(of('Branch of Branch of Trip').title, 'Branch of Trip');
+  assert.strictEqual(of('').title, 'Branch of chat');
+  assert.strictEqual(of(undefined).title, 'Branch of chat');
+  assert.strictEqual(of('x'.repeat(80)).title, 'Branch of ' + 'x'.repeat(50));
+  assert.deepStrictEqual(Object.keys(of('Plain')), ['id', 'title', 'pinned', 'createdAt', 'updatedAt', 'messages', 'branchOf'], 'a chat without project, labels or mask gives none');
+});

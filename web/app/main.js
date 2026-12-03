@@ -123,7 +123,33 @@ setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, sy
 // has to hear a key before the box grows and before Enter sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireModelButton(); wireShortcuts();
-
+// ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
+import { setCommandAsk } from './ui/steps.js';
+import { setBlockKinds } from './ui/markdown.js';
+import { setMessageActions, setReplyParts } from './ui/message.js';
+import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
+  sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { imageBlock, visualBlock } from './features/visuals.js';
+import { speakButton } from './features/voice.js';
+import { promptButton } from './features/prompts.js';
+import { canvasBlock, canvasButton } from './features/canvas.js';
+import { comparePart } from './features/compare.js';
+import { pythonBlock } from './features/python.js';
+import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
+import { setChatMenu, setProjectRows } from './ui/sidebar.js';
+import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
+import { editProject, projectItem } from './features/projects.js';
+import { shareEntries } from './features/shares.js';
+setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
+setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
+setMessageActions({                             // the row under a message, left to right
+  user: [copyMessage, editQuestion, promptButton, branchBefore, versionSwitch],
+  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
+});
+setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
+setProjectRows({ row: projectItem, create: () => editProject(null) });       // the projects above the list of chats
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
+// ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();
 buildKeyBlocks();
