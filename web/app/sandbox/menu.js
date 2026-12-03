@@ -25,6 +25,14 @@ export function pickEnv(id) {
   if (c) { c.envId = id; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
+// The sandbox as a pill: the environment the open chat runs in. It is greyed out as long as no command can run.
+export const computerPill = ({ chat }) => {
+  if (!S.sandbox.on) return;
+  const env = envOfChat(chat), gone = envGone(chat);
+  return { text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !SYNC.on() || gone,
+    title: !SYNC.on() ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}`,
+    remove() { S.sandbox.on = false; saveSettings(); renderModes(); } };
+};
 export function openComputerMenu() {
   seedEnvs(); sbxLoad();
   const cur = envOfChat(current());

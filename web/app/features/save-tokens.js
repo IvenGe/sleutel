@@ -27,6 +27,14 @@ export function openSaveMenu() {
     ...modelList('local').map(m => ({ label: m.name, checked: m.id === routerModel(), run: () => { S.saveLocal = m.id; saveSettings(); openSaveMenu(); } })),
   ], { note: `The model next to the send button is used when you choose “Ask … instead”, and when no cloud model is allowed.${total ? ` So far ${S.saved.local} of ${total} questions stayed on your computer${S.saved.trimmed ? `, and shortening saved about ${S.saved.trimmed.toLocaleString()} tokens` : ''}.` : ''}` });
 }
+// Save tokens as a pill. It is greyed out, with the reason, as long as no local model can answer first.
+export const saveTokensPill = () => {
+  if (!S.saveTokens) return;
+  const can = ready('local') && S.provider !== 'local';
+  return { text: S.saveExtreme ? 'Extreme saving' : 'Save tokens', off: !can,
+    title: can ? 'Your local model answers first and passes on what it cannot handle' : S.provider === 'local' ? 'You already picked a local model, so everything stays on your computer' : 'Connect a local model in Settings to use this',
+    remove() { S.saveTokens = false; S.saveExtreme = false; saveSettings(); renderModes(); } };
+};
 function openAllowedMenu() {
   allowedOptions();
   const items = [{ label: 'Back', icon: I.back, run: openSaveMenu }];

@@ -113,6 +113,8 @@ export function paintPlan() {
   } else b('Remove plan', '', () => { delete c.plan; saveChats(); renderAll(); });
   box.appendChild(acts);
 }
+// Work plan as a pill above the message box.
+export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
 export function openPlanMenu() {
   subMenu([
     { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, checked: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },

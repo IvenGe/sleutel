@@ -15,6 +15,8 @@ function editSkill(k) {
     onDelete: k ? () => { S.skills = S.skills.filter(x => x !== k); saveSettings(); renderModes(); toast('Skill deleted'); } : null,
     onSave: v => { if (!v.name) return 'Give the skill a name.'; if (!v.instructions) return 'Describe what the skill should do.'; if (k) Object.assign(k, v); else S.skills.push({ id: uid(), on: true, ...v }); saveSettings(); renderModes(); toast('Skill saved'); } });
 }
+// Every skill that is on has a pill of its own.
+export const skillPills = () => S.skills.filter(k => k.on).map(k => ({ text: k.name, title: 'Skill', remove() { k.on = false; saveSettings(); renderModes(); } }));
 export function openSkillsMenu() {
   subMenu([
     ...S.skills.map(k => ({ label: k.name, icon: I.skill, checked: !!k.on, run: () => { k.on = !k.on; saveSettings(); renderModes(); openSkillsMenu(); } })),

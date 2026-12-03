@@ -57,9 +57,6 @@ ui/events.js -> features/voice.js
 ui/markdown.js -> features/canvas.js
 ui/markdown.js -> features/python.js
 ui/markdown.js -> features/visuals.js
-ui/modes.js -> features/council.js
-ui/modes.js -> sandbox/api.js
-ui/modes.js -> sandbox/envs.js
 ui/plusmenu.js -> features/compare.js
 ui/plusmenu.js -> features/connectors.js
 ui/plusmenu.js -> features/council.js
