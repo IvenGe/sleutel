@@ -99,6 +99,8 @@ function importsOf(file) {
   while ((m = re.exec(text))) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
   const dyn = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
   while ((m = dyn.exec(text))) if (m[1].startsWith('.')) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
+  const reexport = /^export\s[^'"]*?\sfrom\s*['"]([^'"]+)['"]/gm;     // "export { a } from './b.js'" leans on b.js as an import does
+  while ((m = reexport.exec(text))) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
   return out;
 }
 const layerOf = f => TOP.includes(f) ? 9 : LAYER[f.split('/')[0]];

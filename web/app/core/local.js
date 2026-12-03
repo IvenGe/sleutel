@@ -7,14 +7,16 @@ import { LS_VAULT, saveVault, vaultTimer } from './vault.js';
 
 export function writeSettingsLocal() { try { const out = S.lock ? { ...S, keys: {}, localKey: '', connectors: [], memory: { on: S.memory.on, items: [] } } : S; localStorage.setItem(LS_SET, JSON.stringify(out)); if (S.lock) saveVault(); } catch {} }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
+// A chat with a line of text in place of each attached image or document, marked as shortened (_slim).
+const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
+  (b.type === 'image' || b.type === 'document') ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) });
 // Says how much of the chats could be kept: 'all', 'text' (the attached files were left out) or 'nothing'.
 export function writeChatsLocal() {
   if (S.lock) { saveVault(); return 'all'; }
   const keep = app.chats.filter(c => !c.private);           // private chats are never written anywhere
   try { localStorage.setItem(LS_CHATS, JSON.stringify(keep)); return 'all'; } catch {}
   // Storage is full: keep the text, drop the attached file data. With sync on, the full chat stays on the server.
-  const slim = keep.map(c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
-    (b.type === 'image' || b.type === 'document') ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) }));
+  const slim = keep.map(withoutFiles);
   try { localStorage.setItem(LS_CHATS, JSON.stringify(slim)); return 'text'; } catch { return 'nothing'; }
 }
 

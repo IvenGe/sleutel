@@ -2,4 +2,14 @@
 
 // What the whole app works on and more than one part changes: the chats and projects in memory, which chat is
 // open, what is being sent. A part that only needs to read a value reads it here too.
-export const app = { vaultKey: undefined, chats: undefined, projects: undefined, privateNext: undefined, filterProject: undefined, draftProject: undefined, currentId: undefined, pendingFiles: undefined, streaming: undefined, proseCtx: undefined, labelFilter: undefined, showArchived: undefined, setTabNext: undefined };
+export const app = {
+  vaultKey: null,                          // the key made from the passphrase, while the app is unlocked
+  chats: undefined, projects: undefined,   // read from this browser by chats.js, or from the vault when it is unlocked
+  privateNext: false,                      // the next new chat is a private one
+  filterProject: null,                     // the project whose chats the sidebar shows
+  draftProject: null,                      // the project picked for a chat that is not started yet
+  currentId: null,                         // the chat that is open; null for a new one
+  pendingFiles: [],                        // the files attached to the message that is being written
+  streaming: null,                         // { controller, chatId } while a reply comes in
+  proseCtx: undefined, labelFilter: undefined, showArchived: undefined, setTabNext: undefined,   // first set by the parts of the screen that use them
+};

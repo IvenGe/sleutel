@@ -2,7 +2,7 @@
 // passphrase key before it leaves and opened when it returns: the server only ever sees ciphertext.
 import { app } from './app.js';
 import { S } from './settings.js';
-import { seal, unseal } from './vault.js';
+import { seal, unseal } from './seal.js';
 import { syncedSettings } from './sync-merge.js';
 
 // Any value, as it may be sent: sealed when encryption is on.

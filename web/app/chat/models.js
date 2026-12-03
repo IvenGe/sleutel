@@ -20,6 +20,7 @@ export function hiddenIds(p) {
 }
 export const modelList = p => { if (S.allModels) return allModels(p); const h = hiddenIds(p); return allModels(p).filter(m => !h.has(m.id) || (p === S.provider && m.id === S.model)); };
 export const modelName = (p, id) => ((PROVIDERS[p] ? allModels(p) : []).find(m => m.id === id) || {}).name || id || '';
+// Makes the choice valid: a provider that can be used, and a model that provider has. Says so when it is done.
 export function ensureModel() {
   if (!PROVIDERS[S.provider]) S.provider = 'anthropic';
   if (!ready(S.provider)) { const p = ALL.find(ready); if (p) { S.provider = p; S.model = ''; } }

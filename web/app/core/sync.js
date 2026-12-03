@@ -47,8 +47,11 @@ async function init() {
   on = true; setState(paused() ? 'locked' : 'syncing');
   if (app.chats.some(c => c._slim)) meta.since = 0;          // fetch the full copies of chats this browser had to shorten
   await pull();
-  // From here on: pull every half minute while the page is looked at, and when it is looked at again or the network
-  // is back. Push when the page is put away.
+  keepInStep();
+}
+// From here on: pull every half minute while the page is looked at, and when it is looked at again or the network is
+// back. Push when the page is put away.
+function keepInStep() {
   setInterval(() => { if (document.visibilityState === 'visible') pull(); }, 30000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else push(); });
   window.addEventListener('online', () => pull());
