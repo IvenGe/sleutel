@@ -131,10 +131,18 @@ async function question(u = ui) {
 const ended = (u = ui) => seen(u, 'the end of the reply', () => { const m = document.querySelector('#thread > :last-child'); return !!m && m.matches('.msg-assistant') && !!m.querySelector('.msg-actions'); }, null, 30000);
 // The chat that is open has this name (the name comes from the model, after the first reply has ended).
 const titled = (name, u = ui) => seen(u, `the chat to be called "${name}"`, n => { const t = document.getElementById('topTitle').textContent; return t === n || t.endsWith(' / ' + n); }, name);
+// Types a message and sends it with Enter, which leaves the cursor in the message box.
+async function say(text, u = ui) { await u.page.fill('#input', text); await u.page.press('#input', 'Enter'); }
+// The start screen as New chat leaves it: no chat open, the next chat not a private one and not in a project that
+// was chosen for that chat alone.
+const fresh = (u = ui) => u.page.evaluate(() => {
+  const $ = id => document.getElementById(id), q = sel => document.querySelector(sel);
+  return $('main').classList.contains('is-home') && $('privBtn').getAttribute('aria-pressed') === 'false' && (!q('#modes .pill') || !!q('#chatList .chat-link[title="Show all chats"]'));
+});
 // A new chat with one message and its reply, called name. In a project when that project is chosen in the sidebar.
-async function chat(name, u = ui) { await u.page.click('#newChat'); await u.say(`say: Answer for ${name}`); await titled(name, u); }
+async function chat(name, u = ui) { if (!(await fresh(u))) await u.page.click('#newChat'); await say(`say: Answer for ${name}`, u); await titled(name, u); }
 // One more message in the chat that is open, and its whole reply.
-async function ask(text, u = ui) { await u.say(text); await ended(u); return u.last(); }
+async function ask(text, u = ui) { await say(text, u); await ended(u); return u.last(); }
 // Labels for a chat, through its menu; an empty text takes them away.
 async function label(name, text, u = ui) { await menu(name, 'Labels', u); await u.page.fill('#ed-labels', text); await u.page.click('#edSave'); }
 // Types a / command in the message box and chooses it with Enter. The list of commands closes itself 150 ms after
@@ -190,7 +198,12 @@ async function plain(u = ui) {
 
 /* ================= a new chat, and from one chat to another ================= */
 
+test('an account without chats says from the first moment that chats are kept on the other devices as well', { todo: 'the list is drawn before the page knows who is signed in, and says "in this browser" until something draws it again' }, async () => {
+  assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats yet. Conversations you start are kept here and on your other devices.');
+});
+
 test('an account without chats says what the list is for', async () => {
+  await ui.page.click('#newChat');                                  // draws the list again: see the test before this one
   assert.deepEqual(await sidebar(), { Projects: [] });
   assert.deepEqual(await ui.page.locator('#chatList .list-empty').allInnerTexts(), ['Group chats that share instructions.', 'No chats yet. Conversations you start are kept here and on your other devices.']);
   assert.ok(await home()); assert.equal(await top(), ''); assert.equal(await ui.page.title(), 'Sleutel');
@@ -199,7 +212,7 @@ test('an account without chats says what the list is for', async () => {
 test('a new chat is in the list under the start of its first message until the model has named it', async () => {
   const first = 'say: Answer for Apples, the first chat of them all, and with a first message too long for a name', cut = first.slice(0, 48), name = await holdName();
   try {
-    await ui.say(first); await ended();
+    await say(first); await ended();
     assert.equal((await sidebar()).Chats[0], cut);
     assert.match(await row(cut).getAttribute('class'), /\bis-active\b/);
     assert.equal(await top(), cut); assert.equal(await ui.page.title(), cut + ' – Sleutel');
@@ -233,7 +246,7 @@ test('New chat goes back to the start screen and leaves the chats in the list', 
 
 test('a reply is written to its end while another chat is open', async () => {
   await chat('Damsons');
-  await ui.page.click('#newChat'); await ui.say('slow: Answer for Sloes, one two three');
+  await ui.page.click('#newChat'); await say('slow: Answer for Sloes, one two three');
   await seen(ui, 'the first words of the reply', () => /Answer/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
   await link('Damsons').click();
   assert.match(await thread(), /Answer for Damsons/); assert.doesNotMatch(await thread(), /Sloes/);
@@ -265,13 +278,13 @@ test('the model is asked for a name once: the small model gets the first message
 test('a name from the model loses its quotes and its full stop, and is cut at 70 characters', async () => {
   const long = 'A name that goes on and on, much longer than a title in a list should ever be allowed to be';
   called['say: Hello, name me'] = '“Greeting the model.”'; called['say: Hello, name me at length'] = long;
-  await ui.say('say: Hello, name me'); await titled('Greeting the model');
-  await ui.page.click('#newChat'); await ui.say('say: Hello, name me at length'); await titled(long.slice(0, 70));
+  await say('say: Hello, name me'); await titled('Greeting the model');
+  await ui.page.click('#newChat'); await say('say: Hello, name me at length'); await titled(long.slice(0, 70));
 });
 
 test('a chat keeps the start of its first message when the model has no name for it', async () => {
   called['say: Hello, nameless one'] = { error: { status: 500, message: 'No name today.' } };
-  await ui.say('say: Hello, nameless one'); await ended();
+  await say('say: Hello, nameless one'); await ended();
   await ask('say: Once more');                                      // by now the answer to the request for a name has come and gone
   assert.equal(await top(), 'say: Hello, nameless one');
   assert.equal(namings(/nameless/).length, 1);
@@ -282,7 +295,7 @@ test('with "Name chats automatically" off, a chat keeps the start of its first m
   await ui.page.uncheck('#fTitles'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
   try {
     const first = 'say: Answer for Nobody, because names are switched off now';
-    await ui.say(first); await ended(); await ask('say: Once more');
+    await say(first); await ended(); await ask('say: Once more');
     assert.equal(await top(), first.slice(0, 48));
     assert.ok((await listed()).includes(first.slice(0, 48)));
     assert.equal(namings(/Nobody/).length, 0);
@@ -314,7 +327,7 @@ test('Escape and an empty name leave the name as it was; a click elsewhere keeps
 
 test('a chat that was renamed by hand is not renamed by the model later', async () => {
   const first = 'fail: 500 No answer for Mangoes yet';
-  await ui.say(first); await ended();                               // no reply, so nothing to name the chat after yet
+  await say(first); await ended();                               // no reply, so nothing to name the chat after yet
   await menu(first, 'Rename'); await ui.page.fill('.chat-rename', 'My mangoes'); await ui.page.press('.chat-rename', 'Enter');
   await ask('say: Answer for Mangoes'); await ask('say: Once more');
   assert.equal(await top(), 'My mangoes');
@@ -323,8 +336,8 @@ test('a chat that was renamed by hand is not renamed by the model later', async 
 
 test('a chat whose first reply failed gets its name after the first reply that worked', async () => {
   called['fail: 500 No answer for Papayas yet'] = 'Papayas at last';
-  await ui.say('fail: 500 No answer for Papayas yet'); await ended();
-  await ui.say('say: Answer for Papayas'); await titled('Papayas at last');
+  await say('fail: 500 No answer for Papayas yet'); await ended();
+  await say('say: Answer for Papayas'); await titled('Papayas at last');
 });
 
 /* ================= the order of the list, and pinning ================= */
@@ -396,7 +409,7 @@ test('deleting a chat that is not open leaves the open chat as it is', async () 
 
 test('a chat that is deleted while its reply is being written does not come back', async () => {
   const first = 'slow: Answer for Icebergs ' + words(40);
-  await ui.say(first);
+  await say(first);
   await seen(ui, 'the first words of the reply', () => /Answer for Icebergs/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
   await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
   assert.ok(await home());
@@ -408,7 +421,7 @@ test('a chat that is deleted while its reply is being written does not come back
 
 test('after a chat was deleted while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
   const first = 'slow: Answer for Kelp ' + words(40);
-  await ui.say(first);
+  await say(first);
   await seen(ui, 'the first words of the reply', () => /Answer for Kelp/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
   await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
   await seen(ui, 'the send button to be a send button again', () => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, 500);
@@ -514,7 +527,7 @@ test('search finds chats by a word in their name and marks it; an empty box brin
 });
 
 test('search finds chats by words in their messages and shows the place, whatever the capitals and accents', async () => {
-  await ui.say('say: Answer for Recipes, the crème brûlée needs a blowtorch'); await titled('Recipes');
+  await say('say: Answer for Recipes, the crème brûlée needs a blowtorch'); await titled('Recipes');
   await ui.page.fill('#search', 'blowtorch');
   assert.deepEqual((await sidebar())['1 result'], ['Recipes']);
   const place = link('Recipes').locator('.chat-snip');
@@ -526,7 +539,7 @@ test('search finds chats by words in their messages and shows the place, whateve
 });
 
 test('every word of a search has to be there, in the name or in a message', async () => {
-  await ui.say('say: Answer for Timetable, the ferry leaves at noon'); await titled('Timetable');
+  await say('say: Answer for Timetable, the ferry leaves at noon'); await titled('Timetable');
   await ui.page.fill('#search', 'timetable ferry');
   assert.deepEqual((await sidebar())['1 result'], ['Timetable']);
   await ui.page.fill('#search', 'timetable helicopter');
@@ -536,14 +549,14 @@ test('every word of a search has to be there, in the name or in a message', asyn
 
 test('chats with the word in their name come before chats that only mention it', async () => {
   await chat('Umbrella stand');
-  await ui.page.click('#newChat'); await ui.say('say: Answer for Weather, take an umbrella'); await titled('Weather');
+  await ui.page.click('#newChat'); await say('say: Answer for Weather, take an umbrella'); await titled('Weather');
   await ask('say: And again: an umbrella, an umbrella');            // used last, and the word is there more often
   await ui.page.fill('#search', 'umbrella');
   assert.deepEqual((await sidebar())['2 results'], ['Umbrella stand', 'Weather']);
 });
 
 test('names and messages are shown as text in the results, never as HTML', async () => {
-  await ui.say('say: Answer for Markup, with <b>bold</b> and <u>lines</u> inside'); await titled('Markup');
+  await say('say: Answer for Markup, with <b>bold</b> and <u>lines</u> inside'); await titled('Markup');
   await menu('Markup', 'Rename'); await ui.page.fill('.chat-rename', '<i>Markup</i> & more'); await ui.page.press('.chat-rename', 'Enter');
   await ui.page.fill('#search', 'markup inside');
   const found = ui.page.locator('#chatList .chat-item .chat-link').last();
@@ -643,7 +656,7 @@ test('the project of the next chat can be chosen before its first message', asyn
   await ui.page.click('#attach'); await choose('Add to project'); await choose('Pond');
   await toast(/^Your next chat goes to Pond$/);
   assert.deepEqual(await pills(), ['Pond']);
-  await ui.say('say: Answer for Frogs'); await titled('Frogs');
+  await say('say: Answer for Frogs'); await titled('Frogs');
   assert.equal(await top(), 'Pond / Frogs');
   await ui.page.click('#newChat'); await ui.page.click('#attach'); await choose('Add to project'); await choose('Pond');
   await ui.page.click('#newChat');                                  // New chat forgets a project that was chosen and not used
@@ -727,7 +740,7 @@ test('Private makes the next chat a private one, and can be turned off again', a
 
 test('a private chat is not in the list, not in the storage of the browser and not on the server', async () => {
   await chat('Witness');
-  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Hush'); await titled('Hush');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Hush'); await titled('Hush');
   assert.match(await ui.page.getAttribute('#main', 'class'), /\bis-private\b/);
   assert.equal((await ui.page.innerText('#privTag')).trim(), 'Private, not saved');
   assert.ok(await ui.page.isHidden('#privBtn'));
@@ -742,7 +755,7 @@ test('a private chat is not in the list, not in the storage of the browser and n
 
 test('a private chat is gone as soon as another chat is opened', async () => {
   await chat('Bystander');
-  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Vanishing'); await titled('Vanishing');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Vanishing'); await titled('Vanishing');
   await link('Bystander').click();
   assert.doesNotMatch(await ui.page.getAttribute('#main', 'class'), /is-private/); assert.ok(await ui.page.isHidden('#privTag'));
   assert.match(await thread(), /Answer for Bystander/);
@@ -753,11 +766,11 @@ test('a private chat is gone as soon as another chat is opened', async () => {
 test('a private chat is not told what Sleutel remembers, and nothing in it is remembered', async () => {
   const remembered = () => ui.sl(() => window.__sl.S.memory.items.map(x => x.text));
   try {
-    await ui.say('say: Answer for Diary, noted.\n```memory\n- The user grows tulips\n```'); await titled('Diary');
+    await say('say: Answer for Diary, noted.\n```memory\n- The user grows tulips\n```'); await titled('Diary');
     assert.match(told(asked().pop()), /Memory: when the user tells you a lasting fact/);
     assert.deepEqual(await remembered(), ['The user grows tulips']);
     await ui.page.click('#newChat'); await ui.page.click('#privBtn');
-    await ui.say('say: Answer for Confession, noted.\n```memory\n- The user keeps bees\n```'); await titled('Confession');
+    await say('say: Answer for Confession, noted.\n```memory\n- The user keeps bees\n```'); await titled('Confession');
     assert.doesNotMatch(told(asked().pop()), /Memory: when the user tells you|What you remember about the user|tulips/);
     assert.deepEqual(await remembered(), ['The user grows tulips']);
     await chat('Afterwards');
@@ -769,7 +782,7 @@ test('/private starts a private chat from the message box; a private chat cannot
   await command('private');
   assert.equal(await ui.page.getAttribute('#privBtn', 'aria-pressed'), 'true');
   assert.equal(await ui.page.innerText('#greetText'), 'Private chat'); assert.equal(await ui.page.inputValue('#input'), '');
-  await ui.say('say: Answer for Aside'); await titled('Aside');
+  await say('say: Answer for Aside'); await titled('Aside');
   assert.match(await ui.page.getAttribute('#main', 'class'), /\bis-private\b/);
   await command('share'); await toast(/^Open a saved chat first$/);
 });
@@ -784,7 +797,7 @@ test('?private in the address opens the page ready for a private chat', async ()
 });
 
 test('a branch of a private chat is private as well', async () => {
-  await ui.page.click('#privBtn'); await ui.say('say: Answer for Whisper'); await titled('Whisper');
+  await ui.page.click('#privBtn'); await say('say: Answer for Whisper'); await titled('Whisper');
   const reply = ui.page.locator('.msg-assistant').first();
   await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click();
   assert.equal(await top(), 'Branch of Whisper');
@@ -793,12 +806,12 @@ test('a branch of a private chat is private as well', async () => {
 });
 
 test('the tab of the browser does not show the name of a private chat', { todo: 'the name the model gives ends up in the title of the tab' }, async () => {
-  await ui.page.click('#privBtn'); await ui.say('say: Answer for Secret'); await titled('Secret');
+  await ui.page.click('#privBtn'); await say('say: Answer for Secret'); await titled('Secret');
   assert.equal(await ui.page.title(), 'Private chat – Sleutel');
 });
 
 test('after a private chat was left while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
-  await ui.page.click('#privBtn'); await ui.say('slow: Answer for Murmur ' + words(40));
+  await ui.page.click('#privBtn'); await say('slow: Answer for Murmur ' + words(40));
   await seen(ui, 'the first words of the reply', () => /Answer for Murmur/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
   await ui.page.click('#newChat');
   await seen(ui, 'the send button to be a send button again', () => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, 500);
@@ -971,14 +984,17 @@ test('a message at the bottom of the screen goes away by itself', async () => {
 });
 
 test('on a wide screen the sidebar can be hidden and shown again; another device is not told', async () => {
-  await chat('Shutters');
+  const was = await ui.sl(() => window.__sl.S.model), o = await second();
   await ui.page.click('#closeSide'); await side('closed');
   assert.ok(await ui.page.isVisible('#openSide'));
-  await ask('say: More about shutters');                            // a change made while the sidebar is hidden
-  const s = await stored(on => on.chats.some(c => c.title === 'Shutters' && c.messages.length === 4), 'that change');
-  assert.ok(!('sideClosed' in s.settings));
-  const o = await second();
-  await news(o); await side('open', o);
+  try {
+    await ui.use('anthropic', 'claude-sonnet-5');                   // a setting that does go to the other devices, sent while the sidebar is hidden
+    const s = await stored(on => on.settings.model === 'claude-sonnet-5', 'the settings');
+    assert.ok(!('sideClosed' in s.settings));
+    await news(o);
+    assert.deepEqual(await o.sl(() => [window.__sl.S.model, window.__sl.S.sideClosed]), ['claude-sonnet-5', false]);
+    await side('open', o);
+  } finally { await ui.use('anthropic', was); }
   await ui.page.click('#openSide'); await side('open');
   assert.ok(await ui.page.isHidden('#openSide'));
 });
@@ -1094,7 +1110,7 @@ test('after the page is loaded again the sidebar is as it was, hidden when it wa
   await project('Atlas'); await chat('Pinned one'); await menu('Pinned one', 'Pin'); await chat('Labelled one'); await label('Labelled one', 'keep');
   await chat('Archived one'); await menu('Archived one', 'Archive');
   await link('Atlas').click(); await chat('Mapped one'); await link('Atlas').click();
-  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await ui.say('say: Answer for Fleeting'); await titled('Fleeting');
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Fleeting'); await titled('Fleeting');
   await ui.page.click('#closeSide'); await side('closed');
   const was = await whole();
   assert.ok(['Projects', 'Atlas', 'Pinned', 'Pinned one', 'Mapped one'].every(x => was.includes(x)) && was.some(x => /^Labelled one\s*#keep$/.test(x)), was.join(' | '));

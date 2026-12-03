@@ -48,13 +48,13 @@ let main, access, dev, online, timed, old;
 const apis = [];
 
 /* ---------------- the world around the API ---------------- */
-// Cloudflare Access: two signing keys. The second one is published when a test says so.
+// Cloudflare Access: two signing keys. The second one is published when a test says so; down makes the key server fail.
 async function cloudflare() {
   const pair = util.promisify(crypto.generateKeyPair);
   const keys = await Promise.all(['key-1', 'key-2'].map(async kid => { const k = await pair('rsa', { modulusLength: 2048 }); return { kid, privateKey: k.privateKey, publicKey: k.publicKey, jwk: { ...k.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } }; }));
-  const c = { keys, published: [keys[0]], asked: 0 };
+  const c = { keys, published: [keys[0]], asked: 0, down: false };
   const server = http.createServer((req, res) => {
-    if (req.url !== '/cdn-cgi/access/certs') { res.writeHead(404); return res.end(); }
+    if (req.url !== '/cdn-cgi/access/certs' || c.down) { res.writeHead(c.down ? 500 : 404); return res.end(); }
     c.asked++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ keys: c.published.map(k => k.jwk) }));
   });
   c.team = 'http://127.0.0.1:' + await listen(server); c.close = () => end(server);
@@ -314,6 +314,18 @@ test('a new signing key of Cloudflare is taken without a restart', async () => {
   assert.equal((await me(access, sign({ email: 'ann@example.com' }))).status, 200);      // the key from before still counts
 });
 
+test('while the keys of Cloudflare cannot be fetched nobody gets in; once they can, people do', async () => {
+  cf.down = true;
+  try {
+    const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one' }), token = sign({ email: 'ann@example.com' });      // an API that never saw the keys
+    const r = await me(app, token);
+    assert.equal(r.status, 401, r.text); assert.equal(r.json.error, 'Not signed in through Cloudflare Access');
+    cf.down = false;
+    assert.deepEqual(await ok(me(app, token)), { email: 'ann@example.com' });
+    await app.stop();
+  } finally { cf.down = false; }
+});
+
 test('every route asks for the token, except the health check and a shared link', async () => {
   for (const [method, route] of ROUTES) {
     const r = await call(access, method, '/api' + route, method === 'GET' ? undefined : {});
@@ -363,6 +375,14 @@ test('every route that changes something has that guard, also a DELETE and a rou
     const r = await call(main, method, '/api' + route, undefined, { token: p.token });
     assert.equal(r.status, 403, method + ' ' + route); assert.deepEqual(r.json, { error: 'Missing X-Sleutel header' });
   }
+});
+
+test('the API gives other websites no permission to call it from a browser', async () => {
+  const p = who(), origin = 'https://another-website.example', ask = { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,x-sleutel' };
+  const answers = [await call(main, 'OPTIONS', '/api/batch', undefined, { headers: ask }), await call(main, 'OPTIONS', '/api/batch', undefined, { token: p.token, headers: ask }),
+    await call(main, 'GET', '/api/me', undefined, { token: p.token, headers: { origin } }), await call(main, 'GET', '/api/health', undefined, { headers: { origin } })];
+  assert.deepEqual(answers.map(r => r.status), [401, 403, 200, 200]);      // the question a browser asks first is answered like any other request
+  for (const r of answers) assert.deepEqual(Object.keys(r.headers).filter(h => /^access-control-/.test(h)), []);
 });
 
 test('an address the API does not know gets a 404', async () => {
@@ -415,6 +435,16 @@ test('a caller that leaves in the middle of an upload does not stop the server',
   } finally { await app.stop(); }
 });
 
+test('when the disk refuses a write, the caller gets a 500 and the server stays up', { todo: 'the API process exits: the error code of the disk is used as an HTTP status' }, async () => {
+  const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own, because this one goes down
+  try {
+    await ok(p.get('/me'));
+    fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk
+    assert.equal(await p.post('/batch', { put: [chat('chat-0001')] }).then(r => r.status, () => 'no answer'), 500);
+    assert.equal(await call(app, 'GET', '/api/health').then(r => r.status, () => 'no answer'), 200);
+  } finally { await app.stop(); }
+});
+
 /* ---------------- storage and sync ---------------- */
 test('a new account starts empty', async () => {
   const p = who(), t0 = Date.now(), s = await p.sync();
@@ -431,6 +461,12 @@ test('chats are stored the way they are sent, each under a revision, and come ba
   const s = await p.sync();
   assert.deepEqual(s.chats.sort(byId), [{ rev: r.revs['chat-one'], data: one }, { rev: r.revs['chat-two'], data: two }]); assert.deepEqual(s.deleted, []);
   assert.ok(s.now >= r.now);
+});
+
+test('a chat with a large attachment is stored and comes back whole', async () => {
+  const p = who(), big = chat('chat-big', { messages: [{ role: 'user', content: [{ type: 'image', data: crypto.randomBytes(4 * 1024 * 1024).toString('base64') }] }] });
+  const r = await ok(p.post('/batch', { put: [big] })), [back] = (await p.sync()).chats;
+  assert.equal(back.rev, r.revs['chat-big']); assert.equal(back.data.messages[0].content[0].data, big.messages[0].content[0].data);
 });
 
 test('a sync that names a revision gets only what changed after it', async () => {
@@ -1036,6 +1072,9 @@ test('a shared chat gets a link, and the page behind it shows the conversation t
     assert.equal(inMain(r.text), '<main><div class="u"><span class="file">map.pdf</span><span class="file">notes.txt</span><div class="bubble">What is there to see?<br>In one day.</div></div>\n' +
       '<div class="a"><p>The <b>Gravensteen</b> castle.</p><div class="meta">Claude Sonnet 5</div></div></main>');
   }
+  const bare = await share(p, { messages: [{ role: 'assistant', text: 'No title, no chat.' }] });
+  assert.ok((await call(main, 'GET', bare.url)).text.includes('<title>Shared chat · Sleutel</title>'));
+  assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => [s.id, s.title, s.chatId]), [[made.id, 'A day in Ghent', 'chat-0001'], [bare.id, '', '']]);
 });
 
 test('the formatting of an answer is kept on the shared page, and nothing in the chat can put markup or script there', async () => {

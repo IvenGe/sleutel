@@ -367,7 +367,8 @@ test('the mask works the same for OpenAI and DeepSeek, also when OpenAI searches
 });
 
 test('the notes of the environment of the Computer are masked like everything else', { todo: 'they are added to the system text after the masking, and leave as they are' }, async () => {
-  await fresh({ set: { mask: { on: true, words: ['Numonix'] }, sandbox: { on: true, env: 'env-test', envs: [{ id: 'env-test', name: 'Numonix code', image: 'base', net: 'none', notes: 'The code of Numonix is in /workspace/numonix; ask kim@numonix.example when stuck.' }] } } });
+  const env = { id: 'env-test', name: 'Numonix code', image: 'base', net: 'none', notes: 'The code of Numonix is in /workspace/numonix; ask kim@numonix.example when stuck.' };
+  await fresh({ set: { mask: { on: true, words: ['Numonix'] }, sandbox: { on: true, env: env.id, envs: [env] } } });
   await ui.say('say: Hello Numonix.');
   await ui.reply(/Hello Numonix\./);
   const [r] = sent('chat');
@@ -409,7 +410,7 @@ test('under the mask a work plan is asked for with placeholders and shown with t
   assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
 });
 
-test('with a work plan too, the names the local model finds are hidden from the cloud', { todo: 'the local model is asked about the text of each step, never about the message itself: its names leave in the request for the plan and in every step' }, async () => {
+test('with a work plan too, the names the local model finds are hidden from the cloud', { todo: 'the local model never reads the message itself, only the text of each step: its names leave as they are' }, async () => {
   await fresh({ local: true, set: { mask: { on: true }, planMode: true } });
   app.model.script(r => kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : kind(r) === 'plan' ? { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' } : r.stream ? { text: 'Done.' } : null);
   await ui.say('Write two mails for Sofie Janssens.');
@@ -678,8 +679,9 @@ test('a big request becomes a work plan, and its steps are done one by one', asy
   assert.deepEqual(work[1].body.messages.map(m => [m.role, textOf(m.content)]), [['user', 'Write a book in three chapters.'],
     ['assistant', '**Work plan: Three chapters**\n\n1. Write chapter one\n2. Write chapter two\n3. Write chapter three'],
     ['user', 'Step 1 of 3: Write chapter one\nAbout the start'], ['assistant', 'Result of step 1.'], ['user', 'Step 2 of 3: Write chapter two']]);
-  // in the chat: the plan, then every step with its result. Next to it: the progress
-  assert.match(await ui.page.locator('.msg-assistant').first().innerText(), /^Work plan: Three chapters\n\nWrite chapter one\nWrite chapter two\nWrite chapter three\n/);
+  // in the chat: the plan, then every step with its result. Next to it: the progress. (The plan is a numbered
+  // list; the page shows the numbers as text when its Markdown library could not be fetched.)
+  assert.match(await ui.page.locator('.msg-assistant').first().innerText(), /^Work plan: Three chapters\n\n(1\. )?Write chapter one\n(2\. )?Write chapter two\n(3\. )?Write chapter three\n/);
   assert.deepEqual(await ui.page.locator('.msg-user.is-step').allInnerTexts(), ['Step 1 of 3: Write chapter one\nAbout the start', 'Step 2 of 3: Write chapter two', 'Step 3 of 3: Write chapter three']);
   assert.deepEqual((await ui.page.locator('.msg-assistant .prose').allInnerTexts()).slice(1), ['Result of step 1.', 'Result of step 2.', 'Result of step 3.']);
   assert.equal(await planLine(), 'Three chapters · 3 of 3 done');
@@ -728,7 +730,7 @@ test('with "Let me check the plan first" the plan waits until it is started, and
   await ui.page.click('#edSave');
   assert.equal(await planLine(), 'A short book · 0 of 2 done · not started');
   assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write the epilogue']);
-  assert.match(await answer().innerText(), /^Work plan: A short book\n\nWrite chapter one\nWrite the epilogue\n/);     // the plan in the chat follows
+  assert.match(await answer().innerText(), /^Work plan: A short book\n\n(1\. )?Write chapter one\n(2\. )?Write the epilogue\n/);     // the plan in the chat follows
   await planButton('Start').click();
   await planIs(/2 of 2 done$/);
   assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
@@ -1109,7 +1111,10 @@ test('with Save tokens on, an easy question is answered by the local model', asy
   // the local model is asked who should answer, with the models it may choose from, cheapest first
   const [router] = sent('router'), [chat] = sent('chat');
   assert.equal(router.stream, false); assert.equal(router.body.temperature, 0);
-  assert.match(sysOf(router), /^You are the router of a chat app\. The user allows only these models, listed from cheapest to most expensive:\n1\. "local-test-model" — runs on the user's own computer[^\n]*\n2\. "claude-haiku-5-5" — Anthropic cloud model, small, cheap and fast, can search the web\n3\. "claude-sonnet-5" — Anthropic cloud model, mid-sized, medium price, can search the web\n\n/);
+  const list = sysOf(router).split('\n\n')[0].split('\n');
+  assert.equal(list[0], 'You are the router of a chat app. The user allows only these models, listed from cheapest to most expensive:');
+  assert.match(list[1], /^1\. "local-test-model" — runs on the user's own computer/);
+  assert.deepEqual(list.slice(2), ['2. "claude-haiku-5-5" — Anthropic cloud model, small, cheap and fast, can search the web', '3. "claude-sonnet-5" — Anthropic cloud model, mid-sized, medium price, can search the web']);
   assert.match(router.said, /^Today is \d{4}-\d\d-\d\d\.\n\nLatest message:\nUser: What is the capital of France\?$/);
   assert.equal(chat.body.model, 'local-test-model'); assert.equal(chat.said, 'What is the capital of France?');
   assert.deepEqual(await steps(), ['Answered by your local model | a simple fact']);
@@ -1161,8 +1166,8 @@ test('the router can ask for a web search, unless you switched that off', async 
 });
 
 test('a picture, a PDF, research or a connector skips the router and goes to the strongest model that is allowed', async () => {
-  const cases = [['the message has an image', () => attach('photo.png', 'image/png', PNG)], ['the local model cannot read PDF files', () => attach('contract.pdf', 'application/pdf', pdf(['A contract.']))], ['research needs the cloud model', () => plus('Research')],
-    ['connectors need the cloud model', null, { connectors: [{ id: 'c1', name: 'notes', url: 'https://mcp.example.test/mcp', token: '', on: true }] }]];
+  const cases = [['the message has an image', () => attach('photo.png', 'image/png', PNG)], ['the local model cannot read PDF files', () => attach('contract.pdf', 'application/pdf', pdf(['A contract.']))],
+    ['research needs the cloud model', () => plus('Research')], ['connectors need the cloud model', null, { connectors: [{ id: 'c1', name: 'notes', url: 'https://mcp.example.test/mcp', token: '', on: true }] }]];
   for (const [reason, prepare, set = {}] of cases) {
     await fresh({ local: true, set: { saveTokens: true, ...set } });
     await ui.use('anthropic', 'claude-haiku-5-5');                                      // also when the small model is the one next to the send button
@@ -1350,7 +1355,7 @@ test('a question the router keeps on your computer is not sent to the cloud by t
   assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local').map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`), []);
 });
 
-test('under the mask a name that the local model would hide is not sent to the cloud by the agents', { todo: 'when the router keeps the answer on your computer, the names are not looked for, and the agents send them to the cloud as they are' }, async () => {
+test('under the mask a name that the local model would hide is not sent to the cloud by the agents', { todo: 'when the answer stays on your computer the names are not looked for, and the agents send them to the cloud' }, async () => {
   await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
   await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
