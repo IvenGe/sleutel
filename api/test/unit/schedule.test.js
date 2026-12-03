@@ -3,7 +3,7 @@
 // clock time in a time zone, and when a task runs next.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { zoned, fromZoned, nextRun } = require('../../lib/schedule');
+const { zoned, fromZoned, dayOf, zoneOf, nextRun } = require('../../lib/schedule');
 
 const utc = (y, mo, d, h = 0, mi = 0, s = 0) => Date.UTC(y, mo - 1, d, h, mi, s);
 const iso = ms => (ms === null ? null : new Date(ms).toISOString());
@@ -68,9 +68,50 @@ test('the day of the week is the day in the time zone of the task, not in UTC', 
   assert.deepEqual(zoned(t, 'Pacific/Auckland'), { y: 2026, mo: 1, d: 18, h: 23, mi: 30, wd: 7 });
 });
 
-test('a task for which no day fits has no next run', () => {
-  assert.equal(nextRun({ time: '08:00', repeat: 'weekly', days: [9] }, utc(2026, 1, 15, 12)), null);
-  assert.equal(nextRun({ time: '08:00', repeat: 'weekly', days: [1.5] }, utc(2026, 1, 15, 12)), null);
+test('days that are no days of the week are passed over; a task with none left runs every day', () => {
+  const thursday = utc(2026, 1, 15, 12);
+  assert.equal(iso(nextRun({ time: '08:00', repeat: 'weekly', days: [9, 3] }, thursday)), '2026-01-21T07:00:00.000Z');       // Wednesday is the one day that counts
+  for (const days of [[9], [1.5], ['3'], [0, 8, -1], 'monday', null]) assert.equal(iso(nextRun({ time: '08:00', repeat: 'weekly', days }, thursday)), '2026-01-16T07:00:00.000Z', JSON.stringify(days));
+});
+
+test('a task that was stored with a time or a time zone that makes no sense still gets a next run', () => {
+  const thursday = utc(2026, 1, 15, 12);
+  assert.equal(iso(nextRun({ time: '25:61', repeat: 'daily' }, thursday)), '2026-01-16T01:01:00.000Z');       // as it always ran: 02:01 the day after, in Brussels
+  assert.equal(iso(nextRun({ time: 'eight', repeat: 'daily' }, thursday)), '2026-01-15T23:00:00.000Z');       // no time at all: midnight
+  assert.equal(iso(nextRun({ time: '08:61', repeat: 'hourly' }, thursday)), '2026-01-15T12:01:00.000Z');
+  for (const tz of ['Mars/Olympus', '', 12, null, undefined]) assert.equal(iso(nextRun({ time: '08:00', tz }, thursday)), '2026-01-16T07:00:00.000Z', String(tz));      // planned in Brussels time
+});
+
+test('in the last hour before the clocks go forward, the day after is not skipped', () => {
+  const eve = utc(2026, 3, 28, 22, 30, 1);      // Saturday 23:30 in Brussels; the Sunday that follows has 23 hours
+  assert.equal(iso(nextRun({ time: '12:00', repeat: 'daily', tz: 'Europe/Brussels' }, eve)), '2026-03-29T10:00:00.000Z');
+  assert.equal(iso(nextRun({ time: '23:45', repeat: 'weekly', days: [7], tz: 'Europe/Brussels' }, eve)), '2026-03-29T21:45:00.000Z');
+  assert.equal(iso(nextRun({ time: '09:00', repeat: 'weekend', tz: 'Europe/Brussels' }, eve)), '2026-03-29T07:00:00.000Z');
+  const back = utc(2026, 10, 24, 21, 30);       // and the evening before the day of 25 hours
+  assert.equal(iso(nextRun({ time: '12:00', repeat: 'daily', tz: 'Europe/Brussels' }, back)), '2026-10-25T11:00:00.000Z');
+});
+
+test('whatever the moment asked about, a daily task runs today when its time is still to come and otherwise tomorrow, on the calendar of its time zone', () => {
+  // Every half hour of the weeks around both changes of the clock, in zones that change by an hour, by half an hour, and not at all.
+  for (const tz of ['Europe/Brussels', 'America/New_York', 'Australia/Lord_Howe', 'Pacific/Auckland', 'Asia/Kolkata']) {
+    for (const start of [utc(2026, 3, 1), utc(2026, 3, 22), utc(2026, 4, 1), utc(2026, 9, 20), utc(2026, 10, 20), utc(2026, 10, 30)]) {
+      for (let k = 0; k < 14 * 48; k++) {
+        const after = start + k * 1800e3 + 1000, z = zoned(after, tz), t = nextRun({ time: '12:00', repeat: 'daily', tz }, after), day = new Date(Date.UTC(z.y, z.mo - 1, z.d + (z.h < 12 ? 0 : 1)));
+        assert.equal(dayOf(t, tz), day.toISOString().slice(0, 10), `${tz} after ${iso(after)} gave ${iso(t)}`); assert.equal(zoned(t, tz).h, 12); assert.ok(t > after);
+      }
+    }
+  }
+});
+
+test('zoneOf gives the time zone of a task, and Brussels for one that names none or one that does not exist', () => {
+  assert.equal(zoneOf({ tz: 'Asia/Tokyo' }), 'Asia/Tokyo'); assert.equal(zoneOf({ tz: 'UTC' }), 'UTC');
+  for (const tz of ['Mars/Olympus', '', 12, null, undefined, ['Asia/Tokyo']]) assert.equal(zoneOf({ tz }), 'Europe/Brussels', String(tz));
+});
+
+test('dayOf gives the calendar day of a moment in a time zone', () => {
+  assert.equal(dayOf(utc(2026, 3, 27, 10, 15), 'Europe/Brussels'), '2026-03-27');
+  assert.equal(dayOf(utc(2026, 3, 27, 10, 15), 'Pacific/Kiritimati'), '2026-03-28');       // already tomorrow there
+  assert.equal(dayOf(utc(2026, 1, 1, 3), 'America/New_York'), '2025-12-31');
 });
 
 test('an hourly task runs every hour at the minute of its time', () => {
@@ -81,15 +122,24 @@ test('an hourly task runs every hour at the minute of its time', () => {
   assert.equal(iso(nextRun({ repeat: 'hourly' }, utc(2026, 1, 15, 12, 5))), '2026-01-15T13:00:00.000Z');
 });
 
-test('known problem, kept as it is: the minute of an hourly task is counted in UTC', () => {
-  // In a zone that is half an hour off (India), "every hour at :00" runs at :30 on the clock there.
+test('an hourly task runs at its minute on the clock of its own time zone, also where that is half an hour or three quarters off', () => {
+  // In India (UTC+5:30) "every hour at :00" is :30 in UTC.
   const t = nextRun({ time: '08:00', repeat: 'hourly', tz: 'Asia/Kolkata' }, utc(2026, 1, 15, 12, 5));
-  assert.equal(iso(t), '2026-01-15T13:00:00.000Z');
-  assert.equal(zoned(t, 'Asia/Kolkata').mi, 30);
+  assert.equal(iso(t), '2026-01-15T12:30:00.000Z'); assert.equal(zoned(t, 'Asia/Kolkata').mi, 0);
+  assert.equal(iso(nextRun({ time: '08:15', repeat: 'hourly', tz: 'Asia/Kolkata' }, utc(2026, 3, 27, 10, 15, 30))), '2026-03-27T10:45:00.000Z');      // 15:45 there: the next :15 is half an hour away
+  assert.equal(iso(nextRun({ time: '08:15', repeat: 'hourly', tz: 'Asia/Kathmandu' }, utc(2026, 3, 27, 10, 15, 30))), '2026-03-27T10:30:00.000Z');    // UTC+5:45
+  for (const tz of ['Asia/Kolkata', 'Asia/Kathmandu', 'Australia/Lord_Howe', 'Europe/Brussels', 'America/St_Johns']) {
+    for (let k = 0, after = utc(2026, 4, 4, 12); k < 200; k++) {      // across the night Lord Howe moves its clock by half an hour
+      const next = nextRun({ time: '08:20', repeat: 'hourly', tz }, after);
+      assert.equal(zoned(next, tz).mi, 20, tz); assert.ok(next > after && next - after <= 3600e3 + 1800e3, `${tz} after ${iso(after)} gave ${iso(next)}`);
+      after = k % 2 ? next : next + 7 * 60e3 + 13e3;
+    }
+  }
 });
 
 test('the next run is always later than the moment asked about', () => {
-  const tasks = [{ time: '00:00' }, { time: '23:59', repeat: 'weekdays' }, { time: '12:30', repeat: 'weekend', tz: 'America/New_York' }, { time: '07:07', repeat: 'hourly' }];
+  const tasks = [{ time: '00:00' }, { time: '23:59', repeat: 'weekdays' }, { time: '12:30', repeat: 'weekend', tz: 'America/New_York' }, { time: '07:07', repeat: 'hourly' }, { time: '07:07', repeat: 'hourly', tz: 'Asia/Kolkata' },
+    { time: '02:30', repeat: 'weekly', days: [7], tz: 'Europe/Brussels' }, { time: '25:61' }, { time: '12:00', days: [1.5] }];
   for (const task of tasks) for (let k = 0; k < 400; k++) {
     const after = utc(2026, 1, 1) + k * 23 * 3600e3 + k * 61e3, t = nextRun(task, after);
     assert.ok(t > after && t - after <= 8 * 86400e3, `${JSON.stringify(task)} after ${iso(after)} gave ${iso(t)}`);

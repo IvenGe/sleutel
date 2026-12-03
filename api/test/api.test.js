@@ -980,20 +980,29 @@ test('the next run stays where it is until the schedule of the task changes', as
   assert.equal(iso((await put({ time: '19:00', repeat: 'weekly', days: [5], tz: 'Asia/Tokyo' })).nextRun), '2026-06-12T10:00:00Z');      // switched on again: counted from now
 });
 
-test('an hourly task in a time zone that is half an hour off runs at its minute over there', { todo: 'the minute is counted in UTC: ":15" in India runs at :45 there' }, async () => {
+test('an hourly task in a time zone that is half an hour off runs at its minute over there', async () => {
   const p = who(timed); setClock('2026-03-27T10:15:30Z');      // 15:45 in India
   assert.equal(iso((await save(p, [task('task-half', { repeat: 'hourly', time: '08:15', tz: 'Asia/Kolkata' })]))[0].nextRun), '2026-03-27T10:45:00Z');
 });
 
-test('in the last hour before the clocks go forward, a task is still planned for the day after', { todo: 'that day has 23 hours and is skipped: a daily task loses a day, a weekly one a week' }, async () => {
+test('in the last hour before the clocks go forward, a task is still planned for the day after', async () => {
   const p = who(timed); setClock('2026-03-28T22:30:01Z');      // Saturday 23:30 in Brussels
   assert.equal(iso((await save(p, [task('task-eve', { time: '12:00' })]))[0].nextRun), '2026-03-29T10:00:00Z');
   assert.equal(iso((await save(p, [task('task-eve', { time: '23:45', repeat: 'weekly', days: [7] })]))[0].nextRun), '2026-03-29T21:45:00Z');
 });
 
-test('a time of day that does not exist is put right like other values that make no sense', { todo: '25:61 is kept, and runs at 02:01 the day after' }, async () => {
+test('a time of day that does not exist is put right like other values that make no sense', async () => {
   const p = who();
   for (const time of ['25:61', '24:00', '09:99']) assert.equal((await save(p, [task('task-time', { time })]))[0].time, '08:00', time);
+  for (const time of ['0:00', '23:59']) assert.equal((await save(p, [task('task-time', { time })]))[0].time, time);
+});
+
+test('days that are no days of the week are left out, each day counts once, and a task without a name is called "Task"', async () => {
+  const p = who(), fix = async over => (await save(p, [{ ...task('task-days'), ...over }]))[0];
+  assert.deepEqual((await fix({ repeat: 'weekly', days: [1.5, '3', 4, null, 4] })).days, [4]);
+  const none = await fix({ repeat: 'weekly', days: [1.5] });      // nothing is left: such a task runs every day, it used to run never
+  assert.deepEqual(none.days, []); assert.ok(none.nextRun > Date.now() && none.nextRun < Date.now() + 86400e3 + 5000);
+  assert.equal((await fix({ title: '' })).title, 'Task');
 });
 
 /* ---------------- scheduled tasks: Run now ---------------- */
@@ -1126,6 +1135,46 @@ test('a task whose chat was sealed by the browser leaves that chat as it is', as
   const t = await runNow(p, 'task-sealed');
   assert.equal(t.lastResult, 'error: The chat is encrypted.'); assert.equal(t.chatId, 'chat-sealed');
   assert.deepEqual((await p.sync()).chats, [{ rev: put.revs['chat-sealed'], data: sealed }]);
+  assert.equal(sentTo('say: For a sealed chat. ' + p.email).length, 0, 'the model was asked for an answer that could not be kept');
+});
+
+test('a task whose chat was stored without its list of messages adds its answer all the same', async () => {
+  const p = who(), prompt = 'say: For a bare chat. ' + p.email;
+  await ok(p.post('/batch', { put: [{ id: 'chat-bare', title: 'Bare' }] }));      // the API stores a chat as it is sent
+  await save(p, [task('task-bare', { prompt, chatId: 'chat-bare' })]);
+  assert.equal((await runNow(p, 'task-bare')).lastResult, 'ok');
+  const c = await chatOf(p, 'chat-bare');
+  assert.deepEqual([c.title, c.messages.length, c.messages[1].content[0].text], ['Bare', 2, 'For a bare chat. ' + p.email]);
+});
+
+test('a run whose answer cannot be written to the disk ends as failed, and does not say "running" for good', async () => {
+  const p = who(), prompt = 'say: Nowhere to go. ' + p.email;
+  await save(p, [task('task-disk', { prompt })]);
+  fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk
+  assert.equal((await runNow(p, 'task-disk')).lastResult, 'error: The answer could not be saved.');
+  fs.rmSync(path.join(p.dir, 'chats'));
+  assert.equal((await runNow(p, 'task-disk')).lastResult, 'ok');
+  assert.equal((await ok(call(main, 'GET', '/api/health'))).ok, true);
+});
+
+test('a task that was running when the server stopped does not say "running" for good', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), env = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SITE_ANTHROPIC_KEY: 'site-key-for-tests' };
+  let app = await api(env, { dir });
+  try {
+    const prompt = 'say: Cut short. restarted';
+    await save(who(app, 'restarted@example.com'), [task('task-cut', { prompt })]);
+    door.shut();
+    try {
+      assert.deepEqual(await ok(who(app, 'restarted@example.com').post('/tasks/task-cut/run')), { started: true });
+      await until(() => door.waiting.length === 1, 'the request of the task for the model');
+      assert.equal((await taskOf(who(app, 'restarted@example.com'), 'task-cut')).lastResult, 'running');
+      await app.stop();                                                                    // the server is stopped in the middle of the run (an update, a restart of the machine)
+    } finally { door.open(); }
+    app = await api(env, { dir });
+    const p = who(app, 'restarted@example.com');
+    assert.equal((await taskOf(p, 'task-cut')).lastResult, 'error: The server was restarted before the task ended.');
+    assert.equal((await runNow(p, 'task-cut')).lastResult, 'ok');
+  } finally { await app.stop(); }
 });
 
 test('every run adds to the same chat, and brings that chat back when it was deleted', async () => {
@@ -1236,6 +1285,27 @@ test('the scheduler does no work for someone who could no longer sign in, or who
     app = await s.start();                                                                 // the list is taken away again: Cloudflare decides alone, and "former" may come in
     await ok(who(app, 'former@example.com').get('/me'));
     await until(() => sent('former') === 1, 'the task of who is let in again');
+  } finally { await app.stop(); }
+});
+
+test('a task that is still running when its time comes is not written down as done; it runs when it is free', async () => {
+  const s = scheduled('still-busy', '2026-03-27T10:15:30Z'), app = await s.start();
+  try {
+    const p = who(app), prompt = 'say: One at a time. ' + p.email;
+    await save(p, [task('tick-busy', { time: '12:00', prompt })]);
+    door.shut();
+    let due;
+    try {
+      assert.deepEqual(await ok(p.post('/tasks/tick-busy/run')), { started: true });      // started by hand just before noon, and the model takes its time
+      await until(() => door.waiting.length === 1, 'the request of the task for the model');
+      due = s.set('2026-03-27T11:00:05Z'); await rounds();                              // noon in Brussels comes while it runs
+      const t = await taskOf(p, 'tick-busy');
+      assert.deepEqual([t.lastResult, t.lastRun, iso(t.nextRun)], ['running', undefined, '2026-03-27T11:00:00Z'], 'the scheduler wrote down a run that did not take place');
+      assert.equal(door.waiting.length, 1);
+    } finally { door.open(); }
+    const t = await until(async () => { const x = await taskOf(p, 'tick-busy'); return sentTo(prompt).length === 2 && x.lastResult === 'ok' && x.lastRun === due && x; }, 'the run of noon, after the one by hand');
+    assert.equal(iso(t.nextRun), '2026-03-28T11:00:00Z'); await rounds();
+    assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktick-busy')).messages.length, 4);
   } finally { await app.stop(); }
 });
 

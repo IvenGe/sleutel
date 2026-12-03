@@ -5,69 +5,107 @@
 // service is asked (models.js), and the timer that starts a round (server.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRun } = require('./schedule');
+const { nextRun, zoneOf } = require('./schedule');
 
-// userDirs(): the folders of all users. accountAt(dir): the chats in a folder and their index.
+const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
+const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
+
+// userDirs(): the folders of the users the scheduler works for. accountAt(dir): the chats in a folder and their index.
 // settingsOf(dir): what the user saved in the app. nextRev(): the next revision number.
 // ask(keys, service, model, system, prompt, web): asks a model service. services: the names of the services a task may use.
 module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, nextRev, ask, services, now, log }) {
   const runningTasks = new Set();
+  // The chat as it is kept now; nothing when there is none.
+  const chatIn = file => { const kept = files.readJson(file, null), data = kept && kept.data; return data && typeof data === 'object' && !Array.isArray(data) ? data : null; };
+
+  // Runs one task now: asks the model and adds question and answer to the chat of the task. Gives { chatId, ok, error }
+  // when it did, { busy: true } when the task was running already, and { error } when its chat cannot be added to.
   async function runTask(dir, task) {
     const tag = dir + ':' + task.id; if (runningTasks.has(tag)) return { busy: true };
     runningTasks.add(tag);
-    let result;
     try {
-      const set = settingsOf(dir);
-      if (set.lock) throw new Error('Encryption is on, so the server cannot use your API key.');
-      const facts = set.memory && set.memory.on && Array.isArray(set.memory.items) && set.memory.items.length ? `# What you remember about the user\n${set.memory.items.map(x => '- ' + x.text).join('\n')}` : '';
-      const when = new Date(now()).toLocaleString('en-GB', { timeZone: task.tz || 'Europe/Brussels', dateStyle: 'full', timeStyle: 'short' });
-      const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
-      result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);
-    } catch (e) { result = { error: String(e.message || e).slice(0, 400) }; }
-    finally { runningTasks.delete(tag); }
-    // add to the chat of this task (the index is read only now: the user may have changed chats while the model was busy)
-    const at = now(), chatId = isId(task.chatId) ? task.chatId : ('task' + task.id).slice(0, 60);
-    const a = accountAt(dir), file = a.chatFile(chatId), old = files.readJson(file, null);
-    const chat = old && old.data && !old.data.enc ? old.data : { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
-    if (old && old.data && old.data.enc) return { error: 'The chat is encrypted.' };
-    chat.messages.push({ role: 'user', content: [{ type: 'text', text: task.prompt }], task: task.id, at });
-    chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
-    if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
-    chat.updatedAt = at; chat.unread = true;
-    const rev = nextRev(); files.writeJson(file, { rev, data: chat });
-    a.idx.chats[chatId] = rev; delete a.idx.deleted[chatId]; a.saveIdx();
-    return { chatId, ok: !result.error, error: result.error };
+      const chatId = isId(task.chatId) ? task.chatId : ('task' + task.id).slice(0, 60);
+      // A chat that the browser encrypted cannot be added to. That is looked at before the model is asked: the
+      // answer would be paid for and then thrown away.
+      const before = chatIn(accountAt(dir).chatFile(chatId));
+      if (before && before.enc) return { error: 'The chat is encrypted.' };
+      let result;
+      try {
+        const set = settingsOf(dir);
+        if (set.lock) throw new Error('Encryption is on, so the server cannot use your API key.');
+        const facts = set.memory && set.memory.on && Array.isArray(set.memory.items) && set.memory.items.length ? `# What you remember about the user\n${set.memory.items.map(x => '- ' + x.text).join('\n')}` : '';
+        const when = new Date(now()).toLocaleString('en-GB', { timeZone: zoneOf(task), dateStyle: 'full', timeStyle: 'short' });
+        const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
+        result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);
+      } catch (e) { result = { error: String(e.message || e).slice(0, 400) }; }
+      // Add to the chat of this task. Chat and index are read only now: the user may have changed them while the model was busy.
+      const at = now(), a = accountAt(dir), file = a.chatFile(chatId), kept = chatIn(file);
+      if (kept && kept.enc) return { error: 'The chat is encrypted.' };
+      const chat = kept || { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
+      if (!Array.isArray(chat.messages)) chat.messages = [];      // the server stores a chat as it is sent, also one without its list of messages
+      chat.messages.push({ role: 'user', content: [{ type: 'text', text: task.prompt }], task: task.id, at });
+      chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
+      if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
+      chat.updatedAt = at; chat.unread = true;
+      const rev = nextRev(); files.writeJson(file, { rev, data: chat });
+      a.idx.chats[chatId] = rev; delete a.idx.deleted[chatId]; a.saveIdx();
+      return { chatId, ok: !result.error, error: result.error };
+    } finally { runningTasks.delete(tag); }
   }
-  function tasksOf(dir) { return files.readJson(path.join(dir, 'tasks.json'), { tasks: [] }).tasks || []; }
+  // The tasks of a user. A file that is not there, cannot be read or holds something else than a list of tasks counts as empty.
+  function tasksOf(dir) { const kept = files.readJson(path.join(dir, 'tasks.json'), null), list = kept && kept.tasks; return Array.isArray(list) ? list.filter(t => t && typeof t === 'object') : []; }
   function saveTasks(dir, tasks) { files.writeJson(path.join(dir, 'tasks.json'), { tasks }); }
-  // One round of the scheduler: starts every task of every user that is due.
-  async function tick() {
-    const dirs = userDirs(), time = now();
-    for (const dir of dirs) {
-      const tasks = tasksOf(dir); let changed = false;
-      for (const t of tasks) {
-        if (!t.enabled) continue;
-        if (!t.nextRun) { t.nextRun = nextRun(t, time); changed = true; continue; }
-        if (t.nextRun > time) continue;
-        t.lastRun = time; t.nextRun = t.repeat === 'once' ? null : nextRun(t, time + 1000); if (t.repeat === 'once') t.enabled = false; changed = true;
-        saveTasks(dir, tasks); changed = false;
-        runTask(dir, t).then(r => { const l = tasksOf(dir), x = l.find(y => y.id === t.id); if (x) { x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId; saveTasks(dir, l); } }).catch(e => log('task', e));
-      }
-      if (changed) saveTasks(dir, tasks);
-    }
+  // Writes down how a run ended. byHand: the moment a run that was asked for by hand began (the round has written
+  // the start of its own runs down before they began).
+  function note(dir, id, r, byHand) {
+    if (r.busy) return;      // nothing ran: the run that is going on writes down its own end
+    const list = tasksOf(dir), x = list.find(y => y.id === id); if (!x) return;      // the task was removed in the meantime
+    if (byHand !== undefined) x.lastRun = byHand;
+    x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId;
+    saveTasks(dir, list);
   }
+  // Runs a task in the background and writes down how it ended. A run that breaks off where runTask expects no
+  // failure (the disk refuses the chat, say) is written down as failed as well: after "Run now" the list would
+  // otherwise say "running" for good.
+  function start(dir, task, byHand) {
+    runTask(dir, task).catch(e => { log('task', e); return { error: 'The answer could not be saved.' }; })
+      .then(r => note(dir, task.id, r, byHand)).catch(e => log('task', e));
+  }
+  // One round of the scheduler: starts every task of every user that is due. What goes wrong with the list of one
+  // user (a disk that refuses, a damaged file) is logged and does not stop the round for the people after them.
+  async function tick() {
+    const time = now();
+    for (const dir of userDirs()) try { round(dir, time); } catch (e) { log('tasks', e); }
+  }
+  function round(dir, time) {
+    const tasks = tasksOf(dir); let changed = false;
+    for (const t of tasks) {
+      if (!t.enabled) continue;
+      if (!t.nextRun) { const next = nextRun(t, time); if (next) { t.nextRun = next; changed = true; } continue; }      // without a next run there is nothing new to write down
+      if (t.nextRun > time) continue;
+      // Still busy (started by hand, or slow): the task waits for a later round. Nothing ran, so nothing is written down about a run.
+      if (runningTasks.has(dir + ':' + t.id)) continue;
+      t.lastRun = time; t.nextRun = t.repeat === 'once' ? null : nextRun(t, time + 1000); if (t.repeat === 'once') t.enabled = false;
+      saveTasks(dir, tasks); changed = false;
+      start(dir, t);
+    }
+    if (changed) saveTasks(dir, tasks);
+  }
+  // "running" is only true while this process runs the task. After a restart in the middle of a run the list would say it for good.
+  const shown = (dir, t) => (t.lastResult === 'running' && !runningTasks.has(dir + ':' + t.id) ? { ...t, lastResult: 'error: The server was restarted before the task ended.' } : t);
 
   const routes = [
-    ['GET', '/tasks', ({ account: a, reply }) => reply(200, { tasks: tasksOf(a.dir), now: now() })],
+    ['GET', '/tasks', ({ account: a, reply }) => reply(200, { tasks: tasksOf(a.dir).map(t => shown(a.dir, t)), now: now() })],
     ['PUT', '/tasks', async ({ account: a, body, reply }) => {
       const b = await body(), old = tasksOf(a.dir);
       const list = (Array.isArray(b.tasks) ? b.tasks : []).slice(0, 30).filter(t => t && isId(t.id)).map(t => {
         const o = old.find(x => x.id === t.id) || {};
-        const x = { id: t.id, title: String(t.title || 'Taak').slice(0, 80), prompt: String(t.prompt || '').slice(0, 20000), time: /^\d{1,2}:\d{2}$/.test(t.time || '') ? t.time : '08:00',
-          repeat: ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'].includes(t.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? t.days.filter(d => d >= 1 && d <= 7).slice(0, 7) : [],
+        // What makes no sense is put right, not refused: a time that is no time of day becomes 08:00, and of the days only whole weekdays stay, each once.
+        const x = { id: t.id, title: String(t.title || 'Task').slice(0, 80), prompt: String(t.prompt || '').slice(0, 20000), time: typeof t.time === 'string' && TIME.test(t.time) ? t.time : '08:00',
+          repeat: ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'].includes(t.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? [...new Set(t.days.filter(weekday))] : [],
           tz: typeof t.tz === 'string' && t.tz.length < 60 ? t.tz : 'Europe/Brussels', provider: services.includes(t.provider) ? t.provider : 'anthropic', model: String(t.model || '').slice(0, 120),
           web: t.web !== false, enabled: t.enabled !== false, chatId: isId(t.chatId) ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult };
-        try { Intl.DateTimeFormat('en', { timeZone: x.tz }); } catch { x.tz = 'Europe/Brussels'; }
+        x.tz = zoneOf(x);      // a time zone that does not exist becomes Brussels
         const same = o.time === x.time && o.repeat === x.repeat && String(o.days) === String(x.days) && o.tz === x.tz && o.enabled === x.enabled;
         x.nextRun = x.enabled ? (same && o.nextRun ? o.nextRun : nextRun(x, now())) : null;
         return x;
@@ -75,11 +113,10 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       saveTasks(a.dir, list); return reply(200, { tasks: list });
     }],
     ['POST', /^\/tasks\/([A-Za-z0-9_-]{4,64})\/run$/, ({ account: a, match, reply }) => {
-      const t = tasksOf(a.dir).find(x => x.id === match[1]); if (!t) return reply(404, { error: 'Not found' });
+      const list = tasksOf(a.dir), t = list.find(x => x.id === match[1]); if (!t) return reply(404, { error: 'Not found' });
       // runs in the background: Cloudflare cuts requests after 100 s, a task with web search can take longer
-      const started = now();
-      { const l = tasksOf(a.dir), x = l.find(y => y.id === t.id); if (x) { x.lastResult = 'running'; saveTasks(a.dir, l); } }
-      runTask(a.dir, t).then(r => { const l = tasksOf(a.dir), x = l.find(y => y.id === t.id); if (x) { x.lastRun = started; x.lastResult = r.busy ? x.lastResult : r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId; saveTasks(a.dir, l); } }).catch(e => log('task', e));
+      t.lastResult = 'running'; saveTasks(a.dir, list);
+      start(a.dir, t, now());
       return reply(200, { started: true });
     }],
   ];

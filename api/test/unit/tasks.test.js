@@ -120,19 +120,40 @@ test('a model that fails leaves its message in the chat, cut to 400 characters',
   assert.equal((await long.tasks.runTask(ANN, task())).error.length, 400);
 });
 
-test('a time zone that does not exist counts as a failure of the run, not of the server', async () => {
-  const { tasks, asked } = setup();
-  const r = await tasks.runTask(ANN, task({ tz: 'Mars/Olympus' }));
-  assert.equal(r.ok, false); assert.match(r.error, /time zone/i); assert.equal(asked.length, 0);
+test('a task that was stored with a time zone that does not exist runs on the clock of Brussels, as it is planned', async () => {
+  for (const tz of ['Mars/Olympus', '', 12, undefined]) {
+    const { tasks, asked } = setup();
+    const r = await tasks.runTask(ANN, task({ tz }));
+    assert.equal(r.ok, true, String(tz)); assert.match(asked[0][3], /that runs automatically at Thursday,? 15 January 2026 at 13:00\./);
+  }
 });
 
-test('known problem, kept as it is: an encrypted chat is only noticed after the model was asked', async () => {
+test('an encrypted chat is noticed before the model is asked, and stays as it is', async () => {
   const { tasks, files, asked } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', enc: 'sealed' } });
   assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The chat is encrypted.' });
-  assert.equal(asked.length, 1);
+  assert.equal(asked.length, 0);                                                                                              // nobody paid for an answer that could not be kept
   assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), { rev: 5, data: { id: 'tasktask-1', enc: 'sealed' } });      // nothing was written
   assert.equal(files.disk.has(ANN + '/index.json'), false);
+  assert.equal((await tasks.runTask(ANN, task({ id: 'task-2' }))).ok, true);                                                  // the task itself is not held for running
+});
+
+test('a chat that was encrypted while the model was busy is left as it is too', async () => {
+  const { tasks, files, asked, s } = setup(), sealed = { rev: 9, data: { id: 'tasktask-1', enc: 'sealed' } };
+  s.answer = () => { files.disk.set(ANN + '/chats/tasktask-1.json', sealed); return { text: 'Too late.' }; };
+  assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The chat is encrypted.' });
+  assert.equal(asked.length, 1); assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), sealed); assert.equal(files.disk.has(ANN + '/index.json'), false);
+});
+
+test('a chat that was stored without its list of messages gets one, and the rest of it is kept', async () => {
+  const { tasks, files } = setup();
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', title: 'Kept', messages: 'none' } });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined });
+  const chat = files.disk.get(ANN + '/chats/tasktask-1.json').data;
+  assert.equal(chat.title, 'Kept'); assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant']);
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 6, data: 'not a chat at all' });      // what is no chat makes place for a new one
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 2);
 });
 
 test('a task that is still running does not start a second time', async () => {
@@ -201,29 +222,76 @@ test('the round goes over the tasks of every user', async () => {
   assert.deepEqual(stored('/users/bob').map(t => t.lastResult), ['ok', 'ok']); assert.equal(stored()[0].lastResult, 'ok');
 });
 
-test('known problem, kept as it is: the round writes "ok" for a task that was still busy', async () => {
-  const { tasks, store, stored, account, hold } = setup(), go = hold();
+test('the round passes over a task that is still busy and writes nothing about it; the task runs at the first round after', async () => {
+  const { tasks, store, stored, files, account, hold, asked, clock } = setup(), go = hold();
   store([task({ nextRun: NOON })]);
   await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });      // started by hand, the model is still busy
+  const before = files.disk.get(ANN + '/tasks.json');
   await tasks.tick(); await settled();
-  assert.equal(stored()[0].lastResult, 'ok');
+  assert.equal(files.disk.get(ANN + '/tasks.json'), before);                   // the very same record: no "ok" and no time of a run that did not happen
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].nextRun, asked.length], ['running', undefined, NOON, 1]);
   go(); await settled();
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].nextRun], ['ok', NOON, NOON]);      // the run by hand has ended
+  clock.tick(30000); await tasks.tick(); await settled();                      // and the run that was due takes place now
+  assert.deepEqual([asked.length, stored()[0].lastResult, stored()[0].lastRun], [2, 'ok', NOON + 30000]); assert.equal(new Date(stored()[0].nextRun).toISOString(), '2026-01-16T07:00:00.000Z');
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 4);
 });
 
-test('known problem, kept as it is: a task without a possible day is written again at every round and never runs', async () => {
-  const { tasks, store, stored, files, asked } = setup();
+test('a task that was stored with days that are no days of the week runs every day, and is not written again at every round', async () => {
+  const { tasks, store, stored, files, asked, clock } = setup();
   store([task({ repeat: 'weekly', days: [1.5] })]);
   await tasks.tick(); const first = files.disk.get(ANN + '/tasks.json');
+  assert.equal(new Date(stored()[0].nextRun).toISOString(), '2026-01-16T07:00:00.000Z');
   await tasks.tick();
-  assert.notEqual(files.disk.get(ANN + '/tasks.json'), first); assert.equal(stored()[0].nextRun, null); assert.equal(asked.length, 0);
+  assert.equal(files.disk.get(ANN + '/tasks.json'), first); assert.equal(asked.length, 0);
+  clock.set(Date.UTC(2026, 0, 16, 7, 0, 10)); await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored()[0].lastResult, 'ok');
 });
 
-test('a failure after the model answered is reported in the log of the server', async () => {
-  const { tasks, store, files, logged } = setup();
-  store([task({ nextRun: NOON })]);
-  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1' } });      // a chat without a list of messages
+// Makes every write of a file whose name holds `part` fail, the way a full disk does.
+const refuse = (files, part) => { const write = files.writeJson; files.writeJson = (f, v) => { if (f.includes(part)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); write(f, v); }; return () => { files.writeJson = write; }; };
+
+test('a run that breaks off after the model answered is logged and written down as failed', async () => {
+  const { tasks, store, stored, files, logged } = setup();
+  store([task({ nextRun: NOON })]); refuse(files, '/chats/');
   await tasks.tick(); await settled();
-  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task'); assert.ok(logged[0][1] instanceof TypeError);
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task'); assert.equal(logged[0][1].code, 'ENOSPC');
+  assert.equal(stored()[0].lastResult, 'error: The answer could not be saved.'); assert.equal(stored()[0].lastRun, NOON);
+});
+
+test('POST /tasks/:id/run: a run that breaks off after the model answered does not stay "running" for good', async () => {
+  const { tasks, store, stored, files, logged, account } = setup();
+  store([task()]); const again = refuse(files, '/chats/');
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  assert.equal(stored()[0].lastResult, 'running');
+  await settled();
+  assert.equal(stored()[0].lastResult, 'error: The answer could not be saved.'); assert.equal(stored()[0].lastRun, NOON); assert.equal(logged.length, 1);
+  again();                                                                     // the disk takes writes again: the next run is an ordinary one
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.equal(stored()[0].lastResult, 'ok');
+});
+
+test('a list of tasks that cannot be written for one user does not stop the round for the people after them', async () => {
+  const { tasks, store, stored, files, dirs, asked, logged } = setup();
+  dirs.push('/users/bob');
+  store([task({ nextRun: NOON })]); store([task({ id: 'task-b', nextRun: NOON })], '/users/bob');
+  refuse(files, ANN + '/tasks.json');
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored('/users/bob')[0].lastResult, 'ok');      // the task of Ann did not start: its start could not be written down
+  assert.equal(stored()[0].lastRun, undefined); assert.equal(logged.length, 1); assert.equal(logged[0][0], 'tasks');
+});
+
+test('GET /tasks: a task that says "running" while nothing runs it says that the server was restarted', async () => {
+  const { tasks, store, stored, account, hold } = setup();
+  store([task({ lastResult: 'running' }), task({ id: 'task-2', lastResult: 'ok' })]);          // what a server that stopped in the middle of a run left behind
+  const list = (await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks;
+  assert.deepEqual(list.map(t => t.lastResult), ['error: The server was restarted before the task ended.', 'ok']);
+  assert.equal(stored()[0].lastResult, 'running');                                             // only what is shown: nothing is written for a question
+  const go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });                      // while it does run, it says so
+  assert.equal((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].lastResult, 'running');
+  go(); await settled();
+  assert.equal((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].lastResult, 'ok');
 });
 
 test('GET /tasks gives the list and the time of the server', async () => {
@@ -247,10 +315,14 @@ test('PUT /tasks fills in what is missing or makes no sense', async () => {
   const { tasks, account } = setup();
   const put = async t => (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [{ id: 'task-1', ...t }] } })).body.tasks[0];
   const plain = await put({});
-  assert.deepEqual([plain.title, plain.prompt, plain.time, plain.repeat, plain.days, plain.tz, plain.provider, plain.model, plain.web, plain.enabled], ['Taak', '', '08:00', 'daily', [], 'Europe/Brussels', 'anthropic', '', true, true]);
+  assert.deepEqual([plain.title, plain.prompt, plain.time, plain.repeat, plain.days, plain.tz, plain.provider, plain.model, plain.web, plain.enabled], ['Task', '', '08:00', 'daily', [], 'Europe/Brussels', 'anthropic', '', true, true]);
   const odd = await put({ title: 't'.repeat(200), prompt: 'p'.repeat(30000), time: '8 o\'clock', repeat: 'yearly', days: [0, 1, 8, 7, 'x', 3.5], tz: 'Mars/Olympus', provider: 'mistral', model: 'm'.repeat(300), web: 0, enabled: 0 });
   assert.equal(odd.title.length, 80); assert.equal(odd.prompt.length, 20000); assert.equal(odd.model.length, 120);
-  assert.deepEqual([odd.time, odd.repeat, odd.days, odd.tz, odd.provider, odd.web, odd.enabled], ['08:00', 'daily', [1, 7, 3.5], 'Europe/Brussels', 'anthropic', true, true]);
+  assert.deepEqual([odd.time, odd.repeat, odd.days, odd.tz, odd.provider, odd.web, odd.enabled], ['08:00', 'daily', [1, 7], 'Europe/Brussels', 'anthropic', true, true]);      // half a day is no day
+  for (const time of ['25:61', '24:00', '09:99', '9:5', ' 09:00', 900, ['09:00']]) assert.equal((await put({ time })).time, '08:00', JSON.stringify(time));      // no time of day
+  for (const time of ['0:00', '00:00', '9:05', '23:59']) assert.equal((await put({ time })).time, time);
+  assert.deepEqual((await put({ days: ['3', 2.5, null, 4] })).days, [4]);
+  assert.deepEqual((await put({ days: [5, 5, 1, 5] })).days, [5, 1]);
   assert.equal((await put({ tz: 'x'.repeat(60) })).tz, 'Europe/Brussels');
   assert.equal((await put({ tz: 12 })).tz, 'Europe/Brussels');
   assert.deepEqual((await put({ days: [1, 2, 3, 4, 5, 6, 7, 1, 2] })).days, [1, 2, 3, 4, 5, 6, 7]);
@@ -328,8 +400,18 @@ test('POST /tasks/:id/run for a task that is not there is "Not found"', async ()
 
 test('a list of tasks that cannot be read counts as empty', async () => {
   const { tasks, files, account } = setup();
-  files.disk.set(ANN + '/tasks.json', { tasks: null });
-  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, []);
-  files.disk.set(ANN + '/tasks.json', {});
-  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, []);
+  for (const kept of [{ tasks: null }, {}, null, 'text', { tasks: 'text' }, { tasks: { id: 'task-1' } }]) {
+    files.disk.set(ANN + '/tasks.json', kept);
+    assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, [], JSON.stringify(kept));
+  }
+});
+
+test('what is no task in a stored list is passed over: by the list, by the round and by Run now', async () => {
+  const { tasks, files, account, asked, logged } = setup();
+  files.disk.set(ANN + '/tasks.json', { tasks: [null, 'text', 7, task({ nextRun: NOON })] });
+  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks.map(t => t.id), ['task-1']);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.deepEqual(logged, []);
+  assert.equal((await call(tasks, 'POST', '/tasks/task-1/run', { account: account() })).status, 200); await settled();
+  assert.equal(asked.length, 2);
 });
