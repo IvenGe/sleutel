@@ -1,0 +1,102 @@
+// Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
+// their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
+// See index.js for what a format is.
+import { commandStep, pretty, same, showCommand } from './shared.js';
+
+const messagesOf = list => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
+  .map(m => ({ role: m.role, content: m.content.map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: b.type, source: b.source }).filter(b => b.type !== 'text' || b.text.trim()) }))
+  .filter(m => m.content.length);
+
+// Adaptive thinking at the effort that was asked, then at a lower one, then the effort without thinking, then neither.
+// The room for the answer grows with the effort, because thinking is paid from the same tokens.
+function variants(effort, maxTokens) {
+  const down = { xhigh: 'high', max: 'high' }[effort];
+  const base = Math.max(256, +maxTokens || 8192), room = { low: 2000, medium: 6000, high: 16000, xhigh: 32000, max: 48000 }[effort] || 6000;
+  const think = { type: 'adaptive', display: 'summarized' }, v = [{ thinking: think, output_config: { effort }, max_tokens: Math.min(64000, base + room) }];
+  if (down) v.push({ thinking: think, output_config: { effort: down }, max_tokens: Math.min(64000, base + 16000) });
+  v.push({ output_config: { effort: down || effort }, max_tokens: base }, { max_tokens: base });
+  return v.map(fields => ({ effort: (fields.output_config && fields.output_config.effort) || '', fields }));
+}
+
+function start(ctx) {
+  const { reply } = ctx;
+  const tools = [];
+  if (ctx.searches) tools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: ctx.searches });
+  ctx.connectors.forEach(c => tools.push({ type: 'mcp_toolset', mcp_server_name: c.name }));
+  ctx.tools.forEach(t => tools.push({ name: t.name, description: t.description, input_schema: t.parameters }));
+  const common = { model: ctx.model, stream: true, ...(ctx.system ? { system: ctx.system } : {}), ...(tools.length ? { tools } : {}) };
+  if (ctx.connectors.length) common.mcp_servers = ctx.connectors.map(c => ({ type: 'url', url: c.url, name: c.name, ...(c.token ? { authorization_token: c.token } : {}) }));
+  const asked = ctx.mask(messagesOf(ctx.messages));
+  const byId = {};                                   // the id of a tool call -> its step
+  let earlier = [];                                  // the rounds with tools that are done: what the model said, and the results it got
+  let carry = [];                                    // the blocks of a turn that paused, to hand back
+  let blocks = [];                                   // the content blocks of this round
+  let stop = '';                                     // why this round stopped
+  let tokensIn = 0, tokensOut = 0, outDone = 0, roundOut = 0;   // input tokens add up over the rounds; output tokens are counted per round
+  // What the model wrote in this round, as it has to be handed back: without our own notes, and without empty text.
+  const kept = () => blocks.filter(Boolean).map(({ _step, _json, ...b }) => b).filter(b => b.type !== 'text' || b.text);
+  const next = () => { outDone += roundOut; roundOut = 0; blocks = []; stop = ''; };
+  return {
+    url: ctx.base + '/messages',
+    headers: ctx.connectors.length ? { ...ctx.headers, 'anthropic-beta': 'mcp-client-2025-11-20' } : ctx.headers,
+    variants: effort => variants(effort, ctx.maxTokens),
+    body: variant => ({ ...common, ...variant.fields, messages: [...asked, ...earlier, ...(carry.length ? [{ role: 'assistant', content: carry }] : [])] }),
+    read(ev) {
+      if (ev.type === 'message_start') { const u = ev.message?.usage || {}; tokensIn += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); roundOut = 0; reply.usage(tokensIn, tokensOut); }
+      else if (ev.type === 'content_block_start') {
+        const b = JSON.parse(JSON.stringify(ev.content_block || {})); blocks[ev.index] = b; b._json = '';
+        if (b.type === 'thinking') b._step = reply.step({ t: 'think', text: b.thinking || '' });
+        else if (b.type === 'server_tool_use') b._step = byId[b.id] = reply.step(b.name === 'web_search' ? { t: 'search', query: '', results: [] } : { t: 'tool', server: '', name: b.name, input: '' });
+        else if (b.type === 'mcp_tool_use') b._step = byId[b.id] = reply.step({ t: 'tool', server: b.server_name || '', name: b.name, input: '' });
+        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.step(commandStep());
+        else if (b.type === 'web_search_tool_result') { const st = byId[b.tool_use_id]; if (st) { if (Array.isArray(b.content)) st.results = b.content.filter(r => r.type === 'web_search_result').map(r => ({ title: r.title || r.url, url: r.url })); else st.error = (b.content && b.content.error_code) || 'error'; st.done = true; } reply.repaint(); }
+        else if (b.type === 'mcp_tool_result') { const st = byId[b.tool_use_id]; if (st) { st.output = (Array.isArray(b.content) ? b.content.map(c => c.text || '').join('\n') : String(b.content || '')).slice(0, 4000); st.error = b.is_error ? 'error' : ''; st.done = true; } reply.repaint(); }
+        else if (b.type === 'text' && b.text) reply.text(b.text);
+      }
+      else if (ev.type === 'content_block_delta') {
+        const d = ev.delta || {}, b = blocks[ev.index] || {};
+        if (d.type === 'text_delta') { b.text = (b.text || '') + d.text; reply.text(d.text); }
+        else if (d.type === 'thinking_delta') { b.thinking = (b.thinking || '') + (d.thinking || ''); if (b._step) b._step.text += d.thinking || ''; reply.repaint(); }
+        else if (d.type === 'signature_delta') b.signature = (b.signature || '') + (d.signature || '');
+        else if (d.type === 'input_json_delta') b._json += d.partial_json || '';
+        else if (d.type === 'citations_delta') { (b.citations = b.citations || []).push(d.citation); reply.source(d.citation); }
+      }
+      else if (ev.type === 'content_block_stop') {
+        const b = blocks[ev.index]; if (!b) return;
+        if (b._json) { try { b.input = JSON.parse(b._json); } catch {} }
+        if (b._step && b._step.t === 'search') b._step.query = (b.input && b.input.query) || '';
+        else if (b._step && b._step.t === 'tool') b._step.input = pretty(b.input);
+        else if (b._step && b._step.t === 'cmd') { if (!b.input) b.input = {}; showCommand(b._step, b.input, ctx.unmask); }
+        if (b._step && b._step.t === 'think') b._step.done = true;
+        reply.repaint();
+      }
+      else if (ev.type === 'message_delta') {
+        if (ev.usage?.output_tokens != null) { roundOut = ev.usage.output_tokens; tokensOut = outDone + roundOut; reply.usage(tokensIn, tokensOut); }
+        if (ev.delta?.stop_reason) { stop = ev.delta.stop_reason; reply.stop(stop); }
+      }
+      else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'); if (ev.error?.type === 'overloaded_error') e.status = 529; throw e; }
+    },
+    complete: () => !!stop,
+    calls: () => stop === 'tool_use' ? blocks.filter(b => b && b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step })) : [],
+    answer(calls, results) {
+      earlier.push({ role: 'assistant', content: carry.concat(kept()) }, { role: 'user', content: calls.map((c, k) => ({ type: 'tool_result', tool_use_id: c.id, content: results[k] })) });
+      carry = []; next();
+    },
+    paused: () => stop === 'pause_turn',
+    resume() { carry = carry.concat(kept()); next(); },
+    rewind() { roundOut = 0; blocks = []; stop = ''; },
+  };
+}
+
+function ask(q) {
+  return {
+    url: q.base + '/messages', headers: q.headers,
+    body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages)) },
+    read(j) {
+      const u = j.usage || {};
+      return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''), usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };
+    },
+  };
+}
+
+export const anthropic = { id: 'anthropic', start, ask };

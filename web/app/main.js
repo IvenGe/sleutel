@@ -17,7 +17,7 @@ import './ui/steps.js';
 import { ensureModel, refreshModels } from './chat/models.js';
 import './chat/api.js';
 import './chat/router.js';
-import './chat/formats.js';
+import './chat/formats/index.js';
 import './chat/system.js';
 import './chat/send.js';
 import './chat/versions.js';
