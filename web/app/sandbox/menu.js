@@ -25,6 +25,8 @@ export function pickEnv(id) {
   if (c) { c.envId = id; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
+// The line of the + menu that opens the Computer menu. With the sandbox on it names the environment of the open chat.
+export const computerEntry = ({ chat }) => ({ label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right: S.sandbox.on ? (envGone(chat) ? 'Pick an environment' : envName(envOfChat(chat))) : ' ', run: openComputerMenu });
 // The sandbox as a pill: the environment the open chat runs in. It is greyed out as long as no command can run.
 export const computerPill = ({ chat }) => {
   if (!S.sandbox.on) return;

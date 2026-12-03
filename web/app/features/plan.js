@@ -113,6 +113,8 @@ export function paintPlan() {
   } else b('Remove plan', '', () => { delete c.plan; saveChats(); renderAll(); });
   box.appendChild(acts);
 }
+// The line of the + menu that opens the menu of Work plan.
+export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : ' ', run: openPlanMenu });
 // Work plan as a pill above the message box.
 export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
 export function openPlanMenu() {

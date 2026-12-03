@@ -204,6 +204,8 @@ export function openCreateMenu() {
     { label: 'Image model', right: S.imageModel || 'automatic', icon: I.image, run: openImageModelMenu },
   ], { note: 'Pictures are shown live in the chat. Previews run in a closed box: they cannot reach the internet or your data. Images are made by OpenAI with your own key.' });
 }
+// The line of the + menu that opens the Create menu.
+export const createEntry = () => ({ label: 'Create', sub: 'Diagrams, presentations, images, charts and more', icon: I.spark, run: openCreateMenu });
 async function openImageModelMenu() {
   if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), run: () => { closeMenu(); openSettings(); $('key-openai').focus(); } }], { note: 'Images are made by OpenAI, with your own key.' }); return; }
   try { await imageModel(true); } catch (e) { toast(e.message); }

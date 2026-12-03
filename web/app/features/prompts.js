@@ -77,6 +77,8 @@ export function editPrompt(p, init) {
     onSave: v => { v.name = v.name.replace(/^\//, '').trim().toLowerCase().replace(/\s+/g, '-'); if (!v.name) return 'Give the prompt a command word.'; if (!v.text) return 'Write the text of the prompt.';
       if (S.prompts.some(x => x !== p && x.name === v.name)) return 'Another prompt already uses that word.'; if (p) Object.assign(p, v); else S.prompts.push({ id: uid(), ...v }); saveSettings(); toast('Prompt saved'); } });
 }
+// The line of the + menu that opens the list of saved prompts.
+export const promptsEntry = () => ({ label: 'Prompts', sub: 'Your own commands, type / in the box', icon: I.slashIco, run: openPromptsMenu });
 export function openPromptsMenu() {
   subMenu([...S.prompts.map(p => ({ label: '/' + p.name, sub: p.text.replace(/\s+/g, ' ').slice(0, 60), icon: I.pen, run: () => editPrompt(p) })), { label: 'New prompt', icon: I.plus, run: () => editPrompt(null) }],
     { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share, /prompts, /branch, /shortcuts. Tip: the / button under your own messages saves them as a prompt.' });

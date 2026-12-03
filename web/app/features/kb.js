@@ -76,6 +76,8 @@ export function openKnowledge(pr, anchor) {
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
   ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.' });
 }
+// The line of the + menu that opens the files of the project the open chat is in. Without a project there is no such line.
+export const projectFilesEntry = ({ project }) => project && { label: 'Project files', sub: `Files Sleutel searches in ${project.name}`, icon: I.doc, right: project.kb && project.kb.length ? String(project.kb.length) : ' ', run: () => openKnowledge(project) };
 const KB_STOP = new Set('de het een en van in op te dat die is zijn voor met als aan er niet om ook maar bij of uit dan nog wel naar door over tot je ik we wij u hij zij ze wat hoe wie waar welke kan moet heeft hebben was worden wordt the a an and of to in is are for on with as at by be or this that it from not what how who which can le la les et des du un une est pour dans que qui sur pas der die das und ist nicht'.split(' '));
 const kbTokens = t => (t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]{2,}/gu) || []).filter(w => !KB_STOP.has(w)).map(w => w.length > 5 ? w.replace(/(en|es|s|e)$/, '') : w);
 function kbChunks(text) {

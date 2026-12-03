@@ -1,9 +1,12 @@
 // A screenshot of another window or tab, added to the message.
+import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { toast } from '../ui/toast.js';
 import { renderChips, syncSend } from '../ui/composer.js';
 
+// The line of the + menu. A browser that cannot share its screen does not get it.
+export const screenshotEntry = () => navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && { label: 'Take a screenshot', icon: I.camera, run: takeScreenshot };
 export async function takeScreenshot() {
   let stream;
   try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); } catch { return; }   // the user closed the picker

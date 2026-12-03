@@ -1,4 +1,5 @@
 // The Settings dialog: keys and the local model.
+import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { ACCT } from '../core/storage.js';
 import { PIDS, PROVIDERS } from '../core/providers.js';
@@ -52,6 +53,8 @@ export function openSettings() {
   showTab(app.setTabNext || (hasAnyKey() ? 'general' : 'models')); app.setTabNext = null;
   if (!hasAnyKey() && setTab === 'models') $('key-anthropic').focus(); else $('setClose').focus();
 }
+// The last line of the + menu.
+export const settingsEntry = () => ({ label: 'Settings', sub: 'Memory, usage and costs, appearance, voice, scheduled tasks', icon: I.gear, run: () => openSettings() });
 const cleanLocal = v => { v = v.trim().replace(/\/+$/, ''); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = 'http://' + v; try { const u = new URL(v); if (u.pathname === '/' || u.pathname === '') v = u.origin + '/v1'; } catch {} return v; };
 export async function checkLocal() {
   const ks = $('status-local'), url = cleanLocal($('fLocal').value);

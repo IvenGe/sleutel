@@ -1,5 +1,6 @@
 // Files added to a message: read on this device, made smaller when needed, office files turned into text.
-import { el } from '../core/dom.js';
+import { I } from '../core/icons.js';
+import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { toast } from './toast.js';
 import { renderChips, syncSend } from './composer.js';
@@ -72,6 +73,8 @@ async function fitImage(f) {
   }
   return { url: out, type: 'image/jpeg' };
 }
+// The line of the + menu that opens the file picker of the page. What is picked there comes in through addFiles.
+export const filesEntry = () => ({ label: 'Add files or photos', icon: I.clip, kbd: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘U' : 'Ctrl+U', run: () => $('file').click() });
 export async function addFiles(fileList) {
   for (const f of fileList) {
     const ext = extOf(f.name), name = f.name || 'file';
