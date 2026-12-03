@@ -337,6 +337,23 @@ test('a chat whose first reply failed gets its name after the first reply that w
   await say('say: Answer for Papayas'); await titled('Papayas at last');
 });
 
+test('a name given by hand while the model was still thinking of one is kept', { todo: 'the name from the model comes later and takes its place' }, async () => {
+  const first = 'say: Answer for Peaches', name = await holdName();
+  try {
+    await say(first); await ended();
+    await menu(first, 'Rename'); await ui.page.fill('.chat-rename', 'My peaches'); await ui.page.press('.chat-rename', 'Enter');
+  } finally { await name.release(); }
+  await ask('say: Once more');                                      // by now the name from the model has come
+  assert.equal(await top(), 'My peaches');
+});
+
+test('a name that comes with a second line loses its quotes and its full stop as well', { todo: 'they are taken off the end of the whole answer, not off its first line' }, async () => {
+  const first = 'say: Hello, name me in two lines';
+  called[first] = '"Garden plans."\nThis name is about a garden.';
+  await say(first); await seen(ui, 'a name from the model', f => document.getElementById('topTitle').textContent !== f, first);
+  assert.equal(await top(), 'Garden plans');
+});
+
 /* ================= the order of the list, and pinning ================= */
 
 test('the chat that was used last is on top; looking at a chat or renaming it does not move it', async () => {
