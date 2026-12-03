@@ -1,6 +1,6 @@
 'use strict';
 // The sandbox log (lib/audit.js), in a temporary folder: what is written down for a command and for a stop,
-// what is left out, the size limit, reading it back, and the two routes.
+// what is left out, the size limit, reading it back, what goes when encryption is switched on, and the two routes.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -88,16 +88,60 @@ test('with encryption on, the command itself is left out', t => {
   assert.deepEqual(lines(), [{ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', exit: 0 }]);
 });
 
-test('whether encryption is on is looked up at most once in half a minute per user', t => {
-  const { dir, audit, lines, settings, reads, clock } = setup(t);
+test('whether encryption is on is looked up for every command, so the first command after it is switched on is left out already', t => {
+  const { dir, audit, lines, settings, reads } = setup(t);
   audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
-  settings.lock = { salt: 'x' };                                   // the user turns encryption on
-  clock.tick(29999); audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
-  assert.equal(reads.length, 1); assert.equal(lines()[1].cmd, 'ls -la');      // still the old answer
-  clock.tick(1); audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
-  assert.equal(reads.length, 2); assert.equal(lines()[2].cmd, undefined);
+  settings.lock = { salt: 'x' };                                   // the user turns encryption on,
+  audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));        // and runs a command in the same second
+  assert.equal(reads.length, 2); assert.equal(lines()[0].cmd, 'ls -la'); assert.equal('cmd' in lines()[1], false);
+  delete settings.lock;                                             // and off again: commands are kept again
+  audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
+  assert.equal(lines()[2].cmd, 'ls -la');
   audit.record(dir + '-other', 'stop', {}, 200, answer({}));       // a stop never needs it
-  assert.equal(reads.length, 2);
+  assert.equal(reads.length, 3);
+});
+
+test('nothing is kept per user between two commands', t => {
+  // The answer used to be kept for half a minute per folder, in a list that only grew. Now the settings are the only memory.
+  const { dir, audit, lines, settings, clock } = setup(t);
+  for (let n = 0; n < 3; n++) { settings.lock = n % 2 ? { salt: 'x' } : undefined; audit.record(dir, 'run', run(), 200, answer({ exit: 0 })); clock.tick(1); }
+  assert.deepEqual(lines().map(l => l.cmd), ['ls -la', undefined, 'ls -la']);
+});
+
+test('when the settings are saved with encryption on, the commands that are in the log go and everything else stays', t => {
+  const { dir, audit, lines, file, logged } = setup(t);
+  audit.record(dir, 'run', run({ command: 'cat secret.txt' }), 200, answer({ box: 'box-1', exit: 0, ms: 7 }));
+  audit.record(dir, 'stop', { box: 'box-1' }, 200, answer({}));
+  audit.record(dir, 'run', run({ command: 'rm secret.txt' }), 400, answer({ error: 'No such environment.' }));
+  fs.appendFileSync(file, '{"t":1,"what":"run","cmd":"echo half a li\n');      // a line that was cut off: it cannot be read, and it holds part of a command
+  audit.settingsSaved({ dir }, { theme: 'dark' });                  // settings without a lock change nothing
+  assert.match(fs.readFileSync(file, 'utf8'), /cat secret\.txt/);
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' }, sealed: 'v1:all the rest' });
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(!/secret|echo half/.test(text), text);
+  assert.deepEqual(lines(), [{ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', box: 'box-1', exit: 0, ms: 7 }, { t: 1700000000000, what: 'stop', box: 'box-1' },
+    { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', error: 'No such environment.' }]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']); assert.deepEqual(logged, []);
+  audit.record(dir, 'stop', { box: 'box-2' }, 200, answer({}));     // and the log goes on after it
+  assert.equal(lines().length, 4);
+});
+
+test('settings that are saved again with encryption on leave a log without commands as it is', t => {
+  const { dir, audit, file } = setup(t);
+  audit.record(dir, 'stop', { box: 'box-1' }, 200, answer({}));
+  const before = fs.statSync(file);
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' } });
+  assert.equal(fs.statSync(file).ino, before.ino);                  // the very same file: not written again
+  assert.doesNotThrow(() => audit.settingsSaved({ dir: path.join(dir, 'nobody') }, { lock: { salt: 'x' } }));      // no log at all
+  for (const data of [null, undefined, 'text', 7, []]) assert.doesNotThrow(() => audit.settingsSaved({ dir }, data));      // settings of any kind
+});
+
+test('a log whose commands cannot be taken out is reported, and does not stop the save of the settings', t => {
+  const { dir, audit, file, logged } = setup(t);
+  audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
+  fs.mkdirSync(file + '.tmp');                                      // something in the way of the new file
+  assert.doesNotThrow(() => audit.settingsSaved({ dir }, { lock: { salt: 'x' } }));
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'sandbox log');
 });
 
 test('above 1 MB the older half of the log is dropped before the new line is added', t => {
@@ -144,11 +188,23 @@ test('GET /sandbox/audit gives the entries and whether commands are written in f
   audit.record(dir, 'stop', { box: 'b' }, 200, answer({}));
   let r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
   assert.equal(r.status, 200); assert.deepEqual(r.body, { entries: [{ t: 1700000000000, what: 'stop', box: 'b' }], text: true });
-  settings.lock = null; clock.tick(30000);                           // encryption that was turned off again
+  settings.lock = null;                                              // encryption that was turned off again
   assert.equal((await call(audit, 'GET', '/sandbox/audit', { account: { dir } })).body.text, true);
-  settings.lock = { salt: 'x' }; clock.tick(30000);
+  settings.lock = { salt: 'x' };
   r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
   assert.equal(r.body.text, false); assert.equal(r.body.entries.length, 1);
+});
+
+test('GET /sandbox/audit with encryption on shows no command, also from a log of before the server took them out, and puts that log right', async t => {
+  const { dir, audit, settings, file, clock } = setup(t);
+  audit.record(dir, 'run', run({ command: 'cat secret.txt' }), 200, answer({ exit: 0 })); clock.tick(1000);
+  audit.record(dir, 'run', run({ command: 'rm secret.txt' }), 200, answer({ exit: 1 }));
+  settings.lock = { salt: 'x' };                                     // switched on while an older server ran: nobody took the commands out
+  const r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
+  assert.deepEqual(r.body, { entries: [{ t: 1700000001000, what: 'run', chat: 'chat-1', env: 'default', exit: 1 }, { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', exit: 0 }], text: false });
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('secret'));
+  fs.mkdirSync(file + '.tmp'); fs.appendFileSync(file, JSON.stringify({ t: 5, what: 'run', cmd: 'echo still here' }) + '\n');      // even when the file cannot be put right,
+  assert.deepEqual((await call(audit, 'GET', '/sandbox/audit', { account: { dir } })).body.entries[0], { t: 5, what: 'run' });        // the answer holds no command
 });
 
 test('DELETE /sandbox/audit throws the log away, and is fine when there is none', async t => {

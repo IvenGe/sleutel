@@ -102,13 +102,49 @@ test('a chat keeps at most its last 400 messages', async () => {
   assert.equal(m.length, 400); assert.equal(m[0].n, 2); assert.equal(m[399].role, 'assistant');
 });
 
-test('with encryption on the model is not asked, and the chat says why', async () => {
-  const { tasks, files, asked } = setup({ settings: { lock: { salt: 'x' }, keys: { anthropic: 'sealed' } } });
-  const r = await tasks.runTask(ANN, task());
-  assert.deepEqual(r, { chatId: 'tasktask-1', ok: false, error: 'Encryption is on, so the server cannot use your API key.' });
-  assert.equal(asked.length, 0);
-  const last = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages[1];
-  assert.equal(last.error, 'The scheduled task could not run: Encryption is on, so the server cannot use your API key.'); assert.deepEqual(last.content, [{ type: 'text', text: '' }]);
+test('with encryption on nothing runs and nothing is written: the model is not asked and no chat is made', async () => {
+  const { tasks, files, asked } = setup({ settings: { lock: { salt: 'x' }, sealed: 'v1:keys and all the rest' } });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(asked.length, 0); assert.equal(files.disk.size, 0);      // no chat with the question in it, readable on the server
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });      // and the task is not held for running
+});
+
+test('encryption that is switched on while the model is busy: the answer is not written down', async () => {
+  const { tasks, files, asked, s } = setup();
+  s.answer = () => { s.settings[ANN] = { lock: { salt: 'x' } }; return { text: 'Too late to keep.' }; };
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(asked.length, 1); assert.equal(files.disk.size, 0);
+});
+
+test('the round starts no task while encryption is on: the task says why, once, and runs when encryption is off again', async () => {
+  const { tasks, store, stored, files, asked, s, clock } = setup({ settings: { lock: { salt: 'x' } } });
+  store([task({ nextRun: NOON - 1000, lastResult: 'ok', lastRun: 5 }), task({ id: 'task-2', nextRun: NOON + 86400e3 }), task({ id: 'task-3', repeat: 'once', nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0); assert.deepEqual([...files.disk.keys()], [ANN + '/tasks.json']);      // no chat, no index
+  assert.deepEqual(stored().map(t => [t.lastResult, t.lastRun, t.nextRun, t.enabled]), [['paused: encryption is on', 5, NOON - 1000, true], [undefined, undefined, NOON + 86400e3, true], ['paused: encryption is on', undefined, NOON, true]]);
+  const first = files.disk.get(ANN + '/tasks.json');
+  clock.tick(30000); await tasks.tick(); await settled();
+  assert.equal(files.disk.get(ANN + '/tasks.json'), first);                                           // said once: not written again at every round
+  s.settings[ANN] = {}; clock.tick(30000); await tasks.tick(); await settled();                        // encryption is off again
+  assert.equal(asked.length, 2);
+  assert.deepEqual(stored().map(t => [t.lastResult, t.lastRun, t.enabled]), [['ok', NOON + 60000, true], [undefined, undefined, true], ['ok', NOON + 60000, false]]);
+});
+
+test('POST /tasks/:id/run with encryption on starts nothing and says why', async () => {
+  const { tasks, store, stored, files, account, asked } = setup({ settings: { lock: { salt: 'x' } } });
+  store([task({ lastRun: 5 })]);
+  const r = await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { started: false, paused: 'encryption is on' });
+  assert.equal(asked.length, 0); assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun], ['paused: encryption is on', 5]); assert.deepEqual([...files.disk.keys()], [ANN + '/tasks.json']);
+});
+
+test('a run by hand that was under way when encryption was switched on ends as paused, not as a run', async () => {
+  const { tasks, store, stored, files, account, hold, s } = setup(), go = hold();
+  store([task()]);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  s.settings[ANN] = { lock: { salt: 'x' } };
+  go(); await settled();
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].chatId], ['paused: encryption is on', undefined, undefined]); assert.equal(files.disk.has(ANN + '/chats/tasktask-1.json'), false);
 });
 
 test('a model that fails leaves its message in the chat, cut to 400 characters', async () => {

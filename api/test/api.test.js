@@ -1123,9 +1123,14 @@ test('an error of the model is kept as the result of the task and shown in its c
 test('with encryption on, the server cannot run a task: it says so and asks no model', async () => {
   const p = who(), prompt = 'say: Sealed. ' + p.email;
   await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } })); await save(p, [task('task-lock', { prompt })]);
-  assert.equal((await runNow(p, 'task-lock')).lastResult, 'error: Encryption is on, so the server cannot use your API key.');
+  assert.deepEqual(await ok(p.post('/tasks/task-lock/run')), { started: false, paused: 'encryption is on' });
+  const t = await taskOf(p, 'task-lock');
+  assert.deepEqual([t.lastResult, t.lastRun, t.chatId], ['paused: encryption is on', undefined, undefined]);
   assert.equal(sentTo(prompt).length, 0);
-  assert.equal((await chatOf(p, 'tasktask-lock')).messages[1].error, 'The scheduled task could not run: Encryption is on, so the server cannot use your API key.');
+  // and it writes no chat with the question in it, readable on the server: that is what it used to do, twice a run
+  assert.deepEqual((await p.sync()).chats, []); assert.equal(fs.existsSync(path.join(p.dir, 'chats')), false);
+  assert.deepEqual((await save(p, [task('task-lock', { prompt, enabled: false })])).map(x => [x.enabled, x.nextRun]), [[false, null]]);      // the list can still be changed: paused,
+  assert.deepEqual(await save(p, []), []);                                                                                                // or emptied
 });
 
 test('a task whose chat was sealed by the browser leaves that chat as it is', async () => {
@@ -1306,6 +1311,24 @@ test('a task that is still running when its time comes is not written down as do
     const t = await until(async () => { const x = await taskOf(p, 'tick-busy'); return sentTo(prompt).length === 2 && x.lastResult === 'ok' && x.lastRun === due && x; }, 'the run of noon, after the one by hand');
     assert.equal(iso(t.nextRun), '2026-03-28T11:00:00Z'); await rounds();
     assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktick-busy')).messages.length, 4);
+  } finally { await app.stop(); }
+});
+
+test('while encryption is on the scheduler runs no task and writes nothing readable; the task picks up when encryption is off again', async () => {
+  const s = scheduled('sealed', '2026-03-27T10:15:30Z'), app = await s.start();
+  try {
+    const p = who(app), prompt = 'say: Not while sealed. ' + p.email;
+    await save(p, [task('tick-sealed', { time: '12:00', prompt })]);
+    await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } }));
+    s.set('2026-03-27T11:00:05Z');                                                         // noon in Brussels
+    const t = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult && x; }, 'the scheduler to come by');
+    assert.deepEqual([t.lastResult, t.lastRun, iso(t.nextRun), t.chatId], ['paused: encryption is on', undefined, '2026-03-27T11:00:00Z', undefined]);
+    await rounds();
+    assert.equal(sentTo(prompt).length, 0); assert.deepEqual((await p.sync()).chats, []); assert.equal(fs.existsSync(path.join(p.dir, 'chats')), false);
+    await ok(p.put('/settings', { data: { theme: 'dark' } }));                              // encryption is switched off again
+    const done = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult === 'ok' && x; }, 'the task to pick up');
+    await rounds();
+    assert.deepEqual([sentTo(prompt).length, iso(done.nextRun), done.chatId], [1, '2026-03-28T11:00:00Z', 'tasktick-sealed']);
   } finally { await app.stop(); }
 });
 
@@ -1574,16 +1597,41 @@ test('half a minute after encryption is switched on, the log no longer keeps com
   setClock(now + 30000);
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
-  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, 'echo before']); assert.equal(got.text, false);
+  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, undefined]); assert.equal(got.text, false);      // nor the one from before: see the next two tests
 });
 
-test('the log stops keeping commands at the moment encryption is switched on', { todo: 'the server looks at that setting once in 30 seconds: until then commands are still kept as text' }, async () => {
+test('the log stops keeping commands at the moment encryption is switched on', async () => {
   const p = who(); runner.answer = null;
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' }));
   await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } } }));
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
-  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, 'echo before']); assert.equal(got.text, false);
+  assert.equal(got.entries[0].cmd, undefined); assert.equal(got.text, false);
+  assert.ok(!fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').includes('secret'));
+});
+
+test('when encryption is switched on, the commands the log kept before are taken out of it; the rest of each line stays', async () => {
+  const p = who(), file = path.join(p.dir, 'sandbox-log.jsonl'); runner.answer = null;
+  await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' })); await ok(sandbox(p, 'stop', { box: 'box-1' }));
+  assert.match(fs.readFileSync(file, 'utf8'), /echo before/);
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' } }));
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('echo before'), 'the command is still readable on the disk of the server');
+  const got = await ok(p.get('/sandbox/audit'));
+  assert.deepEqual(got.entries.map(({ t, ...e }) => e), [{ what: 'stop', box: 'box-1' }, { what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', exit: 0, ms: 5 }]); assert.equal(got.text, false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(p.dir).filter(f => f.startsWith('sandbox-log')), ['sandbox-log.jsonl']);
+  await ok(p.put('/settings', { data: { theme: 'dark' } }));      // encryption is switched off again: from here on commands are kept again
+  await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo after' }));
+  assert.deepEqual((await ok(p.get('/sandbox/audit'))).entries.map(e => e.cmd), ['echo after', undefined, undefined]);
+});
+
+test('a log with commands from before the server took them out shows none once encryption is on, and is put right', async () => {
+  const p = who(), file = path.join(p.dir, 'sandbox-log.jsonl');
+  await ok(p.get('/me'));                                                                              // the folder of this person
+  fs.writeFileSync(path.join(p.dir, 'settings.json'), JSON.stringify({ rev: 1700000000002, data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' } }));      // encryption was switched on while an older server ran
+  fs.writeFileSync(file, [{ t: 1, what: 'run', chat: 'chat-0001', cmd: 'cat old-secret.txt', exit: 0 }, { t: 2, what: 'stop', box: 'box-1' }].map(e => JSON.stringify(e)).join('\n') + '\n{"t":3,"what":"run","cmd":"echo cut o');
+  const got = await ok(p.get('/sandbox/audit'));
+  assert.deepEqual(got, { entries: [{ t: 2, what: 'stop', box: 'box-1' }, { t: 1, what: 'run', chat: 'chat-0001', exit: 0 }], text: false });
+  assert.ok(!/secret|echo/.test(fs.readFileSync(file, 'utf8')));
 });
 
 test('when the caller leaves during a command, the request to the runner is closed and the log says so', async () => {

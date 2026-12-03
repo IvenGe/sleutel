@@ -15,15 +15,22 @@ const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 
 // ask(keys, service, model, system, prompt, web): asks a model service. services: the names of the services a task may use.
 module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, nextRev, ask, services, now, log }) {
   const runningTasks = new Set();
+  // With encryption on, the server can do nothing for a task: the keys of the user are sealed, and question and
+  // answer would have to be written where the server can read them. So nothing runs and nothing is written; the
+  // task waits, says why in the list, and picks up when encryption is off again.
+  const PAUSED = 'encryption is on';
+  const locked = dir => !!settingsOf(dir).lock;
   // The chat as it is kept now; nothing when there is none.
   const chatIn = file => { const kept = files.readJson(file, null), data = kept && kept.data; return data && typeof data === 'object' && !Array.isArray(data) ? data : null; };
 
   // Runs one task now: asks the model and adds question and answer to the chat of the task. Gives { chatId, ok, error }
-  // when it did, { busy: true } when the task was running already, and { error } when its chat cannot be added to.
+  // when it did, { busy: true } when the task was running already, { paused } while encryption is on, and { error }
+  // when its chat cannot be added to.
   async function runTask(dir, task) {
     const tag = dir + ':' + task.id; if (runningTasks.has(tag)) return { busy: true };
     runningTasks.add(tag);
     try {
+      if (locked(dir)) return { paused: PAUSED };
       const chatId = isId(task.chatId) ? task.chatId : ('task' + task.id).slice(0, 60);
       // A chat that the browser encrypted cannot be added to. That is looked at before the model is asked: the
       // answer would be paid for and then thrown away.
@@ -32,12 +39,12 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       let result;
       try {
         const set = settingsOf(dir);
-        if (set.lock) throw new Error('Encryption is on, so the server cannot use your API key.');
         const facts = set.memory && set.memory.on && Array.isArray(set.memory.items) && set.memory.items.length ? `# What you remember about the user\n${set.memory.items.map(x => '- ' + x.text).join('\n')}` : '';
         const when = new Date(now()).toLocaleString('en-GB', { timeZone: zoneOf(task), dateStyle: 'full', timeStyle: 'short' });
         const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
         result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);
       } catch (e) { result = { error: String(e.message || e).slice(0, 400) }; }
+      if (locked(dir)) return { paused: PAUSED };      // switched on while the model was busy: the answer may no longer be written down
       // Add to the chat of this task. Chat and index are read only now: the user may have changed them while the model was busy.
       const at = now(), a = accountAt(dir), file = a.chatFile(chatId), kept = chatIn(file);
       if (kept && kept.enc) return { error: 'The chat is encrypted.' };
@@ -60,8 +67,8 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
   function note(dir, id, r, byHand) {
     if (r.busy) return;      // nothing ran: the run that is going on writes down its own end
     const list = tasksOf(dir), x = list.find(y => y.id === id); if (!x) return;      // the task was removed in the meantime
-    if (byHand !== undefined) x.lastRun = byHand;
-    x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId;
+    if (r.paused) x.lastResult = 'paused: ' + r.paused;
+    else { if (byHand !== undefined) x.lastRun = byHand; x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId; }
     saveTasks(dir, list);
   }
   // Runs a task in the background and writes down how it ended. A run that breaks off where runTask expects no
@@ -78,13 +85,15 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     for (const dir of userDirs()) try { round(dir, time); } catch (e) { log('tasks', e); }
   }
   function round(dir, time) {
-    const tasks = tasksOf(dir); let changed = false;
+    const tasks = tasksOf(dir); let changed = false, lock;      // lock: is encryption on? Looked up once, when a task of this user is due.
     for (const t of tasks) {
       if (!t.enabled) continue;
       if (!t.nextRun) { const next = nextRun(t, time); if (next) { t.nextRun = next; changed = true; } continue; }      // without a next run there is nothing new to write down
       if (t.nextRun > time) continue;
       // Still busy (started by hand, or slow): the task waits for a later round. Nothing ran, so nothing is written down about a run.
       if (runningTasks.has(dir + ':' + t.id)) continue;
+      if (lock === undefined) lock = locked(dir);
+      if (lock) { if (t.lastResult !== 'paused: ' + PAUSED) { t.lastResult = 'paused: ' + PAUSED; changed = true; } continue; }
       t.lastRun = time; t.nextRun = t.repeat === 'once' ? null : nextRun(t, time + 1000); if (t.repeat === 'once') t.enabled = false;
       saveTasks(dir, tasks); changed = false;
       start(dir, t);
@@ -114,6 +123,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     }],
     ['POST', /^\/tasks\/([A-Za-z0-9_-]{4,64})\/run$/, ({ account: a, match, reply }) => {
       const list = tasksOf(a.dir), t = list.find(x => x.id === match[1]); if (!t) return reply(404, { error: 'Not found' });
+      if (locked(a.dir)) { t.lastResult = 'paused: ' + PAUSED; saveTasks(a.dir, list); return reply(200, { started: false, paused: PAUSED }); }
       // runs in the background: Cloudflare cuts requests after 100 s, a task with web search can take longer
       t.lastResult = 'running'; saveTasks(a.dir, list);
       start(a.dir, t, now());

@@ -57,7 +57,9 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 
 Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
 `ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
-are kept and pick up again at the next visit.
+are kept and pick up again at the next visit. With encryption turned on in the app the server runs no task either,
+and writes nothing for one: it cannot read the user's keys, and question and answer would have to be kept readable.
+Such a task says `paused: encryption is on` and picks up when encryption is turned off.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
@@ -172,7 +174,8 @@ running `install.sh` again does not make every environment install its packages 
 - Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
   `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
-  Activity log). With encryption turned on in the app, the log leaves out the commands themselves.
+  Activity log). With encryption turned on in the app, the log leaves out the commands themselves, and the
+  commands it kept before are taken out of it at that moment.
 
 What this does **not** do:
 

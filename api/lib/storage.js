@@ -7,7 +7,9 @@ const { isId } = require('./ids');
 
 // nextRev(): the next revision number. lastRev(): the last one that was given out.
 // chatDeleted(account, id): told of every chat a user deletes, for what else has to go with it (its public links).
-module.exports = function createStorage({ files, nextRev, lastRev, now, chatDeleted = () => {} }) {
+// settingsSaved(account, data): told of every save of the settings, for what follows from them elsewhere (with
+// encryption switched on, the sandbox log keeps no commands).
+module.exports = function createStorage({ files, nextRev, lastRev, now, chatDeleted = () => {}, settingsSaved = () => {} }) {
   const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
   const routes = [
     ['GET', '/sync', ({ account: a, query, reply }) => {
@@ -26,6 +28,7 @@ module.exports = function createStorage({ files, nextRev, lastRev, now, chatDele
       if (b.data === undefined) return reply(400, { error: 'data missing' });
       const rec = { rev: nextRev(), data: b.data };
       files.writeJson(a.blob(match[1]), rec);
+      if (match[1] === 'settings') settingsSaved(a, b.data);
       return reply(200, { rev: rec.rev });
     }],
     // Chats that changed (put) and chats that were thrown away (del), in one request.

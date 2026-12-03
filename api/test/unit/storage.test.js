@@ -23,6 +23,16 @@ test('PUT /settings and /projects keep the record whole under a new revision num
   assert.deepEqual(files.disk.get('/users/ann/settings.json'), { rev: 103, data: null });
 });
 
+test('PUT /settings tells of every save of the settings, once they are written; PUT /projects does not', async () => {
+  const told = [], clock = fakeClock(1000), files = fakeFiles(); let rev = 100;
+  const storage = createStorage({ files, nextRev: () => ++rev, lastRev: () => rev, now: clock.now, settingsSaved: (a, data) => told.push([a.dir, data, files.disk.get('/users/ann/settings.json').rev]) });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' }, sealed: 'v1:rest' } } });
+  await call(storage, 'PUT', '/projects', { account: fakeAccount(files), body: { data: [] } });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: null } });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { other: 1 } });      // refused: nothing was saved
+  assert.deepEqual(told, [['/users/ann', { lock: { salt: 'x' }, sealed: 'v1:rest' }, 101], ['/users/ann', null, 103]]);
+});
+
 test('PUT without data is refused and changes nothing', async () => {
   const { files, storage, account } = setup();
   const r = await call(storage, 'PUT', '/settings', { account: account(), body: { other: 1 } });

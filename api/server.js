@@ -43,12 +43,13 @@ const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter });
 const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now });
-const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: shares.dropChat });   // a deleted chat takes its public links with it
+const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
+// A deleted chat takes its public links with it, and settings with encryption on take the commands out of the sandbox log.
+const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: shares.dropChat, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys });
 const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log });
-const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 
 // Every part brings its own routes. A new part is one more name in this list.
