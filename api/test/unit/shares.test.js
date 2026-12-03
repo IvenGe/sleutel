@@ -1,0 +1,108 @@
+'use strict';
+// Shared chats (lib/shares.js): making, listing and withdrawing a link, and the public page, on records kept in
+// memory.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createShares = require('../../lib/shares');
+const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
+
+function setup() {
+  const clock = fakeClock(Date.UTC(2026, 0, 15, 12)), files = fakeFiles();
+  return { clock, files, shares: createShares({ dir: '/data/shares', files, now: clock.now }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
+}
+const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
+const serve = (shares, pathname) => { const res = fakeRes(); shares.publicPage.serve(res, pathname); return res; };
+
+test('sharing a chat keeps a copy with only what the page shows, and gives the link', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+  assert.equal(r.status, 200); assert.match(r.body.id, /^[A-Za-z0-9_-]{20}$/); assert.equal(r.body.url, '/share/' + r.body.id);
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`), { at: Date.UTC(2026, 0, 15, 12), owner: 'ann', chat: { title: 'Trip to Rome',
+    messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Da Enzo.', files: [], model: 'claude-x' }] } });
+  assert.deepEqual(files.disk.get('/users/ann/shares.json'), { list: [{ id: r.body.id, title: 'Trip to Rome', chatId: 'chat-1', at: Date.UTC(2026, 0, 15, 12) }] });
+});
+
+test('every link is new, also for the same chat', async () => {
+  const { shares, files, account } = setup(), ids = new Set();
+  for (let k = 0; k < 20; k++) ids.add((await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id);
+  assert.equal(ids.size, 20); assert.equal(files.disk.get('/users/ann/shares.json').list.length, 20);
+});
+
+test('the copy is cut to size and holds nothing else the browser sent', async () => {
+  const { shares, files, account } = setup();
+  const big = { id: '../../not-an-id', title: 't'.repeat(500), secret: 'dropped', messages: Array.from({ length: 600 }, (x, n) => ({ role: n ? 'system' : 'user', text: 'x'.repeat(n ? 5 : 250000), files: Array.from({ length: 30 }, () => 'f'.repeat(300)), model: 'm'.repeat(200), thinking: 'dropped' })) };
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: big } });
+  const copy = files.disk.get(`/data/shares/${r.body.id}.json`).chat;
+  assert.deepEqual(Object.keys(copy), ['title', 'messages']); assert.equal(copy.title.length, 120); assert.equal(copy.messages.length, 500);
+  assert.deepEqual(Object.keys(copy.messages[0]), ['role', 'text', 'files', 'model']);
+  assert.equal(copy.messages[0].text.length, 200000); assert.equal(copy.messages[0].files.length, 20); assert.equal(copy.messages[0].files[0].length, 200); assert.equal(copy.messages[0].model.length, 80);
+  assert.equal(copy.messages[1].role, 'assistant');               // whoever is not the user is the assistant
+  assert.equal(files.disk.get('/users/ann/shares.json').list[0].chatId, '');      // an id that is not usable is not kept
+});
+
+test('a chat without messages cannot be shared', async () => {
+  const { shares, files, account } = setup();
+  for (const body of [{}, { chat: {} }, { chat: { messages: [] } }, { chat: { messages: 'text' } }]) {
+    const r = await call(shares, 'POST', '/share', { account: account(), body });
+    assert.equal(r.status, 400); assert.deepEqual(r.body, { error: 'Nothing to share' });
+  }
+  assert.equal(files.disk.size, 0);
+});
+
+test('GET /shares lists the links of the user, and none for someone who never shared', async () => {
+  const { shares, account } = setup();
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] });
+  const { id } = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body;
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [{ id, title: 'Trip to Rome', chatId: 'chat-1', at: Date.UTC(2026, 0, 15, 12) }] });
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account('/users/bob') })).body, { shares: [] });
+});
+
+test('withdrawing a link removes the copy and the entry in the list', async () => {
+  const { shares, files, account } = setup();
+  const one = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;
+  const two = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ title: 'Other' }) } })).body.id;
+  const r = await call(shares, 'DELETE', '/share/' + one, { account: account() });
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true }); assert.equal(r.bodyReads, 0);
+  assert.equal(files.disk.has(`/data/shares/${one}.json`), false); assert.equal(files.disk.has(`/data/shares/${two}.json`), true);
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [two]);
+  assert.equal(serve(shares, '/share/' + one).status, 404);
+});
+
+test('only the one who shared a chat can withdraw the link', async () => {
+  const { shares, files, account } = setup();
+  const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;
+  const r = await call(shares, 'DELETE', '/share/' + id, { account: account('/users/bob') });
+  assert.equal(r.status, 404); assert.deepEqual(r.body, { error: 'Not found' });
+  assert.equal(files.disk.has(`/data/shares/${id}.json`), true);
+  assert.equal((await call(shares, 'DELETE', '/share/short', { account: account() })).found, false);
+});
+
+test('the public page is under /share/ and shows the copy, to anyone, with headers that lock the page down', async () => {
+  const { shares, account } = setup();
+  assert.equal(shares.publicPage.under, '/share/');
+  const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;
+  for (const path of ['/share/' + id, '/share/' + id + '/']) {
+    const res = serve(shares, path);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.headers, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
+    assert.ok(res.text.includes('<title>Trip to Rome · Sleutel</title>')); assert.ok(res.text.includes('Try Da Enzo.'));
+  }
+});
+
+test('a link that does not exist, or is not a link at all, gives a page that says so', async () => {
+  const { shares, files } = setup();
+  files.disk.set('/data/shares/short.json', { at: 1, chat: { messages: [] } });      // a record under a name no link can have
+  for (const path of ['/share/' + 'a'.repeat(20), '/share/short', '/share/', '/share/a/b', '/share/../users', '/share/' + 'a'.repeat(33), '/share/%2e%2e']) {
+    const res = serve(shares, path);
+    assert.equal(res.status, 404, path); assert.equal(res.headers['content-type'], 'text/html; charset=utf-8'); assert.equal(res.headers['x-frame-options'], 'DENY');
+    assert.equal(res.text, '<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>');
+  }
+});
+
+test('known problem, kept as it is: a copy on disk without a chat fails after the answer was begun', () => {
+  const { shares, files } = setup(), res = fakeRes();
+  files.disk.set('/data/shares/' + 'a'.repeat(20) + '.json', {});
+  assert.throws(() => shares.publicPage.serve(res, '/share/' + 'a'.repeat(20)), TypeError);
+  assert.equal(res.status, 200); assert.equal(res.writableEnded, false);
+});

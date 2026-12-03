@@ -1,0 +1,160 @@
+'use strict';
+// Asking a model service (lib/models.js): the three request formats, which service speaks which, and the keys,
+// with a made-up fetch that remembers what it was sent and answers what the test tells it to.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createModels = require('../../lib/models');
+const { FORMATS, formatOf } = createModels;
+
+const BASES = { anthropic: 'https://anthropic.test/v1', openai: 'https://openai.test/v1', deepseek: 'https://deepseek.test' };
+// answer: what the service sends back as JSON, or a function that gives { ok, status, json }.
+function setup(answer = {}, { siteKeys = { anthropic: 'site-key' }, bases = BASES } = {}) {
+  const sent = [];
+  const fetch = async (url, options) => {
+    sent.push({ url, method: options.method, headers: options.headers, body: JSON.parse(options.body), signal: options.signal });
+    return typeof answer === 'function' ? answer(url, options) : { ok: true, status: 200, json: async () => answer };
+  };
+  return { sent, models: createModels({ fetch, bases, siteKeys }) };
+}
+const q = { base: 'https://x.test/v1', key: 'k-1', model: 'm-1', system: 'Be brief.', prompt: 'What is new?', web: false };
+
+test('every format takes the same question and gives an address, headers and a body', () => {
+  for (const [name, format] of Object.entries(FORMATS)) for (const web of [false, true]) {
+    const r = format.request({ ...q, web });
+    assert.deepEqual(Object.keys(r), ['url', 'headers', 'body'], name);
+    assert.ok(r.url.startsWith('https://x.test/v1/'), name);
+    assert.equal(r.headers['content-type'], 'application/json', name);
+    assert.equal(r.body.model, 'm-1', name);
+    assert.ok(JSON.stringify(r.headers).includes('k-1'), name);
+  }
+});
+
+test('every format reads an answer into text, usage and sources, also an empty answer', () => {
+  for (const [name, format] of Object.entries(FORMATS)) {
+    assert.deepEqual(format.answer({}), { text: '', usage: { in: 0, out: 0 }, sources: [] }, name);
+  }
+});
+
+test('messages: the request as Anthropic wants it, with web search only when asked', () => {
+  assert.deepEqual(FORMATS.messages.request(q), { url: 'https://x.test/v1/messages', headers: { 'content-type': 'application/json', 'x-api-key': 'k-1', 'anthropic-version': '2023-06-01' },
+    body: { model: 'm-1', max_tokens: 8000, system: 'Be brief.', messages: [{ role: 'user', content: 'What is new?' }] } });
+  assert.deepEqual(FORMATS.messages.request({ ...q, web: true }).body.tools, [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }]);
+  assert.equal(FORMATS.messages.request({ ...q, system: '' }).body.system, undefined);
+});
+
+test('messages: the text parts are joined, sources come from the citations, each address once', () => {
+  const j = { content: [{ type: 'text', text: 'One. ', citations: [{ url: 'https://a.example', title: 'A' }, { url: 'https://b.example' }] }, { type: 'tool_use', name: 'web_search' },
+    { type: 'text', text: 'Two.', citations: [{ url: 'https://a.example', title: 'A again' }, { title: 'no address' }] }], usage: { input_tokens: 12, output_tokens: 34 } };
+  assert.deepEqual(FORMATS.messages.answer(j), { text: 'One. Two.', usage: { in: 12, out: 34 }, sources: [{ url: 'https://a.example', title: 'A' }, { url: 'https://b.example', title: 'https://b.example' }] });
+});
+
+test('responses: the request as OpenAI wants it for a search on the web', () => {
+  assert.deepEqual(FORMATS.responses.request(q), { url: 'https://x.test/v1/responses', headers: { 'content-type': 'application/json', authorization: 'Bearer k-1' },
+    body: { model: 'm-1', instructions: 'Be brief.', input: 'What is new?', tools: [{ type: 'web_search' }] } });
+  assert.equal(FORMATS.responses.request({ ...q, system: '' }).body.instructions, undefined);
+});
+
+test('responses: only the text of messages counts, sources come from the notes on it', () => {
+  const j = { output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Found: ', annotations: [{ url: 'https://a.example', title: 'A' }, { url: 'https://a.example' }] },
+    { type: 'refusal', text: 'no' }, { type: 'output_text', text: 'this.', annotations: [{ url: 'https://c.example' }] }] }, { type: 'message' }], usage: { input_tokens: 5, output_tokens: 6 } };
+  assert.deepEqual(FORMATS.responses.answer(j), { text: 'Found: this.', usage: { in: 5, out: 6 }, sources: [{ url: 'https://a.example', title: 'A' }, { url: 'https://c.example', title: 'https://c.example' }] });
+});
+
+test('chat: the request that nearly every service understands, with the system text as a first message', () => {
+  assert.deepEqual(FORMATS.chat.request(q), { url: 'https://x.test/v1/chat/completions', headers: { 'content-type': 'application/json', authorization: 'Bearer k-1' },
+    body: { model: 'm-1', messages: [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: 'What is new?' }] } });
+  assert.deepEqual(FORMATS.chat.request({ ...q, system: '', web: true }).body, { model: 'm-1', messages: [{ role: 'user', content: 'What is new?' }] });      // no web search in this format
+});
+
+test('chat: the first choice is the answer, without what the model thought out loud', () => {
+  const j = { choices: [{ message: { content: '<think>Let me see.\nHm.</think>\n\nThe answer.<think>more</think> Really.' } }, { message: { content: 'second' } }], usage: { prompt_tokens: 7, completion_tokens: 8 } };
+  assert.deepEqual(FORMATS.chat.answer(j), { text: 'The answer.Really.', usage: { in: 7, out: 8 }, sources: [] });
+  assert.equal(FORMATS.chat.answer({ choices: [{ message: { content: null } }] }).text, '');
+});
+
+test('which service speaks which format', () => {
+  assert.equal(formatOf('anthropic', false), FORMATS.messages); assert.equal(formatOf('anthropic', true), FORMATS.messages);
+  assert.equal(formatOf('openai', false), FORMATS.chat); assert.equal(formatOf('openai', true), FORMATS.responses);
+  assert.equal(formatOf('deepseek', false), FORMATS.chat); assert.equal(formatOf('deepseek', true), FORMATS.chat);
+  assert.equal(formatOf('a-new-service', true), FORMATS.chat);
+  assert.equal(formatOf('constructor', true), FORMATS.chat);       // a name every object has does not count as a service
+});
+
+test('ask sends the question to the address of the service, in its format, with the key of the user', async () => {
+  const { sent, models } = setup({ content: [{ type: 'text', text: 'Hello.' }], usage: { input_tokens: 1, output_tokens: 2 } });
+  const r = await models.ask({ anthropic: 'user-key' }, 'anthropic', 'claude-x', 'Sys', 'Hi', true);
+  assert.deepEqual(r, { text: 'Hello.', usage: { in: 1, out: 2 }, sources: [] });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://anthropic.test/v1/messages'); assert.equal(sent[0].method, 'POST');
+  assert.equal(sent[0].headers['x-api-key'], 'user-key');
+  assert.deepEqual(sent[0].body, { model: 'claude-x', max_tokens: 8000, system: 'Sys', messages: [{ role: 'user', content: 'Hi' }], tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }] });
+  assert.ok(sent[0].signal instanceof AbortSignal);
+});
+
+test('ask: OpenAI gets the responses format with web search and chat completions without', async () => {
+  const { sent, models } = setup({});
+  await models.ask({ openai: 'k' }, 'openai', 'gpt-x', '', 'Hi', true);
+  await models.ask({ openai: 'k' }, 'openai', 'gpt-x', '', 'Hi', false);
+  await models.ask({ deepseek: 'k' }, 'deepseek', 'deep-x', '', 'Hi', true);
+  assert.deepEqual(sent.map(s => s.url), ['https://openai.test/v1/responses', 'https://openai.test/v1/chat/completions', 'https://deepseek.test/chat/completions']);
+});
+
+test('ask: the key of the site is used when the user saved none, and only for the service it is for', async () => {
+  const { sent, models } = setup({});
+  await models.ask({}, 'anthropic', 'm', '', 'Hi', false);
+  await models.ask(null, 'anthropic', 'm', '', 'Hi', false);
+  await models.ask({ anthropic: '' }, 'anthropic', 'm', '', 'Hi', false);
+  assert.deepEqual(sent.map(s => s.headers['x-api-key']), ['site-key', 'site-key', 'site-key']);
+  await assert.rejects(models.ask({}, 'openai', 'm', '', 'Hi', false), { message: 'No openai API key saved in Sleutel.' });
+  await assert.rejects(models.ask({ anthropic: 'k' }, 'deepseek', 'm', '', 'Hi', false), { message: 'No deepseek API key saved in Sleutel.' });
+  assert.equal(sent.length, 3);
+});
+
+test('ask: without any key nothing is sent', async () => {
+  const { sent, models } = setup({}, { siteKeys: { anthropic: undefined } });
+  await assert.rejects(models.ask({}, 'anthropic', 'm', '', 'Hi', false), { message: 'No anthropic API key saved in Sleutel.' });
+  assert.equal(sent.length, 0);
+});
+
+test('ask: a service without an address cannot be asked, whatever key there is', async () => {
+  const { sent, models } = setup({});
+  await assert.rejects(models.ask({ mistral: 'k' }, 'mistral', 'm', '', 'Hi', false), { message: 'This service cannot run scheduled tasks.' });
+  await assert.rejects(models.ask({}, 'mistral', 'm', '', 'Hi', false), { message: 'No mistral API key saved in Sleutel.' });      // the key is looked at first
+  assert.equal(sent.length, 0);
+});
+
+test('ask: a service that says no gives its own message, or the status when it gave none', async () => {
+  const no = (status, j) => () => ({ ok: false, status, json: async () => { if (j === undefined) throw new Error('not json'); return j; } });
+  await assert.rejects(setup(no(401, { error: { message: 'Invalid API key.' } })).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'Invalid API key.' });
+  await assert.rejects(setup(no(529, { error: {} })).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'HTTP 529' });
+  await assert.rejects(setup(no(502)).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'HTTP 502' });
+});
+
+test('ask: an answer that is not JSON counts as an empty answer', async () => {
+  const { models } = setup(() => ({ ok: true, status: 200, json: async () => { throw new Error('not json'); } }));
+  assert.deepEqual(await models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { text: '', usage: { in: 0, out: 0 }, sources: [] });
+});
+
+test('ask: a service that cannot be reached gives the failure of the network', async () => {
+  const { models } = setup(() => { throw new TypeError('fetch failed'); });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'fetch failed' });
+});
+
+test('ask: a service that takes too long is cut off', async () => {
+  const sent = [];
+  const fetch = (url, options) => new Promise((resolve, reject) => { sent.push(url); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
+  const models = createModels({ fetch, bases: BASES, siteKeys: {}, timeoutMs: 20 });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'This operation was aborted' });
+  assert.equal(sent.length, 1);
+});
+
+test('the services a task may use are the ones that have an address', () => {
+  assert.deepEqual(setup().models.services, ['anthropic', 'openai', 'deepseek']);
+  assert.deepEqual(setup({}, { bases: { ...BASES, mistral: 'https://mistral.test/v1' } }).models.services, ['anthropic', 'openai', 'deepseek', 'mistral']);
+});
+
+test('a new service that speaks chat completions needs only an address', async () => {
+  const { sent, models } = setup({ choices: [{ message: { content: 'Bonjour.' } }] }, { bases: { ...BASES, mistral: 'https://mistral.test/v1' } });
+  assert.equal((await models.ask({ mistral: 'k' }, 'mistral', 'm', '', 'Hi', true)).text, 'Bonjour.');
+  assert.equal(sent[0].url, 'https://mistral.test/v1/chat/completions');
+});
