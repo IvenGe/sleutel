@@ -390,7 +390,8 @@ test('the health check answers without sign-in', async () => {
 
 test('a change without the X-Sleutel header or without a JSON content type is refused, so that another website cannot make it', async () => {
   const p = who(), body = JSON.stringify({ put: [{ id: 'chat-guard', title: 'From another website' }] });
-  for (const headers of [{}, { 'content-type': 'application/json' }, { 'x-sleutel': '1' }, { 'x-sleutel': '1', 'content-type': 'text/plain' }, { 'x-sleutel': '1', 'content-type': 'application/x-www-form-urlencoded' }, { 'x-sleutel': 'true', 'content-type': 'application/json' }]) {
+  for (const headers of [{}, { 'content-type': 'application/json' }, { 'x-sleutel': '1' }, { 'x-sleutel': '1', 'content-type': 'text/plain' }, { 'x-sleutel': '1', 'content-type': 'application/x-www-form-urlencoded' }, { 'x-sleutel': 'true', 'content-type': 'application/json' },
+    { 'x-sleutel': '1', 'content-type': 'text/plain; charset=application/json' }, { 'x-sleutel': '1', 'content-type': 'text/json' }]) {
     const r = await p.post('/batch', body, { plain: true, headers });
     assert.equal(r.status, 403, JSON.stringify(headers)); assert.deepEqual(r.json, { error: 'Missing X-Sleutel header' });
   }
@@ -468,7 +469,7 @@ test('a caller that leaves in the middle of an upload does not stop the server',
 test('when the disk refuses a write, the caller gets a 500 and the server stays up', { todo: 'the API process exits: the error code of the disk is used as an HTTP status' }, async () => {
   const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own, because this one goes down
   try {
-    await ok(p.get('/me'));
+    await ok(p.get('/me')); fs.mkdirSync(p.dir, { recursive: true });
     fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk
     assert.equal(await p.post('/batch', { put: [chat('chat-0001')] }).then(r => r.status, () => 'no answer'), 500);
     assert.equal(await call(app, 'GET', '/api/health').then(r => r.status, () => 'no answer'), 200);
@@ -975,12 +976,22 @@ test('a task for OpenAI uses the Responses API with web search and chat completi
   assert.equal(sent.path, '/openai/v1/chat/completions'); assert.equal(sent.headers.authorization, 'Bearer sk-openai-of-the-user');
   assert.deepEqual(sent.body, { model: 'gpt-6-luna', messages: [{ role: 'system', content: sent.body.messages[0].content }, { role: 'user', content: plain }] }); assert.match(sent.body.messages[0].content, told);
   assert.equal(answer.content[0].text, 'The visible answer. ' + p.email);      // what the model thought to itself is left out
-  assert.equal(answer.sources, undefined);
+  assert.equal(answer.sources, undefined); assert.deepEqual(answer.usage, { in: 10, out: 5 });
 
   [sent] = sentTo(deep); answer = (await chatOf(p, 'tasktask-deep')).messages[1];
   assert.equal(sent.path, '/deepseek/chat/completions'); assert.equal(sent.headers.authorization, 'Bearer sk-deepseek-of-the-user');
   assert.deepEqual(sent.body.messages.map(m => m.role), ['system', 'user']); assert.equal(sent.body.tools, undefined);
-  assert.deepEqual([answer.content[0].text, answer.provider, answer.model], ['From DeepSeek. ' + p.email, 'deepseek', 'deepseek-flash']);
+  assert.deepEqual([answer.content[0].text, answer.provider, answer.model, answer.usage], ['From DeepSeek. ' + p.email, 'deepseek', 'deepseek-flash', { in: 10, out: 5 }]);
+});
+
+test('a source the model names twice is kept once, and one without a title goes by its address', async () => {
+  const p = who(), prompt = 'say: Sources. ' + p.email, results = [{ url: 'https://example.com/a', title: 'A' }, { url: 'https://example.com/a', title: 'A, again' }, { url: 'https://example.com/b' }];
+  await ok(p.put('/settings', { data: { keys: { openai: 'sk-openai-of-the-user' } } }));
+  await save(p, [task('task-src-1', { prompt }), task('task-src-2', { prompt, provider: 'openai', model: 'gpt-6-sol' })]);      // Anthropic's format and that of the Responses API
+  model.script(r => r.said === prompt ? { text: 'Read it.', search: { query: 'sources', results } } : null);
+  try { await runNow(p, 'task-src-1'); await runNow(p, 'task-src-2'); } finally { model.script(null); }
+  assert.deepEqual(sentTo(prompt).map(r => r.format), ['anthropic', 'responses']);
+  for (const id of ['tasktask-src-1', 'tasktask-src-2']) assert.deepEqual((await chatOf(p, id)).messages[1].sources, [{ url: 'https://example.com/a', title: 'A' }, { url: 'https://example.com/b', title: 'https://example.com/b' }], id);
 });
 
 test('a task for a service without a saved key fails and says so, in the task and in its chat', async () => {
@@ -1408,6 +1419,7 @@ test('the data folder of an installation that has been in use is read as it is',
   assert.deepEqual([entries.length, entries[0].cmd, entries[298].cmd], [299, 'echo 304', 'echo 5']);
   const r = await ok(p.post('/batch', { put: [chat('chat-new')] }));      // what is written now comes after everything that was there
   assert.ok(r.revs['chat-new'] > 1700000000007); assert.deepEqual(ids(await p.sync(1700000000007)), ['chat-new']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(p.dir, 'meta.json'), 'utf8')), { email: OLD.email, createdAt: '2023-11-14T22:13:20.000Z' });      // the account keeps the day it was made
 });
 
 test('everything of a person is kept in a folder of their own, in files that only the server can read', async () => {
