@@ -1122,6 +1122,18 @@ test('an error of the model is kept as the result of the task and shown in its c
   } finally { model.script(null); }
 });
 
+test('a model service that cannot be reached is told in plain words, in the task and in its chat', async () => {
+  const closed = await freePort();      // nothing listens there
+  const app = await api({ DEV_EMAIL: 'offline@example.com', SITE_ANTHROPIC_KEY: 'site-key-for-tests', BASE_ANTHROPIC: `http://127.0.0.1:${closed}/v1` });
+  try {
+    const p = who(app);
+    await save(p, [task('task-offline', { prompt: 'say: Nobody home.' })]);
+    assert.equal((await runNow(p, 'task-offline')).lastResult, 'error: The anthropic service could not be reached.');      // it used to say "fetch failed"
+    assert.equal((await chatOf(p, 'tasktask-offline')).messages[1].error, 'The scheduled task could not run: The anthropic service could not be reached.');
+    assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  } finally { await app.stop(); }
+});
+
 test('with encryption on, the server cannot run a task: it says so and asks no model', async () => {
   const p = who(), prompt = 'say: Sealed. ' + p.email;
   await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } })); await save(p, [task('task-lock', { prompt })]);

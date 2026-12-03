@@ -141,17 +141,24 @@ test('ask: an answer that is not JSON counts as an empty answer', async () => {
   assert.deepEqual(await models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { text: '', usage: { in: 0, out: 0 }, sources: [] });
 });
 
-test('ask: a service that cannot be reached gives the failure of the network', async () => {
+test('ask: a service that cannot be reached says so in words for the user, not in those of the network', async () => {
   const { models } = setup(() => { throw new TypeError('fetch failed'); });
-  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'fetch failed' });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The openai service could not be reached.' });
 });
 
-test('ask: a service that takes too long is cut off', async () => {
+test('ask: a service that takes too long is cut off, and says so in words for the user', async () => {
   const sent = [];
   const fetch = (url, options) => new Promise((resolve, reject) => { sent.push(url); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
   const models = createModels({ fetch, bases: BASES, siteKeys: {}, timeoutMs: 20 });
-  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'This operation was aborted' });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The model took too long to answer.' });
   assert.equal(sent.length, 1);
+});
+
+test('ask: an answer that is cut off while it comes in is a failure, not an empty answer', async () => {
+  // The service answered in time, and the time was up while the answer itself was still being read.
+  const fetch = async (url, options) => ({ ok: true, status: 200, json: () => new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted')))) });
+  const models = createModels({ fetch, bases: BASES, siteKeys: {}, timeoutMs: 20 });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The model took too long to answer.' });
 });
 
 test('the services a task may use are the ones that have an address', () => {

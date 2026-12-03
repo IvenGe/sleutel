@@ -288,10 +288,29 @@ test('POST /fetch says in plain words why a page could not be read', async () =>
   assert.deepEqual(await ask('ftp://example.com/'), [400, 'Only http and https pages can be read.']);
   assert.deepEqual(await ask('http://127.0.0.1/'), [502, 'That address is not on the public internet.']);
   assert.deepEqual(await ask('http://nowhere.example/'), [502, 'That website does not exist.']);
-  assert.deepEqual(await ask('http://down.example/'), [502, 'connect ECONNREFUSED 93.184.216.34:80']);
+  assert.deepEqual(await ask('http://down.example/'), [502, 'That website refused the connection.']);      // not what the network calls it: "connect ECONNREFUSED 93.184.216.34:80"
   assert.deepEqual(await ask('http://slow.example/'), [502, 'The page took too long to answer.']);
   assert.deepEqual(await ask('http://odd.example/'), [502, 'The page could not be read.']);
   assert.deepEqual(await ask('http://lost.example/'), [400, 'That page sends you on to something that is not a web address.']);
   assert.deepEqual(await ask('http://half.example/'), [502, 'The page broke off before it was complete.']);
   assert.deepEqual(await ask('http://junk.example/'), [502, 'The page could not be unpacked.']);
+});
+
+test('POST /fetch: what the network or the other side calls a failure is said in words for the user', async () => {
+  const net = (message, code) => Object.assign(new Error(message), { code }), SECURE = 'No secure connection could be made with that website, so the page was not read.';
+  const cases = [
+    [net('getaddrinfo EAI_AGAIN example.com', 'EAI_AGAIN'), 'The address of that website could not be looked up. Try again in a moment.'],
+    [net('socket hang up', 'ECONNRESET'), 'That website broke off the connection.'], [net('write EPIPE', 'EPIPE'), 'That website broke off the connection.'],
+    [net('connect EHOSTUNREACH 93.184.216.34:443', 'EHOSTUNREACH'), 'That website cannot be reached from here.'], [net('connect ENETUNREACH 2606:4700::1111:443', 'ENETUNREACH'), 'That website cannot be reached from here.'],
+    [net('connect ETIMEDOUT 93.184.216.34:443', 'ETIMEDOUT'), 'That website took too long to answer.'],
+    [net('certificate has expired', 'CERT_HAS_EXPIRED'), SECURE], [net('self-signed certificate', 'DEPTH_ZERO_SELF_SIGNED_CERT'), SECURE],
+    [net("Hostname/IP does not match certificate's altnames", 'ERR_TLS_CERT_ALTNAME_INVALID'), SECURE], [net('unable to verify the first certificate', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'), SECURE],
+    [net('write EPROTO 140:error:1408F10B:SSL routines', 'ERR_SSL_WRONG_VERSION_NUMBER'), SECURE], [net('write EPROTO 140:error:14094410:SSL routines', 'EPROTO'), SECURE],
+    [net('Parse Error: Expected HTTP/', 'HPE_INVALID_CONSTANT'), 'That website answered with something that is not a web page.'],
+    [net('something nobody expected', 'ERR_SOMETHING_NEW'), 'The page could not be read.'], [net('no code at all'), 'The page could not be read.'], [net('a number as code', 502), 'The page could not be read.']];
+  const { reader } = setup(Object.fromEntries(cases.map(([e], n) => [`http://site-${n}.example/`, e])));
+  for (const [n, [e, words]] of cases.entries()) {
+    const r = await call(reader, 'POST', '/fetch', { body: { url: `http://site-${n}.example/` } });
+    assert.deepEqual([r.status, r.body.error], [502, words], e.message);
+  }
 });

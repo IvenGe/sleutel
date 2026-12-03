@@ -58,8 +58,12 @@ function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
     try {
       const base = bases[service]; if (!base) throw new Error('This service cannot run scheduled tasks.');
       const format = formatOf(service, web), q = format.request({ base, key, model, system, prompt, web });
-      const r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) });
-      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
+      // What goes wrong on the way is said in words for the user: the network's own are "fetch failed" and "This operation was aborted".
+      let r; try { r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) }); }
+      catch { throw new Error(ctl.signal.aborted ? 'The model took too long to answer.' : `The ${service} service could not be reached.`); }
+      const j = await r.json().catch(() => ({}));
+      if (ctl.signal.aborted) throw new Error('The model took too long to answer.');      // cut off while the answer came in: half an answer is no answer
+      if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
       return own ? format.answer(j) : { ...format.answer(j), site: true };
     } finally { clearTimeout(timer); }
   }

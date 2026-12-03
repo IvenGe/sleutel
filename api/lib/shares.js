@@ -24,19 +24,22 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
     res.writeHead(200, head); res.end(html);
   }
 
+  // The list a user has of their own links. A file that is not there, or that holds something else than a list of
+  // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back.
+  function listOf(a) { const kept = files.readJson(a.blob('shares'), null), list = kept && kept.list; return Array.isArray(list) ? list.filter(x => x && typeof x === 'object') : []; }
+  const saveList = (a, list) => files.writeJson(a.blob('shares'), { list });
   // Takes back every link to one chat of this user. For when that chat is deleted: who deletes a chat means it to
   // be gone, also for the people who have a link to it. Gives how many links there were.
   function dropChat(a, chatId) {
-    const idx = files.readJson(a.blob('shares'), null), list = idx && Array.isArray(idx.list) ? idx.list : [];
-    const gone = list.filter(x => x && x.chatId === chatId);
+    const list = listOf(a), gone = list.filter(x => x.chatId === chatId);
     if (!chatId || !gone.length) return 0;
     for (const x of gone) if (typeof x.id === 'string' && SHARE_ID.test(x.id)) files.remove(path.join(sharesDir, x.id + '.json'));
-    files.writeJson(a.blob('shares'), { ...idx, list: list.filter(x => !gone.includes(x)) });
+    saveList(a, list.filter(x => !gone.includes(x)));
     return gone.length;
   }
 
   const routes = [
-    ['GET', '/shares', ({ account: a, reply }) => reply(200, { shares: files.readJson(a.blob('shares'), { list: [] }).list })],
+    ['GET', '/shares', ({ account: a, reply }) => reply(200, { shares: listOf(a) })],
     ['POST', '/share', async ({ account: a, body, reply }) => {
       const b = await body(), c = b.chat || {};
       if (!Array.isArray(c.messages) || !c.messages.length) return reply(400, { error: 'Nothing to share' });
@@ -44,13 +47,13 @@ module.exports = function createShares({ dir: sharesDir, files, now }) {
       const clean = { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) };
       const id = crypto.randomBytes(15).toString('base64url'), at = now();
       files.writeJson(path.join(sharesDir, id + '.json'), { at, owner: path.basename(a.dir), chat: clean });
-      const idx = files.readJson(a.blob('shares'), { list: [] }); idx.list.push({ id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }); files.writeJson(a.blob('shares'), idx);
+      saveList(a, [...listOf(a), { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }]);
       return reply(200, { id, url: '/share/' + id });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {
-      const idx = files.readJson(a.blob('shares'), { list: [] }); if (!idx.list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });
+      const list = listOf(a); if (!list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });
       files.remove(path.join(sharesDir, match[1] + '.json'));
-      idx.list = idx.list.filter(x => x.id !== match[1]); files.writeJson(a.blob('shares'), idx); return reply(200, { ok: true });
+      saveList(a, list.filter(x => x.id !== match[1])); return reply(200, { ok: true });
     }],
   ];
   // The page is public: server.js decides that it is answered without signing in.

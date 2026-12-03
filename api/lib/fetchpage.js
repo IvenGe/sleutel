@@ -6,7 +6,22 @@
 const net = require('net');
 const zlib = require('zlib');
 
-const fail = (message, code) => Object.assign(new Error(message), { code });
+// A failure of this reader itself: its message is written for the user. code: 400 for an address that is not read
+// at all, else the name the network has for what went wrong.
+const fail = (message, code) => Object.assign(new Error(message), { code, forUser: true });
+// The failures of the network and of the other side, in words for the user: their own messages are for engineers
+// ("connect ECONNREFUSED 93.184.216.34:80"). What is not named here could simply not be read.
+const NETWORK = { EPRIVATE: 'That address is not on the public internet.', ENOTFOUND: 'That website does not exist.', EAI_AGAIN: 'The address of that website could not be looked up. Try again in a moment.',
+  ECONNREFUSED: 'That website refused the connection.', ECONNRESET: 'That website broke off the connection.', EPIPE: 'That website broke off the connection.',
+  EHOSTUNREACH: 'That website cannot be reached from here.', ENETUNREACH: 'That website cannot be reached from here.', ETIMEDOUT: 'That website took too long to answer.' };
+function inWords(e) {
+  const code = String((e && e.code) || '');
+  if (e && e.forUser && e.message) return e.message;
+  if (Object.hasOwn(NETWORK, code)) return NETWORK[code];
+  if (/CERT|SSL|TLS|SIGNATURE|EPROTO/.test(code)) return 'No secure connection could be made with that website, so the page was not read.';      // a certificate that is not in order, mostly
+  if (code.startsWith('HPE_')) return 'That website answered with something that is not a web page.';
+  return 'The page could not be read.';
+}
 
 // http, https: what makes the request (node's modules). privateIp(ip): is this address private?
 // lookup: finds the address of a name and refuses private ones. allowed(email): may this person read one more page?
@@ -89,7 +104,7 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
       const b = await body();
       if (!allowed(email)) return reply(429, { error: 'Too many pages read in a minute. Wait a moment.' });
       try { return reply(200, await fetchPage(String(b.url || ''))); }
-      catch (e) { return reply(e.code === 400 ? 400 : 502, { error: e.code === 'EPRIVATE' ? 'That address is not on the public internet.' : e.code === 'ENOTFOUND' ? 'That website does not exist.' : e.message || 'The page could not be read.' }); }
+      catch (e) { return reply(e.code === 400 ? 400 : 502, { error: inWords(e) }); }
     }],
   ];
   return { fetchPage, routes };

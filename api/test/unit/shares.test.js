@@ -111,6 +111,22 @@ test('a list of links that cannot be read does not stop a chat from being delete
   }
 });
 
+test('a list of links that is damaged counts as empty: it does not stop someone from sharing, listing or withdrawing', async () => {
+  for (const kept of [{}, { list: null }, { list: 'text' }, null, 'text', []]) {
+    const { shares, files, account } = setup();
+    files.disk.set('/users/ann/shares.json', kept);
+    assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] }, JSON.stringify(kept));
+    assert.equal((await call(shares, 'DELETE', '/share/' + 'x'.repeat(20), { account: account() })).status, 404);
+    const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+    assert.equal(r.status, 200, JSON.stringify(kept));
+    assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), [r.body.id]);      // the link is in the list, so it can be taken back
+    assert.equal((await call(shares, 'DELETE', '/share/' + r.body.id, { account: account() })).status, 200); assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), false);
+  }
+  const { shares, files, account } = setup();
+  files.disk.set('/users/ann/shares.json', { list: [null, 'text', { id: 'kept_0123456789abcdef', title: 'Kept', chatId: 'chat-1', at: 5 }] });      // what is no link in a list is passed over
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), ['kept_0123456789abcdef']);
+});
+
 test('only the one who shared a chat can withdraw the link', async () => {
   const { shares, files, account } = setup();
   const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;
