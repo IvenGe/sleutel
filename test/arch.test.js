@@ -41,9 +41,6 @@ chat/send.js -> ui/toast.js
 chat/system.js -> features/memory.js
 chat/system.js -> features/python.js
 chat/system.js -> features/visuals.js
-chat/versions.js -> ui/navigation.js
-chat/versions.js -> ui/thread.js
-chat/versions.js -> ui/toast.js
 core/save.js -> ui/toast.js
 core/sync.js -> chat/models.js
 core/sync.js -> ui/lock.js

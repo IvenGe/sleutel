@@ -11,7 +11,8 @@ import { openMenu } from './menu.js';
 import { hostOf, stepsEl } from './steps.js';
 import { modelName } from '../chat/models.js';
 import { retry } from '../chat/send.js';
-import { editMessage, stripV, verSwitch } from '../chat/versions.js';
+import { branchOf } from '../chat/versions.js';
+import { editMessage, verSwitch } from './versions.js';
 import { copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from './markdown.js';
 import { openChat } from './navigation.js';
@@ -119,10 +120,7 @@ export function paintJump() {
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */
 export function branchChat(chat, i, draft) {
   if (app.streaming && app.streaming.chatId === chat.id) { toast('Wait until the reply is finished'); return; }
-  const msgs = chat.messages.slice(0, i + 1).filter(m => !m.pending).map(m => { const c = JSON.parse(JSON.stringify(stripV(m))); delete c.compare; return c; });
-  const nc = { id: uid(), title: ('Branch of ' + String(chat.title || 'chat').replace(/^(Branch of )+/, '')).slice(0, 60), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: msgs, branchOf: chat.id };
-  ['projectId', 'private', 'labels'].forEach(k => { if (chat[k] != null) nc[k] = JSON.parse(JSON.stringify(chat[k])); });
-  if (chat.maskMap) nc.maskMap = { ...chat.maskMap };
+  const nc = branchOf(chat, i, uid(), Date.now());
   app.chats.push(nc); saveChats(); openChat(nc.id);
   if (draft) { const inp = $('input'); inp.value = draft; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   toast(draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat');

@@ -6,7 +6,7 @@ import { toast } from './toast.js';
 import { menuEl } from './menu.js';
 import { openPanel } from './panel.js';
 import { setSide } from './theme.js';
-import { editMessage } from '../chat/versions.js';
+import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
 import { toBottom } from './thread.js';
 import { newChat } from './navigation.js';
