@@ -194,6 +194,7 @@ WROTE=0
 if [ -f "$CONF/sleutel.conf" ] && [ $WRITE_VHOST = 0 ]; then
   echo "vhost: $CONF/sleutel.conf is kept as it is (--nginx writes it again)"
   grep -q 'location /api/' "$CONF/sleutel.conf" || echo "!! That vhost has no /api/ route: the page cannot reach sleutel_api."
+  grep -q 'location /app/' "$CONF/sleutel.conf" || echo "   That vhost has no /app/ route. The page works without it, but browsers then ask for every script again on each visit; --nginx adds the route."
 else
 WROTE=1
 cat > "$CONF/sleutel.conf" <<'NGX'
@@ -236,6 +237,11 @@ server {
         add_header Cache-Control "public, max-age=604800";
         try_files $uri =404;
     }
+    # The scripts of the page. Every version has a folder of its own, so a browser may keep them for good.
+    location /app/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
     location / {
         add_header Cache-Control "no-cache";
         try_files $uri $uri/ /index.html;
@@ -243,8 +249,22 @@ server {
 }
 NGX
 fi
-mkdir -p "$HTML/sleutel/icons"
-install -m 644 "$HERE/index.html" "$HTML/sleutel/index.html"
+mkdir -p "$HTML/sleutel/icons" "$HTML/sleutel/app"
+# The scripts of the page go to a folder named after what is in them, and the page points at that folder. A browser
+# that is half-way loading the old page keeps finding the old scripts, and no browser mixes two versions.
+APPVER=$(cd "$HERE/web/app" && find . -type f -name '*.js' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
+if [ ! -d "$HTML/sleutel/app/$APPVER" ]; then
+  rm -rf "$HTML/sleutel/app/.new"
+  cp -R "$HERE/web/app" "$HTML/sleutel/app/.new"
+  find "$HTML/sleutel/app/.new" -type d -exec chmod 755 {} + ; find "$HTML/sleutel/app/.new" -type f -exec chmod 644 {} +
+  mv "$HTML/sleutel/app/.new" "$HTML/sleutel/app/$APPVER"
+fi
+touch "$HTML/sleutel/app/$APPVER"
+sed -E "s#(href|src)=\"/app/#\1=\"/app/$APPVER/#g" "$HERE/index.html" > "$HTML/sleutel/index.html.new"
+grep -q "src=\"/app/$APPVER/main.js\"" "$HTML/sleutel/index.html.new" || { rm -f "$HTML/sleutel/index.html.new"; echo "The page does not load /app/main.js: is $HERE/index.html the page of this version? The old page was left in place."; exit 1; }
+chmod 644 "$HTML/sleutel/index.html.new"; mv "$HTML/sleutel/index.html.new" "$HTML/sleutel/index.html"
+# Older scripts: the two versions before this one stay for pages that are still open, the rest goes.
+ls -1dt "$HTML/sleutel/app"/*/ 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
 install -m 644 "$HERE/web/manifest.webmanifest" "$HTML/sleutel/manifest.webmanifest"
 install -m 644 "$HERE/web/sw.js" "$HTML/sleutel/sw.js"
 install -m 644 "$HERE"/web/icons/*.png "$HTML/sleutel/icons/"
@@ -282,6 +302,7 @@ fi
 echo "== checks"
 NGIP=$(docker inspect "$NGINX" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')
 printf 'page:   '; curl -s -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/" | grep -o '<title>[^<]*</title>' | head -1 || echo "no page"
+printf 'scripts (should say 200 and javascript): '; curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/app/$APPVER/main.js" || true
 printf 'health: '; curl -s -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/api/health" || true; echo
 printf 'manifest: '; curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/manifest.webmanifest" || true
 printf 'share route (404 = ok, no such link): '; curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: sleutel.schreiffaut.be' "http://$NGIP/share/aaaaaaaaaaaaaaaaaaaa" || true
