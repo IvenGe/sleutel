@@ -57,16 +57,21 @@ const kept = () => page.evaluate(async name => {
   return { type: r ? r.headers.get('content-type') : null, page: r ? (/\/app\/([0-9a-f]{12})\/main\.js/.exec(await r.text()) || [])[1] || 'not the app' : null, versions,
     other: keys.filter(u => u.origin === location.origin && !u.pathname.startsWith('/app/')).map(u => u.pathname).sort(), outside: keys.filter(u => u.origin !== location.origin).map(u => u.href).sort() };
 }, CACHE);
-// Waits until the worker keeps the page of this version with every one of its scripts and nothing of another
-// version (it does that after answering); fromOutside: and also this many libraries and stylesheets of the other site.
-const keeps = async (version, fromOutside = null) => {
+// Waits until what the worker keeps passes the check (it keeps after answering), and gives it. what: what is waited for.
+async function waitForKept(check, what) {
   for (const end = Date.now() + 30000; ;) {
     const k = await kept();
-    if (k.page === version && k.versions[version] === nMods && Object.keys(k.versions).length === 1 && (fromOutside === null || k.outside.length === fromOutside)) return k;
-    if (Date.now() > end) assert.fail(`the worker does not keep version ${version} and only that: ${JSON.stringify(k)}`);
+    if (check(k)) return k;
+    if (Date.now() > end) assert.fail(`the worker does not keep ${what}: ${JSON.stringify(k)}`);
     await sleep(200);
   }
-};
+}
+// Waits until the worker keeps the page of this version with every one of its scripts and nothing of another
+// version; fromOutside: and also this many libraries and stylesheets of the other site.
+const keeps = (version, fromOutside = null) => waitForKept(k => k.page === version && k.versions[version] === nMods && Object.keys(k.versions).length === 1
+  && (fromOutside === null || k.outside.length === fromOutside), `version ${version} and only that`);
+// Waits until the page the worker would show is the app of this version, whatever else it keeps.
+const keepsPage = version => waitForKept(k => k.page === version, `the page of version ${version}`);
 const hits = v => web.log.filter(p => p.startsWith(`/app/${v}/`)).length;
 const online = () => { for (const site of [web, outside]) { site.fault = null; site.hangUp(); } web.slow = 0; };
 // The server answers a request for the page itself; for everything else it works as always.
@@ -267,6 +272,13 @@ test('an icon that was opened in a tab does not become the page that is kept', a
 });
 
 test('the way to the sign-in passes: a redirect and a refusal are shown as they come, and are not kept', async () => {
+  // A guard of the cure: the worker of before passed these answers on as well, and this one must go on doing that
+  // now that it shows the kept copy when the server fails. It starts from a server that works and a kept app of its
+  // own, so that what an earlier test left behind (an icon kept as the page, a fault of the server) plays no part.
+  online();
+  const start = await visit('/');
+  assert.equal(start.version, current, JSON.stringify(start));
+  await keepsPage(current);
   web.fault = (req, res) => {
     if (req.url === '/') { res.writeHead(302, { location: '/cdn-cgi/access/login' }); res.end(); return true; }
     if (req.url === '/cdn-cgi/access/login') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<title>Sign in</title><p>Sign in to go on.</p>'); return true; }
