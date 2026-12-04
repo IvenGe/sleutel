@@ -109,3 +109,34 @@ test('the page preloads every module, and nothing that is not there', () => {
   assert.deepStrictEqual(pre, files, 'the modulepreload lines of index.html and the files under web/app differ');
   assert.match(html, /<script type="module" src="\/app\/main\.js"><\/script>/);
 });
+
+// The parts of the + menu, the pills, the / commands, the pages of Settings, the painters and the wiring reach the screen
+// only through the lists in main.js. A part that falls out of its list leaves the page loading as before, with that part
+// simply missing, so these two tests look for one: a part that main.js does not name, and a name main.js imports and
+// then does not use. Below its import lines, main.js is read without its comments.
+const mainBody = () => fs.readFileSync(path.join(APP, 'main.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/^import\b[^;]*;/gm, '');
+const usedIn = (text, name) => new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`).test(text);
+function exportsOf(file) {
+  const text = fs.readFileSync(path.join(APP, file), 'utf8'), out = []; let m;
+  const re = /^export\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+([\w$]+)/gm;
+  while ((m = re.exec(text))) out.push(m[1]);
+  return out;
+}
+
+test('every part a module makes for a list in main.js is named there', () => {
+  // A part is named for what it is: wireX, or xEntry, xPill(s), xCommand, xSettings. These verbs only end like one.
+  const PART = /^wire[A-Z]|(Entry|Entries|Pill|Pills|Command|Settings)$/, NOT_PARTS = ['openSettings', 'saveSettings', 'setPills'];
+  const body = mainBody(), missing = [];
+  for (const f of files) if (!TOP.includes(f)) for (const name of exportsOf(f)) if (PART.test(name) && !NOT_PARTS.includes(name) && !usedIn(body, name)) missing.push(`${name} (${f})`);
+  assert.deepStrictEqual(missing, [], 'main.js does not name these parts, so they are on no list and the page goes without them:\n  ' + missing.join('\n  '));
+});
+
+test('main.js uses every name it imports', () => {
+  const text = fs.readFileSync(path.join(APP, 'main.js'), 'utf8'), body = mainBody(), names = [];
+  for (const [, what] of text.matchAll(/^import\s+([^'"]+?)\s+from\s*['"]/gm)) {
+    for (const part of what.replace(/[{}]/g, ',').split(',')) { const n = part.trim().split(/\s+as\s+/).pop().replace(/^\*\s*/, ''); if (n) names.push(n); }
+  }
+  const unused = names.filter(n => !usedIn(body, n));
+  assert.deepStrictEqual(unused, [], 'main.js imports these names and then does not use them. If a part fell out of its list, put it back; if '
+    + 'the name is no longer needed, keep only the import statement (import \'./x.js\';), so that the modules still load in the same order:\n  ' + unused.join('\n  '));
+});
