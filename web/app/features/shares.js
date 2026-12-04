@@ -22,11 +22,19 @@ export async function shareChat(c) {
     ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
     : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) };
   try { const j = await SYNC.api('POST', '/share', { chat: snap }); shares.push({ id: j.id, title: c.title, chatId: c.id, at: Date.now() }); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
-  catch { toast('The link could not be made. Try again.'); }
+  catch (e) {
+    // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
+    if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return; }
+    toast('The link could not be made. Try again.');
+  }
 }
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
 export async function unshare(list) {
-  for (const x of list) { try { await SYNC.api('DELETE', '/share/' + x.id, {}); shares = shares.filter(y => y.id !== x.id); } catch { toast('The server could not be reached.'); return; } }
+  for (const x of list) {
+    // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return; } }
+    shares = shares.filter(y => y.id !== x.id);
+  }
   toast('Sharing stopped. The link no longer works.');
 }
 export function openShares() { openSettingsTab('auto'); }

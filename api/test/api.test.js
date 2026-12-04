@@ -1514,6 +1514,36 @@ test('when a chat is deleted, its shared links stop working', async () => {
   assert.equal((await call(main, 'GET', kept.url)).status, 200);
 });
 
+test('a chat that was deleted on one device cannot be shared from another device that has not heard of it yet', async () => {
+  const p = who(), late = { id: 'chat-late', title: 'Deleted on the phone', messages: [{ role: 'user', text: 'the secret of device one' }] };
+  await ok(p.post('/batch', { put: [chat('chat-late'), chat('chat-back')] })); await ok(p.post('/batch', { del: ['chat-late', 'chat-back'] }));
+  const r = await p.post('/share', { chat: late });
+  assert.equal(r.status, 409); assert.deepEqual(r.json, { error: 'This chat was deleted, so it cannot be shared.' });
+  assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
+  const copies = fs.readdirSync(path.join(main.dataDir, 'shares')).map(f => fs.readFileSync(path.join(main.dataDir, 'shares', f), 'utf8'));
+  assert.equal(copies.some(c => c.includes('the secret of device one')), false);
+  await ok(p.post('/batch', { put: [chat('chat-back')] }));      // sent again, so it is back: it can be shared
+  assert.equal((await call(main, 'GET', (await share(p, { ...late, id: 'chat-back' })).url)).status, 200);
+});
+
+test('links of chats deleted while a delete did not take its links along yet are taken back when the server starts; the others stay', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), email = 'links-of-old@example.com', user = path.join(dir, 'users', ownerOf(email));
+  const put = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+  const link = (id, chatId, text) => { put(path.join(dir, 'shares', id + '.json'), { at: 1700000000000, owner: ownerOf(email), chat: { title: 'Old', messages: [{ role: 'user', text, files: [], model: '' }] } }); return { id, title: 'Old', chatId, at: 1700000000000 }; };
+  put(path.join(user, 'meta.json'), { email, createdAt: '2025-01-01T00:00:00.000Z' });
+  put(path.join(user, 'index.json'), { chats: { 'chat-kept': 1700000000002 }, deleted: { 'chat-gone': 1700000000003 } });
+  put(path.join(user, 'chats', 'chat-kept.json'), { rev: 1700000000002, data: chat('chat-kept') });
+  const gone = link('goneLink_0123456789-', 'chat-gone', 'deleted long ago'), kept = [link('keptLink_0123456789-', 'chat-kept', 'still here'), link('looseLink_012345678-', '', 'of no chat')];
+  put(path.join(user, 'shares.json'), { list: [gone, ...kept] });
+  const app = await api({ DEV_EMAIL: email }, { dir });
+  const r = await call(app, 'GET', '/share/' + gone.id);
+  assert.equal(r.status, 404); assert.equal(r.text.includes('deleted long ago'), false); assert.equal(fs.existsSync(path.join(dir, 'shares', gone.id + '.json')), false);
+  for (const x of kept) assert.equal((await call(app, 'GET', '/share/' + x.id)).status, 200);
+  assert.deepEqual(await ok(who(app).get('/shares')), { shares: kept });
+  assert.match(app.log.join(''), /took back 1 shared link of chats that were deleted before/);
+  await app.stop();
+});
+
 test('a shared link that does not exist is a "not found" page, with the same careful headers', async () => {
   const p = who(), made = await share(p, { title: 'Here', messages: [{ role: 'user', text: 'one' }] });
   for (const url of ['/share/' + 'x'.repeat(20), '/share/short', '/share/' + 'x'.repeat(33), '/share/', '/share/..%2F..%2Fusers', made.url + '/x', made.url + '.json', '/share/' + made.id.slice(0, 19)]) {

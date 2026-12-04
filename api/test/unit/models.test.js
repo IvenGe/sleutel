@@ -155,6 +155,15 @@ test('ask: an answer that cannot be read is a failure in words for the user, not
   assert.deepEqual(await garbled(async () => ({})), { text: '', usage: { in: 0, out: 0 }, sources: [] });
 });
 
+test('ask: why an answer could not be read is written down in the log, for whoever runs the server; the user gets the sentence', async () => {
+  const logged = [], fetch = j => async () => ({ ok: true, status: 200, json: async () => j });
+  const ask = (j, service = 'openai') => createModels({ fetch: fetch(j), bases: BASES, siteKeys: {}, log: (...a) => logged.push(a.join(' ')) }).ask({ [service]: 'k' }, service, 'm', '', 'Hi', false);
+  await assert.rejects(ask({ choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }] }), { message: 'The openai service gave an answer that could not be read.' });
+  await assert.rejects(ask('Bad gateway', 'anthropic'), { message: 'The anthropic service gave an answer that could not be read.' });
+  assert.equal(logged.length, 2); assert.match(logged[0], /openai.*replace is not a function/); assert.match(logged[1], /anthropic.*no JSON object/);
+  await ask({ choices: [{ message: { content: 'Fine.' } }] }); assert.equal(logged.length, 2);      // an answer that can be read is no failure
+});
+
 test('ask: a service that cannot be reached says so in words for the user, not in those of the network', async () => {
   const { models } = setup(() => { throw new TypeError('fetch failed'); });
   await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The openai service could not be reached.' });

@@ -55,8 +55,9 @@ function reasonOf(j) {
 }
 
 // fetch: what makes the request. bases: the address of every service that can be asked. siteKeys: the keys of the
-// site itself, per service, for users who saved none.
-function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
+// site itself, per service, for users who saved none. log(...): where the server writes down what the user only
+// hears of in a sentence.
+function createModels({ fetch, bases, siteKeys, timeoutMs = 240000, log = () => {} }) {
   // keys: the user's own keys, per service. Gives what the format's answer gives, with site: true when the key of
   // the site paid for it and not a key of the user; fails with a message for the user.
   async function ask(keys, service, model, system, prompt, web) {
@@ -73,9 +74,11 @@ function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
       if (ctl.signal.aborted) throw new Error('The model took too long to answer.');      // cut off while the answer came in: half an answer is no answer
       if (!r.ok) throw new Error(reasonOf(j) || `The ${service} service answered with error ${r.status} and gave no reason.`);
       // An answer that cannot be read is a failure, not an empty answer: the task would say "done" with nothing to show
-      // for it. And whatever is wrong with it, the user never gets the words of this program ("Cannot read properties of null").
-      let answer = null; try { if (j) answer = format.answer(j); } catch {}
-      if (!answer) throw new Error(`The ${service} service gave an answer that could not be read.`);
+      // for it. And whatever is wrong with it, the user never gets the words of this program ("Cannot read properties of null"):
+      // those go to the log, where whoever runs the server can find out why every task of a service fails.
+      let answer = null, why = 'it is no JSON object';
+      try { if (j) answer = format.answer(j); } catch (e) { why = e.message; }
+      if (!answer) { log(`the answer of the ${service} service could not be read:`, why); throw new Error(`The ${service} service gave an answer that could not be read.`); }
       return own ? answer : { ...answer, site: true };
     } finally { clearTimeout(timer); }
   }

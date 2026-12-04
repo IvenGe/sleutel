@@ -7,8 +7,8 @@ const createShares = require('../../lib/shares');
 const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
 
 function setup() {
-  const clock = fakeClock(Date.UTC(2026, 0, 15, 12)), files = fakeFiles();
-  return { clock, files, shares: createShares({ dir: '/data/shares', files, now: clock.now }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
+  const clock = fakeClock(Date.UTC(2026, 0, 15, 12)), files = fakeFiles(), logged = [];
+  return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
 }
 const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
 const serve = (shares, pathname) => { const res = fakeRes(); shares.publicPage.serve(res, pathname); return res; };
@@ -102,6 +102,47 @@ test('deleting a chat that was never shared, or of someone else, takes nothing b
   assert.equal(JSON.stringify([...files.disk]), before); assert.equal(serve(shares, '/share/' + id).status, 200);
 });
 
+test('a chat that was deleted cannot be shared: a device that had not heard of it yet is told so, and no link is made', async () => {
+  const { shares, files, account } = setup();
+  files.disk.set('/users/ann/index.json', { chats: { 'chat-2': 5, 'chat-3': 9 }, deleted: { 'chat-1': 7, 'chat-3': 6 } });
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+  assert.equal(r.status, 409); assert.deepEqual(r.body, { error: 'This chat was deleted, so it cannot be shared.' });
+  assert.deepEqual([...files.disk.keys()], ['/users/ann/index.json']);
+  // a chat that is there, one that is back after it was deleted, one the server never had and a copy of no chat can be shared
+  for (const c of [chat({ id: 'chat-2' }), chat({ id: 'chat-3' }), chat({ id: 'chat-new' }), chat({ id: undefined })]) assert.equal((await call(shares, 'POST', '/share', { account: account(), body: { chat: c } })).status, 200, c.id);
+  assert.equal(files.disk.get('/users/ann/shares.json').list.length, 4);
+});
+
+test('dropDeleted takes back, in every folder, the links of chats that are gone, as an older server left them; every other link stays', async () => {
+  const { shares, files, account } = setup(), share = async (c, dir) => (await call(shares, 'POST', '/share', { account: account(dir), body: { chat: c } })).body.id;
+  const gone = await share(chat()), again = await share(chat({ title: 'Shared twice' })), kept = await share(chat({ id: 'chat-2' })), back = await share(chat({ id: 'chat-3' }));
+  const unsure = await share(chat({ id: 'chat-4' })), unsent = await share(chat({ id: 'chat-5' })), loose = await share(chat({ id: undefined })), bobs = await share(chat(), '/users/bob');
+  // then the chats were deleted, and the links stayed: chat-3 was sent again later; the file of chat-4 is still there, so it may not be gone
+  files.disk.set('/users/ann/index.json', { chats: { 'chat-2': 5, 'chat-3': 9 }, deleted: { 'chat-1': 7, 'chat-3': 6, 'chat-4': 8 } });
+  files.disk.set('/users/ann/chats/chat-4.json', { rev: 3, data: { id: 'chat-4' } });
+  const folders = ['/users/ann', '/users/bob', '/users/nobody'];
+  assert.equal(shares.dropDeleted(folders, account), 2);
+  for (const id of [gone, again]) { assert.equal(files.disk.has(`/data/shares/${id}.json`), false); assert.equal(serve(shares, '/share/' + id).status, 404); }
+  for (const id of [kept, back, unsure, unsent, loose, bobs]) assert.equal(serve(shares, '/share/' + id).status, 200);
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [kept, back, unsure, unsent, loose]);
+  const before = JSON.stringify([...files.disk]);
+  assert.equal(shares.dropDeleted(folders, account), 0);
+  assert.equal(JSON.stringify([...files.disk]), before);                     // nothing left to take back: nothing is written
+});
+
+test('dropDeleted: a folder that fails is logged, and the folders after it are done all the same', async () => {
+  const { shares, files, logged, account } = setup();
+  for (const dir of ['/users/ann', '/users/bob']) {
+    await call(shares, 'POST', '/share', { account: account(dir), body: { chat: chat() } });
+    files.disk.set(dir + '/index.json', { chats: {}, deleted: { 'chat-1': 7 } });
+  }
+  files.disk.set('/users/eve/index.json', null);      // an index that holds no index: nothing in it counts as deleted
+  const at = dir => { if (dir === '/users/ann') throw new Error('EIO: i/o error'); return account(dir); };
+  assert.equal(shares.dropDeleted(['/users/ann', '/users/eve', '/users/bob'], at), 1);
+  assert.deepEqual(files.disk.get('/users/bob/shares.json').list, []); assert.equal(files.disk.get('/users/ann/shares.json').list.length, 1);
+  assert.equal(logged.length, 1); assert.match(logged[0], /\/users\/ann.*EIO: i\/o error/);
+});
+
 test('a list of links that cannot be read does not stop a chat from being deleted', () => {
   const { shares, files, account } = setup();
   for (const record of [null, {}, { list: 'none' }, { list: [null, 'text', { chatId: 'chat-1' }, { id: '../../users/ann/index', chatId: 'chat-1' }] }]) {
@@ -168,4 +209,12 @@ test('a copy on disk that cannot be shown is a link that is not there: no answer
   }
   files.disk.set(`/data/shares/${id}.json`, { at: 1, chat: {} });      // a copy without messages is an empty page, as before
   assert.equal(serve(shares, '/share/' + id).status, 200);
+});
+
+test('a copy that cannot be shown is written down in the log, so that whoever runs the server can find out why a link shows as gone', () => {
+  const { shares, files, logged } = setup(), id = 'b'.repeat(20);
+  files.disk.set(`/data/shares/${id}.json`, { at: 1, owner: 'x', chat: { title: 'Plans', messages: 5 } });
+  assert.equal(serve(shares, '/share/' + id).status, 404);
+  assert.equal(logged.length, 1); assert.match(logged[0], new RegExp(id + '.*cannot be shown'));
+  serve(shares, '/share/' + 'c'.repeat(20)); assert.equal(logged.length, 1);      // a link that is simply not there is no failure
 });
