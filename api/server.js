@@ -28,6 +28,7 @@ const createTasks = require('./lib/tasks');
 const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
 const createSandbox = require('./lib/sandbox');
+const createClaudeRoute = require('./lib/claude-route');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -56,6 +57,11 @@ const router = createRouter();
 for (const part of [auth, storage, kb, pages, tasks, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
+// Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
+// others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE calls a minute (default 60).
+const claude = createClaudeRoute({ key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
+  allowed: createLimiter({ max: Math.max(1, parseInt(process.env.SITE_ANTHROPIC_PER_MINUTE, 10) || 60), now }) });
+for (const route of claude.routes) router.add(...route);
 
 if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
 http.createServer(listener(handle, log)).listen(config.port, () => console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`));
