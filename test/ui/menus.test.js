@@ -117,7 +117,9 @@ test('Settings: the pages in the order of their tabs, what stands on each, and w
       const shape = html => { const t = document.createElement('template'); t.innerHTML = html; const s = t.content.querySelector('svg'); return s ? s.innerHTML : ''; };
       const icons = new Map(Object.entries(I).map(([k, v]) => [shape(typeof v === 'function' ? v() : v), k]));
       const b = document.getElementById(tab), sec = document.querySelector(`#settings .set-sec:not([hidden])`), q = s => document.querySelector(s);
-      const part = n => (n.hidden ? '(hidden) ' : '') + (n.className === 'set-sub' ? '## ' + n.textContent : n.id ? '#' + n.id : '.' + n.className + ' ' + [...n.querySelectorAll('[id]')].map(x => '#' + x.id).slice(0, 2).join(' '));
+      // A part as '(hidden) [width] what', where width is a width the part is kept within.
+      const part = n => (n.hidden ? '(hidden) ' : '') + (n.style.maxWidth ? `[${n.style.maxWidth}] ` : '')
+        + (n.className === 'set-sub' ? '## ' + n.textContent : n.id ? '#' + n.id : '.' + n.className + ' ' + [...n.querySelectorAll('[id]')].map(x => '#' + x.id).slice(0, 2).join(' '));
       return [`{${icons.get(b.querySelector('svg').innerHTML)}} ${b.textContent}`, sec.querySelector('h3').textContent + ': ' + sec.querySelector('.set-intro').textContent,
         ...[...sec.children].slice(2).map(part), `${q('#setCancel').hidden ? '' : 'Cancel, '}${q('#setSave').textContent}${q('#setFootNote').textContent ? ' — ' + q('#setFootNote').textContent : ''}`];
     }, id));
@@ -125,7 +127,7 @@ test('Settings: the pages in the order of their tabs, what stands on each, and w
   await closeAll();
   const live = 'Done — Changes on this page are saved right away.';
   assert.deepEqual(pages, [
-    ['{gear} General', 'General: Your name, instructions for every chat, replies and voice.', '.field #fName', '.field #fSystem', '.two #fMax #fTitles', '.field #fFiles', '#setVoice', 'Cancel, Save changes'],
+    ['{gear} General', 'General: Your name, instructions for every chat, replies and voice.', '[420px] .field #fName', '.field #fSystem', '.two #fMax #fTitles', '.field #fFiles', '#setVoice', 'Cancel, Save changes'],
     ['{key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer.', '.field #keyBlocks #key-anthropic', '.field #fLocal #check-local', 'Cancel, Save changes'],
     ['{palette} Appearance', 'Appearance: Theme, colour, text size and width.', '#setLook', '(hidden) .field #fTheme', live],
     ['{brain} Memory', 'Memory: What Sleutel remembers about you across chats.', '#setMemory', live],
@@ -134,6 +136,25 @@ test('Settings: the pages in the order of their tabs, what stands on each, and w
     ['{shield} Privacy & data', 'Privacy & data: Encryption, backups and deleting your chats.', '.field #lockRow #lockHelp', '.field #exportBtn #importBtn', live],
     ['{globe} Account', 'Account: Your account and sync between devices.', '#acctField', live],
   ]);
+});
+
+// Every other test has the server. This one opens the page in a browser of its own whose calls to the server all fail,
+// as when the page is opened without it. It never signs in, so it changes nothing for the other tests.
+test('without the server Settings has no Account page, and asking for that page shows General', async () => {
+  const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const off = await ctx.newPage(); await off.goto(app.url); await off.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    const ask = () => off.evaluate(() => { window.__sl.openSettingsTab('account');
+      return { open: document.querySelector('#settings').open, tabs: [...document.querySelectorAll('#setTabs .set-tab')].filter(b => !b.hidden).map(b => b.id),
+        on: (document.querySelector('#setTabs .set-tab.is-on') || {}).id, shown: [...document.querySelectorAll('#settings .set-sec')].filter(s => !s.hidden).map(s => s.dataset.tab) }; });
+    assert.equal(await off.evaluate(() => window.__sl.sync.on()), false);
+    const general = { open: true, tabs: ['tab-general', 'tab-models', 'tab-look', 'tab-memory', 'tab-usage', 'tab-auto', 'tab-privacy'], on: 'tab-general', shown: ['general'] };
+    assert.deepEqual(await ask(), general, 'Settings opened on the Account page');
+    await off.click('#tab-models');
+    assert.deepEqual(await ask(), general, 'Settings, open on another page, went to the Account page');
+  } finally { await ctx.close(); }
 });
 
 // Which page shows a part is said in main.js. The commands and menus that lead to a part have to arrive at its page.
