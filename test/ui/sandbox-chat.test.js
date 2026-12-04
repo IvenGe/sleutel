@@ -197,7 +197,7 @@ test('the model is told what its sandbox is and gets the run_command tool, in ev
     '\n- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.',
     '\n- It has internet access (public websites only).', '\n- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND”',
     '\n- It cannot see the user\'s own computer or the server.', '\n- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing.']) assert.ok(t.includes(line), `${line} is not in ${t}`);
-  assert.match(t, /\n- The sandbox is deleted after \d+ minutes without use, with its files, which live in memory \(about 1 GB\)\./);
+  assert.match(t, /\n- The sandbox is deleted after \d+ minutes without use, with its files, which live in its memory \(\/workspace can hold about \d+ MB, the home folder \d+ MB\)\./);
   assert.match(t, /\n- It has \d+ MB of memory; a program that needs more is killed \(exit code 137\)\./);
   assert.deepEqual(first.body.tools.find(x => x.name === 'run_command'), { name: 'run_command', description: DOES, input_schema: TAKES });
   assert.equal(told(second), t);
@@ -810,7 +810,7 @@ test('an environment picked in the menu shows in the pill and decides what the s
   assert.deepEqual(sentAlong.env, { id: 'etest1', image: 'base', net: 'none', hosts: [], registries: false, scope: 'chat', storage: 'ram', memMb: 512, idleMin: 30, setup: '', start: '', vars: { GREETING: 'hello there' } });
   assert.equal(await ui.sl(() => window.__sl.current().envId), 'etest1');
   const t = told(sent().pop());
-  for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in memory (about 1 GB).\n',
+  for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in its memory (/workspace can hold about 256 MB, the home folder 128 MB).\n',
     '\n- It has 512 MB of memory; a program that needs more is killed (exit code 137).\n', '\n- About this environment, from the user:\nThe project is in /workspace/project.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
 });
 

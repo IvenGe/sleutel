@@ -158,6 +158,14 @@ t('too much memory stops the program, not the sandbox', async () => {
   assert.match(r.stdout, /exit 137/);
 });
 
+t('a full RAM disk says so, and the sandbox can still clean up and hand out files', async () => {
+  const session = 'chat-full', a = await run('mkdir -p /workspace/out; echo small > /workspace/out/small.txt; for d in /workspace /home/sandbox /tmp; do dd if=/dev/zero of=$d/fill bs=1M status=none 2>&1 | grep -c "No space left"; done', { session, timeout: 60 });
+  assert.deepStrictEqual([a.exit, a.stdout], [0, '1\n1\n1\n'], JSON.stringify(a));
+  assert.strictEqual((await post('file', { owner: ME, box: a.box, path: 'small.txt' })).buf.toString(), 'small\n');
+  const b = await run('ls /workspace/fill && rm /workspace/fill /home/sandbox/fill /tmp/fill && echo cleaned', { session });
+  assert.deepStrictEqual([b.exit, b.stdout, b.up], [0, '/workspace/fill\ncleaned\n', a.up], 'in the same sandbox, without a restart');
+});
+
 t('the open network reaches the internet', { skip: OFFLINE && 'offline' }, async () => {
   const r = await run('curl -s -m 10 -o /dev/null -w "%{http_code}" http://example.com', { session: 'chat-open', env: { id: 'open', net: 'open' } });
   assert.strictEqual(r.stdout, '200');

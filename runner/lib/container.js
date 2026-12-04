@@ -18,7 +18,7 @@ module.exports = function createContainer({ nets, stores }) {
         NetworkMode: net.network, Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'],
         Memory: spec.memMb * mb, MemorySwap: spec.memMb * mb, NanoCpus: Math.round(spec.cpus * 1e9), PidsLimit: spec.pids, OomScoreAdj: 500,
         Ulimits: [{ Name: 'nofile', Soft: 4096, Hard: 8192 }, { Name: 'fsize', Soft: fsize, Hard: fsize }],
-        Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777', ...store.tmpfs },
+        Tmpfs: store.tmpfs(spec),
         ...store.mounts(name),
         ...net.binds(name),
         LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },

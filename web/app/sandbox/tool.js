@@ -35,7 +35,7 @@ export function sandboxHint(chat) {
     info ? '- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND” runs it in the background, “job wait NAME [SECONDS]” waits and prints its new output (exit code 75 means it is still running), and there are “job log NAME”, “job list” and “job stop NAME”.'
       : '- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.',
     disk ? `- ${shared ? `The workspace is kept on the server between chats: after ${idle} minutes without use the programs in it stop, the files stay.` : `The sandbox and its files are deleted after ${idle} minutes without use.`} /workspace and the home folder may hold ${room} MB together; going over that stops everything that runs in the sandbox.`
-      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in memory (about 1 GB).`,
+      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in its memory${mem ? ` (/workspace can hold about ${Math.floor(mem / 2)} MB, the home folder ${Math.floor(mem / 4)} MB)` : ''}.`,
     mem ? `- It has ${mem} MB of memory; a program that needs more is killed (exit code 137).` : '',
     '- It cannot see the user\'s own computer or the server.',
     e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',

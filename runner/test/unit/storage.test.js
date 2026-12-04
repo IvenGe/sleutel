@@ -47,9 +47,10 @@ test('what the commands of the user are told: with a workspace on disk, temporar
 
 test('where the files are: RAM disks in memory, volumes named after the sandbox on disk', () => {
   const { stores } = table();
-  assert.deepEqual(stores.get('ram').tmpfs, { '/workspace': 'rw,exec,size=1g,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=512m,uid=1000,gid=1000,mode=755' });
+  assert.deepEqual(stores.get('ram').tmpfs(aSpec({ memMb: 768 })), { '/tmp': 'rw,exec,size=96m,mode=1777', '/workspace': 'rw,exec,size=384m,uid=1000,gid=1000,mode=755',
+    '/home/sandbox': 'rw,exec,size=192m,uid=1000,gid=1000,mode=755' }, 'shares of the memory of the sandbox');
   assert.deepEqual(stores.get('ram').mounts(NAME), {});
-  assert.deepEqual(stores.get('disk').tmpfs, {});
+  assert.deepEqual(stores.get('disk').tmpfs(aSpec({ memMb: 768 })), { '/tmp': 'rw,exec,size=192m,mode=1777' }, 'only /tmp is in memory');
   assert.deepEqual(stores.get('disk').mounts(NAME), { Mounts: [{ Type: 'volume', Source: `${NAME}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${NAME}-home`, Target: '/home/sandbox' },
     { Type: 'volume', Target: '/var/tmp', VolumeOptions: { Labels: { 'sleutel.tmp': '1' } } }] });
 });

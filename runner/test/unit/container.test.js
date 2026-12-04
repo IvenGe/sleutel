@@ -20,7 +20,9 @@ const spec = (net, storage) => aSpec({ id: 'e1', net, storage, hosts: net === 'l
 const KINDS = ['none', 'limited', 'open'].flatMap(net => ['ram', 'disk'].map(storage => [net, storage]));
 
 const FORWARD = 'while :; do socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; sleep 1; done & exec sleep infinity';
-const RAM_DISKS = { '/workspace': 'rw,exec,size=1g,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=512m,uid=1000,gid=1000,mode=755' };
+// The RAM disks of a sandbox with 600 MB of memory: shares of it, which leave the programs room to run.
+const RAM_DISKS = { '/tmp': 'rw,exec,size=75m,mode=1777', '/workspace': 'rw,exec,size=300m,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=150m,uid=1000,gid=1000,mode=755' };
+const DISK_TMP = { '/tmp': 'rw,exec,size=150m,mode=1777' };
 const VOLUMES = [{ Type: 'volume', Source: `${NAME}-ws`, Target: '/workspace' }, { Type: 'volume', Source: `${NAME}-home`, Target: '/home/sandbox' },
   { Type: 'volume', Target: '/var/tmp', VolumeOptions: { Labels: { 'sleutel.tmp': '1' } } }];
 
@@ -33,7 +35,7 @@ test('a sandbox without network, with its files in memory: the whole description
       NetworkMode: 'none', Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'],
       Memory: 629145600, MemorySwap: 629145600, NanoCpus: 1500000000, PidsLimit: 300, OomScoreAdj: 500,
       Ulimits: [{ Name: 'nofile', Soft: 4096, Hard: 8192 }, { Name: 'fsize', Soft: 536870912, Hard: 536870912 }],
-      Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777', ...RAM_DISKS },
+      Tmpfs: RAM_DISKS,
       LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },
     },
   });
@@ -48,7 +50,7 @@ test('a sandbox with the limited network and a workspace on disk: the whole desc
       NetworkMode: 'none', Init: true, ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'],
       Memory: 629145600, MemorySwap: 629145600, NanoCpus: 1500000000, PidsLimit: 300, OomScoreAdj: 500,
       Ulimits: [{ Name: 'nofile', Soft: 4096, Hard: 8192 }, { Name: 'fsize', Soft: 3145728000, Hard: 3145728000 }],
-      Tmpfs: { '/tmp': 'rw,exec,size=512m,mode=1777' },
+      Tmpfs: DISK_TMP,
       Mounts: VOLUMES,
       Binds: [`/srv/egress/${NAME}:/run/egress:ro`],
       LogConfig: { Type: 'none', Config: {} }, RestartPolicy: { Name: 'no' },
@@ -64,7 +66,7 @@ test('every sandbox is locked down the same way, whatever its network and storag
     assert.deepEqual([h.Init, h.ReadonlyRootfs, h.CapDrop, h.SecurityOpt], [true, true, ['ALL'], ['no-new-privileges']], where);
     assert.deepEqual([h.Memory, h.MemorySwap, h.NanoCpus, h.PidsLimit, h.OomScoreAdj], [600 * MB, 600 * MB, 1.5e9, 300, 500], where);  // no swap on top of its memory
     assert.deepEqual(h.Ulimits[0], { Name: 'nofile', Soft: 4096, Hard: 8192 }, where);
-    assert.equal(h.Tmpfs['/tmp'], 'rw,exec,size=512m,mode=1777', where);
+    assert.match(h.Tmpfs['/tmp'], /^rw,exec,size=\d+m,mode=1777$/, where);
     assert.deepEqual([h.LogConfig, h.RestartPolicy], [{ Type: 'none', Config: {} }, { Name: 'no' }], where);                  // Docker keeps no log and never restarts it
     assert.ok(!('Privileged' in h) && !('CapAdd' in h) && !('PortBindings' in h), where);
   }
@@ -87,10 +89,23 @@ test('the kind of storage decides where the workspace and the home folder are', 
   const { boxConfig } = parts();
   for (const net of ['none', 'limited', 'open']) {
     const ram = boxConfig(NAME, OWNER, spec(net, 'ram')).HostConfig, disk = boxConfig(NAME, OWNER, spec(net, 'disk')).HostConfig;
-    assert.deepEqual([ram.Tmpfs, ram.Mounts], [{ '/tmp': 'rw,exec,size=512m,mode=1777', ...RAM_DISKS }, undefined], net);
+    assert.deepEqual([ram.Tmpfs, ram.Mounts], [RAM_DISKS, undefined], net);
     // On disk: two volumes named after the sandbox, and one without a name for temporary files that goes with the container.
-    assert.deepEqual([disk.Tmpfs, disk.Mounts], [{ '/tmp': 'rw,exec,size=512m,mode=1777' }, VOLUMES], net);
+    assert.deepEqual([disk.Tmpfs, disk.Mounts], [DISK_TMP, VOLUMES], net);
   }
+});
+
+// What is on a RAM disk counts towards the memory of the sandbox and cannot be swapped out. RAM disks that could hold
+// more than the memory let a full workspace kill every later command, also the rm that would free it.
+test('the RAM disks of a sandbox together leave at least an eighth of its memory to its programs', () => {
+  const { boxConfig } = parts(), sizes = t => Object.values(t).map(o => +/size=(\d+)m/.exec(o)[1]);
+  for (const memMb of [128, 256, 512, 600, 768, 1024, 4096]) for (const storage of ['ram', 'disk']) {
+    const t = boxConfig(NAME, OWNER, { ...spec('none', storage), memMb }).HostConfig.Tmpfs, total = sizes(t).reduce((a, b) => a + b, 0);
+    assert.ok(total <= memMb * 7 / 8, `${storage} with ${memMb} MB: ${JSON.stringify(t)}`);
+    assert.ok(sizes(t).every(mb => mb >= 16), 'and each can hold something');
+  }
+  const t = boxConfig(NAME, OWNER, { ...spec('none', 'ram'), memMb: 1024 }).HostConfig.Tmpfs;
+  assert.deepEqual(sizes(t), [128, 512, 256], '/tmp an eighth, /workspace half, the home folder a quarter');
 });
 
 test('the largest file a command may write: 512 MB in memory, on disk the disk limit but never more than 4 GB', () => {
@@ -117,8 +132,8 @@ test('a part of a CPU is given to Docker in whole billionths', () => {
 test('a new kind of network or storage is a new entry in its table: this part does not change', () => {
   const { nets, stores, boxConfig } = parts();
   nets.set('lab', { ...nets.get('none'), cmd: ['sleep', '1d'], network: 'lab_net', binds: name => ({ Binds: [`/lab/${name}:/lab`] }) });
-  stores.set('scratch', { ...stores.get('ram'), fileMb: () => 1, tmpfs: { '/workspace': 'rw,size=1m' }, mounts: () => ({ Mounts: [{ Type: 'volume', Target: '/home/sandbox' }] }) });
+  stores.set('scratch', { ...stores.get('ram'), fileMb: () => 1, tmpfs: () => ({ '/workspace': 'rw,size=1m' }), mounts: () => ({ Mounts: [{ Type: 'volume', Target: '/home/sandbox' }] }) });
   const c = boxConfig(NAME, OWNER, aSpec({ net: 'lab', storage: 'scratch' }));
   assert.deepEqual([c.Cmd, c.HostConfig.NetworkMode, c.HostConfig.Binds], [['sleep', '1d'], 'lab_net', [`/lab/${NAME}:/lab`]]);
-  assert.deepEqual([c.HostConfig.Tmpfs, c.HostConfig.Mounts, c.HostConfig.Ulimits[1].Soft], [{ '/tmp': 'rw,exec,size=512m,mode=1777', '/workspace': 'rw,size=1m' }, [{ Type: 'volume', Target: '/home/sandbox' }], MB]);
+  assert.deepEqual([c.HostConfig.Tmpfs, c.HostConfig.Mounts, c.HostConfig.Ulimits[1].Soft], [{ '/workspace': 'rw,size=1m' }, [{ Type: 'volume', Target: '/home/sandbox' }], MB]);
 });

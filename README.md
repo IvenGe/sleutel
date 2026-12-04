@@ -120,7 +120,7 @@ every command the browser sends its description along, and the runner checks and
 | Extra packages | System (apt), Python (pip) and npm packages on top of the image, by name. The server installs them once, into an image of its own for that list (below). |
 | Start folder | Where commands start, for example `/workspace/project`. Until that folder exists they start in `/workspace`. |
 | Sandboxes | *One per chat* (thrown away with its files after a while without use) or *one shared workspace* that all chats in the environment use and that is kept on the server until you reset it. |
-| Storage | In memory (RAM disks, about 1 GB) or on disk with a size limit. A shared workspace is always on disk. |
+| Storage | In memory (RAM disks that take their room from the sandbox's memory: /workspace up to half of it, the home folder a quarter, /tmp an eighth) or on disk with a size limit. A shared workspace is always on disk. |
 | Network | *No network*, *limited* (only the listed hosts, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
 | Memory, CPU, processes, idle time | Within what the server allows. |
 | Setup script | Runs once, when the workspace is made: clone a repository, install packages. Progress shows in the chat, and the log is in Settings. A script that fails is tried again at the next start of the sandbox, so write it so that it can run twice. |

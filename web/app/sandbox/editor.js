@@ -37,7 +37,7 @@ export async function editEnv(e, preset) {
       { id: 'hFiles', type: 'heading', label: 'Sandboxes and their files' },
       { id: 'scope', label: 'Sandboxes', type: 'select', half: true, options: [['chat', 'A separate sandbox for every chat'], ['shared', 'One sandbox for all chats, files are kept', !canDisk]],
         help: 'A shared sandbox keeps its workspace until you reset it: right for a project you keep working on.' },
-      { id: 'storage', label: 'Files', type: 'select', half: true, show: v => v.scope !== 'shared', options: [['ram', 'In memory (about 1 GB)'], ['disk', 'On the disk of the server', !canDisk]],
+      { id: 'storage', label: 'Files', type: 'select', half: true, show: v => v.scope !== 'shared', options: [['ram', 'In memory (they take part of its memory)'], ['disk', 'On the disk of the server', !canDisk]],
         help: canDisk ? 'Either way they are gone when the sandbox of a chat is removed.' : 'Storing on disk is turned off on this server.' },
       { id: 'diskMb', label: 'Disk space, in MB', type: 'number', half: true, show: isDisk, placeholder: String(d.diskMb), attrs: { min: 256, max: cap.diskMb, step: 256 },
         help: `At most ${cap.diskMb} MB. A sandbox that goes over it is stopped; its files stay.` },
