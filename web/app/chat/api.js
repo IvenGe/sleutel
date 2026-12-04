@@ -8,13 +8,16 @@ import { formatFor } from './formats/index.js';
 export const headers = (p, key) => PROVIDERS[p].headers(key);
 // One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
 // thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,
-// temperature, quick), and signal to give up. An answer that is an error is thrown, as apiError makes it.
+// temperature, quick, strict), and signal to give up. An answer that is an error is thrown, as apiError makes it; with
+// quiet, at once and with its status only, without reading it (for a caller that only needs to know that it failed).
 export async function ask(p, q) {
   const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
   const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
-  if (!res.ok) throw await apiError(res, p);
+  if (!res.ok) throw q.quiet ? Object.assign(new Error(`Request failed (${res.status})`), { status: res.status, provider: p }) : await apiError(res, p);
   const got = call.read(await res.json());
-  return { text: splitThink(got.text).text, usage: got.usage };
+  // A text that is no string (a server may send it in parts) goes on as it came: the caller fails on it as it always
+  // has, after it took the tokens.
+  return { text: typeof got.text === 'string' ? splitThink(got.text).text : got.text, usage: got.usage };
 }
 export async function apiError(res, p) {
   let detail = '';

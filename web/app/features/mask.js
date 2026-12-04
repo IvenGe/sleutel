@@ -116,7 +116,7 @@ export async function detectNames(chat, text, signal, allowed) {                
   const model = routerModel(); if (!model || !text.trim()) return [];
   const system = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';
   let t;
-  try { t = (await ask('local', { model, system, text: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: 400, temperature: 0, signal })).text; }
+  try { t = (await ask('local', { model, system, text: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: 400, temperature: 0, strict: true, quiet: true, signal })).text; }
   catch (e) { if (e.status) return []; throw e; }                    // the local server said no: no names, but no failure either
   const m = t.match(/\[[\s\S]*?\]/);
   try { return (JSON.parse(m ? m[0] : '[]') || []).filter(x => typeof x === 'string' && x.trim().length > 1 && x.length < 60 && (allowed ? allowed.includes(x) : text.includes(x))); } catch { return []; }

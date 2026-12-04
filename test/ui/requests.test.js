@@ -9,6 +9,7 @@
 // without one.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
 const { pinned, request, steady } = require('./pinned');
 
@@ -192,7 +193,10 @@ for (const [provider, model] of SERVICES) {
     await use(provider, model); await set({ planMode: true }); await fresh();
     pin.check(`${provider}: the question for a work plan, then the reply`, await sent(2, () => ask('say: A small job.')));
     await set({ planMode: false, council: { on: true, rounds: 1 } }); await fresh();
-    pin.check(`${provider}: three agents answer, then the final reply`, await sent(4, () => ask('say: What do you think?'), { parallel: true }));
+    // The agents are asked side by side, and the final request lists their answers in the order they came back. All
+    // three say the same here, so the order shows only in the names above the answers: those are left out.
+    const agents = () => ['Analyst', 'Critic', 'Pragmatist'].map(name => [`### ${name}, round 1`, '### «an agent», round 1']);
+    pin.check(`${provider}: three agents answer, then the final reply`, await sent(4, () => ask('say: What do you think?'), { parallel: true, swaps: agents }));
   });
 }
 
@@ -250,5 +254,70 @@ for (const [provider, model] of [['anthropic', 'claude-sonnet-5'], ['openai', 'g
     pin.check(`${provider}: the mask: a second message`, await sent(2, () => ask('say: Thank Jan Peeters for me.')));
   });
 }
+
+// A local model server that answers every question that does not stream with an error status and then hangs on the
+// rest of that answer. With forward (the address of a pretend model) it passes everything else on to it: the list of
+// models and the streamed replies.
+async function saysNoThenHangs(forward) {
+  const sockets = new Set(), cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+  let questions = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+    const parts = [];
+    req.on('data', d => parts.push(d));
+    req.on('end', () => {
+      const body = Buffer.concat(parts);
+      let streams = false; try { streams = !!JSON.parse(body.toString() || '{}').stream; } catch {}
+      if (forward && (req.method !== 'POST' || streams)) {
+        const on = http.request(forward + req.url, { method: req.method, headers: { ...req.headers, host: new URL(forward).host } }, r => { res.writeHead(r.statusCode, { ...r.headers, ...cors }); r.pipe(res); });
+        on.on('error', () => res.destroy());
+        return on.end(body);
+      }
+      if (/\/models$/.test(req.url)) { res.writeHead(200, { ...cors, 'content-type': 'application/json' }); return res.end(JSON.stringify({ data: [{ id: 'hanging-model' }] })); }
+      questions++; res.writeHead(500, { ...cors, 'content-type': 'application/json' }); res.write('{"error": ');          // and nothing more
+    });
+  });
+  server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, questions: () => questions, close() { for (const s of sockets) s.destroy(); server.close(); } };
+}
+const localAt = url => ui.sl(async u => { const sl = window.__sl; sl.S.localUrl = u; sl.saveSettings(); await sl.refreshModels(); }, url);
+
+// The search for names gives up as soon as the local server says no, without reading the rest of that answer: a server
+// that says no and then hangs does not hold up the reply (the search may take 45 seconds).
+test('the privacy mask: a local server that says no and then hangs does not hold up the reply', async () => {
+  const local = await saysNoThenHangs();
+  try {
+    await localAt(local.url);
+    await use('anthropic', 'claude-sonnet-5'); await set({ mask: { on: true, detect: true, words: [] } }); await fresh();
+    const t0 = Date.now(), got = await sent(1, () => ask('say: Piet Janssens called.', 60000));
+    assert.ok(Date.now() - t0 < 15000, `the reply took ${Date.now() - t0} ms`);
+    assert.equal(got[0].to, 'anthropic /anthropic/v1/messages');
+    assert.equal(local.questions(), 1, 'the local model was asked for names once');
+  } finally {
+    local.close();
+    await ui.sl(() => { window.__sl.S.localUrl = ''; window.__sl.saveSettings(); });
+  }
+});
+
+// The name of a chat is given up in the same way: the chat is saved as named at once (the call has no time limit, and
+// a chat not saved as named is named again at its next reply once the page was loaded anew).
+test('the name of a chat: a local server that says no and then hangs', async () => {
+  const local = await saysNoThenHangs(app.url + 'local');
+  try {
+    await use('local', 'local-test-model'); await localAt(local.url);
+    await set({ autoTitle: true }); await fresh();
+    await ask('say: Hello from the test.', 60000);
+    await page.waitForFunction(() => {
+      const id = window.__sl.current().id, key = Object.keys(localStorage).find(k => /(^|\.)chats\.v1$/.test(k));
+      const kept = JSON.parse(localStorage.getItem(key) || '[]').find(c => c.id === id);
+      return !!kept && kept.titled === true;
+    }, null, { timeout: 5000, polling: 100 });
+    assert.equal(local.questions(), 1, 'the name of the chat was asked for once');
+  } finally {
+    local.close();
+    await ui.sl(() => { window.__sl.S.localUrl = ''; window.__sl.saveSettings(); });
+  }
+});
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

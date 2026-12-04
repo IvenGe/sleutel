@@ -35,11 +35,12 @@ test('a reply can be stopped halfway', async () => {
 });
 
 test('an error from the service is shown in plain words', async () => {
+  // A reply without steps shows no live dot while it waits, so the error itself is what is waited for.
   await ui.say('fail: 529 The service is overloaded right now.');
-  await ui.reply();
+  await ui.reply(/servers are busy right now/);
   assert.match(await ui.page.locator('.msg-error').last().innerText(), /servers are busy right now/);
   await ui.say('fail: 400 This model does not take that setting.');
-  await ui.reply();
+  await ui.reply(/This model does not take that setting/);
   assert.match(await ui.page.locator('.msg-error').last().innerText(), /This model does not take that setting/);
 });
 

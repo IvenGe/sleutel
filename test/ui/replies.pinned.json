@@ -598,6 +598,400 @@
    "effort": "medium"
   }
  ]
+},
+
+"anthropic: a turn that pauses seven times: the seventh pause ends the reply": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]},{"role":"assistant","content":[{"type":"text","text":"Part 0. "}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {"role":"assistant","content":[{"type":"text","text":"Part 0. "},{"type":"text","text":"Part 1. "}]}
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {"role":"assistant","content":[{"type":"text","text":"Part 0. "},{"type":"text","text":"Part 1. "},{"type":"text","text":"Part 2. "}]}
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [{"type":"text","text":"Part 0. "},{"type":"text","text":"Part 1. "},{"type":"text","text":"Part 2. "},{"type":"text","text":"Part 3. "}]
+   }
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [
+     {"type":"text","text":"Part 0. "},
+     {"type":"text","text":"Part 1. "},
+     {"type":"text","text":"Part 2. "},
+     {"type":"text","text":"Part 3. "},
+     {"type":"text","text":"Part 4. "}
+    ]
+   }
+  ],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {
+    "role": "assistant",
+    "content": [
+     {"type":"text","text":"Part 0. "},
+     {"type":"text","text":"Part 1. "},
+     {"type":"text","text":"Part 2. "},
+     {"type":"text","text":"Part 3. "},
+     {"type":"text","text":"Part 4. "},
+     {"type":"text","text":"Part 5. "}
+    ]
+   }
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Part 0. Part 1. Part 2. Part 3. Part 4. Part 5. Part 6. "}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":91,"out":35},
+   "effort": "medium",
+   "stopReason": "pause_turn"
+  }
+ ]
+},
+
+"anthropic: a stream that breaks off after a command was asked for: that round is forgotten": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [
+   {"role":"user","content":[{"type":"text","text":"Go."}]},
+   {"role":"assistant","content":[{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo kept"}}]},
+   {
+    "role": "user",
+    "content": [{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nran: echo kept\n\n--- stderr ---\n"}]
+   }
+  ]
+ ],
+ "ran": [{"command":"echo kept","timeout":60}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Whole."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true},
+    {"t":"cmd","command":"echo kept","done":true,"output":"ran: echo kept\n","exit":0,"ms":12,"note":""}
+   ],
+   "usage": {"in":32,"out":7},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"deepseek: a stream that breaks off after a command was asked for: that round is forgotten": {
+ "asked": [
+  [{"role":"user","content":"Go."}],
+  [{"role":"user","content":"Go."}],
+  [
+   {"role":"user","content":"Go."},
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [{"id":"call_«1»","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"echo kept\"}"}}],
+    "reasoning_content": "New thought."
+   },
+   {"role":"tool","tool_call_id":"call_«1»","content":"exit code: 0\n--- stdout ---\nran: echo kept\n\n--- stderr ---\n"}
+  ]
+ ],
+ "ran": [{"command":"echo kept","timeout":60}],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Whole."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "steps": [
+    {"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true},
+    {"t":"think","text":"New thought.","done":true},
+    {"t":"cmd","command":"echo kept","done":true,"output":"ran: echo kept\n","exit":0,"ms":12,"note":""}
+   ],
+   "usage": {"in":20,"out":4},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ]
+},
+
+"anthropic: more rounds of commands than one reply may have": {
+ "requests": 32,
+ "last": [
+  {"role":"assistant","content":[{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo 31"}}]},
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "toolu_«1»",
+     "content": "Not run: the limit of 30 command rounds for one reply was reached. Give your answer now with what you have."
+    }
+   ]
+  }
+ ],
+ "ran": [
+  "echo 1",
+  "echo 2",
+  "echo 3",
+  "echo 4",
+  "echo 5",
+  "echo 6",
+  "echo 7",
+  "echo 8",
+  "echo 9",
+  "echo 10",
+  "echo 11",
+  "echo 12",
+  "echo 13",
+  "echo 14",
+  "echo 15",
+  "echo 16",
+  "echo 17",
+  "echo 18",
+  "echo 19",
+  "echo 20",
+  "echo 21",
+  "echo 22",
+  "echo 23",
+  "echo 24",
+  "echo 25",
+  "echo 26",
+  "echo 27",
+  "echo 28",
+  "echo 29",
+  "echo 30"
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":""}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"cmd","command":"echo 30","done":true,"output":"ran: echo 30\n","exit":0,"ms":12,"note":""},
+    {"t":"cmd","command":"echo 31","done":true},
+    {"t":"cmd","command":"echo 32","done":true}
+   ],
+   "usage": {"in":320,"out":32},
+   "effort": "medium",
+   "stepCount": 32
+  }
+ ]
+},
+
+"local: errors of a local server, in its own words": {
+ "asked": [
+  [{"role":"user","content":"One."}],
+  [{"role":"user","content":"One."},{"role":"user","content":"Two."}],
+  [{"role":"user","content":"One."},{"role":"user","content":"Two."},{"role":"user","content":"Three."}]
+ ],
+ "replies": [
+  {"role":"assistant","content":[{"type":"text","text":""}],"provider":"local","model":"local-test-model","error":"The model crashed."},
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":""}],
+   "provider": "local",
+   "model": "local-test-model",
+   "error": "Your local server does not know this model or address. No such model."
+  },
+  {"role":"assistant","content":[{"type":"text","text":""}],"provider":"local","model":"local-test-model","error":"Request failed (400)"}
+ ]
+},
+
+"local: the name of a chat, with thinking written into it, in quotes and on two lines": {
+ "asked": [[{"role":"user","content":"Go."}],[{"role":"user","content":"User message:\nGo.\n\nStart of the reply:\nFine.\n\nTitle:"}]],
+ "replies": [{"role":"assistant","content":[{"type":"text","text":"Fine."}],"provider":"local","model":"local-test-model","effort":"medium","stopReason":"stop"}],
+ "title": "A Fine Title.\""
+},
+
+"anthropic: the name of a chat in the shape of chat completions": {
+ "asked": [[{"role":"user","content":[{"type":"text","text":"Go."}]}],[{"role":"user","content":"User message:\nGo.\n\nStart of the reply:\nFine.\n\nTitle:"}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Fine."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ],
+ "title": "Title In Choices"
+},
+
+"deepseek: the name of a chat in the shape of Anthropic, with a block that has no type": {
+ "asked": [[{"role":"user","content":"Go."}],[{"role":"user","content":"User message:\nGo.\n\nStart of the reply:\nFine.\n\nTitle:"}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Fine."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "usage": {"in":3,"out":1},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ],
+ "title": "Typeless Title"
+},
+
+"openai: the name of a chat that the service refuses": {
+ "asked": [[{"role":"user","content":"Go."}],[{"role":"user","content":"User message:\nGo.\n\nStart of the reply:\nFine.\n\nTitle:"}]],
+ "replies": [{"role":"assistant","content":[{"type":"text","text":"Fine."}],"provider":"openai","model":"gpt-6-sol","effort":"medium","stopReason":"stop"}],
+ "title": "Go."
+},
+
+"deepseek: three agents answer in the shape of Anthropic, with its names for the tokens": {
+ "asked": [[{"role":"user","content":"Go."}],[{"role":"user","content":"Go."}],[{"role":"user","content":"Go."}],[{"role":"user","content":"Go."}]],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Final."}],
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "steps": [
+    {"t":"agent","who":"Analyst","round":1,"label":"Analyst, round 1","reason":"deepseek-flash (DeepSeek)","text":"An answer in blocks.","done":true},
+    {"t":"agent","who":"Critic","round":1,"label":"Critic, round 1","reason":"deepseek-flash (DeepSeek)","text":"An answer in blocks.","done":true},
+    {
+     "t": "agent",
+     "who": "Pragmatist",
+     "round": 1,
+     "label": "Pragmatist, round 1",
+     "reason": "deepseek-flash (DeepSeek)",
+     "text": "An answer in blocks.",
+     "done": true
+    }
+   ],
+   "usage": {"in":30,"out":3},
+   "effort": "medium",
+   "stopReason": "stop"
+  }
+ ],
+ "spend": {"deepseek::deepseek-flash":{"in":63,"out":24,"n":4}}
+},
+
+"anthropic: three agents answer in the shape of chat completions, with thinking in it and its names for the tokens": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Final."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {"t":"agent","who":"Analyst","round":1,"label":"Analyst, round 1","reason":"Claude Sonnet 5 (Claude)","text":"An answer in choices.","done":true},
+    {"t":"agent","who":"Critic","round":1,"label":"Critic, round 1","reason":"Claude Sonnet 5 (Claude)","text":"An answer in choices.","done":true},
+    {
+     "t": "agent",
+     "who": "Pragmatist",
+     "round": 1,
+     "label": "Pragmatist, round 1",
+     "reason": "Claude Sonnet 5 (Claude)",
+     "text": "An answer in choices.",
+     "done": true
+    }
+   ],
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ],
+ "spend": {"anthropic::claude-sonnet-5":{"in":25,"out":14,"n":4}}
+},
+
+"anthropic: the privacy mask: the local server refuses to look for names, in the message and in a file": {
+ "asked": [
+  [{"role":"user","content":"Piet Janssens called."}],
+  [{"role":"user","content":"Candidate words and phrases found in a document, one per line:\nContact\nPiet Janssens\nBrussels Office"}],
+  [
+   {
+    "role": "user",
+    "content": [
+     {"type":"text","text":"<file name=\"team.txt\">\nContact: Piet Janssens at the Brussels Office, phone ⟦PHONE-1⟧.\n\n</file>"},
+     {"type":"text","text":"Piet Janssens called."}
+    ]
+   }
+  ]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Noted."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [{"t":"route","label":"Masked 1 private value","reason":"1 new","done":true}],
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+},
+
+"anthropic: three agents answer with their text in parts: their tokens count, then they are passed over": {
+ "asked": [
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}],
+  [{"role":"user","content":[{"type":"text","text":"Go."}]}]
+ ],
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Final."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "steps": [
+    {
+     "t": "agent",
+     "who": "Analyst",
+     "round": 1,
+     "label": "Analyst, round 1",
+     "reason": "Claude Sonnet 5 could not answer: Could not reach this site. Check your internet connection, then choose Retry. If the connection is fine, Anthropic may be refusing requests that c",
+     "text": "",
+     "done": true
+    },
+    {
+     "t": "agent",
+     "who": "Critic",
+     "round": 1,
+     "label": "Critic, round 1",
+     "reason": "Claude Sonnet 5 could not answer: Could not reach this site. Check your internet connection, then choose Retry. If the connection is fine, Anthropic may be refusing requests that c",
+     "text": "",
+     "done": true
+    },
+    {
+     "t": "agent",
+     "who": "Pragmatist",
+     "round": 1,
+     "label": "Pragmatist, round 1",
+     "reason": "Claude Sonnet 5 could not answer: Could not reach this site. Check your internet connection, then choose Retry. If the connection is fine, Anthropic may be refusing requests that c",
+     "text": "",
+     "done": true
+    }
+   ],
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ],
+ "spend": {"anthropic::claude-sonnet-5":{"in":25,"out":14,"n":4}}
 }
 }
 }

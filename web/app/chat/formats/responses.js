@@ -72,6 +72,9 @@ function start(ctx) {
   };
 }
 
+// Nothing in the page asks a single question in this format yet: a question to OpenAI needs no tools of the service,
+// so it goes out in chat completions (see formatFor). It is here so that the three formats keep the same members. It
+// reads only the shape of its own answers.
 function ask(q) {
   const asked = q.text != null ? [{ role: 'user', content: [{ type: 'input_text', text: q.text }] }] : (q.mask || same)(inputOf(q.messages));
   return {

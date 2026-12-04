@@ -37,7 +37,7 @@ export async function routeQuestion(history, signal, options) {
   const lines = history.slice(-7).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.role === 'user' ? plainText(m) : answerOf(m)).slice(0, 1200)}`);
   const latest = lines.pop() || '';
   const question = `Today is ${new Date().toISOString().slice(0, 10)}.\n\n${lines.length ? `Conversation so far:\n${lines.join('\n')}\n\n` : ''}Latest message:\n${latest}${/qwen/i.test(model) ? ' /no_think' : ''}`;
-  const { text } = await ask('local', { model, system: routerPrompt(options), text: question, limit: 1500, temperature: 0, signal });
+  const { text } = await ask('local', { model, system: routerPrompt(options), text: question, limit: 1500, temperature: 0, strict: true, signal });
   let d = null; const m = text.match(/\{[\s\S]*?\}/); if (m) { try { d = JSON.parse(m[0]); } catch {} }
   const word = String((d && (d.model || d.route)) || text).toLowerCase();
   let pick = options.find(o => o.key.toLowerCase() === word.trim()) || options.filter(o => word.includes(o.key.toLowerCase())).sort((x, y) => y.key.length - x.key.length)[0];
@@ -63,7 +63,7 @@ export async function shortenHistory(chat, history, signal) {
     const fresh = earlier.slice(had ? had.n : 0).map(line).join('\n');
     const model = routerModel();
     const question = `${had ? `Summary so far:\n${had.text}\n\nNew messages since then:\n` : 'Conversation:\n'}${fresh}${/qwen/i.test(model) ? ' /no_think' : ''}`;
-    notes = (await ask('local', { model, system: BRIEF_PROMPT, text: question, limit: 2500, temperature: 0, signal })).text.trim();
+    notes = (await ask('local', { model, system: BRIEF_PROMPT, text: question, limit: 2500, temperature: 0, strict: true, signal })).text.trim();
     if (!notes) throw new Error('empty summary');
     chat.brief = { n: earlier.length, text: notes };
   }

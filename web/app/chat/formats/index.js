@@ -48,7 +48,12 @@
 //   limit                a cap on the answer that every service is told
 //   temperature          sent when given
 //   quick                a few words, fast: what the provider knows to make such a call quick goes along
-// A call:  { url, headers, body, read(json) -> { text, usage: { in, out } } }
+//   strict               the answer counts only in the shape of this format (the helpers that ask the local model have
+//                        always read it so)
+// A call:  { url, headers, body, read(json) -> { text, usage: { in, out } } }. read takes an answer the way the page has
+//   always taken one, whichever format asked: the first choice of chat completions, or else the text blocks of
+//   Anthropic, with the tokens under the names of either (see wholeAnswer in shared.js). The Responses format, which
+//   nothing in the page asks a single question in yet, reads only its own shape.
 import { anthropic } from './anthropic.js';
 import { responses } from './responses.js';
 import { completions } from './completions.js';

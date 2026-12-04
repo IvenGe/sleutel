@@ -1,7 +1,7 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, parseArgs, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, firstChoice, parseArgs, same, showCommand, wholeAnswer } from './shared.js';
 
 const messagesOf = (list, provider) => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim()))).map(m => {
   if (m.role === 'assistant') return { role: 'assistant', content: answerOf(m) };
@@ -72,8 +72,9 @@ function ask(q) {
     body: { model: q.model, ...(q.quick ? {} : { stream: false }), ...(q.temperature != null ? { temperature: q.temperature } : {}),
       ...(q.limit ? { max_tokens: q.limit } : {}), messages: [{ role: 'system', content: q.system }, ...asked], ...(q.quick ? q.provider.quick : {}) },
     read(j) {
-      const u = j.usage || {}, first = j.choices && j.choices[0];
-      return { text: (first && first.message && first.message.content) || '', usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0 } };
+      if (!q.strict) return wholeAnswer(j, q.quick);
+      const u = j.usage || {};
+      return { text: firstChoice(j), usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0 } };
     },
   };
 }

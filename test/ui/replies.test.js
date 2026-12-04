@@ -5,10 +5,11 @@
 // error halfway, tools of the service itself, a tool call that arrives in pieces, every way a reply can stop.
 // Pinned are the conversation as each request carried it and the reply as the page keeps it (text, steps,
 // sources, tokens, how it stopped). The commands of the sandbox computer are answered here too, so these tests
-// need no sandbox runner.
+// need no sandbox runner. The single questions around a reply (the name of the chat, the agents of a discussion,
+// the search for names) get their whole answers from the same list, in any shape a service might send.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 const { pinned, steady } = require('./pinned');
 const { A, C, R } = require('../mock/events');      // the events of the three kinds of stream, in short
 
@@ -33,8 +34,23 @@ const ended = n => page.waitForFunction(had => {
   const c = window.__sl.current(), m = c && c.messages[c.messages.length - 1];
   return !!m && c.messages.length >= had + 2 && m.role === 'assistant' && !m.pending && document.getElementById('send').getAttribute('aria-label') === 'Send message';
 }, n, { timeout: 60000, polling: 50 });
+const until = async (ok, ms = 10000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) await sleep(50); };
+const whole = json => ({ status: 200, json });                       // one whole answer, as JSON
+// The name of the chat is asked for after the reply has ended: wait until it was answered and the page took it.
+const titled = async scene => {
+  await until(() => !waiting.length);
+  await page.waitForFunction(t => window.__sl.current().title !== t, (scene.say || ['Go.'])[0].slice(0, 48), { timeout: 3000, polling: 50 }).catch(() => {});
+  return { title: await ui.sl(() => window.__sl.current().title) };
+};
+// What the replies cost, per service and model (a scene that pins it starts from nothing).
+const spent = async () => ({ spend: await ui.sl(() => Object.values(window.__sl.S.spend.days).reduce((all, day) => ({ ...all, ...day }), {})) });
+const attach = async files => { await page.setInputFiles('#file', files); await page.waitForFunction(n => document.querySelectorAll('#chips .chip').length === n, files.length); };
+const AGENTS = { council: { on: true, rounds: 1, mix: false }, spend: { days: {}, budget: 0 } };
+const run = (n, command) => [A.start(), A.block(0, { type: 'tool_use', id: `toolu_${n}`, name: 'run_command', input: {} }, A.json(JSON.stringify({ command }))), A.end('tool_use', 1)];
 
 // A scene: the settings, what the user says (one message unless told otherwise) and the answers, one per request.
+// Optional: before() runs in the new chat before the first message; also(scene) adds what else is pinned; digest(seen)
+// keeps the part of a long scene that matters.
 const SCENES = [
   /* ---- Anthropic Messages ---- */
   { name: 'anthropic: thinking with a signature, text in pieces, tokens read from the cache', model: ANTHROPIC, answers: [[
@@ -135,6 +151,43 @@ const SCENES = [
       R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }),
       R.done({ type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'run_command' }), R.completed(15, 5)],
     [R.text('Done.'), R.completed(25, 2)]] },
+
+  /* ---- the rarer turns of a reply ---- */
+  { name: 'anthropic: a turn that pauses seven times: the seventh pause ends the reply', model: ANTHROPIC, set: { webSearch: true }, answers: Array.from({ length: 7 }, (_, i) =>
+    [A.start({ input_tokens: 10 + i, output_tokens: 1 }), A.block(0, { type: 'text', text: '' }, A.text(`Part ${i}. `)), A.end('pause_turn', 2 + i)]) },
+  { name: 'anthropic: a stream that breaks off after a command was asked for: that round is forgotten', model: ANTHROPIC, set: COMPUTER, answers: [
+    [A.start({ input_tokens: 10 }), A.block(0, { type: 'thinking', thinking: '' }, A.think('Lost thought.'), A.sign('sig-lost')), A.block(1, { type: 'text', text: '' }, A.text('Lost words.')),
+      A.block(2, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo lost"}')), { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } },
+      { type: 'error', error: { type: 'api_error', message: 'Upstream connection error' } }],
+    [A.start({ input_tokens: 12 }), A.block(0, { type: 'tool_use', id: 'toolu_2', name: 'run_command', input: {} }, A.json('{"command":"echo kept"}')), A.end('tool_use', 3)],
+    A.said('Whole.', 'end_turn', 4)] },
+  { name: 'deepseek: a stream that breaks off after a command was asked for: that round is forgotten', model: DEEPSEEK, set: COMPUTER, answers: [
+    [C.d({ reasoning_content: 'Lost thought.' }), C.d({ content: 'Lost words.' }), C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"command":"echo lost"}')] }), { error: { message: 'Upstream connection error' } }],
+    [C.d({ reasoning_content: 'New thought.' }), C.d({ tool_calls: [C.call(0, 'call_2', 'run_command', '{"command":"echo kept"}')] }), C.d({}, 'tool_calls'), C.usage(12, 3)],
+    [C.d({ content: 'Whole.' }), C.d({}, 'stop'), C.usage(20, 4)]] },
+  { name: 'anthropic: more rounds of commands than one reply may have', model: ANTHROPIC, set: COMPUTER, answers: Array.from({ length: 32 }, (_, i) => run(i + 1, `echo ${i + 1}`)),
+    digest: ({ asked, ran, replies }) => ({ requests: asked.length, last: asked[asked.length - 1].slice(-2), ran: ran.map(r => r.command), replies: replies.map(m => ({ ...m, steps: m.steps.slice(-3), stepCount: m.steps.length })) }) },
+  { name: 'local: errors of a local server, in its own words', model: LOCAL, say: ['One.', 'Two.', 'Three.'], answers: [
+    { status: 500, json: { error: { message: 'The model crashed.' } } }, { status: 404, json: { error: { message: 'No such model.' } } }, { status: 400, json: {} }] },
+
+  /* ---- single questions with one whole answer ---- */
+  { name: 'local: the name of a chat, with thinking written into it, in quotes and on two lines', model: LOCAL, set: { autoTitle: true }, also: titled, answers: [
+    [C.d({ content: 'Fine.' }), C.d({}, 'stop')], whole({ choices: [{ message: { content: '<think>What to call it?</think>"A Fine Title."\nand more' } }] })] },
+  { name: 'anthropic: the name of a chat in the shape of chat completions', model: ANTHROPIC, set: { autoTitle: true }, also: titled, answers: [
+    A.said('Fine.'), whole({ choices: [{ message: { content: 'Title In Choices' } }] })] },
+  { name: 'deepseek: the name of a chat in the shape of Anthropic, with a block that has no type', model: DEEPSEEK, set: { autoTitle: true }, also: titled, answers: [
+    [C.d({ content: 'Fine.' }), C.d({}, 'stop'), C.usage(3, 1)], whole({ content: [{ type: 'thinking', thinking: 'Hm.' }, { text: 'Typeless ' }, { type: 'text', text: 'Title' }] })] },
+  { name: 'openai: the name of a chat that the service refuses', model: OPENAI, set: { autoTitle: true }, also: titled, answers: [
+    [C.d({ content: 'Fine.' }), C.d({}, 'stop')], { status: 500, json: { error: { message: 'No titles today.' } } }] },
+  { name: 'deepseek: three agents answer in the shape of Anthropic, with its names for the tokens', model: DEEPSEEK, set: AGENTS, also: spent, answers: [
+    ...Array.from({ length: 3 }, () => whole({ content: [{ type: 'text', text: 'An answer in blocks.' }], usage: { input_tokens: 11, output_tokens: 7 } })), [C.d({ content: 'Final.' }), C.d({}, 'stop'), C.usage(30, 3)]] },
+  { name: 'anthropic: three agents answer in the shape of chat completions, with thinking in it and its names for the tokens', model: ANTHROPIC, set: AGENTS, also: spent, answers: [
+    ...Array.from({ length: 3 }, () => whole({ choices: [{ message: { content: '<think>Hm.</think>An answer in choices.' } }], usage: { prompt_tokens: 5, completion_tokens: 3 } })), A.said('Final.')] },
+  { name: 'anthropic: three agents answer with their text in parts: their tokens count, then they are passed over', model: ANTHROPIC, set: AGENTS, also: spent, answers: [
+    ...Array.from({ length: 3 }, () => whole({ choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }], usage: { prompt_tokens: 5, completion_tokens: 3 } })), A.said('Final.')] },
+  { name: 'anthropic: the privacy mask: the local server refuses to look for names, in the message and in a file', model: ANTHROPIC, set: { mask: { on: true, detect: true, words: [] } },
+    before: async () => { await ui.use(...LOCAL); await ui.use(...ANTHROPIC); await attach([{ name: 'team.txt', mimeType: 'text/plain', buffer: Buffer.from('Contact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n') }]); },
+    say: ['Piet Janssens called.'], answers: [{ status: 500, json: { error: { message: 'The local model fell over.' } } }, { status: 503, json: { error: { message: 'Still down.' } } }, A.said('Noted.')] },
 ];
 
 before(async () => {
@@ -159,12 +212,15 @@ beforeEach(async () => { waiting.length = 0; asked.length = 0; ran.length = 0; a
 
 for (const scene of SCENES) test(scene.name, async () => {
   await ui.use(...scene.model); await set(scene.set || {}); await page.click('#newChat');
+  if (scene.before) await scene.before();
   waiting.push(...scene.answers);
   for (const text of scene.say || ['Go.']) { const n = await messages(); await ui.say(text); await ended(n); }
+  const more = scene.also ? await scene.also(scene) : {};
   assert.equal(waiting.length, 0, 'the page did not ask for every answer');
   const replies = await ui.sl(() => window.__sl.current().messages.filter(m => m.role === 'assistant'));
   // The instructions are pinned by requests.test.js; how long a lost connection took differs from run to run.
-  const seen = steady({ asked: asked.map(b => (b.messages || b.input).filter(m => m.role !== 'system')), ...(ran.length ? { ran } : {}), replies });
+  const all = { asked: asked.map(b => (b.messages || b.input).filter(m => m.role !== 'system')), ...(ran.length ? { ran } : {}), replies, ...more };
+  const seen = steady(scene.digest ? scene.digest(all) : all);
   pin.check(scene.name, JSON.parse(JSON.stringify(seen).replace(/after \d+ s\b/g, 'after «n» s')));
 });
 

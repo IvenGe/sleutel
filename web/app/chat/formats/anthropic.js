@@ -1,7 +1,7 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, pretty, same, showCommand } from './shared.js';
+import { commandStep, pretty, same, showCommand, wholeAnswer } from './shared.js';
 
 const messagesOf = list => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
   .map(m => ({ role: m.role, content: m.content.map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: b.type, source: b.source }).filter(b => b.type !== 'text' || b.text.trim()) }))
@@ -94,8 +94,9 @@ function ask(q) {
   const asked = q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages));
   return {
     url: q.base + '/messages', headers: q.headers,
-    body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: asked },
+    body: { model: q.model, max_tokens: q.limit || q.room, ...(q.temperature != null ? { temperature: q.temperature } : {}), system: q.system, messages: asked },
     read(j) {
+      if (!q.strict) return wholeAnswer(j, q.quick);
       const u = j.usage || {};
       return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''),
         usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };

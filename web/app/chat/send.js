@@ -252,7 +252,7 @@ async function nameChat(chat) {
     const reply = (maskOn(chat, p) ? maskText(chat, answerOf(last)) : answerOf(last)).slice(0, 600);
     const sys = 'You name conversations. Reply with a title of 2 to 6 words in the same language as the user message. No quotes, no final punctuation, nothing else.';
     const question = `User message:\n${first}\n\nStart of the reply:\n${reply}\n\nTitle:`;
-    const { text } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true });
+    const { text } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true, quiet: true });
     const t = text.trim().replace(/^["'“”]+|["'“”.]+$/g, '').split('\n')[0].slice(0, 70);
     if (t && app.chats.includes(chat)) { chat.title = unmaskText(chat, t); saveChats(); renderList(); paintTop(); }
   } catch {} finally { saveChats(); }

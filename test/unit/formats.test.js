@@ -150,6 +150,9 @@ test('the same question gets the same answer through all three formats', async (
     assert.equal(mock.FORMATS[name].read(call.body).said, 'What is this about?', name);
     assert.deepEqual(call.read(whole(name, call.body, { text: 'A title', usage: { in: 3, out: 2 } })), { text: 'A title', usage: { in: 3, out: 2 } }, name);
     assert.deepEqual(call.read({}), { text: '', usage: { in: 0, out: 0 } }, `${name}: an answer with nothing in it`);
+    // A temperature goes to every service when it is given, and only then.
+    assert.equal(format.ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'Name it.', text: 'What?', limit: 50, temperature: 0.5 }).body.temperature, 0.5, name);
+    assert.equal('temperature' in call.body, false, name);
     // A conversation instead of one text goes through the mask, the instructions do not.
     const masked = format.ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'About Jan.', messages: [user('Hello Jan')], room: 30,
       mask: part => JSON.parse(JSON.stringify(part).replace('Jan', '⟦NAME-1⟧')) });
@@ -438,6 +441,34 @@ test('responses: function calls and the next input; how a reply stops; what fail
   assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), true, 'a stream that just ends is a whole reply here');
 });
 
+test('a step that grows or ends is painted again: the events after which each format asks for that', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  // The page paints new text and a new step by itself. What it cannot see is a step it already shows that changes:
+  // thinking that grows, a search or a tool that gets its results, a block or an item that ends.
+  const counted = (name, p, events, over) => {
+    const { wire, seen } = began(FORMATS[name], PROVIDERS[p], over);
+    return events.map(ev => { const before = seen.repaints; feed(wire, ev); return seen.repaints - before; });
+  };
+  const all = { searches: 5, connectors: CONNECTORS, tools: [RUN] }, stop = index => ({ type: 'content_block_stop', index });
+  assert.deepEqual(counted('anthropic', 'anthropic', [A.start(), A.open(0, { type: 'thinking', thinking: '' }), A.delta(0, A.think('Hm.')), A.delta(0, A.think(' Yes.')), A.delta(0, A.sign('sig')), stop(0),
+    A.open(1, { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} }), A.delta(1, A.json('{"query":"x"}')), stop(1),
+    A.open(2, { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] }), stop(2),
+    A.open(3, { type: 'mcp_tool_use', id: 'mcptoolu_1', name: 'list', server_name: 'github', input: {} }), stop(3), A.open(4, { type: 'mcp_tool_result', tool_use_id: 'mcptoolu_1', content: [] }), stop(4),
+    A.open(5, { type: 'text', text: '' }), A.delta(5, A.text('Hi.')), A.delta(5, A.cite('https://a.test/', 'A')), stop(5),
+    A.open(6, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }), A.delta(6, A.json('{"command":"ls"}')), stop(6), A.end('tool_use', 3)], all),
+  [0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0]);
+  assert.deepEqual(counted('responses', 'openai', [R.think('rs_1', 0, 'Plan'), R.think('rs_1', 0, ' A.'), R.think('rs_1', 1, 'Plan B.'),
+    R.added({ type: 'web_search_call', id: 'ws_1' }), R.done({ type: 'web_search_call', id: 'ws_1', action: { query: 'x' } }), R.done({ type: 'web_search_call', id: 'ws_nobody', action: {} }),
+    R.added({ type: 'mcp_call', id: 'mcp_1', server_label: 'github', name: 'list' }), R.done({ type: 'mcp_call', id: 'mcp_1', arguments: '{}', output: 'x' }),
+    R.added({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '' }), { type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '{}' },
+    R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{}' }), R.text('Hi.'), R.cite({ type: 'url_citation', url: 'https://a.test/' }), R.completed(1, 1)], all),
+  [1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
+  // Chat completions: every piece of thinking, and every piece of a tool call (two calls in one chunk: two).
+  assert.deepEqual(counted('chat', 'deepseek', [C.d({ role: 'assistant', content: '' }), C.d({ reasoning_content: 'Hm' }), C.d({ reasoning: 'm.' }), C.d({ content: 'Hi.' }),
+    C.d({ tool_calls: [C.call(0, 'call_1', 'run_', '')] }), C.d({ tool_calls: [C.call(0, '', 'command', '{}'), C.call(1, 'call_2', 'run_command', '{}')] }), C.d({}, 'tool_calls'), C.usage(1, 1)], { tools: [RUN] }),
+  [0, 1, 1, 0, 1, 2, 0, 0]);
+});
+
 /* ---- one question, one answer ---- */
 test('a question: the body each kind of caller sends, per format', async () => {
   const { FORMATS, PROVIDERS } = await loadAll();
@@ -455,13 +486,42 @@ test('a question: the body each kind of caller sends, per format', async () => {
   same(FORMATS.chat.ask(q('deepseek', agent)).body, { model: 'model-1', stream: false, messages: [system, ...began(FORMATS.chat, PROVIDERS.deepseek, { messages: TALK }).first().messages] });
   // The router, the shortening and the search for names ask the local model: a cap on the answer, and no chance.
   same(FORMATS.chat.ask(q('local', { text: 'Hello', limit: 1500, temperature: 0 })).body, { model: 'model-1', stream: false, temperature: 0, max_tokens: 1500, messages: [system, hello] });
-  same(FORMATS.anthropic.ask(q('anthropic', { text: 'Hello', limit: 1500, room: 30 })).body, { model: 'model-1', max_tokens: 1500, system: 'Do it.', messages: [hello] });
+  same(FORMATS.anthropic.ask(q('anthropic', { text: 'Hello', limit: 1500, room: 30, temperature: 0 })).body, { model: 'model-1', max_tokens: 1500, temperature: 0, system: 'Do it.', messages: [hello] });
   same(FORMATS.responses.ask(q('openai', { text: 'Hello', limit: 1500, temperature: 0 })).body, { model: 'model-1', store: false, input: [{ role: 'user', content: [{ type: 'input_text', text: 'Hello' }] }], instructions: 'Do it.', temperature: 0, max_output_tokens: 1500 });
   assert.deepEqual([FORMATS.anthropic, FORMATS.chat, FORMATS.responses].map(f => f.ask(q('openai', quick)).url), [BASE + '/messages', BASE + '/chat/completions', BASE + '/responses']);
-  // What an answer says: text blocks only, and the tokens in the words of the format.
-  assert.deepEqual(FORMATS.anthropic.ask(q('anthropic', quick)).read({ content: [{ type: 'thinking', thinking: 'Hm.' }, { type: 'text', text: 'A ' }, { type: 'text', text: 'title' }], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } }),
-    { text: 'A title', usage: { in: 7, out: 8 } });
-  assert.deepEqual(FORMATS.chat.ask(q('local', quick)).read({ choices: [{ message: { content: '<think>Hm.</think>A title' } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }), { text: '<think>Hm.</think>A title', usage: { in: 3, out: 2 } });
+});
+
+test('a question: its answer is read the way the page has always read one, whatever shape it comes in', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const read = (name, p, more, answer) => FORMATS[name].ask({ provider: PROVIDERS[p], base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', text: 'Hello', room: 30, ...more }).read(answer);
+  // Anthropic's shape, with a block that has text but no type; the shape of chat completions; tokens under the names of the other.
+  const blocks = { content: [{ type: 'thinking', thinking: 'Hm.' }, { type: 'text', text: 'A ' }, { text: 'typeless ' }, { type: 'text', text: 'title' }], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } };
+  const choices = { choices: [{ message: { content: '<think>Hm.</think>A title' } }], content: [{ type: 'text', text: 'not this' }], usage: { prompt_tokens: 3, completion_tokens: 2 } };
+  const mixed = { content: [{ type: 'text', text: 'Mixed.' }], usage: { input_tokens: 0, prompt_tokens: 5, output_tokens: 0, completion_tokens: 6 } };
+  const parts = { choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }] };
+  for (const [name, p] of [['anthropic', 'anthropic'], ['chat', 'deepseek'], ['chat', 'local']]) {
+    const was = `${name} for ${p}`;
+    // An agent, a work plan, a second model: the first choice, or else the blocks typed as text.
+    assert.deepEqual(read(name, p, {}, blocks), { text: 'A title', usage: { in: 7, out: 8 } }, was);
+    assert.deepEqual(read(name, p, {}, choices), { text: '<think>Hm.</think>A title', usage: { in: 3, out: 2 } }, was);
+    assert.deepEqual(read(name, p, {}, mixed), { text: 'Mixed.', usage: { in: 5, out: 6 } }, was);
+    assert.deepEqual(read(name, p, {}, {}), { text: '', usage: { in: 0, out: 0 } }, was);
+    // Text in parts goes on as it came (the callers fail on it, as they always have).
+    assert.deepEqual(read(name, p, {}, parts).text, parts.choices[0].message.content, was);
+    // The name of a chat (quick): every block with text counts, typed or not, and text in parts becomes words.
+    assert.deepEqual(read(name, p, { quick: true }, blocks), { text: 'A typeless title', usage: { in: 7, out: 8 } }, was);
+    assert.deepEqual(read(name, p, { quick: true }, choices).text, '<think>Hm.</think>A title', was);
+    assert.equal(read(name, p, { quick: true }, parts).text, '[object Object]', was);
+  }
+  // The helpers that ask the local model (strict): only the shape of the format counts, with its own names for the tokens.
+  assert.deepEqual(read('chat', 'local', { strict: true }, choices), { text: '<think>Hm.</think>A title', usage: { in: 3, out: 2 } });
+  assert.deepEqual(read('chat', 'local', { strict: true }, blocks), { text: '', usage: { in: 0, out: 0 } });
+  assert.deepEqual(read('chat', 'local', { strict: true }, mixed), { text: '', usage: { in: 5, out: 6 } });
+  assert.deepEqual(read('anthropic', 'anthropic', { strict: true }, blocks), { text: 'A title', usage: { in: 7, out: 8 } });
+  assert.deepEqual(read('anthropic', 'anthropic', { strict: true }, choices), { text: 'not this', usage: { in: 0, out: 0 } });
+  // The Responses format, which no single question of the page uses yet, reads its own shape.
+  const output = { output: [{ type: 'reasoning', summary: [] }, { type: 'message', content: [{ type: 'output_text', text: 'A ' }, { type: 'refusal', refusal: 'x' }, { type: 'output_text', text: 'title' }] }], usage: { input_tokens: 4, output_tokens: 2 } };
+  assert.deepEqual(read('responses', 'openai', {}, output), { text: 'A title', usage: { in: 4, out: 2 } });
 });
 
 /* ---- the stream itself ---- */
