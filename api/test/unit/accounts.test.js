@@ -121,14 +121,29 @@ test('activeDirs leaves out who could no longer sign in, however short ago they 
   list.push('former@example.com'); assert.deepEqual(accounts.activeDirs().sort(), [ann, former].sort());      // back on the list: counts again
 });
 
-test('activeDirs: a folder from before the day was kept counts from the first look, so no task stops at an upgrade', () => {
-  const { accounts, files, clock, writes } = setup(), dir = folderOf('old@example.com');
-  files.disk.set(dir + '/meta.json', { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z' });      // made almost two years ago
-  assert.deepEqual(accounts.activeDirs(), [dir]);
-  assert.deepEqual(files.disk.get(dir + '/meta.json'), { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z', seenAt: '2023-11-14' });
-  accounts.activeDirs(); assert.equal(writes.n, 1);                                             // written once, not at every look
-  clock.tick(30 * DAY); assert.deepEqual(accounts.activeDirs(), [dir]);
-  clock.tick(2 * DAY); assert.deepEqual(accounts.activeDirs(), []);                             // never came by in a month after the upgrade
+test('activeDirs: a folder from before the day was kept counts from the last trace of a visit, not from the upgrade', () => {
+  const { accounts, files, clock } = setup(), at = (email, made) => { const dir = folderOf(email); files.disk.set(dir + '/meta.json', { email, createdAt: made }); return dir; };
+  const NOW = clock.now(), left = at('left@example.com', '2022-01-01T00:00:00.000Z'), busy = at('busy@example.com', '2022-01-01T00:00:00.000Z'), fresh = at('fresh@example.com', '2023-11-10T08:00:00.000Z');
+  const coder = at('coder@example.com', '2022-01-01T00:00:00.000Z'), reader = at('reader@example.com', '2022-01-01T00:00:00.000Z');
+  files.times.set(left + '/settings.json', Date.UTC(2023, 5, 1));                              // last changed something in June
+  files.times.set(busy + '/settings.json', Date.UTC(2023, 5, 1)); files.times.set(busy + '/projects.json', NOW - 10 * DAY);
+  files.times.set(coder + '/sandbox-log.jsonl', NOW - 2 * DAY); files.times.set(reader + '/kb', NOW - 3 * DAY);
+  // the server writes these itself (a task does), so they say nothing about a visit
+  for (const f of ['/index.json', '/tasks.json', '/chats/tasktask-1.json', '/spend.json', '/shares.json']) files.times.set(left + f, NOW - 3600e3);
+  assert.deepEqual(accounts.activeDirs().sort(), [busy, coder, fresh, reader].sort());       // the folder of someone made four days ago counts from that day
+  clock.tick(21 * DAY); assert.deepEqual(accounts.activeDirs().sort(), [coder, fresh, reader].sort());      // 31 days after the last change of the projects
+  clock.tick(10 * DAY); assert.deepEqual(accounts.activeDirs(), []);
+  accounts.open('left@example.com');                                                            // who comes back is counted from that visit
+  assert.deepEqual(accounts.activeDirs(), [left]);
+});
+
+test('activeDirs writes nothing, so a folder that cannot be written keeps nobody out of the round', () => {
+  const { accounts, files } = setup(), old = folderOf('old@example.com');
+  const bob = accounts.open('bob@example.com').dir;
+  files.disk.set(old + '/meta.json', { email: 'old@example.com', createdAt: '2023-11-01T00:00:00.000Z' });      // from before the day was kept
+  const tried = fullDisk(files);                                                                // and the disk takes no writes
+  assert.deepEqual(accounts.activeDirs().sort(), [bob, old].sort());
+  assert.equal(tried.n, 0); assert.deepEqual(files.disk.get(old + '/meta.json'), { email: 'old@example.com', createdAt: '2023-11-01T00:00:00.000Z' });
 });
 
 test('activeDirs leaves out a folder that does not say whose it is, or when its owner was seen', () => {

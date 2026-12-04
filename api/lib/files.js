@@ -17,5 +17,6 @@ module.exports = function createFiles({ now, pid }) {
   const exists = f => fs.existsSync(f);
   const remove = f => { try { fs.unlinkSync(f); } catch {} };                         // a file that is not there is fine
   const names = dir => { try { return fs.readdirSync(dir); } catch { return []; } };  // a folder that is not there holds nothing
-  return { readJson, writeJson, exists, remove, names };
+  const modified = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };   // when a file or folder last changed; 0 when it is not there
+  return { readJson, writeJson, exists, remove, names, modified };
 };

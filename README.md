@@ -58,7 +58,8 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 
 Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
 `ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
-are kept and pick up again at the next visit. With encryption turned on in the app the server runs no task either,
+are kept and pick up again at the next visit. The day of the last visit is kept in `meta.json`; for a folder from
+before that was kept, the newest of the settings, projects, knowledge files and sandbox log stands in for it. With encryption turned on in the app the server runs no task either,
 and writes nothing for one: it cannot read the user's keys, and question and answer would have to be kept readable.
 Such a task says `paused: encryption is on` and picks up when encryption is turned off.
 

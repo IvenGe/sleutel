@@ -1366,6 +1366,29 @@ test('the scheduler does no work for someone who could no longer sign in, or who
   } finally { await app.stop(); }
 });
 
+test('for a folder from before the day of a visit was kept, the scheduler counts from the last trace of a visit, not from the upgrade', async () => {
+  const s = scheduled('from-before', '2026-03-27T10:15:30Z'), say = name => `say: At noon, for ${name}, from before.`, sent = name => sentTo(say(name)).length;
+  const folder = name => path.join(s.dir, 'users', ownerOf(name + '@example.com'));
+  // Two people of an installation from before: the note of who they are has no day of a last visit. Both have a task
+  // for noon that the key of the site pays for. One changed a setting last week, the other last changed anything in June.
+  for (const [name, last] of [['recent', '2026-03-20T09:00:00Z'], ['gone', '2025-06-01T12:00:00Z']]) {
+    const put = (f, v) => { fs.mkdirSync(folder(name), { recursive: true }); fs.writeFileSync(path.join(folder(name), f), JSON.stringify(v)); };
+    put('meta.json', { email: name + '@example.com', createdAt: '2025-01-10T09:00:00.000Z' });
+    put('settings.json', { rev: 1, data: { theme: 'dark' } }); fs.utimesSync(path.join(folder(name), 'settings.json'), new Date(last), new Date(last));
+    put('tasks.json', { tasks: [task('tick-' + name, { time: '12:00', prompt: say(name), nextRun: Date.parse('2026-03-27T11:00:00Z') })] });
+  }
+  const app = await s.start();
+  try {
+    s.set('2026-03-27T11:00:05Z');                                                         // noon in Brussels
+    await until(() => sent('recent') === 1, 'the task of who was there last week'); await rounds();
+    assert.equal(sent('gone'), 0, 'the task of someone who left in June ran, on the key of the site');
+    for (const name of ['recent', 'gone']) assert.equal(JSON.parse(fs.readFileSync(path.join(folder(name), 'meta.json'), 'utf8')).seenAt, undefined, 'the scheduler wrote a visit that did not take place');
+    await ok(who(app, 'gone@example.com').get('/me'));                                     // she comes back: her task picks up, once
+    await until(() => sent('gone') === 1, 'the task of who came back'); await rounds();
+    assert.equal(sent('gone'), 1);
+  } finally { await app.stop(); }
+});
+
 test('a task that is still running when its time comes is not written down as done; it runs when it is free', async () => {
   const s = scheduled('still-busy', '2026-03-27T10:15:30Z'), app = await s.start();
   try {

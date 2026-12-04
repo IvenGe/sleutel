@@ -12,10 +12,12 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 }
 
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
+// times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 function fakeFiles(disk = new Map()) {
-  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map();
   return {
-    disk,
+    disk, times,
+    modified: f => times.get(f) || 0,
     readJson: (f, d) => (disk.has(f) ? copy(disk.get(f)) : d),
     writeJson: (f, v) => { disk.set(f, copy(v)); },
     exists: f => disk.has(f),

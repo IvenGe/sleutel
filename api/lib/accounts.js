@@ -45,16 +45,26 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   }
   // The folders of all users.
   const dirs = () => files.names(usersDir).map(u => path.join(usersDir, u));
+  // What a visit leaves in a folder and the server never writes by itself: the settings, the projects, the knowledge
+  // files and the sandbox log. (Chats, their index, the list of tasks and the list of links are written by tasks or
+  // by the server as well.)
+  const TRACES = ['settings.json', 'projects.json', 'kb', 'sandbox-log.jsonl'];
+  // The day someone was seen last, as a moment (midnight UTC); not a number when the note makes no sense. A folder
+  // from before the day was kept has no such note: there the newest trace of a visit stands in for it, or the day
+  // the folder was made. That day can be too early, never too late: someone who left long ago gets no more runs,
+  // and someone who came by without changing anything is counted again from their next visit.
+  function lastSeen(dir, meta) {
+    if (meta.seenAt !== undefined) return Date.parse(meta.seenAt);
+    return Date.parse(day(Math.max(Date.parse(meta.createdAt) || 0, ...TRACES.map(f => files.modified(path.join(dir, f))))));
+  }
   // The folders of the users the server still works for while they are not there (the scheduler): people who
   // could still sign in and who came by in the last awayDays days. Without this, the tasks of someone who left
-  // would run for good, on the key of the site, with nobody who can see or stop them.
+  // would run for good, on the key of the site, with nobody who can see or stop them. Nothing is written here.
   function activeDirs() {
     return dirs().filter(dir => {
       const meta = files.readJson(metaFile(dir), null);
       if (!meta || typeof meta.email !== 'string' || !mayEnter(meta.email)) return false;
-      // A folder from before the day was kept: it counts from now, so nobody's tasks stop at an upgrade.
-      if (meta.seenAt === undefined) { files.writeJson(metaFile(dir), { ...meta, seenAt: day(now()) }); return true; }
-      return now() - Date.parse(meta.seenAt) < (awayDays + 1) * 86400e3;      // the day is kept, not the hour: the day itself still counts
+      return now() - lastSeen(dir, meta) < (awayDays + 1) * 86400e3;      // the day is kept, not the hour: the day itself still counts
     });
   }
   // The settings the user saved in the app; nothing when there are none.

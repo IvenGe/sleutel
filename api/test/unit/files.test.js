@@ -72,3 +72,11 @@ test('exists, remove and names', t => {
   assert.deepEqual(files.names(path.join(dir, 'kb')), ['other.json']);
   assert.deepEqual(files.names(path.join(dir, 'kb', 'other.json')), []);      // a file holds no names
 });
+
+test('modified gives when a file or a folder was changed last, and 0 for what is not there', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'kb', 'doc.json'), then = new Date('2025-06-01T12:00:00Z');
+  assert.equal(files.modified(f), 0); assert.equal(files.modified(path.join(dir, 'kb')), 0);
+  files.writeJson(f, {}); fs.utimesSync(f, then, then);
+  assert.equal(files.modified(f), then.getTime());
+  assert.ok(Math.abs(files.modified(path.join(dir, 'kb')) - Date.now()) < 60000);      // a folder changes when a file in it comes or goes
+});
