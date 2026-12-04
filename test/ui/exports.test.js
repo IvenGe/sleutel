@@ -4,11 +4,24 @@
 // the page's JSZip, PDF with the page's PDF reader.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
+const fs = require('fs'), os = require('os'), path = require('path');
 const { stack, open, done } = require('./lib');
 
 let app, ui;
-before(async () => { app = await stack(); ui = await open(app); await ui.use('anthropic', 'claude-haiku-5-5'); });
+// The fonts a PDF borrows characters from are fetched by the page, which needs the header that lets it read a file of
+// another site. lib.js keeps the files of the CDN without it, so the fonts are served here, from the same folder.
+const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
+async function fonts(route) {
+  const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
+  try {
+    if (!fs.existsSync(file)) { const res = await route.fetch(); if (!res.ok()) return route.fulfill({ response: res }); fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
+    await route.fulfill({ body: fs.readFileSync(file), contentType: 'font/ttf', headers: { 'access-control-allow-origin': '*' } });
+  } catch { await route.abort().catch(() => {}); }
+}
+before(async () => {
+  app = await stack(); ui = await open(app); await ui.use('anthropic', 'claude-haiku-5-5');
+  await ui.ctx.route(/^https:\/\/cdn\.jsdelivr\.net\/npm\/.*\.ttf$/, fonts);
+});
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ================= what the tests share ================= */
@@ -33,6 +46,36 @@ async function chatMenu(name, entry) {
 }
 // The blocks the page's Markdown reader makes of a text: type, and the text of headings and code.
 const blocks = md => ui.sl(md => marked.lexer(md).filter(t => t.type !== 'space').map(t => t.type + (t.type === 'heading' || t.type === 'code' ? ': ' + t.text : '')), md);
+// Chooses a format in the Download menu of the last reply.
+async function downloadReply(format) {
+  await ui.page.locator('.msg-assistant .msg-actions button', { hasText: 'Download reply' }).last().click();
+  await ui.page.locator('.menu button').filter({ hasText: format }).first().click();
+}
+// Takes the message off the screen, so that waiting for the next one does not find the one before it.
+const quiet = () => ui.sl(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+const toast = re => ui.page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 60000 })
+  .catch(async () => { throw new Error(`waited for the message ${re}, the last one was: ${await ui.sl(() => document.getElementById('toast').textContent)}`); });
+// The text of a PDF as the page's PDF reader finds it: pieces of text, each with the font it is drawn in (the name the
+// font has in the file, without the tag of its subset). pdfmake draws word by word; neighbours in one font are one piece.
+async function pdfText(bytes) {
+  return ui.sl(async b64 => {
+    const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+    if (!window.pdfjsLib) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = PDFJS + 'pdf.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
+    const doc = await window.pdfjsLib.getDocument({ data: Uint8Array.from(atob(b64), c => c.charCodeAt(0)), isEvalSupported: false }).promise, out = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n); await page.getOperatorList();
+      for (const it of (await page.getTextContent()).items) {
+        if (!it.str) continue;
+        const font = String(page.commonObjs.get(it.fontName).name).replace(/^[A-Z]{6}\+/, ''), last = out[out.length - 1];
+        if (last && last.font === font) last.text += it.str; else out.push({ text: it.str, font });
+      }
+    }
+    return out;
+  }, bytes.toString('base64'));
+}
+// The font a piece of text is drawn in; fails when it is not in the PDF as one piece.
+const fontOf = (pieces, text) => { const p = pieces.find(x => x.text.includes(text)); assert.ok(p, `"${text}" is not in the PDF: ${JSON.stringify(pieces.map(x => x.text))}`); return p.font; };
 // The parts of a Word or Excel file (a zip), as text.
 const unzip = (bytes, names) => ui.sl(async ([b64, names]) => { const z = await JSZip.loadAsync(b64, { base64: true }); return Promise.all(names.map(n => z.file(n).async('string'))); }, [bytes.toString('base64'), names]);
 
@@ -57,4 +100,56 @@ test('a reply that stopped inside a code block in a list item is closed inside t
   await addChat('Cut off list', [['user', 'how?'], ['assistant', '1. Run this:\n   ```bash\n   ls -la'], ['user', 'And then?']]);
   const md = await download(() => chatMenu('Cut off list', 'Download as Markdown'));
   assert.deepEqual(await blocks(md.bytes.toString('utf8')), ['heading: Cut off list', 'heading: You', 'paragraph', 'heading: Claude Haiku 5.5', 'list', 'heading: You', 'paragraph']);
+});
+
+/* ================= a reply as a PDF ================= */
+
+const RICH = `# Quarterly report 中文 ✅
+
+Entities: 5&nbsp;km &mdash; 10&euro; &copy; 2026 &lt;tag&gt; AT&T.
+
+Emoji 🚀 and arrows → ← ✓ ✗ and a warning ⚠️ done.
+
+Inline \`code_span()\` here.
+
+\`\`\`python app.py
+def f(x):
+    return x < 3 and "a&b"   # → returns
+\`\`\`
+
+| Name | Note |
+|------|------|
+| Apples | ✓ cheap |
+`;
+
+test('a reply as a PDF draws arrows, check marks, emoji and Chinese in fonts that have them, code in a monospaced font, and entities as their characters', async () => {
+  await addChat('Export test', [['user', 'make a report'], ['assistant', RICH]]);
+  await quiet();
+  const pdf = await download(() => downloadReply('PDF'));
+  assert.equal(pdf.name, 'export-test.pdf');
+  await toast(/^export-test\.pdf downloaded$/);
+  const pieces = await pdfText(pdf.bytes), all = pieces.map(p => p.text).join(' ');
+  assert.equal(fontOf(pieces, 'Quarterly report'), 'Roboto-Medium');
+  assert.equal(fontOf(pieces, '中文'), 'NotoSansSC-Regular');
+  assert.equal(fontOf(pieces, '✅'), 'NotoEmoji-Regular');
+  assert.equal(fontOf(pieces, '🚀'), 'NotoEmoji-Regular');
+  assert.equal(fontOf(pieces, '⚠'), 'NotoEmoji-Regular');
+  for (const ch of ['→', '←', '✓', '✗']) assert.equal(fontOf(pieces, ch), 'DejaVuSans', ch);
+  assert.equal(fontOf(pieces, 'code_span()'), 'DejaVuSansMono');
+  assert.equal(fontOf(pieces, 'def f(x):'), 'DejaVuSansMono');
+  assert.equal(fontOf(pieces, '# '), 'DejaVuSansMono', 'an arrow in the code stays in the font of the code, which has it');
+  assert.match(all, /5\s+km — 10€ © 2026 <tag> AT&T\./);
+  assert.doesNotMatch(all, /&nbsp;|&mdash;|&euro;|&copy;|&lt;/);
+  // The same text as a Word document: the entities are characters there too.
+  const word = await download(() => downloadReply('Word document'));
+  const [doc] = await unzip(word.bytes, ['word/document.xml']);
+  assert.match(doc, /Entities: 5\u00a0km — 10€ © 2026 &lt;tag&gt; AT&amp;T\./);
+});
+
+test('a PDF with characters that no font of it has says so when it is saved', async () => {
+  await addChat('Thai notes', [['user', 'hello in Thai?'], ['assistant', 'In Thai: สวัสดี, said with a smile.']]);
+  await quiet();
+  const pdf = await download(() => downloadReply('PDF'));
+  await toast(/^thai-notes\.pdf downloaded\. The PDF shows ส วั ดี as empty boxes; a Word document shows them\.$/);      // each letter as it is read, with its vowel
+  assert.equal(fontOf(await pdfText(pdf.bytes), 'said with a smile'), 'Roboto-Regular');
 });

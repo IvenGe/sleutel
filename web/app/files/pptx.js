@@ -1,7 +1,7 @@
 // A reply as a PowerPoint presentation.
 import { S } from '../core/settings.js';
 import { loadLib } from './libs.js';
-import { unesc } from './docx.js';
+import { unesc } from './escape.js';
 import { flat } from './pdf.js';
 
 /* ---- Markdown -> PowerPoint (PptxGenJS, loaded the first time you use it) ---- */
