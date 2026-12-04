@@ -304,6 +304,49 @@ test('the newest five backups stay whole; of older ones only a vhost that differ
   assert.match(fs.readFileSync(path.join(w.backups, stamp(2), 'sleutel.conf'), 'utf8'), /added by hand/);
 });
 
+test('backups of runs that stopped before they copied the data do not push older copies of the data out', async () => {
+  for (const d of fs.readdirSync(w.backups)) fs.rmSync(path.join(w.backups, d), { recursive: true });
+  const stamp = i => `sleutel-2026020${i}-120000`;
+  // Six runs that copied the data, then three that stopped before they did (a build that failed, for example).
+  for (let i = 1; i <= 9; i++) {
+    const d = path.join(w.backups, stamp(i)); fs.mkdirSync(d);
+    for (const f of ['index.html', 'api.env', 'sleutel.conf']) fs.writeFileSync(path.join(d, f), 'old ' + f);
+    if (i <= 6) fs.writeFileSync(path.join(d, 'sleutel_data.tgz'), 'old data ' + i);
+  }
+  const r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  const withData = fs.readdirSync(w.backups).filter(d => fs.existsSync(path.join(w.backups, d, 'sleutel_data.tgz'))).sort();
+  assert.deepEqual(withData.slice(0, 4), [stamp(3), stamp(4), stamp(5), stamp(6)], 'the four newest copies of the data before this run stay');
+  assert.equal(withData.length, 5, 'with the one of this run, and no other');
+  for (const i of [7, 8, 9]) assert.deepEqual(fs.readdirSync(path.join(w.backups, stamp(i))).sort(), ['api.env', 'index.html', 'sleutel.conf'], `${stamp(i)} stays whole`);
+});
+
+test('nginx that refuses its configuration is a failed check, also when this run did not change that configuration', async () => {
+  w.change(s => { s.faults.nginxRefuses = true; });
+  const r = await w.install([]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /!! nginx does not accept its configuration \(see above\) and was not asked to load it again\./);
+  assert.match(r.out, /^ {2}FAILED {2}nginx: its configuration does not pass nginx -t, so nginx would not start again \(see above\)$/m);
+  assert.ok(!lines(r).includes('exec nginx_schreiffaut_webserver nginx -s reload'), 'nginx was not asked to load it');
+  assert.match(lastLine(r), /^FAILED: 1 of the checks above did not pass/);
+  assert.doesNotMatch(r.out, /^Done\./m);
+  assert.deepEqual(w.names(), PARTS, 'the containers were replaced all the same: they work');
+});
+
+test('a vhost of --nginx that nginx refuses: the one from before is put back, and the run says FAILED', async () => {
+  const original = fs.readFileSync(w.conf, 'utf8'), byHand = original + '\n# location /anthropic/ { ... }   added by hand\n';
+  fs.writeFileSync(w.conf, byHand);
+  w.change(s => { s.faults.nginxRefuses = true; });
+  try {
+    const r = await w.install(['--nginx']);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /The vhost from before this\n {3}run was put back; the new one is in .*\/sleutel\.conf\.refused/);
+    assert.equal(fs.readFileSync(w.conf, 'utf8'), byHand);
+    assert.match(r.out, /^ {2}FAILED {2}nginx: the vhost of this run was refused, so the vhost from before is still in use$/m);
+    assert.match(lastLine(r), /^FAILED: 1 of the checks above did not pass/);
+  } finally { fs.writeFileSync(w.conf, original); }
+});
+
 test('a check that fails is marked FAILED, the last line says so, and the exit status is 1', async () => {
   w.sandbox.answer = (route, body) => route === '/run' && body.env.id === 'check-none' ? { stdout: '0\n42\n', stderr: '' } : null;      // commands run as root: that must never pass
   let r = await w.install([]);

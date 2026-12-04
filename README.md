@@ -226,9 +226,9 @@ fails stops the run and says what was wrong.
    the last one).
 3. Tries the settings files on the new images, because Docker refuses a file with a line such as
    `export NAME=value` or `NAME = value`, and checks that the runner may use the Docker socket.
-4. Adds a copy of the data volume to the backup. Without that copy the update does not go on. The newest five
-   backups are kept whole; of older ones only a copy of a vhost that differs from the one in use stays, because
-   it may hold what was added by hand.
+4. Adds a copy of the data volume to the backup. Without that copy the update does not go on. The backups with the
+   newest five copies of the data are kept whole, and so is every backup made after them; of older ones only a
+   copy of a vhost that differs from the one in use stays, because it may hold what was added by hand.
 5. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
    and the limited sandboxes share, and the runner token in `/root/.sleutel-runner-token`.
 6. Replaces `sleutel_egress`, `sleutel_runner` and `sleutel_api`. The containers that run are stopped and set aside
@@ -240,7 +240,8 @@ fails stops the run and says what was wrong.
 7. Copies in the page (see below), and writes the nginx vhost when there is none yet. nginx is only asked to load a
    configuration that passes `nginx -t`: a new vhost that it refuses is taken away again (or the one from before
    is put back), so the other sites on that nginx are not at risk. On a server without IPv6 the vhost listens on
-   IPv4 only.
+   IPv4 only. A configuration that nginx refuses, also one this script did not change, makes the run end with
+   `FAILED`: nginx would not start again with it.
 8. Runs checks: nginx serves the page and its scripts, the API answers and refuses a request without a login, and
    a sandbox of each kind (no network, limited network, on disk) runs a command. Every check prints `ok` or
    `FAILED`. The last line is `Done.` only when all of them passed; otherwise it starts with `FAILED` and the exit

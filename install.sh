@@ -291,12 +291,14 @@ try_settings() {
   exit 1
 }
 
-# Of older backups only what cannot be made again is kept. The newest five stay whole. Of the ones before those, the
-# data, the page and the settings go; a copy of a vhost stays when it differs from the one in use, because it may
-# hold what was added to it by hand.
+# Of older backups only what cannot be made again is kept. The newest five copies of the data stay whole, and so does
+# every backup after the oldest of those five (a run that stopped before it copied the data leaves a small one, which
+# must not push a copy of the data out). Of the backups before those, the data, the page and the settings go; a copy
+# of a vhost stays when it differs from the one in use, because it may hold what was added to it by hand.
 prune_backups() {
-  local d
-  ls -1d "$BACKUPS"/sleutel-[0-9]*-[0-9]*/ 2>/dev/null | LC_ALL=C sort -r | tail -n +6 | while read -r d; do
+  local d n=0
+  ls -1d "$BACKUPS"/sleutel-[0-9]*-[0-9]*/ 2>/dev/null | LC_ALL=C sort -r | while read -r d; do
+    if [ $n -lt 5 ]; then [ ! -s "$d"sleutel_data.tgz ] || n=$((n + 1)); continue; fi
     rm -f "$d"sleutel_data.tgz "$d"index.html "$d"api.env "$d"sleutel.conf.refused
     [ ! -f "$d"sleutel.conf ] || ! cmp -s "$d"sleutel.conf "$CONF/sleutel.conf" || rm -f "$d"sleutel.conf
     rmdir "$d" 2>/dev/null || true
@@ -608,12 +610,15 @@ if [ $NGOK = 1 ]; then
 elif [ $WROTE = 0 ]; then
   echo "!! nginx does not accept its configuration (see above) and was not asked to load it again. This script did not"
   echo "   change that configuration; the new page is in place."
+  # Sleutel works, but nginx, and every site on it, would not start again: the run must not end with "Done.".
+  bad "nginx: its configuration does not pass nginx -t, so nginx would not start again (see above)"
 else
   cp -a "$CONF/sleutel.conf" "$BACKUP/sleutel.conf.refused"
   if [ -f "$BACKUP/sleutel.conf" ]; then
     cp -a "$BACKUP/sleutel.conf" "$CONF/sleutel.conf"
     echo "!! nginx does not accept its configuration with the new vhost in it (see above). The vhost from before this"
     echo "   run was put back; the new one is in $BACKUP/sleutel.conf.refused"
+    bad "nginx: the vhost of this run was refused, so the vhost from before is still in use"
   else
     rm -f "$CONF/sleutel.conf"
     echo "nginx does not accept its configuration with the vhost in it (see above), so the vhost was taken away again;"
