@@ -4,17 +4,18 @@ import { xesc } from './escape.js';
 
 // After the '=', optional spaces and a sign, a formula starts with a function and its '(', a reference (B2, $B$2, B:B,
 // Summary!B2), a number, a quote or '('.
-const START = /^\s*[+-]?\s*(?:[A-Za-z_][\w.]*\(|\$?[A-Za-z]{1,3}\$?\d+(?![\w.(])|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}(?![\w.(])|[A-Za-z_][\w.]*!|\.?\d|["'(])/;
-// Two words or numbers with only spaces between them, as in prose: "same as last year", "5 apples".
-const PROSE = /[\p{L}\p{N}_.$%)]\s+[\p{L}\p{N}_.$(]/u;
+const START = /^\s*[+-]?\s*(?:[A-Za-z_][\w.]*\(|\$?[A-Za-z]{1,3}\$?\d+(?![\w.(])|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}(?![\w.(])|[A-Za-z_][\w.]*!\$?[A-Za-z]{1,3}[$:\d]|\.?\d|["'(])/;
+// A word, number, string or closing parenthesis followed by spaces and then not by an operator, as in prose: "same as
+// last year", "5 apples", a number and the sign of its unit. A formula has an operator between two of them.
+const PROSE = /[\p{L}\p{N}_.$%)]\s+[^\s+\-*\/^&=<>,;:)%]/u;
 
 // Can the text of a cell be a formula? '=SUM(B2:B3)' and '=C2+C3' can. '=> cheap', '= same as last year' and '== done'
 // cannot: written as formulas they show an error where the reader should see the text.
 export function isFormula(text) {
   if (!/^=./s.test(text) || !START.test(text.slice(1))) return false;
-  // A string ("a ""b""") or a quoted sheet name ('Q1 2025') is one operand; one that is not closed is no formula, and
-  // neither are parentheses that do not pair.
-  const bare = text.slice(1).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, 'Q');
+  // A string ("a ""b""") or a quoted sheet name ('Q1 2025'!) is one operand; any other quote means no formula, and
+  // so do parentheses that do not pair.
+  const bare = text.slice(1).replace(/"(?:[^"]|"")*"/g, 'Q').replace(/'(?:[^']|'')*'!/g, 'Q!');
   if (/["']/.test(bare) || PROSE.test(bare)) return false;
   let depth = 0;
   for (const ch of bare) { if (ch === '(') depth++; else if (ch === ')' && --depth < 0) return false; }
