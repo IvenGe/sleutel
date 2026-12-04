@@ -16,7 +16,8 @@ test('isFormula: a formula starts with a function, a reference, a number, a quot
 test('isFormula: text that starts with "=" but reads as prose, or cannot be worked out, is no formula', async () => {
   const { isFormula } = await load();
   for (const t of ['=> cheap', '= same as last year', '== done', '=', '= ', '=-', '=====', '=TRUE', '=Total', '=5 apples', '=1+1 is 2', '=A1 is the total',
-    '=SUM(A1:A3) and more', '="a" b', '="open', '=SUM(A1', '=A1)', '=€5', '=ab1cd', '=5 äpfel', 'A1=B1', 'plain', ''])
+    '=SUM(A1:A3) and more', '="a" b', '="open', '=SUM(A1', '=A1)', '=\u20AC5', '=ab1cd', '=5 \u00E4pfel', '=20 \u20AC', '=-5 \u00B0C', "='hello'", '=Wow! great',
+    '=(see below)', '=A1 (note)', 'A1=B1', 'plain', ''])
     assert.ok(!isFormula(t), t);
 });
 
