@@ -9,7 +9,7 @@ import { envById, envGone, envName, envNet, envOfChat, NET_TEXT, sbxEnvs, seedEn
 import { envSummary, sbxLoad } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
 import { openTerminal } from './terminal.js';
-import { openSettingsTab } from '../ui/settings-pages.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 
@@ -48,6 +48,6 @@ export function openComputerMenu() {
     { label: 'Terminal', sub: current() ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, run: () => openTerminal(cur, current()) },
     { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, run: () => sbxLoad().then(envFromRepo) },
-    { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsTab('auto') },
+    { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsAt('setSandbox') },     // the box of sandbox/settings.js
   ], { note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
 }

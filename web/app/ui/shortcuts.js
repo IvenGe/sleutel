@@ -38,6 +38,8 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+// Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
+let listOpen = () => false;
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
   if (mod && e.shiftKey && k === 'o') { e.preventDefault(); newChat(); }
@@ -55,6 +57,6 @@ function onKey(e) {
   else if (mod && e.key === 'End' && !typing(e.target)) { e.preventDefault(); toBottom(); }
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
-  else if (e.key === 'Escape' && e.target === $('input') && app.streaming && $('slash').hidden && !dlg && !menuEl) { e.preventDefault(); app.streaming.controller.abort(); }
+  else if (e.key === 'Escape' && e.target === $('input') && app.streaming && !listOpen() && !dlg && !menuEl) { e.preventDefault(); app.streaming.controller.abort(); }
 }
-export function wireShortcuts() { document.addEventListener('keydown', onKey); }
+export function wireShortcuts(isListOpen = listOpen) { listOpen = isListOpen; document.addEventListener('keydown', onKey); }

@@ -1,0 +1,448 @@
+'use strict';
+// The general parts of the screen and the lists that main.js hands them: the lines of the + menu, the pills above the
+// message box, the / list, the pages of Settings and what is painted again when another chat is opened. Each test reads
+// what the page shows and compares it with what the page showed before these parts were given their lists. The first test
+// is about the settings of a brand-new browser, so it has to run first.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, page;
+before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+// The menu that is open, a line of text per row: '# Tools' for a heading, '= …' for the note under the menu, and for an
+// item '{icon} label · sub [right] ✓', where the icon is named after its key in core/icons.js and '>' marks the arrow.
+const menuLines = () => page.evaluate(async () => {
+  const { I } = await import('/app/core/icons.js');
+  const shape = html => { const t = document.createElement('template'); t.innerHTML = html; const s = t.content.querySelector('svg'); return s ? s.innerHTML : ''; };
+  const icons = new Map(Object.entries(I).map(([k, v]) => [shape(typeof v === 'function' ? v() : v), k]));
+  return [...document.querySelector('.menu').children].map(n => {
+    if (n.classList.contains('menu-head')) return '# ' + n.textContent;
+    if (n.classList.contains('menu-note')) return '= ' + n.textContent;
+    const label = n.querySelector('span'), sub = label.querySelector('.menu-sub'), icon = n.querySelector(':scope > svg'), right = n.querySelector('.right');
+    return [icon ? `{${icons.get(icon.innerHTML) || '?'}} ` : '', label.childNodes[0].textContent, sub ? ' · ' + sub.textContent : '',
+      right ? ` [${right.textContent}${right.querySelector('svg') ? '>' : ''}]` : '', n.querySelector('.check') ? ' ✓' : ''].join('');
+  });
+});
+const closeAll = async () => { for (let i = 0; i < 4 && await page.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await page.keyboard.press('Escape'); };
+const plusMenu = async () => { await closeAll(); await page.click('#attach'); await page.waitForSelector('.menu'); const lines = await menuLines(); await closeAll(); return lines; };
+// The pills as 'text — title', with '(off)' in front of a pill that is greyed out.
+const pills = () => page.evaluate(() => [...document.querySelectorAll('#modes .pill')].map(p => `${p.classList.contains('is-off') ? '(off) ' : ''}${p.querySelector('.pill-text').textContent} — ${p.title}`));
+const slashList = async text => {
+  await page.fill('#input', text); await page.waitForSelector('#slash:not([hidden])');
+  return page.evaluate(() => [...document.querySelectorAll('#slash button')].map(b => `${b.querySelector('b').textContent} — ${b.querySelector('span').textContent}`));
+};
+// The list closes itself 150 ms after the message box loses the focus (to a dialog, say): that must have happened before the
+// next command is typed, or it closes the list of that one.
+const run = async command => { await page.waitForTimeout(200); await page.fill('#input', command); await page.waitForSelector('#slash:not([hidden])'); await page.press('#input', 'Enter'); };
+const S = (fn, arg) => ui.sl(fn, arg);
+const stillWriting = () => page.evaluate(() => document.querySelector('#send').getAttribute('aria-label') === 'Stop reply');
+
+const KEYS = ['keys', 'localUrl', 'localKey', 'effort', 'effortOk', 'provider', 'name', 'theme', 'system', 'maxTokens', 'autoTitle', 'fileHint', 'model', 'models',
+  'sideClosed', 'skills', 'connectors', 'saved', 'saveWeb', 'tierModels', 'memory', 'compare', 'readLinks', 'voice', 'spend', 'sandbox', 'prompts', 'mask', 'council'];
+test('a new browser stores its settings with their keys in the same order as before, here and on the server', async () => {
+  const got = await S(async () => {
+    const k = Object.keys(localStorage).find(x => /settings\.v1$/.test(x)), sync = await window.__sl.sync.api('GET', '/sync?since=0');
+    return { live: Object.keys(window.__sl.S), stored: Object.keys(JSON.parse(localStorage.getItem(k))), server: sync.settings ? Object.keys(sync.settings.data) : null };
+  });
+  assert.deepEqual(got.live, KEYS);
+  assert.deepEqual(got.stored, KEYS);
+  assert.deepEqual(got.server, KEYS.filter(k => k !== 'sideClosed'));      // whether the sidebar is closed stays on the device
+});
+
+const PLUS_TOP = ['{clip} Add files or photos [Ctrl+U]', '{camera} Take a screenshot', '{spark} Create · Diagrams, presentations, images, charts and more',
+  '{slashIco} Prompts · Your own commands, type / in the box'];
+const PLUS_END = ['#  ', '{gear} Settings · Memory, usage and costs, appearance, voice, scheduled tasks'];
+test('the + menu: its lines, group by group, before anything is switched on', async () => {
+  assert.deepEqual(await plusMenu(), [...PLUS_TOP,
+    '{folder} Add to project',
+    '# Tools',
+    '{skill} Skills [ >]',
+    '{plug} Connectors [ >]',
+    '{leaf} Save tokens · Your local model answers first [ >]',
+    '{list} Work plan · Big tasks are split into steps and done one by one [ >]',
+    '{agents} Multi-agent · Several agents discuss, then one answer [ >]',
+    '{shield} Privacy mask · Cloud models see ⟦NAME-1⟧ instead of real names [ >]',
+    '{cols} Compare models · Answers from 2 or 3 models side by side [ >]',
+    '{terminal} Computer · Sleutel runs commands in an isolated Linux sandbox [ >]',
+    '# Web',
+    '{research} Research · Many searches, then a report with sources',
+    '{link} Read links · Pages you paste a link to are read for the model ✓',
+    '{globe} Web search',
+    ...PLUS_END]);
+});
+
+test('a browser that cannot share its screen has no screenshot line in the + menu', async () => {
+  await S(() => { navigator.mediaDevices.getDisplayMedia = undefined; });
+  try { assert.deepEqual((await plusMenu()).slice(0, 3), [PLUS_TOP[0], PLUS_TOP[2], PLUS_TOP[3]]); }
+  finally { await S(() => { delete navigator.mediaDevices.getDisplayMedia; }); }
+  assert.equal((await plusMenu())[1], PLUS_TOP[1]);
+});
+
+test('the / list: the saved prompts first, then the commands in their order', async () => {
+  const list = await slashList('/');
+  await page.fill('#input', '');
+  assert.deepEqual(list.slice(0, 7).map(x => x.split(' — ')[0]), ['/summarize', '/translate', '/email', '/improve', '/explain', '/review', '/minutes']);
+  assert.deepEqual(list.slice(7), [
+    '/new — start a new chat',
+    '/prompts — manage your saved prompts',
+    '/branch — copy this chat into a new one and continue there',
+    '/shortcuts — show keyboard shortcuts',
+    '/private — start a private chat',
+    '/plan — turn Work plan on or off',
+    '/agents — turn Multi-agent on or off',
+    '/canvas — open the canvas',
+    '/diagram — make a diagram',
+    '/image — make an image',
+    '/slides — make a presentation',
+    '/costs — show what you spent',
+    '/memory — what Sleutel remembers about you',
+    '/compare — turn Compare models on or off',
+    '/files — files of this project',
+    '/tasks — scheduled tasks',
+    '/share — share this chat with a link',
+    '/computer — turn the sandbox computer on or off',
+    '/environments — sandbox environments and what runs on the server',
+    '/terminal — run commands yourself in the sandbox of this chat']);
+});
+
+// Picking a line: a command empties the message box and runs; a command that starts a request leaves that start in the
+// box; a saved prompt asks for its words to fill in first and then goes into the box, which stays as it was when that form
+// is closed without them.
+test('picking a line of the / list: a command, the start of a request, a saved prompt with words to fill in', async () => {
+  const box = () => page.evaluate(() => { const i = document.querySelector('#input');
+    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: !document.querySelector('#send').disabled }; });
+  const form = () => page.evaluate(() => ({ title: document.querySelector('#edTitle').textContent, save: document.querySelector('#edSave').textContent,
+    fields: [...document.querySelectorAll('#edBody .field')].map(f => `${f.querySelector('label').textContent}: ${f.querySelector('input, textarea').tagName.toLowerCase()}`) }));
+  try {
+    await closeAll(); await run('/shortcuts'); await page.waitForSelector('#panel[open]');
+    assert.equal(await page.textContent('#pnTitle'), 'Keyboard shortcuts');
+    assert.deepEqual(await box(), { text: '', focus: false, caretAtEnd: true, send: false });
+    await closeAll(); await run('/image');
+    assert.deepEqual(await box(), { text: 'Make an image of: ', focus: true, caretAtEnd: true, send: true });
+    await page.fill('#input', ''); await run('/translate'); await page.waitForSelector('#editor[open]');
+    assert.deepEqual(await form(), { title: '/translate', save: 'Put in the message box', fields: ['Language: input', 'Text: textarea'] });
+    await page.click('#edCancel');
+    assert.equal((await box()).text, '/translate');
+    await page.fill('#input', ''); await run('/translate'); await page.waitForSelector('#editor[open]');
+    await page.fill('#ed-language', 'Dutch'); await page.fill('#ed-text', 'Good morning'); await page.click('#edSave');
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#input'));
+    const { caretAtEnd, ...filled } = await box();      // where the caret goes after the form is not asked here
+    assert.deepEqual(filled, { text: 'Translate into Dutch. Keep the tone and the formatting:\n\nGood morning', focus: true, send: true }, `caret at the end: ${caretAtEnd}`);
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
+test('Settings: the pages in the order of their tabs, what stands on each, and whether changes wait for Save', async () => {
+  await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
+  const pages = [];
+  for (const id of await page.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].map(b => b.id))) {
+    await page.click('#' + id);
+    pages.push(await page.evaluate(async tab => {
+      const { I } = await import('/app/core/icons.js');
+      const shape = html => { const t = document.createElement('template'); t.innerHTML = html; const s = t.content.querySelector('svg'); return s ? s.innerHTML : ''; };
+      const icons = new Map(Object.entries(I).map(([k, v]) => [shape(typeof v === 'function' ? v() : v), k]));
+      const b = document.getElementById(tab), sec = document.querySelector(`#settings .set-sec:not([hidden])`), q = s => document.querySelector(s);
+      // A part as '(hidden) [width] what', where width is a width the part is kept within.
+      const part = n => (n.hidden ? '(hidden) ' : '') + (n.style.maxWidth ? `[${n.style.maxWidth}] ` : '')
+        + (n.className === 'set-sub' ? '## ' + n.textContent : n.id ? '#' + n.id : '.' + n.className + ' ' + [...n.querySelectorAll('[id]')].map(x => '#' + x.id).slice(0, 2).join(' '));
+      return [`{${icons.get(b.querySelector('svg').innerHTML)}} ${b.textContent}`, sec.querySelector('h3').textContent + ': ' + sec.querySelector('.set-intro').textContent,
+        ...[...sec.children].slice(2).map(part), `${q('#setCancel').hidden ? '' : 'Cancel, '}${q('#setSave').textContent}${q('#setFootNote').textContent ? ' — ' + q('#setFootNote').textContent : ''}`];
+    }, id));
+  }
+  await closeAll();
+  const live = 'Done — Changes on this page are saved right away.';
+  assert.deepEqual(pages, [
+    ['{gear} General', 'General: Your name, instructions for every chat, replies and voice.', '[420px] .field #fName', '.field #fSystem', '.two #fMax #fTitles', '.field #fFiles', '#setVoice', 'Cancel, Save changes'],
+    ['{key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer.', '.field #keyBlocks #key-anthropic', '.field #fLocal #check-local', 'Cancel, Save changes'],
+    ['{palette} Appearance', 'Appearance: Theme, colour, text size and width.', '#setLook', '(hidden) .field #fTheme', live],
+    ['{brain} Memory', 'Memory: What Sleutel remembers about you across chats.', '#setMemory', live],
+    ['{coin} Usage & costs', 'Usage & costs: What your use of the AI services costs.', '#setUsage', live],
+    ['{clock} Automation', 'Automation: The sandbox computer and its environments, scheduled tasks and shared links.', '## Sandbox computer', '#setSandbox', '## Scheduled tasks', '#setTasks', '## Shared links', '#setShares', live],
+    ['{shield} Privacy & data', 'Privacy & data: Encryption, backups and deleting your chats.', '.field #lockRow #lockHelp', '.field #exportBtn #importBtn', live],
+    ['{globe} Account', 'Account: Your account and sync between devices.', '#acctField', live],
+  ]);
+});
+
+// Every other test has the server. This one opens the page in a browser of its own whose calls to the server all fail,
+// as when the page is opened without it. It never signs in, so it changes nothing for the other tests.
+test('without the server Settings has no Account page, and asking for that page shows General', async () => {
+  const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const off = await ctx.newPage(); await off.goto(app.url); await off.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    const ask = () => off.evaluate(() => { window.__sl.openSettingsTab('account');
+      return { open: document.querySelector('#settings').open, tabs: [...document.querySelectorAll('#setTabs .set-tab')].filter(b => !b.hidden).map(b => b.id),
+        on: (document.querySelector('#setTabs .set-tab.is-on') || {}).id, shown: [...document.querySelectorAll('#settings .set-sec')].filter(s => !s.hidden).map(s => s.dataset.tab) }; });
+    assert.equal(await off.evaluate(() => window.__sl.sync.on()), false);
+    const general = { open: true, tabs: ['tab-general', 'tab-models', 'tab-look', 'tab-memory', 'tab-usage', 'tab-auto', 'tab-privacy'], on: 'tab-general', shown: ['general'] };
+    assert.deepEqual(await ask(), general, 'Settings opened on the Account page');
+    await off.click('#tab-models');
+    assert.deepEqual(await ask(), general, 'Settings, open on another page, went to the Account page');
+  } finally { await ctx.close(); }
+});
+
+// The buttons around the key fields: Show keys shows and hides every key, the Check button asks the local model for its
+// models, and a preset fills in the address of a local model server and checks it (Turn off empties it). The Ollama
+// address is answered here, by the test. Nothing is saved: the dialog is cancelled at the end.
+test('Settings › Models & keys: Show keys, and the Check button and the presets of the local model', async () => {
+  const OLLAMA = 'http://localhost:11434/**';
+  const keys = () => page.evaluate(() => ({ types: [...document.querySelectorAll('#keyBlocks input, #fLocalKey')].map(i => i.type), button: document.querySelector('#keyShow').textContent }));
+  const local = () => page.evaluate(() => ({ url: document.querySelector('#fLocal').value, status: document.querySelector('#status-local').textContent }));
+  const checked = () => page.waitForFunction(() => /^Connected/.test(document.querySelector('#status-local').textContent), null, { timeout: 15000 });
+  const had = await S(() => JSON.stringify(window.__sl.S.models.local ?? null));
+  await closeAll(); await page.route(OLLAMA, r => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data: [{ id: 'llama-on-ollama' }] }) }));
+  try {
+    await S(() => window.__sl.openSettingsTab('models')); await page.waitForSelector('#settings[open]');
+    const n = (await keys()).types.length;
+    assert.deepEqual(await keys(), { types: Array(n).fill('password'), button: 'Show keys' });
+    await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('text'), button: 'Hide keys' });
+    await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('password'), button: 'Show keys' });
+    await page.fill('#fLocal', app.url + 'local/v1'); await page.click('#check-local'); await checked();
+    assert.deepEqual(await local(), { url: app.url + 'local/v1', status: 'Connected. 1 model found: local-test-model' });
+    await page.click('[data-preset=""]');
+    assert.deepEqual(await local(), { url: '', status: 'Local model turned off. Save changes to apply.' });
+    await page.click('[data-preset="http://localhost:11434/v1"]'); await checked();
+    assert.deepEqual(await local(), { url: 'http://localhost:11434/v1', status: 'Connected. 1 model found: llama-on-ollama' });
+  } finally {
+    if (await page.evaluate(() => document.querySelector('#settings').open)) await page.click('#setCancel');
+    await closeAll(); await page.unroute(OLLAMA);
+    await S(m => { const s = window.__sl.S; if (m === null) delete s.models.local; else s.models.local = m; }, JSON.parse(had));
+  }
+});
+
+// Which page shows a part is said in main.js. The commands and menus that lead to a part have to arrive at its page.
+test('the commands and menus that lead to a part of Settings open the page it stands on', async () => {
+  const shown = () => page.evaluate(() => ({ open: document.querySelector('#settings').open, tab: (document.querySelector('#setTabs .set-tab.is-on') || {}).id,
+    boxes: [...document.querySelectorAll('#settings .set-sec:not([hidden]) [id^="set"]')].map(x => x.id) }));
+  const shows = (what, box) => page.waitForFunction(id => document.querySelector('#settings').open && !document.getElementById(id).closest('.set-sec').hidden
+    && document.querySelector('#setTabs .set-tab.is-on').id === 'tab-' + document.getElementById(id).closest('.set-sec').dataset.tab, box, { timeout: 15000 })
+    .catch(async () => assert.fail(`${what} did not lead to the page with #${box}: ${JSON.stringify(await shown())}`));
+  // The ways a button on the page goes there; the last two also when Settings is already open on another page.
+  const ways = [
+    ['/tasks', () => run('/tasks'), 'setTasks'], ['/environments', () => run('/environments'), 'setSandbox'], ['/memory', () => run('/memory'), 'setMemory'],
+    ['/costs', () => run('/costs'), 'setUsage'],
+    ['+ › Computer › Environments', async () => { await page.click('#attach'); await page.locator('.menu button', { hasText: 'Computer' }).click(); await page.locator('.menu button', { hasText: 'Environments, sandboxes and log' }).click(); }, 'setSandbox'],
+    ['Shared links', () => S(() => window.__sl.openShares()), 'setShares', true], ['Appearance', () => S(() => window.__sl.openAppearance()), 'setLook', true],
+  ];
+  try {
+    for (const [what, go, box, whileOpen] of ways) {
+      await closeAll(); await go(); await shows(what, box);
+      if (whileOpen) { await page.click('#tab-general'); await go(); await shows(what + ' (with Settings open on General)', box); }
+    }
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
+// After a change that its part of Settings shows, a feature has the page filled again, but only while Settings shows the
+// page that holds the part: sandbox/envs.js does so when the environments change, and refreshPart is the way that names
+// the part instead of the page. The box of the sandbox gets a mark, which a fill takes away.
+test('a change that a part of Settings shows fills its page again, only while that page is shown', async () => {
+  const mark = () => page.evaluate(() => { const m = document.createElement('i'); m.dataset.mark = ''; document.getElementById('setSandbox').appendChild(m); });
+  const marked = () => page.evaluate(() => !!document.querySelector('#setSandbox > i[data-mark]'));
+  const tab = other => page.evaluate(other => { const home = 'tab-' + document.getElementById('setSandbox').closest('.set-sec').dataset.tab;
+    return other ? [...document.querySelectorAll('#setTabs .set-tab')].find(b => !b.hidden && b.id !== home).id : home; }, other);
+  const ways = [
+    ['A change of the environments', () => S(async () => (await import('/app/sandbox/envs.js')).envsChanged())],
+    ['refreshPart', () => S(async () => (await import('/app/ui/settings-pages.js')).refreshPart('setSandbox'))],
+  ];
+  try {
+    for (const [what, tell] of ways) {
+      await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]'); await page.click('#' + await tab(false));
+      await mark(); await tell(); assert.equal(await marked(), false, `${what} did not fill the page that holds the part`);
+      await page.click('#' + await tab(true));
+      await mark(); await tell(); assert.equal(await marked(), true, `${what} filled the page of the part while Settings showed another page`);
+      await closeAll();
+      await mark(); await tell(); assert.equal(await marked(), true, `${what} filled the page of the part while Settings was closed`);
+    }
+  } finally { await closeAll(); }
+});
+
+const words = n => 'slow: ' + Array.from({ length: n }, (_, i) => 'word' + i).join(' ');
+const writing = () => page.waitForFunction(() => /word3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 30000 });
+const stopReply = async () => { if (await stillWriting()) await page.click('#send'); await page.waitForFunction(() => document.querySelector('#send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000 }); };
+test('Esc with the + menu open while a reply is being written closes the menu and leaves the reply alone', async () => {
+  await closeAll(); await ui.say(words(300)); await writing();
+  try {
+    await page.click('#attach'); await page.waitForSelector('.menu'); await page.focus('#input');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.menu').count(), 0);
+    assert.equal(await stillWriting(), true);
+  } finally { await stopReply(); }
+});
+
+test('Esc on the / list while a reply is being written closes the list and leaves the reply alone', { todo: 'the list closes first, and the key that stops a reply then sees no list (menus-4)' }, async () => {
+  await closeAll(); await ui.say(words(300)); await writing();
+  try {
+    await slashList('/'); await page.press('#input', 'ArrowDown'); await page.press('#input', 'Escape');
+    assert.equal(await page.isHidden('#slash'), true);
+    assert.equal(await stillWriting(), true);
+  } finally { await page.fill('#input', ''); await stopReply(); }
+});
+
+// The list that finds nothing lets the key pass untouched, so this is where the shortcut has to ask whether the list is
+// open. (That the note then stays open is an old bug of its own, left alone here.)
+test('Esc on a / list that finds no prompt while a reply is being written leaves the reply alone', async () => {
+  await closeAll(); await ui.say(words(300)); await writing();
+  try {
+    await page.fill('#input', '/zzz'); await page.waitForSelector('#slash:not([hidden]) .slash-note');
+    await page.press('#input', 'Escape');
+    assert.equal(await stillWriting(), true);
+  } finally { await page.fill('#input', ''); await stopReply(); }
+});
+
+// A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
+let roses = null;
+async function openRoses() {
+  await closeAll();
+  if (!roses) {
+    await page.click('#newChat'); await ui.say('say: Roses want sun.'); await ui.reply(/Roses want sun/);
+    roses = await S(async () => {
+      const sl = window.__sl, c = sl.current();
+      if (!sl.projects.some(p => p.id === 'garden')) sl.projects.push({ id: 'garden', name: 'Garden', instructions: '' });
+      const pr = sl.projects.find(p => p.id === 'garden');
+      if (!(pr.kb || []).length) await sl.kbAdd(pr, [new File(['Roses want sun and water.'], 'roses.txt', { type: 'text/plain' })]);
+      c.title = 'Roses'; c.projectId = 'garden'; sl.saveProjects(); sl.saveChats(); return c.id;
+    });
+  }
+  await S(id => window.__sl.openChat(id), roses);
+}
+
+// renderAll() runs the painters that main.js lists. Opening another chat shows that they ran.
+test('opening another chat paints the list, the conversation, the pills and the canvas again', async () => {
+  await openRoses();
+  await run('/canvas'); await page.waitForSelector('#canvas:not([hidden])');
+  await page.click('#newChat'); await ui.say('say: Tulips want cold.'); await ui.reply(/Tulips want cold/);
+  const tulips = await S(() => { const sl = window.__sl, c = sl.current(); c.title = 'Tulips'; sl.saveChats(); return c.id; });
+  const screen = () => page.evaluate(() => ({ active: (document.querySelector('#chatList .chat-item.is-active') || {}).textContent || '', thread: document.querySelector('#thread').innerText.includes('Tulips want cold'),
+    pills: [...document.querySelectorAll('#modes .pill-text')].map(p => p.textContent), canvas: !document.querySelector('#canvas').hidden }));
+  try {
+    await S(id => window.__sl.openChat(id), roses);
+    assert.deepEqual(await screen(), { active: 'Roses', thread: false, pills: ['Garden'], canvas: true });
+    await S(id => window.__sl.openChat(id), tulips);
+    assert.deepEqual(await screen(), { active: 'Tulips', thread: true, pills: [], canvas: false });
+  } finally { await S(id => { const c = window.__sl.chats.find(x => x.id === id); c.canvas.open = false; window.__sl.saveChats(); }, roses); }
+});
+
+// Everything that has a pill or a line in the + menu, switched on, with the chat Roses open.
+const everything = async on => {
+  if (on) await openRoses();
+  await S(on => {
+    const sl = window.__sl, S = sl.S;
+    S.saveTokens = on; S.planMode = on; S.council.on = on; S.sandbox.on = on; S.compare.on = on; S.mask.on = on; S.research = on; S.webSearch = on;
+    S.skills[0].on = on; S.skills[2].on = on;
+    if (!S.connectors.length) S.connectors.push({ id: 'tickets', name: 'Tickets', url: 'https://tickets.example.com/mcp', on });
+    S.connectors[0].on = on;
+    sl.saveSettings(); sl.renderModes();
+  }, on);
+};
+const PLUS_ALL_ON = [...PLUS_TOP,
+  '{folder} Add to project [Garden>]',
+  '# Tools',
+  '{skill} Skills [2 on>]',
+  '{plug} Connectors [1 on>]',
+  '{leaf} Save tokens · Your local model answers first [On>]',
+  '{list} Work plan · Big tasks are split into steps and done one by one [On>]',
+  '{agents} Multi-agent · Several agents discuss, then one answer [On>]',
+  '{shield} Privacy mask · Cloud models see ⟦NAME-1⟧ instead of real names [On>]',
+  '{cols} Compare models · Answers from 2 or 3 models side by side [On>]',
+  '{terminal} Computer · Sleutel runs commands in an isolated Linux sandbox [Default>]',
+  '{doc} Project files · Files Sleutel searches in Garden [1>]',
+  '# Web',
+  '{research} Research · Many searches, then a report with sources ✓',
+  '{link} Read links · Pages you paste a link to are read for the model ✓',
+  '{globe} Web search ✓',
+  ...PLUS_END];
+const PILLS_ALL_ON = [
+  'Garden — Project',
+  '(off) Save tokens — Connect a local model in Settings to use this',
+  'Work plan — Your request is turned into a plan of steps that are done one by one',
+  '3 agents — Multi-agent: Analyst, Critic, Pragmatist discuss before the final answer',
+  'Computer — Sleutel can run commands in an isolated Linux sandbox',
+  'Compare — Other models answer too, side by side',
+  'Privacy mask — Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model',
+  'Research — ',
+  'Plain language — Skill',
+  'Study coach — Skill',
+  'Tickets — Connector',
+];
+test('a chat in a project with everything switched on: the + menu and the pills', async () => {
+  await everything(true);
+  try {
+    assert.deepEqual(await plusMenu(), PLUS_ALL_ON);
+    assert.deepEqual(await pills(), PILLS_ALL_ON);
+    await S(() => { window.__sl.S.research = false; window.__sl.renderModes(); });
+    assert.equal((await pills())[7], 'Web search — ', 'with Research off, the one pill of the two is Web search');
+  } finally { await everything(false); }
+});
+
+test('with a model that cannot use tools, the + menu has a note and three pills are greyed out', async () => {
+  await everything(true); await ui.use('deepseek', 'deepseek-flash');
+  try {
+    assert.deepEqual(await plusMenu(), [...PLUS_ALL_ON, '= Web search, research and connectors work with Claude and OpenAI models. Skills and projects work with every model.']);
+    const why = 'Not available for this model. Works with Claude and OpenAI models.';
+    assert.deepEqual(await pills(), PILLS_ALL_ON.map(p => p === 'Research — ' ? `(off) Research — ${why}` : p === 'Tickets — Connector' ? `(off) Tickets — ${why}` : p));
+  } finally { await ui.use('anthropic', 'claude-haiku-5-5'); await everything(false); }
+});
+
+test('with the computer on and the environment of the chat deleted, the + menu and the pill say so', async () => {
+  await openRoses();
+  await S(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.current().envId = 'deleted-env'; sl.saveSettings(); sl.renderModes(); });
+  try {
+    assert.equal((await plusMenu()).find(l => l.includes('Computer')), '{terminal} Computer · Sleutel runs commands in an isolated Linux sandbox [Pick an environment>]');
+    assert.deepEqual((await pills()).filter(p => p.includes('Computer')), ['(off) Computer: environment gone — The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.']);
+  } finally { await S(() => { const sl = window.__sl; sl.S.sandbox.on = false; delete sl.current().envId; sl.saveSettings(); sl.saveChats(); sl.renderModes(); }); }
+});
+
+test('the cross on a pill: the project one takes the chat out and paints everything, the others switch off and repaint the pills', async () => {
+  await everything(true);
+  const crossOf = text => page.evaluate(t => {
+    const list = document.querySelector('#chatList'); list.firstElementChild.dataset.mark = 'kept';
+    [...document.querySelectorAll('#modes .pill')].find(x => x.querySelector('.pill-text').textContent === t).querySelector('button').click();
+    return { listPainted: !list.querySelector('[data-mark]'), pills: [...document.querySelectorAll('#modes .pill-text')].map(x => x.textContent) };
+  }, text);
+  try {
+    let left = PILLS_ALL_ON.map(p => p.replace(/^\(off\) /, '').split(' — ')[0]);
+    // Research searches the web itself: with Research off, Web search (still on) gets the pill.
+    for (const text of ['Save tokens', 'Work plan', '3 agents', 'Computer', 'Compare', 'Privacy mask', 'Research', 'Web search', 'Plain language', 'Study coach', 'Tickets']) {
+      left = text === 'Research' ? left.map(x => x === text ? 'Web search' : x) : left.filter(x => x !== text);
+      assert.deepEqual(await crossOf(text), { listPainted: false, pills: left }, text);
+    }
+    assert.deepEqual(await S(() => { const k = Object.keys(localStorage).find(x => /settings\.v1$/.test(x)), s = JSON.parse(localStorage.getItem(k));
+      return [s.saveTokens, s.planMode, s.council.on, s.sandbox.on, s.compare.on, s.mask.on, s.research, s.webSearch, s.skills.some(k => k.on), s.connectors[0].on]; }), Array(10).fill(false));
+    assert.deepEqual(await crossOf('Garden'), { listPainted: true, pills: [] });
+    assert.equal(await S(() => window.__sl.current().projectId), undefined);
+  } finally {
+    await everything(false);
+    await S(id => { const sl = window.__sl; sl.chats.find(c => c.id === id).projectId = 'garden'; sl.saveChats(); sl.renderAll(); }, roses);
+  }
+});
+
+test('Back in a menu of the + menu leads to the + menu, and in a menu opened from that one to the menu it came from', async () => {
+  await closeAll(); await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-haiku-5-5');
+  const go = async label => { await page.locator('.menu button', { hasText: new RegExp('^' + label) }).first().click(); await page.waitForSelector('.menu'); return menuLines(); };
+  try {
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    const plus = await menuLines(), save = await go('Save tokens');
+    assert.equal(save[0], '{back} Back');
+    const allowed = await go('Models the router may choose from');
+    assert.deepEqual(allowed.slice(0, 2), ['{back} Back', '# Anthropic']);
+    assert.deepEqual(await go('Back'), save);
+    assert.deepEqual(await go('Back'), plus);
+  } finally {
+    await closeAll();
+    await S(() => { const sl = window.__sl; sl.S.localUrl = ''; sl.saveSettings(); });
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  }
+});
+
+test('the note under + › Prompts names every command of the / list', { todo: 'the note is written by hand and lacks /computer, /environments and /terminal (menus-5)' }, async () => {
+  const commands = (await slashList('/')).slice(7).map(x => x.split(' — ')[0]);
+  await page.fill('#input', ''); await closeAll();
+  await page.click('#attach'); await page.locator('.menu button', { hasText: 'Prompts' }).click();
+  const note = (await menuLines()).find(l => l.startsWith('= '));
+  await closeAll();
+  assert.deepEqual(commands.filter(c => !new RegExp(c + '[,.]').test(note)), []);
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

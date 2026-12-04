@@ -4,11 +4,11 @@ import { I } from './core/icons.js';
 import { isSmall } from './core/dom.js';
 import './core/storage.js';
 import './core/providers.js';
-import { app } from './core/app.js';
+import './core/app.js';
 import { S } from './core/settings.js';
 import './core/vault.js';
-import { current, projectById } from './core/chats.js';
-import { saveSettings } from './core/save.js';
+import './core/chats.js';
+import './core/save.js';
 import { SYNC } from './core/sync.js';
 import { toast } from './ui/toast.js';
 import './ui/menu.js';
@@ -48,7 +48,7 @@ import { agentsCommand, councilEntry, councilPill } from './features/council.js'
 import { paintPlan, planCommand, planEntry, planPill, wirePlanButton } from './features/plan.js';
 import { createEntry, diagramCommand, imageCommand, slidesCommand } from './features/visuals.js';
 import { voiceSettings, wireMic } from './features/voice.js';
-import { promptsCommand, promptsEntry, setSlashCommands, wireSlash } from './features/prompts.js';
+import { promptsCommand, promptsEntry, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
 import { canvasCommand, paintCanvas } from './features/canvas.js';
 import { memoryCommand, memorySettings } from './features/memory.js';
 import { filesCommand, projectFilesEntry } from './features/kb.js';
@@ -59,7 +59,7 @@ import './features/python.js';
 import { costsCommand, costsSettings } from './features/costs.js';
 import { tasksCommand, tasksSettings } from './features/tasks.js';
 import { shareCommand, sharesSettings } from './features/shares.js';
-import { envOfChat } from './sandbox/envs.js';
+import './sandbox/envs.js';
 import './sandbox/api.js';
 import './sandbox/risk.js';
 import './sandbox/tool.js';
@@ -75,7 +75,7 @@ import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
 import { showUnlock } from './ui/lock.js';
 import './ui/backup.js';
-import { buildKeyBlocks, settingsEntry } from './ui/settings.js';
+import { buildKeyBlocks, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
 import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
 import { input, wirePage } from './ui/events.js';
@@ -92,14 +92,14 @@ on('chats-changed', renderAll);
 on('passphrase-needed', showUnlock);
 on('model-changed', paintModel);
 on('model-changed', renderModes);
-// The + menu: its lines, group by group, and the note under it.
-setPlusMenu({
-  top: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry],
-  tools: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry],
-  web: [researchEntry, readLinksEntry, webSearchEntry],
-  end: [settingsEntry],
-  note: toolsNote,
-});
+// The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
+// the note under it.
+setPlusMenu([
+  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry] },
+  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry] },
+  { heading: 'Web', entries: [researchEntry, readLinksEntry, webSearchEntry] },
+  { heading: ' ', entries: [settingsEntry] },
+], toolsNote);
 // The pills above the message box, in the order they stand in.
 setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comparePill, maskPill, webPill, skillPills, connectorPills]);
 // The / commands, in the order of the list that opens in the message box.
@@ -119,10 +119,11 @@ setSettingsPages([
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
-// The buttons, boxes and keys. A feature wires its own controls. The / list comes before the page: on the message box it
-// has to hear a key before the box grows and before Enter sends the message.
+// The buttons, boxes and keys. A feature wires its own controls, and the Settings dialog its key fields. The / list is
+// wired before the page, so that its listeners on the message box keep their old place, before the one that sets the
+// height. Its key listener captures, so Enter on a line of the list picks that line and never sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
-wirePage(); wireModelButton(); wireShortcuts();
+wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
