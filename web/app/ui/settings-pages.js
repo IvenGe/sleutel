@@ -49,17 +49,31 @@ function build() {
 }
 // Fills the boxes of the page that is shown. A feature calls this after a change that its part of the page shows.
 export function refreshTab() { const page = pageOf(setTab); if (page) page.parts.forEach(part => { if (part.fill) part.fill($(part.box)); }); }
+// Shows one page: the pages that have no place right now are left out first, then the page is marked, the foot of the
+// dialog set, the page scrolled to the top and filled.
 export function showTab(t) {
-  pages.forEach(p => { if (p.when) $('tab-' + p.id).hidden = !p.when(); });
+  leaveOut();
   const tab = $('tab-' + t); if (tab && tab.hidden) t = pages[0].id;      // a page that is left out right now: the first page instead
   setTab = t;
-  document.querySelectorAll('#settings .set-sec').forEach(s => { s.hidden = s.dataset.tab !== t; });
-  document.querySelectorAll('#setTabs .set-tab').forEach(b => { const on = b.id === 'tab-' + t; b.classList.toggle('is-on', on); b.setAttribute('aria-selected', on); });
-  const page = pageOf(t), live = !!(page && page.live);
-  $('setCancel').hidden = live; $('setSave').textContent = live ? 'Done' : 'Save changes';
-  $('setFootNote').textContent = live ? 'Changes on this page are saved right away.' : '';
-  const body = document.querySelector('#settings .set-body'); if (body) body.scrollTop = 0;
-  const on = $('tab-' + t); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  markPage(t); setFoot(pageOf(t)); toTop(t);
   refreshTab();
 }
+function leaveOut() { pages.forEach(p => { if (p.when) $('tab-' + p.id).hidden = !p.when(); }); }
+function markPage(t) {
+  document.querySelectorAll('#settings .set-sec').forEach(s => { s.hidden = s.dataset.tab !== t; });
+  document.querySelectorAll('#setTabs .set-tab').forEach(b => { const on = b.id === 'tab-' + t; b.classList.toggle('is-on', on); b.setAttribute('aria-selected', on); });
+}
+// On a live page there is nothing to save or cancel.
+function setFoot(page) {
+  const live = !!(page && page.live);
+  $('setCancel').hidden = live; $('setSave').textContent = live ? 'Done' : 'Save changes';
+  $('setFootNote').textContent = live ? 'Changes on this page are saved right away.' : '';
+}
+function toTop(t) {
+  const body = document.querySelector('#settings .set-body'); if (body) body.scrollTop = 0;
+  const on = $('tab-' + t); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
 export function openSettingsTab(t) { if ($('settings').open) showTab(t); else { app.setTabNext = t; openSettings(); } }
+// Opens Settings on the page that holds a part, named by the id of its box. Which page that is, only main.js says, so a
+// feature that leads to its own part uses this rather than the id of a page.
+export function openSettingsAt(box) { const page = pages.find(p => p.parts.some(part => part.box === box)); if (page) openSettingsTab(page.id); }
