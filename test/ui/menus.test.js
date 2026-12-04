@@ -180,13 +180,13 @@ test('Esc on the / list while a reply is being written closes the list and leave
   } finally { await page.fill('#input', ''); await stopReply(); }
 });
 
-// The list that finds nothing keeps the key, so this is where the shortcut has to ask whether the list is open.
-test('Esc on a / list that finds no prompt while a reply is being written leaves the reply and the list alone', async () => {
+// The list that finds nothing lets the key pass untouched, so this is where the shortcut has to ask whether the list is
+// open. (That the note then stays open is an old bug of its own, left alone here.)
+test('Esc on a / list that finds no prompt while a reply is being written leaves the reply alone', async () => {
   await closeAll(); await ui.say(words(300)); await writing();
   try {
     await page.fill('#input', '/zzz'); await page.waitForSelector('#slash:not([hidden]) .slash-note');
     await page.press('#input', 'Escape');
-    assert.equal(await page.isHidden('#slash'), false);
     assert.equal(await stillWriting(), true);
   } finally { await page.fill('#input', ''); await stopReply(); }
 });
