@@ -10,6 +10,10 @@ export const PROVIDERS = {
 };
 export const PIDS = Object.keys(PROVIDERS);                 // services that need a key
 PROVIDERS.local = { name: 'Local model', host: 'your local server', base: '', prefer: /./, small: /$^/, fallback: [] };
+// What a reply shows about the service that wrote it: a local model runs on the user's own computer, and how long a
+// reply of Claude may be is a setting of Sleutel, called this.
+PROVIDERS.local.onDevice = true;
+PROVIDERS.anthropic.lengthSetting = 'Longest Claude reply';
 export const ALL = [...PIDS, 'local'];
 export const EFFORTS = [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium', badge: 'Default' }, { id: 'high', label: 'High' }, { id: 'xhigh', label: 'Extra' }, { id: 'max', label: 'Max', warn: 'Uses the most tokens' }];
 // Rough price classes, read from the model name: 1 = small and cheap, 2 = middle, 3 = strongest (and anything unknown).

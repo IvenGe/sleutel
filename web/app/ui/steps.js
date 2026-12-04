@@ -45,8 +45,9 @@ function drawCommand(st, { live, isLive }) {
 }
 // How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the
 // line above the steps says about it); nothing below this table names a kind.
-//   draw(st, { live, isLive })   one step: the label of its row, the smaller text after it (sub), what is folded
-//                                under it (body), and asks: true when it waits for an answer of the user
+//   draw(st, { live, isLive })   one step as { label, sub, body, asks }: the label of its row, the smaller text after
+//                                it, what is folded under it, and true when it waits for an answer of the user. What
+//                                a kind leaves out is nothing to show: '', null and false.
 const KINDS = [
   { t: 'agent', draw: st => ({ label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null }) },
   { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }) },
@@ -57,6 +58,7 @@ const KINDS = [
 ];
 const TOOL = KINDS.find(k => k.t === 'tool');
 const kindOf = st => KINDS.find(k => k.t === st.t) || TOOL;       // a step of a kind this table does not know is shown the way a tool is
+const shownOf = (st, how) => ({ sub: '', body: null, asks: false, ...kindOf(st).draw(st, how) });
 
 /* ---- the line above the steps ---- */
 function headEl(steps, live, ui) {
@@ -88,7 +90,7 @@ export function stepsEl(m, live) {
   box.appendChild(headEl(steps, live, ui));
   steps.forEach((st, i) => {
     const isLive = live && !st.done && i === steps.length - 1;
-    const shown = kindOf(st).draw(st, { live, isLive });
+    const shown = shownOf(st, { live, isLive });
     if (shown.asks) box.open = true;
     box.appendChild(stepEl(st, shown, isLive));
   });
@@ -108,4 +110,8 @@ function keepScroll(body, u, live) {
   requestAnimationFrame(() => { if (!body.isConnected) return; body.scrollTop = live && u.atEnd !== false ? body.scrollHeight : (u.scroll || 0); });
 }
 export const clock = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-setInterval(() => document.querySelectorAll('.steps-head .is-timed').forEach(h => { if (h.isConnected) h.textContent = h.dataset.base + ' ' + clock(Date.now() - +h.dataset.t0); }), 1000);
+// Every second, the line above the steps of a reply in the making shows how long it has taken. main.js starts this
+// once, so that loading the module does nothing by itself.
+export function startStepClock() {
+  setInterval(() => document.querySelectorAll('.steps-head .is-timed').forEach(h => { if (h.isConnected) h.textContent = h.dataset.base + ' ' + clock(Date.now() - +h.dataset.t0); }), 1000);
+}

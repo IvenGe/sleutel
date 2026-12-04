@@ -1,6 +1,6 @@
 // One message of the conversation on screen: a question with its files, or a reply with its steps, its text and
-// what belongs under it. Which buttons and which extra parts a message has is handed over by main.js as lists,
-// so that this module knows no feature.
+// what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
+// kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { answerOf, plainText } from '../core/chats.js';
@@ -16,6 +16,10 @@ let actions = { user: [], assistant: [] };
 export function setMessageActions(lists) { actions = lists; }
 let replyParts = [];
 export function setReplyParts(list) { replyParts = list; }
+// The classes that mark a question as one of a kind, a step of a work plan for example; also handed over by main.js.
+// Each entry is a function of the question, m => a class name, or nothing.
+let questionClasses = [];
+export function setQuestionClasses(list) { questionClasses = list; }
 const addEach = (to, list, ctx) => { for (const make of list) { const e = make(ctx); if (e) to.appendChild(e); } };
 
 // A button for the row under a message, for the entries that add one. d is { icon, text, title, label, on, popup,
@@ -41,7 +45,7 @@ function attachmentsEl(m) {
   return fw;
 }
 function questionEl(chat, m, i) {
-  const box = el('div', 'msg msg-user' + (m.planStep ? ' is-step' : ''));
+  const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = attachmentsEl(m); if (sent) box.appendChild(sent);
   const text = plainText(m);
   if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }

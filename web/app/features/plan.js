@@ -62,6 +62,11 @@ async function runPlan(chat) {
     else if (p.state === 'running') p.state = 'paused';
   } finally { planRunning = null; saveChats(); renderAll(); }
 }
+// For the questions on screen (lists that main.js gives to ui/message.js): the question of a step is marked as one,
+// and an entry of its row wrapped in unlessPlanStep is left out. The plan wrote that question and counts its steps, so
+// it gets no Edit button.
+export const planStepClass = m => m.planStep && 'is-step';
+export const unlessPlanStep = entry => ctx => !ctx.m.planStep && entry(ctx);
 function editPlan(chat) {
   const p = chat.plan;
   openEditor({ title: 'Edit work plan', saveLabel: 'Save plan', values: { title: p.title, steps: p.steps.map(s => s.title + (s.detail ? ' — ' + s.detail : '')).join('\n') },

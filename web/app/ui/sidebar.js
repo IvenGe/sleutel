@@ -12,10 +12,10 @@ import { decorateItem, searchChats } from './search.js';
 import { paintTop } from './thread.js';
 import { openChat } from './navigation.js';
 
-// The projects above the chats: { row(project): the row of one project, create(): what the + next to "Projects"
-// starts }. Handed over by main.js; without it the list has no part for projects.
-let projectRows = null;
-export function setProjectRows(rows) { projectRows = rows; }
+// What stands above the chats, top to bottom (the projects, for example): functions that give an element, a list of
+// elements, or nothing. Handed over by main.js; asked each time the list is drawn.
+let listTop = [];
+export function setListTop(list) { listTop = list; }
 // What the menu of a chat offers, top to bottom: functions of the chat that give one entry for ui/menu.js
 // ({ label, icon, run, ... }), a list of entries, or nothing. Handed over by main.js; asked when the menu opens.
 let chatMenu = [];
@@ -28,7 +28,7 @@ export function renameChat(c) { renamingId = c.id; renderList(); }
 export function renderList() {
   const box = $('chatList'); box.textContent = '';
   if (app.filterProject && !projectById(app.filterProject)) app.filterProject = null;
-  if (projectRows) projectsPart(box);
+  for (const part of listTop) for (const e of [].concat(part() || [])) box.appendChild(e);
   const inProject = projectById(app.filterProject);
   const all = app.chats.filter(c => !c.private && (!inProject || c.projectId === inProject.id));
   const labels = labelsOf(all).sort((a, b) => a.localeCompare(b));
@@ -42,13 +42,6 @@ export function renderList() {
     items.forEach(c => box.appendChild(decorateItem(chatItem(c), c, found)));
   });
   if (!searching && archived.length) box.appendChild(archiveToggle(archived.length));
-}
-function projectsPart(box) {
-  const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
-  const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.addEventListener('click', () => projectRows.create());
-  headRow.append(ph, add); box.appendChild(headRow);
-  app.projects.forEach(pr => box.appendChild(projectRows.row(pr)));
-  if (!app.projects.length) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; box.appendChild(e); }
 }
 // One chip per label in use; a click shows only the chats with that label, a second click all of them again.
 function labelRow(labels) {

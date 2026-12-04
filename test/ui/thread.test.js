@@ -85,18 +85,35 @@ test('the blocks of a finished reply: their buttons, and the blocks that are sho
 });
 
 test('a block while its reply is still being written can only be copied; once stopped, the reply is whole', async () => {
-  await ui.say('slow: ```python\nprint("hi")\n```\n\n```html\n<div>Hello</div>\n```\n\n' + Array.from({ length: 60 }, (_, i) => 'word' + i).join(' '));
+  await ui.say('slow: ```python\nprint("hi")\n```\n\n```html\n<div>Hello</div>\n```\n\n```image\nA lighthouse at dusk\n```\n\n'
+    + Array.from({ length: 60 }, (_, i) => 'word' + i).join(' '));
   await ui.page.waitForFunction(() => /word2\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 20000 });
   assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Stop reply');
-  assert.deepEqual(await blocks(lastReply().locator('.prose')), ['code | Copy', 'code | Copy']);
+  assert.deepEqual(await blocks(lastReply().locator('.prose')), ['code | Copy', 'code | Copy', 'vis.vis-image | Description']);
+  assert.match(await lastReply().locator('.vis-image').innerText(), /Writing the description…/, 'a picture is not made while its reply is written');
   assert.equal(await lastReply().locator('.msg-actions').count(), 0);
   await ui.page.click('#send');
   await ui.reply(/You stopped this reply/);
   assert.deepEqual((await blocks(lastReply().locator('.prose'))).map(b => b.split(' | ').slice(0, 2).join(' | ')), [
     'code | Run (Run this Python code in your browser), Copy, Download (Download file-1.py), Canvas (Open in the canvas to edit with Sleutel)',
     'vis | Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture)',
+    'vis.vis-image | Description',
   ]);
+  assert.match(await lastReply().locator('.vis-image').innerText(), /Creating pictures needs an OpenAI key/,
+    'in the chat, the picture is made (or says why not)');
   assert.deepEqual((await contents(lastReply())).slice(1).map(x => x.split(' | ')[0]), ['div.prose', 'div.msg-note', 'div.msg-actions']);
+});
+
+test('the clock above the steps of a reply in the making moves on by itself', async () => {
+  // A reply that waits, for an OK to run a command for example, is not drawn again; the page moves its clock on.
+  const text = await ui.page.evaluate(async () => {
+    const head = document.createElement('summary'), l = document.createElement('span'); head.className = 'steps-head'; l.className = 'step-label is-timed';
+    l.dataset.t0 = Date.now() - 65000; l.dataset.base = 'Waiting for your OK…'; l.textContent = 'not moved on';
+    head.appendChild(l); document.body.appendChild(head);
+    await new Promise(ok => setTimeout(ok, 1300));
+    head.remove(); return l.textContent;
+  });
+  assert.match(text, /^Waiting for your OK… 1:0[56]$/);
 });
 
 test('what stands under a reply, top to bottom, and the switch between versions', async () => {
@@ -107,18 +124,24 @@ test('what stands under a reply, top to bottom, and the switch between versions'
   const chat = { id: 'thread-parts', title: 'Parts of a reply', pinned: false, createdAt: now, updatedAt: now, messages: [
     q('Second wording', { versions: [[q('First wording'), a('First answer')], [q('Second wording'), reply]], vi: 1 }),
     { ...reply, versions: [[a('An earlier answer')], [reply]], vi: 1 },
+    q('A long question'),
+    a('A long answer', { provider: 'openai', model: 'gpt-6-sol', stopReason: 'max_tokens' }),
     q('The next step of the plan', { planStep: true }),
     a('Answer two', { provider: 'local', model: 'local-test-model', routed: 'local', stopReason: 'refusal' }),
   ] };
   await ui.sl(async c => { const { app } = await import('/app/core/app.js'); app.chats.push(c); window.__sl.saveChats(); window.__sl.openChat(c.id); }, chat);
-  await ui.page.waitForFunction(() => document.querySelectorAll('#thread .msg').length === 4, null, { timeout: 15000 });
-  const [q1, r1, q2, r2] = await ui.page.locator('#thread .msg').all();
+  await ui.page.waitForFunction(() => document.querySelectorAll('#thread .msg').length === 6, null, { timeout: 15000 });
+  const [q1, r1, , r3, q2, r2] = await ui.page.locator('#thread .msg').all();
 
   assert.deepEqual((await contents(r1)).map(x => x.split(' | ')[0]), ['div', 'div.prose', 'div.sources', 'div.msg-error', 'div.msg-note', 'div.msg-note', 'div.sbx-files', 'div.cmp', 'div.msg-actions']);
   assert.deepEqual(await r1.locator(':scope > .msg-note').allInnerTexts(), ['You stopped this reply.',
     'This reply reached the length limit and was cut off. Raise “Longest Claude reply” in Settings to allow more.']);
   assert.deepEqual(await r1.locator('.sources a').allInnerTexts(), ['A source', 'example.org']);
   assert.match(await r1.locator('.sbx-files').innerText(), /From the sandbox:\s*out\/report\.txt \(2 KB\)/);
+  // Only Claude's longest reply is a setting of Sleutel; a cloud reply without a count of tokens has no note of its use.
+  assert.deepEqual((await contents(r3)).map(x => x.split(' | ')[0]), ['div', 'div.prose', 'div.msg-note', 'div.msg-actions']);
+  assert.equal(await r3.locator(':scope > .msg-note').innerText(), 'This reply reached the model’s length limit and was cut off.');
+  assert.deepEqual((await contents(r3.locator('.msg-actions'))).filter(x => x.startsWith('span')), []);
   assert.deepEqual((await contents(r2)).map(x => x.split(' | ')[0]), ['div', 'div.prose', 'div.msg-note', 'div.msg-actions']);
   assert.equal(await r2.locator(':scope > .msg-note').innerText(), 'The model declined to continue this reply.');
 

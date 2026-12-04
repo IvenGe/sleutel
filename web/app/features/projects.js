@@ -23,6 +23,16 @@ export function projectItem(pr) {
   ], { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
   row.append(link, more); return row;
 }
+// For the list at the side (a list that main.js gives to ui/sidebar.js): the projects above the chats, under a heading
+// whose + starts a new one.
+export function projectsPart() {
+  const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
+  const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.addEventListener('click', () => editProject(null));
+  headRow.append(ph, add);
+  const rows = app.projects.map(pr => projectItem(pr));
+  if (!app.projects.length) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; rows.push(e); }
+  return [headRow, ...rows];
+}
 export function editProject(pr, then) {
   openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
     fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
