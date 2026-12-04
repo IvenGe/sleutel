@@ -322,26 +322,34 @@ try_settings() {
   exit 1
 }
 
-# Of older backups only what cannot be made again is kept. The newest five copies of the data stay whole, and so does
-# every backup after the oldest of those five (a run that stopped before it copied the data leaves a small one, which
-# must not push a copy of the data out). Of the backups before those, the data, the page and the settings go; a copy
-# of a vhost stays when it differs from the one in use, because it may hold what was added to it by hand.
+# Is this a copy of the data that can be read back? An archive that was cut off is not: an older version of this
+# script wrote it in place, also when tar stopped half-way. Without gzip on this machine, one that is not empty counts.
+whole_copy() { [ -s "$1" ] && { ! command -v gzip >/dev/null || gzip -t "$1" 2>/dev/null; }; }
+
+# Of older backups only what cannot be made again is kept. The newest five copies of the data that can be read back
+# stay whole, and so does every backup after the oldest of those five (a run that stopped before it copied the data
+# leaves a small one, and an archive that was cut off is no copy; neither may push a copy of the data out). Of the
+# backups before those, the data, the page and the settings go; a copy of a vhost stays when it differs from the one
+# in use, because it may hold what was added to it by hand. Half a copy that a run left when it was killed goes too.
 prune_backups() {
   local d n=0
   ls -1d "$BACKUPS"/sleutel-[0-9]*-[0-9]*/ 2>/dev/null | LC_ALL=C sort -r | while read -r d; do
-    if [ $n -lt 5 ]; then [ ! -s "$d"sleutel_data.tgz ] || n=$((n + 1)); continue; fi
+    rm -f "$d"sleutel_data.tgz.part
+    if [ $n -lt 5 ]; then ! whole_copy "$d"sleutel_data.tgz || n=$((n + 1)); continue; fi
     rm -f "$d"sleutel_data.tgz "$d"index.html "$d"api.env "$d"sleutel.conf.refused
     [ ! -f "$d"sleutel.conf ] || ! cmp -s "$d"sleutel.conf "$CONF/sleutel.conf" || rm -f "$d"sleutel.conf
     rmdir "$d" 2>/dev/null || true
   done || true
 }
 
-# When this script stops half-way, what it set aside comes back. The settings it read never stay behind in /tmp.
-KEPT=""
+# When this script stops half-way, what it set aside comes back. The settings it read never stay behind in /tmp, and
+# half a copy of the data does not stay behind in the backup.
+KEPT=""; PART=""
 on_exit() {
   local left
   set +e; trap '' HUP INT TERM PIPE
   [ -z "$KEPT" ] || rm -f "$KEPT"
+  [ -z "$PART" ] || rm -f "$PART"
   if [ ${#GOING[@]} -gt 0 ]; then
     left=$(there "${GOING[@]}" | tr '\n' ' ')
     echo "!! This run stopped while it removed the containers from before. The new ones run."
@@ -470,15 +478,17 @@ docker run --rm --user 1000:1000 --group-add "$DGID" --cap-drop ALL -v "$SOCK":/
   || { echo "The runner (user 1000, group $DGID) cannot use /var/run/docker.sock: the socket must be writable for its group. Nothing was changed."; exit 1; }
 
 # The data: every chat, project and setting. The copy is made with the image that was just built, so that nothing has
-# to be fetched for it, and the update does not go on without it.
+# to be fetched for it, and the update does not go on without it. It is written under another name and gets its own
+# only once it can be read back, so that a run that is stopped while it copies leaves no archive that looks whole.
 if docker volume inspect sleutel_data >/dev/null 2>&1; then
-  if ! docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - -C /data . > "$BACKUP/sleutel_data.tgz" \
-     || ! [ -s "$BACKUP/sleutel_data.tgz" ] || { command -v gzip >/dev/null && ! gzip -t "$BACKUP/sleutel_data.tgz"; }; then
-    rm -f "$BACKUP/sleutel_data.tgz"
+  PART=$BACKUP/sleutel_data.tgz.part
+  if ! docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - -C /data . > "$PART" || ! whole_copy "$PART"; then
+    rm -f "$PART"
     echo "The data (volume sleutel_data) could not be copied to $BACKUP, so the update stops here. Nothing was changed: what ran"
     echo "before this run still runs. Is the disk full? Older backups are in $BACKUPS."
     exit 1
   fi
+  mv "$PART" "$BACKUP/sleutel_data.tgz"; PART=""
   echo "backup:     $BACKUP (page, vhost, settings and data)"
 else
   echo "backup:     $BACKUP (page, vhost and settings; there is no data yet)"

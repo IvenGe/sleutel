@@ -6,8 +6,8 @@
 // the README under Deploy.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), os = require('os'), path = require('path');
-const { world, REPO } = require('./lib');
+const fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
+const { world, REPO, sleep } = require('./lib');
 
 const PARTS = ['sleutel_api', 'sleutel_egress', 'sleutel_runner'];
 // The docker calls of a run, each as one line, and where a call stands among them.
@@ -311,7 +311,7 @@ test('the data is copied with the image that was just built, before a container 
   assert.ok(copy > at(r, /^build -q -t sleutel-api /) && copy < at(r, /^rename /), lines(r).join('\n'));
   assert.ok(!lines(r).some(l => /alpine/.test(l)), 'no image that has to be downloaded');
   const dir = /^backup:\s+(\S+) \(page, vhost, settings and data\)/m.exec(r.out)[1];
-  assert.equal(require('zlib').gunzipSync(fs.readFileSync(path.join(dir, 'sleutel_data.tgz'))).toString(), 'the data of the pretend server');
+  assert.equal(zlib.gunzipSync(fs.readFileSync(path.join(dir, 'sleutel_data.tgz'))).toString(), 'the data of the pretend server');
 });
 
 for (const [fault, why] of [['fails', 'tar cannot write it'], ['empty', 'the archive is empty'], ['cut off', 'the archive is cut off']]) {
@@ -324,7 +324,7 @@ for (const [fault, why] of [['fails', 'tar cannot write it'], ['empty', 'the arc
     assert.deepEqual(touched(r).filter(l => !/^build /.test(l)), []);
     assert.deepEqual(made(w), old);
     const dir = fs.readdirSync(w.backups).sort().pop();
-    assert.ok(!fs.existsSync(path.join(w.backups, dir, 'sleutel_data.tgz')), 'no half archive is left');
+    assert.deepEqual(fs.readdirSync(path.join(w.backups, dir)).filter(f => /sleutel_data/.test(f)), [], 'no half archive is left');
   });
 }
 
@@ -333,7 +333,8 @@ test('the newest five backups stay whole; of older ones only a vhost that differ
   const vhost = fs.readFileSync(w.conf, 'utf8'), stamp = i => `sleutel-2026010${i}-120000`;
   for (let i = 1; i <= 7; i++) {
     const d = path.join(w.backups, stamp(i)); fs.mkdirSync(d);
-    for (const f of ['sleutel_data.tgz', 'index.html', 'api.env']) fs.writeFileSync(path.join(d, f), 'old ' + f);
+    for (const f of ['index.html', 'api.env']) fs.writeFileSync(path.join(d, f), 'old ' + f);
+    fs.writeFileSync(path.join(d, 'sleutel_data.tgz'), zlib.gzipSync('old data ' + i));
     fs.writeFileSync(path.join(d, 'sleutel.conf'), i === 2 ? vhost + '\n# location /anthropic/ { ... }   added by hand\n' : vhost);
   }
   fs.mkdirSync(path.join(w.backups, 'other-site-20250101')); fs.writeFileSync(path.join(w.backups, 'other-site-20250101', 'sleutel_data.tgz'), 'not ours');
@@ -353,7 +354,7 @@ test('backups of runs that stopped before they copied the data do not push older
   for (let i = 1; i <= 9; i++) {
     const d = path.join(w.backups, stamp(i)); fs.mkdirSync(d);
     for (const f of ['index.html', 'api.env', 'sleutel.conf']) fs.writeFileSync(path.join(d, f), 'old ' + f);
-    if (i <= 6) fs.writeFileSync(path.join(d, 'sleutel_data.tgz'), 'old data ' + i);
+    if (i <= 6) fs.writeFileSync(path.join(d, 'sleutel_data.tgz'), zlib.gzipSync('old data ' + i));
   }
   const r = await w.install([]);
   assert.equal(r.code, 0, r.out);
@@ -361,6 +362,37 @@ test('backups of runs that stopped before they copied the data do not push older
   assert.deepEqual(withData.slice(0, 4), [stamp(3), stamp(4), stamp(5), stamp(6)], 'the four newest copies of the data before this run stay');
   assert.equal(withData.length, 5, 'with the one of this run, and no other');
   for (const i of [7, 8, 9]) assert.deepEqual(fs.readdirSync(path.join(w.backups, stamp(i))).sort(), ['api.env', 'index.html', 'sleutel.conf'], `${stamp(i)} stays whole`);
+});
+
+test('runs stopped while they copy the data leave no archive, and an archive that cannot be read back does not count as a copy', async () => {
+  for (const d of fs.readdirSync(w.backups)) fs.rmSync(path.join(w.backups, d), { recursive: true });
+  const stamp = i => `sleutel-2026030${i}-120000`, readable = d => { try { zlib.gunzipSync(fs.readFileSync(path.join(w.backups, d, 'sleutel_data.tgz'))); return true; } catch { return false; } };
+  for (let i = 1; i <= 6; i++) {
+    const d = path.join(w.backups, stamp(i)); fs.mkdirSync(d);
+    // The newest of these is what an older version of this script left when tar stopped half-way: the start of an archive.
+    fs.writeFileSync(path.join(d, 'sleutel_data.tgz'), i < 6 ? zlib.gzipSync('old data ' + i) : zlib.gzipSync('old data ' + i).subarray(0, 12));
+  }
+  // What a run left that was killed (kill -9, the server went down) while it copied: it had no time to clean up.
+  const killed = path.join(w.backups, stamp(7)); fs.mkdirSync(killed);
+  fs.writeFileSync(path.join(killed, 'api.env'), 'old api.env'); fs.writeFileSync(path.join(killed, 'sleutel_data.tgz.part'), zlib.gzipSync('half').subarray(0, 12));
+  // Ctrl-C and a terminal that goes away while tar writes the archive (it has written its start when the signal comes).
+  for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129]]) {
+    await sleep(1100);      // a backup is named after the second it was made in
+    w.change(s => { s.faults = { backup: 'cut off', signalAt: [{ call: 'run --rm --user 0', signal }] }; });
+    const r = await w.install([]);
+    assert.equal(r.code, code, r.out);
+    const dir = fs.readdirSync(w.backups).sort().pop();
+    assert.deepEqual(fs.readdirSync(path.join(w.backups, dir)).filter(f => /sleutel_data/.test(f)), [], `${signal}: no archive and no half of one is left in ${dir}`);
+  }
+  await sleep(1100);
+  w.change(s => { s.faults = {}; });
+  const r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  const copies = fs.readdirSync(w.backups).sort().filter(readable);
+  assert.deepEqual(copies.slice(0, 4), [stamp(2), stamp(3), stamp(4), stamp(5)], 'the four newest copies that can be read back stay');
+  assert.equal(copies.length, 5, 'with the one of this run');
+  assert.ok(!fs.existsSync(path.join(w.backups, stamp(1), 'sleutel_data.tgz')), 'the oldest one goes: five copies are kept');
+  assert.deepEqual(fs.readdirSync(killed), ['api.env'], 'the half copy of the killed run is gone, the rest of its backup stays');
 });
 
 test('nginx that refuses its configuration is a failed check, also when this run did not change that configuration', async () => {

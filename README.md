@@ -229,9 +229,11 @@ fails stops the run and says what was wrong.
    the last one).
 3. Tries the settings files on the new images, because Docker refuses a file with a line such as
    `export NAME=value` or `NAME = value`, and checks that the runner may use the Docker socket.
-4. Adds a copy of the data volume to the backup. Without that copy the update does not go on. The backups with the
-   newest five copies of the data are kept whole, and so is every backup made after them; of older ones only a
-   copy of a vhost that differs from the one in use stays, because it may hold what was added by hand.
+4. Adds a copy of the data volume to the backup. Without that copy the update does not go on. The copy gets its
+   name (`sleutel_data.tgz`) only once it can be read back, so a run that is stopped while it copies leaves none.
+   The backups with the newest five copies of the data that can be read back are kept whole, and so is every
+   backup made after them; of older ones only a copy of a vhost that differs from the one in use stays, because it
+   may hold what was added by hand.
 5. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
    and the limited sandboxes share, and the runner token in `/root/.sleutel-runner-token`.
 6. Replaces `sleutel_egress`, `sleutel_runner` and `sleutel_api`. The containers that run are stopped and set aside
