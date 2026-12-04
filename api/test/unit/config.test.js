@@ -9,24 +9,29 @@ test('with only DEV_EMAIL set, everything else has its default', () => {
   assert.deepEqual(readConfig({ DEV_EMAIL: 'Dev@Example.com' }), {
     port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 100 * 1024 * 1024,
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
-    siteKeys: { anthropic: undefined }, scheduler: true });
+    siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, scheduler: true });
 });
 
 test('every variable is read', () => {
   const c = readConfig({ PORT: '9000', DATA_DIR: '/srv/sleutel', CF_TEAM_DOMAIN: 'https://team.example.com//', CF_ACCESS_AUD: ' aud-1, aud-2 ,,', ALLOWED_EMAILS: 'Ann@Example.com , bob@example.com',
     RUNNER_URL: 'http://runner:8790/', RUNNER_TOKEN: 'secret', MAX_BODY_MB: '5', BASE_ANTHROPIC: 'http://mock/anthropic/v1', BASE_OPENAI: 'http://mock/openai/v1', BASE_DEEPSEEK: 'http://mock/deepseek',
-    SITE_ANTHROPIC_KEY: 'site-key', NO_SCHEDULER: '1' });
+    SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', NO_SCHEDULER: '1' });
   assert.deepEqual(c, {
     port: 9000, dataDir: '/srv/sleutel', team: 'https://team.example.com', auds: ['aud-1', 'aud-2'], allowed: ['ann@example.com', 'bob@example.com'], devEmail: '',
     runnerUrl: 'http://runner:8790', runnerToken: 'secret', maxBody: 5 * 1024 * 1024,
-    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, scheduler: false });
+    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, scheduler: false });
 });
 
 test('only these variables are looked at', () => {
   const seen = new Set();
   readConfig(new Proxy({ DEV_EMAIL: 'dev@example.com' }, { get(target, name) { seen.add(name); return target[name]; } }));
   assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL', 'MAX_BODY_MB', 'NO_SCHEDULER',
-    'PORT', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY']);
+    'PORT', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_PER_MINUTE']);
+});
+
+test('messages a minute per person through the key of the site: 60 when not set or not a number, and at least 1', () => {
+  const perMinute = v => readConfig({ DEV_EMAIL: 'd@example.com', SITE_ANTHROPIC_PER_MINUTE: v }).anthropicPerMinute;
+  assert.deepEqual([undefined, '', 'lots', '0', '-3', '1', '4', '250'].map(perMinute), [60, 60, 60, 60, 1, 1, 4, 250]);
 });
 
 test('without DEV_EMAIL, the Cloudflare team and the application tag are both needed', () => {

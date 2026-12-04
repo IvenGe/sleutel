@@ -41,9 +41,10 @@ const stillWriting = () => page.evaluate(() => document.querySelector('#send').g
 
 const KEYS = ['keys', 'localUrl', 'localKey', 'effort', 'effortOk', 'provider', 'name', 'theme', 'system', 'maxTokens', 'autoTitle', 'fileHint', 'model', 'models',
   'sideClosed', 'skills', 'connectors', 'saved', 'saveWeb', 'tierModels', 'memory', 'compare', 'readLinks', 'voice', 'spend', 'sandbox', 'prompts', 'mask', 'council'];
+// The settings of the account this browser holds (core/storage.js): a page that opened before the sign-in keeps its own under the old name.
 test('a new browser stores its settings with their keys in the same order as before, here and on the server', async () => {
   const got = await S(async () => {
-    const k = Object.keys(localStorage).find(x => /settings\.v1$/.test(x)), sync = await window.__sl.sync.api('GET', '/sync?since=0');
+    const k = (a => a ? `sleutel.u.${a}.settings.v1` : 'sleutel.settings.v1')(localStorage.getItem('sleutel.account')), sync = await window.__sl.sync.api('GET', '/sync?since=0');
     return { live: Object.keys(window.__sl.S), stored: Object.keys(JSON.parse(localStorage.getItem(k))), server: sync.settings ? Object.keys(sync.settings.data) : null };
   });
   assert.deepEqual(got.live, KEYS);
@@ -408,7 +409,7 @@ test('the cross on a pill: the project one takes the chat out and paints everyth
       left = text === 'Research' ? left.map(x => x === text ? 'Web search' : x) : left.filter(x => x !== text);
       assert.deepEqual(await crossOf(text), { listPainted: false, pills: left }, text);
     }
-    assert.deepEqual(await S(() => { const k = Object.keys(localStorage).find(x => /settings\.v1$/.test(x)), s = JSON.parse(localStorage.getItem(k));
+    assert.deepEqual(await S(() => { const k = (a => a ? `sleutel.u.${a}.settings.v1` : 'sleutel.settings.v1')(localStorage.getItem('sleutel.account')), s = JSON.parse(localStorage.getItem(k));
       return [s.saveTokens, s.planMode, s.council.on, s.sandbox.on, s.compare.on, s.mask.on, s.research, s.webSearch, s.skills.some(k => k.on), s.connectors[0].on]; }), Array(10).fill(false));
     assert.deepEqual(await crossOf('Garden'), { listPainted: true, pills: [] });
     assert.equal(await S(() => window.__sl.current().projectId), undefined);

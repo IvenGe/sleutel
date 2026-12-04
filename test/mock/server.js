@@ -7,6 +7,10 @@
 //       /openai/v1      OpenAI: chat completions and the Responses API
 //       /deepseek       DeepSeek: chat completions
 //       /local/v1       a local model server (Ollama, LM Studio): chat completions
+//       /api.anthropic.com/v1   Anthropic at its own address, where a key of one's own goes (the tests send
+//                       https://api.anthropic.com/ here), and where the API sends Claude in a test that wants that
+//   - handMade(false) makes it a server without the hand-made nginx block for /anthropic/, as the vhost of install.sh:
+//     a GET there gives the page itself, anything else 405 Not Allowed (handMade(true), the default, plays the block)
 //
 // What the pretend model answers follows from the last thing the user said:
 //   run: <command>             asks for that command with the run_command tool (when the request offers that tool)
@@ -193,10 +197,19 @@ async function model(req, res, to, state, log) {
   await format.stream(res, body, a, state);
 }
 
+// nginx with the vhost of install.sh, for an address that is no file: the page for a GET (try_files), 405 for the rest.
+const NOT_ALLOWED = '<html>\r\n<head><title>405 Not Allowed</title></head>\r\n<body>\r\n<center><h1>405 Not Allowed</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
+function vhost(req, res, repo) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { 'content-type': 'text/html' }); return res.end(NOT_ALLOWED); }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+  fs.createReadStream(path.join(repo, 'index.html')).pipe(res);
+}
+
 // Starts the server. repo: the folder the page comes from. apiPort: where the Sleutel API listens. log: a file that
 // gets the last streamed model request (for looking at by hand).
 function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..', '..'), apiPort = 8787, log = '' } = {}) {
   const state = { requests: [], script: null, n: 0 };
+  state.handMade = true;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     try {
@@ -207,6 +220,9 @@ function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..',
         res.on('close', () => { if (!res.writableEnded) up.destroy(); });      // like nginx: a request the browser gave up on is closed upstream too
         return req.pipe(up);
       }
+      const own = /^\/api\.anthropic\.com(\/v1\/(?:models|messages))$/.exec(url.pathname);
+      if (own) return await model(req, res, route('/anthropic' + own[1]), state, log);
+      if (!state.handMade && url.pathname.startsWith('/anthropic/')) return vhost(req, res, repo);
       const to = route(url.pathname);
       if (to) return await model(req, res, to, state, log);
       const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
@@ -221,7 +237,7 @@ function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..',
     server.on('error', reject);
     server.listen(port, host, () => {
       const p = server.address().port;
-      resolve({ port: p, url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${p}/`, requests: state.requests, script: fn => { state.script = fn || null; },
+      resolve({ port: p, url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${p}/`, requests: state.requests, script: fn => { state.script = fn || null; }, handMade: on => { state.handMade = !!on; },
         close: () => new Promise(done => { server.closeAllConnections(); server.close(() => done()); }) });
     });
   });

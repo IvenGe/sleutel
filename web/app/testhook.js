@@ -22,6 +22,7 @@ import { openTerminal } from './sandbox/terminal.js';
 import { openAppearance } from './ui/appearance.js';
 import { openSettingsTab, showTab } from './ui/settings-pages.js';
 import { renderModes } from './ui/modes.js';
+import { claude } from './core/claude-route.js';
 
 // test hook (only when this browser has sleutel.test set)
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
@@ -29,3 +30,4 @@ try { if (window.__sl) Object.assign(window.__sl, { openTasks, openCosts, openSh
 try { if (window.__sl) Object.assign(window.__sl, { openAppearance, searchChats, get chats() { return app.chats; }, saveChats, renderAll }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { openSettingsTab, showTab }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { claude }); } catch {}

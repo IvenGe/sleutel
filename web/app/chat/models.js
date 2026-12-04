@@ -2,6 +2,7 @@
 import { emit } from '../core/events.js';
 import { ALL, PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
 import { apiError, headers } from './api.js';
 
@@ -42,6 +43,7 @@ export async function fetchModels(p, key, base) {
   return list.map(m => ({ id: m.id, name: m.display_name || m.id }));
 }
 export async function refreshModels() {
+  await claude.find();                 // whether this site offers Claude decides whether Claude counts as ready
   await Promise.all(ALL.filter(ready).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
   ensureModel(); saveSettings();
 }

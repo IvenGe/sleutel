@@ -15,7 +15,8 @@
 const JSON_BODY = { 'content-type': 'application/json' };
 const bearer = key => key ? { ...JSON_BODY, 'authorization': 'Bearer ' + key } : { ...JSON_BODY };   // a local server often wants no key at all
 export const PROVIDERS = {
-  anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
+  // Claude without a key of one's own goes through this site, when the site offers that: core/claude-route.js.
+  anthropic: { name: 'Anthropic', host: 'api.anthropic.com', base: 'https://api.anthropic.com/v1', hint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
     fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }],
     format: 'anthropic', serverTools: 'anthropic', lengthSetting: 'Longest Claude reply',
     headers: key => ({ ...JSON_BODY, 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }) },

@@ -29,6 +29,7 @@ const createTasks = require('./lib/tasks');
 const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
 const createSandbox = require('./lib/sandbox');
+const createClaudeRoute = require('./lib/claude-route');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -59,6 +60,12 @@ const router = createRouter();
 for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
+// Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
+// others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
+// 60), and 30 lists of models, which the page asks for when it loads.
+const claude = createClaudeRoute({ http, https, key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
+  allowed: createLimiter({ max: config.anthropicPerMinute, now }), listings: createLimiter({ max: 30, now }) });
+for (const route of claude.routes) router.add(...route);
 
 // Links of chats that were deleted while a delete did not take its links along yet (older servers) are taken back
 // at the start, before anyone can open them: who deleted a chat meant it to be gone, also for those with a link.
