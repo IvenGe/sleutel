@@ -12,6 +12,7 @@ import { autosize } from '../ui/composer.js';
 import { openCanvas, paintCanvas } from './canvas.js';
 import { openCosts } from './costs.js';
 import { openEditor } from '../ui/editor.js';
+import { actButton } from '../ui/message.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { openShortcuts } from '../ui/shortcuts.js';
@@ -79,8 +80,8 @@ export function editPrompt(p, init) {
 }
 // For the row under a question (a list that main.js gives to ui/message.js): keep what you wrote as a / prompt.
 // The command word proposed is made of its first two words.
-export const promptButton = ({ text }) => text && { icon: I.slashIco, title: 'Save as a / prompt', label: 'Save as prompt',
-  run: () => editPrompt(null, { name: (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24), text }) };
+export const promptButton = ({ text }) => text && actButton({ icon: I.slashIco, title: 'Save as a / prompt', label: 'Save as prompt',
+  run: () => editPrompt(null, { name: (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24), text }) });
 export function openPromptsMenu() {
   subMenu([...S.prompts.map(p => ({ label: '/' + p.name, sub: p.text.replace(/\s+/g, ' ').slice(0, 60), icon: I.pen, run: () => editPrompt(p) })), { label: 'New prompt', icon: I.plus, run: () => editPrompt(null) }],
     { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share, /prompts, /branch, /shortcuts. Tip: the / button under your own messages saves them as a prompt.' });

@@ -124,6 +124,7 @@ const visualKindOf = b => b.lang === 'mermaid' || /\.mmd$/i.test(b.file) ? 'merm
   : (b.lang === 'html' || /\.html?$/i.test(b.file)) && /<(svg|div|section|body|table|canvas|style|main|header)[\s>]/i.test(b.raw) ? 'html' : '';
 export const visualBlock = {
   wants: b => b.final && !!visualKindOf(b),
+  buttons: () => [],
   extend(b, { wrap }) {
     const kind = visualKindOf(b), card = visualCard(b.raw, kind, b.named ? b.file.split('/').pop() : { mermaid: 'diagram.mmd', svg: 'drawing.svg', html: 'page.html' }[kind], wrap);
     wrap.replaceWith(card); card.appendChild(wrap); wrap.hidden = true;
@@ -197,8 +198,12 @@ export function imageCard(raw, final) {
   card.append(body, pr);
   return card;
 }
-// For the list of block kinds that main.js gives to ui/markdown.js: a block that describes an image is shown as that image.
-export const imageBlock = { wants: b => b.lang === 'image' || b.lang === 'imagine' || b.lang === 'picture', draw: b => imageCard(b.raw, b.final) };
+// For the list of block drawers that main.js gives to ui/markdown.js: a block that describes an image is shown as
+// that image. imageCard reads the chat and the message it is in from app.proseCtx, so they are put there for the call.
+export const imageBlock = {
+  wants: b => b.lang === 'image' || b.lang === 'imagine' || b.lang === 'picture',
+  draw(b) { app.proseCtx = b.ctx; try { return imageCard(b.raw, b.final); } finally { app.proseCtx = null; } },
+};
 /* ---- the Create menu: starters for the things above ---- */
 function starter(text) { const i = $('input'); i.value = text + (i.value.trim() ? i.value.trim() : ''); i.focus(); i.setSelectionRange(i.value.length, i.value.length); autosize(); }
 export function openCreateMenu() {

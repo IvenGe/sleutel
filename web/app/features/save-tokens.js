@@ -5,12 +5,19 @@ import { keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { closeMenu, openMenu } from '../ui/menu.js';
+import { actButton } from '../ui/message.js';
 import { modelList, modelName } from '../chat/models.js';
 import { allowedOptions, describe, routerModel } from '../chat/router.js';
+import { retry } from '../chat/send.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { openSettings } from '../ui/settings.js';
 
+// For the row under a reply (a list that main.js gives to ui/message.js). The local model answered because the
+// router chose it: the same question can still go to the cloud model.
+export const askCloud = ({ chat, m, isLast }) => isLast && m.routed === 'local' && S.provider !== 'local' && ready(S.provider)
+  && actButton({ icon: I.up.replace('width="18" height="18"', 'width="15" height="15"'), text: `Ask ${modelName(S.provider, S.model)} instead`,
+    title: 'Not good enough? Send this question to the cloud model', run: () => retry(chat, { forceFrontier: true }) });
 export function openSaveMenu() {
   if (!ready('local') || !modelList('local').length) {
     subMenu([{ label: 'Connect a local model first', icon: I.key(16, 1.8), run: () => { openSettings(); $('fLocal').focus(); } }],

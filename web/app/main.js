@@ -85,10 +85,11 @@ SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or of
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk } from './ui/steps.js';
-import { setBlockKinds } from './ui/markdown.js';
+import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setReplyParts } from './ui/message.js';
-import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
+import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { askCloud } from './features/save-tokens.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
 import { speakButton } from './features/voice.js';
 import { promptButton } from './features/prompts.js';
@@ -101,7 +102,8 @@ import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, rena
 import { editProject, projectItem } from './features/projects.js';
 import { shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
-setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
+setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
+setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
 setMessageActions({                             // the row under a message, left to right
   user: [copyMessage, editQuestion, promptButton, branchBefore, versionSwitch],
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],

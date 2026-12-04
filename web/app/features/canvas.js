@@ -9,6 +9,7 @@ import { openMenu } from '../ui/menu.js';
 import { explain } from '../chat/api.js';
 import { copyText, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from '../ui/markdown.js';
+import { actButton } from '../ui/message.js';
 import { unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openSettings } from '../ui/settings.js';
@@ -29,11 +30,12 @@ export const canvasBlock = {
     ? { label: 'Canvas', icon: I.canvasIco, run: () => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: 'doc', text: b.raw, file: b.file }) }
     : { label: 'Canvas', icon: I.canvasIco, title: 'Open in the canvas to edit with Sleutel',
       run: () => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: /^(markdown|md|text|txt|plain)$/i.test(b.lang || '') || /\.(md|txt)$/i.test(b.file) ? 'doc' : 'code', lang: b.lang, text: b.raw, file: b.file }) }],
+  extend() {},
 };
 // For the row under a reply (a list that main.js gives to ui/message.js): the whole reply in the canvas, with the
 // values that the privacy mask hid put back.
-export const canvasButton = ({ chat, text }) => text
-  && { icon: I.canvasIco, title: 'Open in canvas', label: 'Open in canvas', run: () => openCanvas(chat, { title: chat.title, kind: 'doc', text: unmaskText(chat, text) }) };
+export const canvasButton = ({ chat, text }) => text && actButton({ icon: I.canvasIco, title: 'Open in canvas', label: 'Open in canvas',
+  run: () => openCanvas(chat, { title: chat.title, kind: 'doc', text: unmaskText(chat, text) }) });
 export function canvasNote(chat) {
   const cv = chat.canvas, t = cv.versions[cv.vi].text;
   return `The user has "${cv.title}" open in a canvas next to the chat (${cv.kind === 'code' ? 'code' + (cv.lang ? ', ' + cv.lang : '') : 'document'}). Its current text:\n<canvas>\n${t.slice(0, 60000)}\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.`;

@@ -1,23 +1,26 @@
 // Turns the text of a reply into what is shown: Markdown to safe HTML, code blocks, files in a reply.
 import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
-import { app } from '../core/app.js';
 import { toast } from './toast.js';
 import { parseCsv } from '../files/xlsx.js';
 import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
 import { fileOf, parseInfo } from './block-names.js';
 
-// The special kinds of block: a picture drawn from a block, a button to open it in the canvas, a Run button for
-// Python. main.js hands them over with setBlockKinds, in the order in which they get their turn. A kind is
-//   { wants(b), draw(b), buttons(b), extend(b, frame) }       only wants is needed
-// b is the block: { lang, raw: its text, file: its file name, named: the reply chose that name, doc: the kind of
-// document it is (or nothing), final: the reply is complete, ctx: { chat, m } when it is drawn in a message }.
-//   wants(b)           whether this kind has something to add to the block
-//   draw(b)            the element that is shown instead of the block; the block is then not a file of the reply
-//   buttons(b)         buttons for the row above the block: [{ label, icon, title, run(button) }]
-//   extend(b, frame)   for a block shown as code, once it is in place: frame is { tools: the row of buttons,
-//                      wrap: the box around the code }, and the kind may add to them or put the box in something else
-let blockKinds = [];
+// What the features do with the blocks of a reply is handed over by main.js as two lists, one for each thing that can
+// be done with a block. In both, wants(b) says whether an entry has to do with block b, and the entries get their
+// turn in the order of the list. b is the block: { lang, raw: its text, file: its file name, named: the reply chose
+// that name, doc: the kind of document it is (or nothing), final: the reply is complete, ctx: { chat, m } when it is
+// drawn in a message }.
+//   setBlockDrawers   blocks that are shown as something else, a picture for example: { wants(b), draw(b) }.
+//                     draw gives the element that stands in the place of the block, which is then no file of the
+//                     reply. They are asked first, and the first one that wants a block draws it.
+//   setBlockKinds     what is added to a block that is shown as a file: { wants(b), buttons(b), extend(b, frame) }.
+//                     buttons gives the buttons for the row above the block, [{ label, icon, title, run(button) }].
+//                     extend is called for a block shown as code, once it is in place: frame is { tools: the row of
+//                     buttons, wrap: the box around the code }, and the kind may add to them or put the box in
+//                     something else. A kind that has nothing for one of the two gives no buttons or does nothing.
+let blockDrawers = [], blockKinds = [];
+export function setBlockDrawers(list) { blockDrawers = list; }
 export function setBlockKinds(list) { blockKinds = list; }
 
 if (window.DOMPurify) DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); } });
@@ -40,12 +43,12 @@ function toolButton(d) {
   return b;
 }
 const copyButton = raw => toolButton({ label: 'Copy', icon: I.copy, run: b => copyText(raw, b, 'Copy') });
-const addButtons = (tools, kind, b) => { if (kind.buttons) kind.buttons(b).forEach(d => tools.appendChild(toolButton(d))); };
+const addButtons = (tools, kind, b) => kind.buttons(b).forEach(d => tools.appendChild(toolButton(d)));
 // What a block of code is: its language, its text, the file it is, and where it is drawn.
-function blockOf(code, final, n, used) {
+function blockOf(code, final, n, used, ctx) {
   const lang = ([...code.classList].find(c => c.startsWith('language-')) || '').slice(9).toLowerCase();
   const raw = code.textContent.replace(/\n$/, '');
-  return { lang, raw, ...fileOf({ lang, hint: code.dataset.file, raw }, n, used, KIND_OF), final, ctx: app.proseCtx };
+  return { lang, raw, ...fileOf({ lang, hint: code.dataset.file, raw }, n, used, KIND_OF), final, ctx };
 }
 // A block that is a document (Word, PDF, PowerPoint, Excel): shown as the document reads, with a button to get the file.
 function docCard(b, kinds) {
@@ -71,19 +74,21 @@ function codeFrame(pre, code, b, kinds) {
   tools.appendChild(copyButton(raw));
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
-  kinds.forEach(k => { addButtons(tools, k, b); if (k.extend) k.extend(b, { tools, wrap }); });
+  kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
   if (final && window.hljs) { try { if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(raw, { language: lang }).value; else if (raw.length < 20000) code.innerHTML = hljs.highlightAuto(raw).value; } catch {} }
 }
-// Fills target and returns the files found in the reply: [{ name, text, kind, lang }]
-export function renderProse(target, text, final) {
+// Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
+// text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
+export function renderProse(target, text, final, ctx = null) {
   target.innerHTML = mdToHtml(text);
   wrapTables(target);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
     const code = pre.querySelector('code'); if (!code) return;
-    const b = blockOf(code, final, files.length, used), kinds = blockKinds.filter(k => k.wants(b));
-    const instead = kinds.find(k => k.draw);
-    if (instead) { pre.replaceWith(instead.draw(b)); return; }
+    const b = blockOf(code, final, files.length, used, ctx);
+    const drawer = blockDrawers.find(k => k.wants(b));
+    if (drawer) { pre.replaceWith(drawer.draw(b)); return; }
+    const kinds = blockKinds.filter(k => k.wants(b));
     used.add(b.file); files.push({ name: b.file, text: b.raw + '\n', kind: b.doc, lang: b.lang });
     if (b.doc) pre.replaceWith(docCard(b, kinds)); else codeFrame(pre, code, b, kinds);
   });
