@@ -153,3 +153,29 @@ test('a PDF with characters that no font of it has says so when it is saved', as
   await toast(/^thai-notes\.pdf downloaded\. The PDF shows ส วั ดี as empty boxes; a Word document shows them\.$/);      // each letter as it is read, with its vowel
   assert.equal(fontOf(await pdfText(pdf.bytes), 'said with a smile'), 'Roboto-Regular');
 });
+
+/* ================= tables as an Excel workbook ================= */
+
+const TABLE = `| Item | Q1 | Q2 | Total | Note |
+|------|----|----|-------|------|
+| Apples | 10 | 12 | =B2+C2 | => cheap |
+| Pears | 7 | 9 | =B3+C3 | = same as last year |
+| Sum | =SUM(B2:B3) | =SUM(C2:C3) | =D2+D3 | == done |
+| Extra | 1,200 | 12% | =5 apples | 007 |
+`;
+
+test('a table as an Excel workbook has formulas only where a cell can be one: a note such as "=> cheap" stays text', async () => {
+  await addChat('Fruit sheet', [['user', 'a table'], ['assistant', TABLE]]);
+  await quiet();
+  const xlsx = await download(() => downloadReply('Excel workbook'));
+  assert.equal(xlsx.name, 'fruit-sheet.xlsx');
+  await toast(/^fruit-sheet\.xlsx downloaded$/);
+  const [sheet] = await unzip(xlsx.bytes, ['xl/worksheets/sheet1.xml']), cells = {};
+  for (const [, ref, body] of sheet.matchAll(/<c r="(\w+)"[^>]*>(.*?)<\/c>/g)) {
+    const f = body.match(/^<f>(.*)<\/f>$/), t = body.match(/<t[^>]*>(.*)<\/t>/), v = body.match(/^<v>(.*)<\/v>$/);
+    cells[ref] = f ? { formula: f[1] } : t ? { text: t[1] } : { number: v && v[1] };
+  }
+  assert.deepEqual(Object.keys(cells).filter(ref => cells[ref].formula).map(ref => `${ref} ${cells[ref].formula}`), ['D2 B2+C2', 'D3 B3+C3', 'B4 SUM(B2:B3)', 'C4 SUM(C2:C3)', 'D4 D2+D3']);
+  assert.deepEqual([cells.E2, cells.E3, cells.E4, cells.D5], [{ text: '=&gt; cheap' }, { text: '= same as last year' }, { text: '== done' }, { text: '=5 apples' }]);
+  assert.deepEqual([cells.B5, cells.C5, cells.E5], [{ number: '1200' }, { number: '0.12' }, { text: '007' }], 'numbers as before');
+});
