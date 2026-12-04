@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 
 const SLOW = process.env.SLEUTEL_E2E === 'slow', ON = SLOW || process.env.SLEUTEL_E2E === '1', OFFLINE = process.env.SLEUTEL_E2E_OFFLINE === '1';
@@ -145,6 +146,25 @@ t('files go in and come out, and only for their owner', async () => {
   assert.strictEqual((await run('ls /workspace/data', { gen: r.gen, has: 1 })).stdout, 'note one.txt\n');
   const again = await post('run', { owner: ME, session: 'chat-1', command: 'touch /workspace/ran', gen: 'something-old', has: 1 });
   assert.strictEqual(again.json.resend, true); assert.strictEqual((await run('ls /workspace/ran 2>&1 | wc -l')).stdout.trim(), '1', 'and the command did not run');
+});
+
+// A runner of its own, so that the most memory it ever had (VmHWM) is what these files cost. It used to hold every
+// body and every file several times over: three downloads of 45 MB at once, or a few commands with 20 MB of files,
+// ended it for lack of memory on a server where it may have 256 MB.
+t('large files going in and out at the same time do not make the runner big', { timeout: 300000 }, async () => {
+  const port = PORT + 2, p = start('runner.js', { PORT: String(port) }), env = { id: 'big' };
+  try {
+    for (let i = 0; i < 50; i++) { try { if ((await post('status', { owner: ME }, TOKEN, port)).status === 200) break; } catch {} await sleep(200); }
+    const made = await run('head -c 47000000 /dev/urandom > /workspace/out/big.bin && sha256sum < /workspace/out/big.bin', { env }, [], port);
+    const sum = made.stdout.split(' ')[0];
+    const got = await Promise.all([1, 2, 3].map(() => post('file', { owner: ME, box: made.box, path: 'big.bin' }, TOKEN, port)));
+    for (const f of got) assert.deepStrictEqual([f.status, f.buf.length, crypto.createHash('sha256').update(f.buf).digest('hex')], [200, 47000000, sum]);
+    const b64 = crypto.randomBytes(19e6).toString('base64');
+    const sent = await Promise.all([1, 2, 3].map(i => post('run', { owner: ME, session: `chat-big-${i}`, command: 'stat -c %s /workspace/data/in.bin', files: [{ name: 'in.bin', b64 }], env }, TOKEN, port)));
+    for (const r of sent) assert.deepStrictEqual([r.status, r.json.stdout], [200, '19000000\n'], JSON.stringify(r.json).slice(0, 300));
+    const peak = +/VmHWM:\s+(\d+) kB/.exec(fs.readFileSync(`/proc/${p.pid}/status`, 'utf8'))[1] / 1024;
+    assert.ok(peak < 160, `the runner had ${Math.round(peak)} MB at most`);                // it was over 450 MB
+  } finally { await post('stop', { owner: ME, env: 'big', wipe: true }, TOKEN, port).catch(() => {}); p.kill(); }
 });
 
 t('a sandbox that runs out of processes is cleaned out and works again', async () => {

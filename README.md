@@ -217,6 +217,9 @@ running `install.sh` again does not make every environment install its packages 
 - Every sandbox and workspace belongs to one user; nobody else can run in it, read from it or remove it.
 - Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
   `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
+- The runner keeps its memory small, so that no user can end it for everybody: the files sent along with one
+  command are at most 20 MB together (a request over 32 MB is refused), requests with files are taken in one at a
+  time, and a file fetched from `/workspace/out` (at most 50 MB) goes to the one who asked piece by piece.
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
   Activity log). With encryption turned on in the app, the log leaves out the commands themselves.
 

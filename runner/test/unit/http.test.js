@@ -4,6 +4,7 @@
 // The last tests put the real table of routes and the real queue behind it, with fake parts behind those.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
 const createHttp = require('../../lib/http');
@@ -16,8 +17,8 @@ const TOKEN = 'the-shared-secret', ANN = 'aaaaaaaa1111';
 // Starts a server with these routes for one test. Gives { ask, log }.
 // ask(path, body, how): one request; how: { method, token (null: none), raw (the body as text) }. Answers
 // { status, type, body (the JSON, or the bytes when it is not JSON or when there is no body, as after HEAD) }.
-async function serve(t, routes) {
-  const log = fakeLog(), server = http.createServer(createHttp({ TOKEN, routes, log }));
+async function serve(t, routes, more = {}) {
+  const log = fakeLog(), server = http.createServer(createHttp({ TOKEN, routes, log, ...more }));
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   t.after(() => new Promise(done => { server.closeAllConnections(); server.close(done); }));
   const port = server.address().port;
@@ -53,10 +54,9 @@ test('everything else needs the token of the API', async t => {
   assert.equal((await ask('/status', { owner: ANN })).status, 200);
 });
 
-// Kept from the runner as it was: the lengths are compared in letters and the tokens then in bytes, so a wrong
-// token of the right length with a letter outside ASCII in it is an error on the server instead of a plain "no".
-// It still does not get in.
-test('a wrong token of the right length with an accented letter in it is refused with a 500 and a line in the log', async t => {
+// The lengths used to be compared in letters and the tokens then in bytes, so such a token was an error on the
+// server (a 500 and a line in the log) instead of a plain "no".
+test('a wrong token of the right length with an accented letter in it is a plain no', async t => {
   let reached = 0;
   const { log, port } = await serve(t, new Map([['/status', async (b, answer) => { reached++; answer.json(200, {}); }]]));
   // Written to the connection byte by byte: the last letter of the token is one byte here, as an old program would send an é.
@@ -64,9 +64,9 @@ test('a wrong token of the right length with an accented letter in it is refused
     const s = net.connect(port, '127.0.0.1', () => s.end(Buffer.concat([Buffer.from('POST /status HTTP/1.1\r\nHost: runner\r\nConnection: close\r\nContent-Length: 0\r\nx-runner-token: ' + TOKEN.slice(1)), Buffer.from([0xe9]), Buffer.from('\r\n\r\n')])));
     const chunks = []; s.on('data', c => chunks.push(c)); s.on('end', () => resolve(Buffer.concat(chunks).toString())); s.on('error', reject);
   });
-  assert.match(answer, /^HTTP\/1\.1 500 /);
-  assert.match(answer, /\r\n\{"error":"The sandbox could not run this: [^"]+"\}\r\n/);
-  assert.deepEqual([reached, log.lines.length], [0, 1]);
+  assert.match(answer, /^HTTP\/1\.1 401 /);
+  assert.match(answer, /\r\n\{"error":"no"\}\r\n/);
+  assert.deepEqual([reached, log.lines], [0, []]);
 });
 
 test('the checks come in a fixed order: token, method, body, owner, path', async t => {
@@ -85,9 +85,9 @@ test('every request is for one user, who must be named', async t => {
     assert.deepEqual(short(await ask('/status', { owner })), [400, { error: 'owner' }], String(owner));
   assert.deepEqual(short(await ask('/status', undefined)), [400, { error: 'owner' }], 'no body at all is an empty request');
   for (const owner of ['aaaaaaaa', 'a'.repeat(64), '0123456789abcdef']) assert.equal((await ask('/status', { owner })).status, 200, owner);
-  // A quirk kept from the runner as it was: the check looks at what the value reads as when written out, so a
-  // number of eight digits and a list with one good name in it pass too. The API always sends the name as text.
-  for (const owner of [12345678, ['aaaaaaaa1111']]) assert.equal((await ask('/status', { owner })).status, 200, JSON.stringify(owner));
+  // The name is text. A number of eight digits or a list with one good name in it used to pass, because the check
+  // read the value written out; later comparisons with the owner of a sandbox then never matched.
+  for (const owner of [12345678, ['aaaaaaaa1111']]) assert.deepEqual(short(await ask('/status', { owner })), [400, { error: 'owner' }], JSON.stringify(owner));
 });
 
 test('a route gets what was sent, and what it answers goes back with its status', async t => {
@@ -103,12 +103,33 @@ test('only the exact path is a route', async t => {
   for (const path of ['/status/', '/status?x=1', '/STATUS', '//status', '/']) assert.deepEqual(short(await ask(path, { owner: ANN })), [404, { error: 'not found' }], path);
 });
 
-test('a file goes back as bytes, with its length', async t => {
+test('a file goes back piece by piece, with its length said first', async t => {
   const bytes = Buffer.from([0, 1, 2, 250, 251, 252, 10, 13]);
-  const { ask } = await serve(t, new Map([['/file', async (b, answer) => answer.bytes(bytes)]]));
+  const { ask } = await serve(t, new Map([['/file', async (b, answer) => { const out = answer.download(8); out.write(bytes.subarray(0, 3)); await settle(); out.end(bytes.subarray(3)); }]]));
   const r = await ask('/file', { owner: ANN });
   assert.deepEqual([r.status, r.type, r.length], [200, 'application/octet-stream', '8']);
   assert.deepEqual(r.body, bytes);
+});
+
+test('a file that cannot be sent to the end is broken off, also when the route fails on the way', async t => {
+  const { port, log } = await serve(t, new Map([['/file', async (b, answer) => { answer.download(8).write('half'); await settle(); throw new Error('the sandbox went away'); }]]));
+  const got = await new Promise(resolve => {
+    const body = JSON.stringify({ owner: ANN });
+    const req = http.request({ port, host: '127.0.0.1', method: 'POST', path: '/file', headers: { 'x-runner-token': TOKEN, 'content-length': body.length } }, res => {
+      const chunks = []; res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve(['complete', res.statusCode, Buffer.concat(chunks).toString()]));
+      res.on('error', () => resolve(['broken off', res.statusCode, Buffer.concat(chunks).toString()]));
+    });
+    req.on('error', e => resolve(['no answer', e.message])); req.end(body);
+  });
+  assert.deepEqual(got, ['broken off', 200, 'half'], 'the receiver sees that it did not get the whole file');
+  assert.deepEqual(log.lines, ['the sandbox went away']);
+});
+
+test('a JSON body that is not an object is refused like one that is not JSON', async t => {
+  const { ask, log } = await serve(t, new Map([['/status', async (b, answer) => answer.json(200, {})]]));
+  for (const raw of ['null', '[]', '42', '"aaaaaaaa1111"', 'true']) assert.deepEqual(short(await ask('/status', undefined, { raw })), [400, { error: 'bad json' }], raw);
+  assert.deepEqual(log.lines, [], 'and that is nothing for the log');
 });
 
 test('when a part refuses, its status and its words are the answer, and nothing is logged', async t => {
@@ -149,6 +170,86 @@ test('a route hears it when the one who asked goes away before the answer, and n
   waiting[0](); await settle();                                     // its answer has nowhere to go, and that is fine
 });
 
+/* ---------------- large bodies ---------------- */
+
+// Sends a body of so many bytes, or says it will (length), and gives { status, body } or the error of the connection.
+function sendBig(port, path, { bytes, length = bytes.length, chunked = false }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ port, host: '127.0.0.1', method: 'POST', path, headers: { 'x-runner-token': TOKEN, ...(chunked ? {} : { 'content-length': length }) } }, res => {
+      const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) }));
+    });
+    req.on('error', reject);
+    if (chunked) { for (let i = 0; i < bytes.length; i += 1048576) req.write(bytes.subarray(i, i + 1048576)); req.end(); } else req.end(bytes);
+  });
+}
+// A body with this much text in it, about the size of one with files: { owner, n, pad }.
+const bodyOf = (n, size) => Buffer.from(JSON.stringify({ owner: ANN, n, pad: 'x'.repeat(size) }));
+const TOO_LARGE = 'The files sent along with this command are too large together. At most 20 MB can go along with one command.';
+
+test('a body that says it is over 32 MB is refused with a 413 before it is read', { timeout: 10000 }, async t => {
+  let reached = 0;
+  const { port, log } = await serve(t, new Map([['/run', async (b, answer) => { reached++; answer.json(200, {}); }]]));
+  // Only a little of it is sent: the answer comes without waiting for the rest.
+  const r = await new Promise((resolve, reject) => {
+    const req = http.request({ port, host: '127.0.0.1', method: 'POST', path: '/run', headers: { 'x-runner-token': TOKEN, 'content-length': 61e6 } }, res => {
+      const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => { resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) }); req.destroy(); });
+    });
+    req.on('error', reject); req.write(Buffer.alloc(65536, 'x'));
+  });
+  assert.deepEqual(short(r), [413, { error: TOO_LARGE }]);
+  assert.deepEqual([reached, log.lines], [0, []]);
+});
+
+test('a body that does not say its length is counted as it comes, and refused with a 413 when it passes 32 MB', { timeout: 20000 }, async t => {
+  let reached = 0;
+  const { port, log } = await serve(t, new Map([['/run', async (b, answer) => { reached++; answer.json(200, { n: b.n }); }]]));
+  assert.deepEqual(short(await sendBig(port, '/run', { bytes: bodyOf(1, 33 * 1048576), chunked: true })), [413, { error: TOO_LARGE }]);
+  assert.deepEqual(short(await sendBig(port, '/run', { bytes: bodyOf(2, 31 * 1048576), chunked: true })), [200, { n: 2 }], 'just under it is fine');
+  assert.deepEqual([reached, log.lines], [1, []]);
+});
+
+test('large bodies are taken in one at a time: the next one waits until the route is done with the files of the one before', { timeout: 20000 }, async t => {
+  const reached = [], go = {};
+  const { port, ask } = await serve(t, new Map([
+    ['/run', async (b, answer) => { reached.push(b.n); await new Promise(done => { go[b.n] = done; }); answer.bodyDone(); await new Promise(done => { go[b.n] = done; }); answer.json(200, { n: b.n }); }],
+    ['/status', async (b, answer) => answer.json(200, {})]]));
+  const one = sendBig(port, '/run', { bytes: bodyOf(1, 2e6) }), two = sendBig(port, '/run', { bytes: bodyOf(2, 2e6) });
+  while (!reached.length) await settle();
+  await new Promise(done => setTimeout(done, 300));
+  assert.deepEqual(reached, [1], 'the second one is not read while the first holds its files');
+  assert.equal((await ask('/status', { owner: ANN })).status, 200, 'a small request does not wait');
+  go[1]();                                                          // the first is done with its files, and still runs
+  while (reached.length < 2) await settle();
+  assert.deepEqual(reached, [1, 2]);
+  go[1](); go[2](); await settle(); go[2]();
+  assert.deepEqual([short(await one), short(await two)], [[200, { n: 1 }], [200, { n: 2 }]]);
+});
+
+test('the files of large bodies come as their bytes, and each body gets its own, also when they share memory one after the other', { timeout: 20000 }, async t => {
+  const seen = [];
+  const { port } = await serve(t, new Map([['/run', async (b, answer) => {
+    seen.push([b.n, Buffer.isBuffer(b.files[0].b64), Buffer.from(b.files[0].b64)]);
+    await settle(); answer.bodyDone(); answer.json(200, { n: b.n });
+  }]]));
+  const files = [1, 2, 3].map(() => crypto.randomBytes(1.5e6));
+  const asked = files.map((f, n) => sendBig(port, '/run', { bytes: Buffer.from(JSON.stringify({ owner: ANN, n, files: [{ name: 'f', b64: f.toString('base64') }] })), chunked: n === 2 }));
+  assert.deepEqual((await Promise.all(asked)).map(short), [[200, { n: 0 }], [200, { n: 1 }], [200, { n: 2 }]]);
+  assert.deepEqual(seen.sort((a, b) => a[0] - b[0]), files.map((f, n) => [n, true, f]));
+});
+
+test('a large body that waits too long for its turn gets a 503, and the turn is not lost', { timeout: 20000 }, async t => {
+  const reached = [], go = {};
+  const { port } = await serve(t, new Map([['/run', async (b, answer) => { reached.push(b.n); await new Promise(done => { go[b.n] = done; }); answer.json(200, { n: b.n }); }]]), { LARGE_WAIT: 400 });
+  const one = sendBig(port, '/run', { bytes: bodyOf(1, 2e6) });
+  while (!reached.length) await settle();
+  assert.deepEqual(short(await sendBig(port, '/run', { bytes: bodyOf(2, 2e6) })), [503, { error: 'The server is busy taking in files for other commands. Try again in a minute.' }]);
+  go[1](); assert.deepEqual(short(await one), [200, { n: 1 }]);
+  const three = sendBig(port, '/run', { bytes: bodyOf(3, 2e6) });
+  while (reached.length < 2) await settle();
+  go[3](); assert.deepEqual(short(await three), [200, { n: 3 }], 'when the first has ended, the next one is read at once');
+  assert.deepEqual(reached, [1, 3]);
+});
+
 /* ---------------- with the real routes and the real queue ---------------- */
 
 // The parts behind the routes: each says who it is. A command runs until the test calls its end().
@@ -156,7 +257,7 @@ function layer(t) {
   const asked = [], runs = [], queue = createQueue();
   const routes = createRoutes({
     status: async b => ({ ok: true, for: b.owner }), stop: async () => ({ ok: true, removed: 1 }), bootLog: async () => ({ state: 'ok', log: 'done' }),
-    readFile: async b => { if (b.path !== 'a.txt') throw fail(404, 'not found'); return Buffer.from('contents'); },
+    readFile: async (b, download) => { if (b.path !== 'a.txt') throw fail(404, 'not found'); download(8).end('contents'); },
     normSpec: async env => { if (env && env.net === 'everything') throw fail(400, 'The network setting of this environment is not valid.'); return aSpec(env || {}); },
     run: (b, spec, ctl) => new Promise(end => { asked.push(b.command); runs.push({ ctl, end }); }), queued: queue.queued });
   return serve(t, routes).then(s => ({ ...s, asked, runs }));

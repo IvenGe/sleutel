@@ -49,6 +49,7 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     // The client left files out because it sent them before, but to a workspace that is gone by now: ask for them.
     if (+b.has > 0 && b.gen !== gen) return { ...about, resend: true };
     if (b.files && b.files.length) await putFiles(name, b.files);
+    b.files = null; if (ctl && ctl.filesIn) ctl.filesIn();               // they are in the sandbox: their memory is free
     const t = Math.max(1, Math.min(+b.timeout || 60, 600));
     // Scripts first. Waiting for them and running the command must fit in one request together; if not, the
     // command is left for the next request, so that every request ends in time.

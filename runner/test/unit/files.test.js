@@ -15,6 +15,14 @@ function setup() {
   return { clock, docker, exec, lastUse, ...createFiles({ exec, owned: createInventory({ docker }).owned, lastUse, clock }) };
 }
 const b64 = text => Buffer.from(text).toString('base64');
+// What http.js hands a route for a file: download(size) begins the answer, and the bytes are written to what it gives.
+// got: { size, bytes, ended, destroyed }.
+function receiver() {
+  const got = { size: null, bytes: Buffer.alloc(0), ended: false, destroyed: false };
+  const download = size => { got.size = size; return { write: c => { got.bytes = Buffer.concat([got.bytes, Buffer.from(c)]); return true; }, end: () => { got.ended = true; }, destroy: () => { got.destroyed = true; } }; };
+  return { got, download };
+}
+const STAT = '[ -f "$1" ] && exec stat -L -c %s -- "$1"';
 const refused = (promise, code, text) => assert.rejects(promise, e => { assert.equal(e.code, code, e.message); assert.equal(e.message, text); return true; });
 
 test('a file that comes along with a command is written to /workspace/data, by a program that gets its name as a word of its own', async () => {
@@ -57,15 +65,40 @@ test('the files a command left in /workspace/out are listed with their size, at 
   assert.deepEqual(await r.outFiles(BOX), []);
 });
 
-test('one file is fetched from /workspace/out of a sandbox of the user, as bytes, and that counts as using the sandbox', async () => {
-  const r = setup(), bytes = Buffer.from([137, 80, 78, 71, 0, 255]);
-  r.exec.answer('cat --', { stdout: bytes });
+test('one file is fetched from /workspace/out of a sandbox of the user: its size first, then its bytes as they are read', async () => {
+  const r = setup(), bytes = Buffer.from([137, 80, 78, 71, 0, 255]), { got, download } = receiver();
+  r.exec.answer('stat -L', { stdout: '6\n' }).answer('head -c', { stdout: bytes });
   r.clock.tick(5000);
-  assert.deepEqual(await r.readFile({ owner: ANN, box: BOX, path: 'sub/plot.png' }), bytes);
-  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[BOX, ['cat', '--', '/workspace/out/sub/plot.png'], { limit: 50 * 1024 * 1024 }]]);
-  assert.equal(r.lastUse.get(BOX), r.clock());
-  await r.readFile({ owner: ANN, box: BOX, path: '///plot.png' });
-  assert.equal(r.exec.calls[1].cmd[2], '/workspace/out/plot.png', 'slashes in front are dropped');
+  await r.readFile({ owner: ANN, box: BOX, path: 'sub/plot.png' }, download);
+  assert.deepEqual(got, { size: 6, bytes, ended: true, destroyed: false });
+  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd]), [[BOX, ['sh', '-c', STAT, '_', '/workspace/out/sub/plot.png']], [BOX, ['head', '-c', '6', '--', '/workspace/out/sub/plot.png']]]);
+  assert.deepEqual(r.exec.calls[0].how, { limit: 256 });
+  assert.deepEqual(Object.keys(r.exec.calls[1].how), ['stdout', 'limit', 'timeoutMs'], 'the bytes go straight on, they are not kept');
+  assert.equal(r.lastUse.get(BOX), r.clock(), 'that counts as using the sandbox');
+  await r.readFile({ owner: ANN, box: BOX, path: '///plot.png' }, receiver().download);
+  assert.equal(r.exec.calls[2].cmd[4], '/workspace/out/plot.png', 'slashes in front are dropped');
+});
+
+test('a file over 50 MB is refused with a 413 that says how large it is, before anything is sent', async () => {
+  const r = setup(), { got, download } = receiver();
+  r.exec.answer('stat -L', { stdout: String(50 * 1048576 + 1) });
+  await refused(r.readFile({ owner: ANN, box: BOX, path: 'big.zip' }, download), 413, 'This file is 51 MB, more than the 50 MB that can be fetched from the sandbox. Make it smaller in the sandbox, or split it into parts.');
+  assert.deepEqual([got.size, r.exec.ran('head -c').length], [null, 0]);
+  r.exec.answer('stat -L', { stdout: String(50 * 1048576) }).answer('head -c', { stdout: 'x' });
+  await r.readFile({ owner: ANN, box: BOX, path: 'big.zip' }, download);
+  assert.equal(got.size, 50 * 1048576, 'exactly 50 MB can be fetched');
+});
+
+test('a file that changed while it was sent is broken off, so that nobody gets something else than was asked for', async () => {
+  const r = setup(), { got, download } = receiver();
+  r.exec.answer('stat -L', { stdout: '10' }).answer('head -c', { stdout: 'short' });                 // it shrank on the way
+  await r.readFile({ owner: ANN, box: BOX, path: 'log.txt' }, download);
+  assert.deepEqual([got.size, got.ended, got.destroyed], [10, false, true]);
+  const late = receiver();
+  r.exec.answer('head -c', { stdout: '0123456789', late: true });
+  await r.readFile({ owner: ANN, box: BOX, path: 'log.txt' }, late.download);
+  assert.deepEqual([late.got.ended, late.got.destroyed], [false, true], 'and so is one that took too long');
+  assert.equal(r.lastUse.has(BOX), false);
 });
 
 test('nobody fetches a file from the sandbox of somebody else, or from one that is not there', async () => {
@@ -84,20 +117,19 @@ test('a path that leaves /workspace/out, or that is no path, is refused before t
   await refused(r.readFile({ owner: ANN, box: 'nonsense', path: '../x' }), 400, 'box');
 });
 
-test('a file that is not there is a 404, and does not count as using the sandbox', async () => {
+test('a file that is not there, or that is no file, is a 404, and does not count as using the sandbox', async () => {
   const r = setup();
-  r.exec.answer('cat --', { exit: 1, stderr: 'cat: /workspace/out/gone.txt: No such file or directory' });
-  await refused(r.readFile({ owner: ANN, box: BOX, path: 'gone.txt' }), 404, 'not found');
+  r.exec.answer('stat -L', { exit: 1 });                               // no file there, or a folder
+  await refused(r.readFile({ owner: ANN, box: BOX, path: 'gone.txt' }, receiver().download), 404, 'not found');
   assert.equal(r.lastUse.has(BOX), false);
 });
 
-// Kept from the runner as it was: only whose sandbox it is gets looked at, not whether it runs. Asking a stopped
-// sandbox for a file gives the error of Docker, which the HTTP layer turns into a 500.
-test('what Docker says about a sandbox that cannot be asked goes up as it is', async () => {
+// A stopped sandbox used to be asked all the same, and the error of Docker became a 500.
+test('a sandbox that is not running says so with a 404, and is not asked for the file', async () => {
   const r = setup();
   r.docker.containers.get(BOX).running = false;
-  r.exec.answer('cat --', dockerError(409, 'container is not running'));
-  await assert.rejects(r.readFile({ owner: ANN, box: BOX, path: 'plot.png' }), { status: 409 });
+  await refused(r.readFile({ owner: ANN, box: BOX, path: 'plot.png' }, receiver().download), 404, 'This sandbox is not running, so its files cannot be fetched. A command in its chat starts it again.');
+  assert.deepEqual(r.exec.calls, []);
   r.docker.answer('GET', `/containers/${BOX}/json`, dockerError(500, 'Docker is restarting'));
-  await assert.rejects(r.readFile({ owner: ANN, box: BOX, path: 'plot.png' }), { status: 500 });
+  await assert.rejects(r.readFile({ owner: ANN, box: BOX, path: 'plot.png' }, receiver().download), { status: 500 }, 'what Docker says otherwise goes up as it is');
 });

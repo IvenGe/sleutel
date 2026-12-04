@@ -15,7 +15,7 @@ const SESSION = /^[A-Za-z0-9_-]{4,64}$/, ENV_ID = /^[A-Za-z0-9_-]{1,40}$/;
 // normSpec(env, legacyInternet): checks the environment of a command (spec.js). run(b, spec, ctl): runs it
 // (run.js). queued(name, fn): one at a time per sandbox (queue.js).
 // Returns a Map of path -> route(b, answer). b: the body of the request, which names a valid owner.
-// answer: { json(code, obj), bytes(buf), onLeave(fn) }, see http.js.
+// answer: { json(code, obj), download(size), onLeave(fn), bodyDone() }, see http.js.
 module.exports = function createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued }) {
   return new Map([
     ['/status', async (b, answer) => answer.json(200, await status(b))],
@@ -27,7 +27,7 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
     ['/file', async (b, answer) => {
       // An older page names the chat instead of the sandbox; that means the chat's sandbox of the default environment.
       if (b.box == null && SESSION.test(b.session || '')) b.box = boxName(b.owner, { id: 'default', scope: 'chat' }, b.session);
-      return answer.bytes(await readFile(b));
+      return readFile(b, answer.download);
     }],
     ['/log', async (b, answer) => answer.json(200, await bootLog(b))],
     ['/run', async (b, answer) => {
@@ -35,8 +35,9 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
       if (typeof b.command !== 'string' || !b.command.trim() || b.command.length > 100000) return answer.json(400, { error: 'command' });
       const spec = await normSpec(b.env, !!b.internet);
       // The one who asked can leave while the command waits for its turn or runs: ctl tells run.js, which then
-      // does not start the command, or stops it.
-      const ctl = { gone: false, stop: null };
+      // does not start the command, or stops it. run.js also says through it when the files that came along are in
+      // the sandbox, so that the next request with files can be read.
+      const ctl = { gone: false, stop: null, filesIn: answer.bodyDone };
       answer.onLeave(() => { ctl.gone = true; if (ctl.stop) ctl.stop(); });
       return answer.json(200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec, ctl)));
     }],

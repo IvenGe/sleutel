@@ -156,6 +156,7 @@ function fakeDocker({ clock = () => 0 } = {}) {
 // output.
 //   exec.answer(test, what, times)   test: a piece of the command, or a pattern for it. what: { stdout, stderr,
 //       exit, cut, late }, an Error to fail with, or a function of the call that gives one of those.
+//       A program called with how.stdout (a stream) writes its stdout there, and the answer says how much (sent).
 //   exec.calls    every program: { name, cmd, how, text (the command as one line) }
 //   exec.ran(test)   the programs whose command has this piece (or fits this pattern)
 function fakeExec() {
@@ -168,7 +169,9 @@ function fakeExec() {
     if (rule) rule.times--;
     const what = rule ? (typeof rule.what === 'function' ? await rule.what(call) : rule.what) : {};
     if (what instanceof Error) throw what;
-    return { cut: false, late: false, exit: 0, ...what, stdout: Buffer.from(what.stdout || ''), stderr: Buffer.from(what.stderr || '') };
+    const stdout = Buffer.from(what.stdout || ''), stderr = Buffer.from(what.stderr || '');
+    if (how.stdout) { if (stdout.length) how.stdout.write(stdout); return { cut: false, late: false, exit: 0, sent: stdout.length, ...what, stdout: Buffer.alloc(0), stderr }; }
+    return { cut: false, late: false, exit: 0, ...what, stdout, stderr };
   }
   return Object.assign(exec, {
     calls: [],

@@ -87,6 +87,18 @@ test('files that came along are put in the sandbox before the command; when the 
   assert.deepEqual(r.did, ['ensure', 'outFiles'], 'an empty list is nothing to put');
 });
 
+// The files that came along take memory of the runner until they are in the sandbox; the next request with files
+// waits for that (http.js). So they are let go of at once, also while the command still has to run.
+test('once the files that came along are in the sandbox, they are let go of and the request says so', async () => {
+  const r = setup(), b = ask({ files: [{ name: 'a.csv', b64: 'YQ==' }] }), told = [];
+  r.exec.answer('timeout -k 3', () => { told.push(['the command runs', b.files]); return {}; });
+  await r.run(b, aSpec(), { gone: false, stop: null, filesIn: () => told.push(['the files are in', b.files]) });
+  assert.deepEqual(told, [['the files are in', null], ['the command runs', null]]);
+  const none = ask(), also = [];
+  await r.run(none, aSpec(), { gone: false, stop: null, filesIn: () => also.push('in') });
+  assert.deepEqual(also, ['in'], 'a request without files is done with them at once');
+});
+
 test('files the page left out because it sent them before, to a workspace that is gone by now, are asked for again', async () => {
   const r = setup();
   assert.deepEqual(await r.run(ask({ has: 2, gen: 'files-0' }), aSpec()), { ...ABOUT, resend: true });

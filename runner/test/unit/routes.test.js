@@ -17,7 +17,7 @@ function setup() {
   const part = name => async b => { asked.push([name, b]); return { from: name }; };
   const routes = createRoutes({
     status: part('status'), stop: part('stop'), bootLog: part('bootLog'), queued: queue.queued,
-    readFile: async b => { asked.push(['readFile', b]); return Buffer.from('the bytes of the file'); },
+    readFile: async (b, download) => { asked.push(['readFile', b]); download(21).end('the bytes of the file'); },
     normSpec: async (env, legacyInternet) => {
       asked.push(['normSpec', env, legacyInternet]);
       if (env && env.id === 'broken') throw fail(400, 'The environment has no valid id.');
@@ -25,9 +25,11 @@ function setup() {
     },
     run: (b, spec, ctl) => new Promise(end => { asked.push(['run', b.command]); runs.push({ b, spec, ctl, end }); }),
   });
-  // Asks one route and gives what it answered: ['json', code, object] or ['bytes', buffer]. leave(): the one who asked goes away.
-  const ask = async (path, b) => { const out = { answer: null, leave: null }; out.done = routes.get(path)(b, answerTo(out)); return out; };
-  const answerTo = out => ({ json: (code, obj) => { out.answer = ['json', code, obj]; }, bytes: buf => { out.answer = ['bytes', buf]; }, onLeave: fn => { out.leave = fn; } });
+  // Asks one route and gives what it answered: ['json', code, object] or ['download', size, what was written].
+  // leave(): the one who asked goes away. bodyDone: how often the route said that it is done with the files.
+  const ask = async (path, b) => { const out = { answer: null, leave: null, bodyDone: 0 }; out.done = routes.get(path)(b, answerTo(out)); return out; };
+  const answerTo = out => ({ json: (code, obj) => { out.answer = ['json', code, obj]; },
+    download: size => { out.answer = ['download', size, '']; return { end: text => { out.answer[2] += text; } }; }, onLeave: fn => { out.leave = fn; }, bodyDone: () => { out.bodyDone++; } });
   const answer = async (path, b) => { const out = await ask(path, b); await out.done; return out.answer; };
   return { asked, runs, busy: queue.busy, routes, ask, answer };
 }
@@ -57,9 +59,9 @@ test('/stop for one sandbox, one environment or everything goes to the part that
   assert.deepEqual(r.asked, [['stop', all], ['stop', one], ['stop', env], ['stop', nothing]]);
 });
 
-test('/file sends the bytes of the file', async () => {
+test('/file lets the part that reads the file send it', async () => {
   const r = setup(), b = { owner: ANN, box: BOX, path: 'plot.png' };
-  assert.deepEqual(await r.answer('/file', b), ['bytes', Buffer.from('the bytes of the file')]);
+  assert.deepEqual(await r.answer('/file', b), ['download', 21, 'the bytes of the file']);
   assert.deepEqual(r.asked, [['readFile', { owner: ANN, box: BOX, path: 'plot.png' }]]);
 });
 
@@ -86,7 +88,10 @@ test('/run checks the environment, runs the command in the sandbox of the chat a
   const [running] = r.runs;
   assert.equal(running.b, b);
   assert.deepEqual(running.spec, aSpec({ id: 'work', net: 'open' }));
-  assert.deepEqual(running.ctl, { gone: false, stop: null });
+  assert.deepEqual(Object.keys(running.ctl), ['gone', 'stop', 'filesIn']);
+  assert.deepEqual([running.ctl.gone, running.ctl.stop], [false, null]);
+  running.ctl.filesIn();
+  assert.equal(out.bodyDone, 1, 'the part that runs it can say when the files that came along are in the sandbox');
   assert.equal(r.busy.has(boxName(ANN, running.spec, 'chat-1')), true, 'the sandbox has work while the command runs');
   running.end({ exit: 0, stdout: 'a.txt\n' }); await out.done;
   assert.deepEqual(out.answer, ['json', 200, { exit: 0, stdout: 'a.txt\n' }]);
@@ -141,5 +146,5 @@ test('/run: when the one who asked goes away, a command that waits is told so, a
   const second = await r.ask('/run', { ...b, command: 'ls' }); await settle();
   second.leave();                                                    // still waiting for its turn: nothing to stop yet
   r.runs[0].end({}); await settle();
-  assert.deepEqual(r.runs[1].ctl, { gone: true, stop: null }, 'the part that runs it sees that nobody waits for the answer');
+  assert.deepEqual([r.runs[1].ctl.gone, r.runs[1].ctl.stop], [true, null], 'the part that runs it sees that nobody waits for the answer');
 });

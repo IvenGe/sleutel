@@ -40,22 +40,34 @@ function createDocker({ SOCK }) {
   const docker = async (method, p, body, raw) => call(method, (await version()) + p, body, raw);
 
   // Attaches to a started exec and returns { stdout, stderr } (Buffers). stdin (Buffer) is written and closed.
-  function execStream(v, id, stdin, limit, timeoutMs) {
+  // sink: a stream that takes stdout as it comes instead of keeping it (a file on its way to the one who asked), at
+  // the pace of that stream; the answer then says how many bytes went there (sent). What writes into a sink must
+  // not leave anything running that keeps the output open: the end of the output is the end.
+  function execStream(v, id, stdin, limit, timeoutMs, sink) {
     return new Promise((resolve, reject) => {
       const s = net.connect({ path: SOCK, allowHalfOpen: true });
       const body = JSON.stringify({ Detach: false, Tty: false });
-      let head = Buffer.alloc(0), headDone = false, rest = Buffer.alloc(0), done = false, poll = null, late = false;
+      let head = Buffer.alloc(0), headDone = false, rest = Buffer.alloc(0), done = false, poll = null, late = false, sent = 0, waiting = false;
       const out = [[], []], size = [0, 0]; let cut = false;
-      const finish = () => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); s.destroy(); resolve({ stdout: Buffer.concat(out[0]), stderr: Buffer.concat(out[1]), cut, late }); };
+      const finish = () => {
+        if (done) return; done = true; clearTimeout(timer); clearInterval(poll); s.destroy(); if (sink) sink.off('close', finish);
+        resolve({ stdout: Buffer.concat(out[0]), stderr: Buffer.concat(out[1]), cut, late, ...(sink ? { sent } : {}) });
+      };
       const timer = setTimeout(() => { late = true; finish(); }, timeoutMs);
+      if (sink) sink.on('close', finish);                               // the one who asked has gone: nobody reads on
       s.on('connect', () => {
         s.write(`POST ${v}/exec/${id}/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
       });
+      const toSink = part => {
+        sent += part.length;
+        if (!sink.write(part) && !waiting) { waiting = true; s.pause(); sink.once('drain', () => { waiting = false; s.resume(); }); }
+      };
       const frames = () => {
         while (rest.length >= 8) {
           const n = rest.readUInt32BE(4); if (rest.length < 8 + n) break;
           const k = rest[0] === 2 ? 1 : 0, part = rest.subarray(8, 8 + n);
-          if (size[k] < limit) { const take = part.subarray(0, limit - size[k]); out[k].push(Buffer.from(take)); size[k] += take.length; if (take.length < part.length) cut = true; } else cut = true;
+          if (k === 0 && sink) toSink(part);
+          else if (size[k] < limit) { const take = part.subarray(0, limit - size[k]); out[k].push(Buffer.from(take)); size[k] += take.length; if (take.length < part.length) cut = true; } else cut = true;
           rest = rest.subarray(8 + n);
         }
       };
@@ -67,8 +79,9 @@ function createDocker({ SOCK }) {
           headDone = true; rest = head.subarray(i + 4);
           if (stdin && stdin.length) s.write(stdin); s.end();   // EOF for the command's stdin
           // A background process that keeps the output open would hold this stream open long after the command
-          // itself has ended, so also watch the command.
-          poll = setInterval(() => { call('GET', `${v}/exec/${id}/json`).then(i => { if (i.Running === false && i.Pid) setTimeout(finish, 300); }).catch(() => {}); }, 1000);
+          // itself has ended, so also watch the command. Not with a sink: what the command wrote may still be on
+          // its way when it ends, waiting for the sink.
+          if (!sink) poll = setInterval(() => { call('GET', `${v}/exec/${id}/json`).then(i => { if (i.Running === false && i.Pid) setTimeout(finish, 300); }).catch(() => {}); }, 1000);
           frames(); return;
         }
         rest = Buffer.concat([rest, d]); frames();
@@ -78,12 +91,13 @@ function createDocker({ SOCK }) {
   }
   // Runs a program in a container. what: the program as Docker wants it (Cmd, User, WorkingDir, Env). Returns
   // { stdout, stderr (Buffers, at most limit bytes each), cut, late (it took longer than timeoutMs), exit }.
-  // With detach it only starts the program and does not wait for it.
-  async function exec(id, what, { stdin, timeoutMs = 120000, limit = Infinity, detach } = {}) {
+  // With detach it only starts the program and does not wait for it. With stdout (a stream) its output goes
+  // there as it comes, and the answer says how much did (sent); see execStream.
+  async function exec(id, what, { stdin, timeoutMs = 120000, limit = Infinity, detach, stdout } = {}) {
     const v = await version();
     const e = await docker('POST', `/containers/${id}/exec`, { AttachStdin: !!stdin && !detach, AttachStdout: !detach, AttachStderr: !detach, Tty: false, ...what });
     if (detach) { await docker('POST', `/exec/${e.Id}/start`, { Detach: true, Tty: false }); return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 }; }
-    const r = await execStream(v, e.Id, stdin, limit, timeoutMs);
+    const r = await execStream(v, e.Id, stdin, limit, timeoutMs, stdout);
     const info = await docker('GET', `/exec/${e.Id}/json`).catch(() => ({}));
     return { ...r, exit: info.ExitCode };
   }
