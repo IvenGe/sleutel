@@ -1,5 +1,5 @@
 // Tables and CSV as an Excel workbook.
-import { xesc } from './docx.js';
+import { xesc } from './escape.js';
 import { flat } from './pdf.js';
 
 /* ---- CSV or Markdown tables -> Excel (.xlsx), written directly as a zip of XML ---- */

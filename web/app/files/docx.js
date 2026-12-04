@@ -1,9 +1,8 @@
 // A reply as a Word document.
 import { S } from '../core/settings.js';
+import { unesc, xesc } from './escape.js';
 
 /* ---- Markdown -> Word (.docx). A .docx is a zip of XML parts; JSZip packs it, marked parses the Markdown. ---- */
-export const xesc = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-export const unesc = t => String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 export const canDocx = () => !!(window.JSZip && window.marked);
 export async function mdToDocx(md, title) {
   const links = [], nums = [];            // hyperlink targets, ordered-list numbering instances
