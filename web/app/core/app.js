@@ -11,5 +11,5 @@ export const app = {
   currentId: null,                         // the chat that is open; null for a new one
   pendingFiles: [],                        // the files attached to the message that is being written
   streaming: null,                         // { controller, chatId } while a reply comes in
-  proseCtx: undefined, labelFilter: undefined, showArchived: undefined, setTabNext: undefined,   // first set by the parts of the screen that use them
+  labelFilter: undefined, showArchived: undefined, setTabNext: undefined,   // first set by the parts of the screen that use them
 };

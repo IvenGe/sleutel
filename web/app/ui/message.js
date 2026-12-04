@@ -1,25 +1,31 @@
 // One message of the conversation on screen: a question with its files, or a reply with its steps, its text and
-// what belongs under it. Which buttons and which extra parts a message has is handed over by main.js as lists,
-// so that this module knows no feature.
+// what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
+// kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
-import { app } from '../core/app.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { stepsEl } from './steps.js';
 import { renderProse } from './markdown.js';
 
-// The row under a message, left to right: { user: [...], assistant: [...] }. Every entry is a function of the message,
-//   ({ chat, m, i, text, files, box, isLast }) => nothing | an element | { icon, text, title, label, on, popup, run(button) }
+// What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), and what
+// stands under the text of a finished reply, top to bottom. Every entry of these lists is a function of the message,
+//   ({ chat, m, i, text, files, box, isLast }) => an element, or nothing
 // m is the message, i its place in the chat, text what it says, files the files in a reply, box the message on screen,
-// isLast whether it is the last of the chat. A description becomes a button: icon and text are HTML, title is the
-// tooltip, label the name for screen readers, on shows it as switched on, popup says what kind of thing it opens.
+// isLast whether it is the last of the chat.
 let actions = { user: [], assistant: [] };
 export function setMessageActions(lists) { actions = lists; }
-// What stands under the text of a finished reply, top to bottom: functions of the same message that give an element or nothing.
 let replyParts = [];
 export function setReplyParts(list) { replyParts = list; }
+// The classes that mark a question as one of a kind, a step of a work plan for example; also handed over by main.js.
+// Each entry is a function of the question, m => a class name, or nothing.
+let questionClasses = [];
+export function setQuestionClasses(list) { questionClasses = list; }
+const addEach = (to, list, ctx) => { for (const make of list) { const e = make(ctx); if (e) to.appendChild(e); } };
 
-function actButton(d) {
+// A button for the row under a message, for the entries that add one. d is { icon, text, title, label, on, popup,
+// run(button) }: icon and text are HTML, title is the tooltip, label the name for screen readers, on shows it as
+// switched on, popup says what kind of thing it opens.
+export function actButton(d) {
   const b = el('button', 'act' + (d.on ? ' is-on' : ''), d.icon + (d.text ? `<span>${d.text}</span>` : ''));
   if (d.title) b.title = d.title;
   if (d.label) b.setAttribute('aria-label', d.label);
@@ -27,11 +33,7 @@ function actButton(d) {
   b.addEventListener('click', () => d.run(b));
   return b;
 }
-function actionsEl(list, ctx) {
-  const acts = el('div', 'msg-actions');
-  for (const make of list) { const a = make(ctx); if (a) acts.appendChild(a instanceof Node ? a : actButton(a)); }
-  return acts;
-}
+function actionsEl(list, ctx) { const acts = el('div', 'msg-actions'); addEach(acts, list, ctx); return acts; }
 // The files that were sent with a question: pictures as pictures, other files as a name.
 function attachmentsEl(m) {
   const files = m.content.filter(b => b.fileName); if (!files.length) return null;
@@ -43,18 +45,18 @@ function attachmentsEl(m) {
   return fw;
 }
 function questionEl(chat, m, i) {
-  const box = el('div', 'msg msg-user' + (m.planStep ? ' is-step' : ''));
+  const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = attachmentsEl(m); if (sent) box.appendChild(sent);
   const text = plainText(m);
   if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
 }
-// Fills the text of a reply and gives the files found in it. While it is drawn, app.proseCtx tells the blocks of
-// the reply which chat and message they are in.
+// Fills the text of a reply and gives the files found in it. The blocks of the reply are told which chat and
+// message they are in.
 function fillProse(prose, chat, m, text) {
   if (m.pending && !text) { prose.innerHTML = `<div class="waiting">${I.key(22, 1.8)}<span class="sr">Waiting for a reply</span></div>`; return []; }
-  app.proseCtx = { chat, m }; try { return renderProse(prose, text, !m.pending); } finally { app.proseCtx = null; }
+  return renderProse(prose, text, !m.pending, { chat, m });
 }
 // A reply that is still being written has its steps and its text only; chat/send.js repaints those two as it arrives.
 function replyEl(chat, m, i) {
@@ -66,7 +68,7 @@ function replyEl(chat, m, i) {
   box._prose = prose;
   if (m.pending) return box;
   const ctx = { chat, m, i, text, files, box, isLast: i === chat.messages.length - 1 };
-  for (const part of replyParts) { const e = part(ctx); if (e) box.appendChild(e); }
+  addEach(box, replyParts, ctx);
   box.appendChild(actionsEl(actions.assistant, ctx));
   return box;
 }

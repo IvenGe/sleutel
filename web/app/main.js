@@ -124,11 +124,14 @@ setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, sy
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireModelButton(); wireShortcuts();
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
-import { setCommandAsk } from './ui/steps.js';
-import { setBlockKinds } from './ui/markdown.js';
-import { setMessageActions, setReplyParts } from './ui/message.js';
-import { askCloud, branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
+import { setCommandAsk, startStepClock } from './ui/steps.js';
+import { setBranchFields } from './chat/versions.js';
+import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
+import { setMessageActions, setQuestionClasses, setReplyParts } from './ui/message.js';
+import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { askCloud } from './features/save-tokens.js';
+import { planStepClass, unlessPlanStep } from './features/plan.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
 import { speakButton } from './features/voice.js';
 import { promptButton } from './features/prompts.js';
@@ -136,19 +139,25 @@ import { canvasBlock, canvasButton } from './features/canvas.js';
 import { comparePart } from './features/compare.js';
 import { pythonBlock } from './features/python.js';
 import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
-import { setChatMenu, setProjectRows } from './ui/sidebar.js';
+import { setChatMenu, setListTop } from './ui/sidebar.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
-import { editProject, projectItem } from './features/projects.js';
+import { projectsPart } from './features/projects.js';
 import { shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
-setBlockKinds([imageBlock, canvasBlock, pythonBlock, visualBlock]);       // the special blocks of a reply, in the order they get their turn
+setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
+setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
+setQuestionClasses([planStepClass]);            // what marks a question as one of a kind
 setMessageActions({                             // the row under a message, left to right
-  user: [copyMessage, editQuestion, promptButton, branchBefore, versionSwitch],
+  user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, versionSwitch],
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
-setProjectRows({ row: projectItem, create: () => editProject(null) });       // the projects above the list of chats
+// A branch of a chat keeps its project, privacy, labels and the values the privacy mask hid; the copied messages lose
+// the answers of Compare models.
+setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap'], drop: ['compare'] });
+setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
+startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();
 paintChrome();

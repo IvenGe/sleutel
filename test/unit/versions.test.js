@@ -10,12 +10,15 @@ const user = (text, extra) => ({ role: 'user', content: [{ type: 'text', text }]
 const reply = (text, extra) => ({ role: 'assistant', content: [{ type: 'text', text }], ...extra });
 const texts = chat => chat.messages.map(m => m.content.map(b => b.text || b.fileName).join('+'));
 const copy = v => JSON.parse(JSON.stringify(v));
+// What main.js hands over with setBranchFields: what a branch keeps of its chat, and what its messages lose.
+const MAIN_FIELDS = { keep: ['projectId', 'private', 'labels', 'maskMap'], drop: ['compare'] };
 
 test('the module needs no page: it imports nothing', async () => {
   const src = require('fs').readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js'), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\b(document|window|localStorage)\b/);
-  assert.deepStrictEqual(Object.keys(await load()).sort(), ['branchAt', 'branchOf', 'editedQuestion', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
+  assert.deepStrictEqual(Object.keys(await load()).sort(),
+    ['branchAt', 'branchOf', 'editedQuestion', 'setBranchFields', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
 });
 
 test('stripV takes the versions off a message and leaves the message itself alone', async () => {
@@ -131,7 +134,8 @@ test('an edited question keeps its files and gets the new text', async () => {
 });
 
 test('a branch of a chat: the messages up to i as shown, without versions, Compare answers or a reply in the making', async () => {
-  const { branchOf } = await load();
+  const { branchOf, setBranchFields } = await load();
+  setBranchFields(MAIN_FIELDS);
   const chat = {
     id: 'c1', title: 'Trip', pinned: true, archived: true, createdAt: 1, updatedAt: 2, projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Iven' }, canvas: { title: 'x' },
     messages: [user('q1'), reply('a1', { versions: [[reply('a1')], [reply('other')]], vi: 0, compare: [{ model: 'm', text: 't' }], usage: { in: 1, out: 1 } }), user('q2'), reply('', { pending: true })],
@@ -151,11 +155,30 @@ test('a branch of a chat: the messages up to i as shown, without versions, Compa
 });
 
 test('the title of a branch: one "Branch of", at most 60 characters, and a name for a chat without one', async () => {
-  const { branchOf } = await load();
+  const { branchOf, setBranchFields } = await load();
+  setBranchFields(MAIN_FIELDS);
   const of = title => branchOf({ id: 'c', title, messages: [] }, 0, 'n', 1);
   assert.strictEqual(of('Branch of Branch of Trip').title, 'Branch of Trip');
   assert.strictEqual(of('').title, 'Branch of chat');
   assert.strictEqual(of(undefined).title, 'Branch of chat');
   assert.strictEqual(of('x'.repeat(80)).title, 'Branch of ' + 'x'.repeat(50));
   assert.deepStrictEqual(Object.keys(of('Plain')), ['id', 'title', 'pinned', 'createdAt', 'updatedAt', 'messages', 'branchOf'], 'a chat without project, labels or mask gives none');
+});
+
+test('a branch takes from its chat only the fields it was given, and its messages lose only the fields named', async () => {
+  const { branchOf, setBranchFields } = await load();
+  const chat = { id: 'c', title: 'T', projectId: 'p1', labels: ['a'], canvas: { title: 'x' }, plan: { steps: [] },
+    messages: [user('q'), reply('a', { compare: [{ text: 't' }], images: { k: { data: 'AAAA' } } })] };
+  setBranchFields({ keep: [], drop: [] });
+  const bare = branchOf(chat, 1, 'n', 1);
+  assert.deepStrictEqual(Object.keys(bare), ['id', 'title', 'pinned', 'createdAt', 'updatedAt', 'messages', 'branchOf'], 'nothing is kept unless it was named');
+  assert.deepStrictEqual(bare.messages[1], reply('a', { compare: [{ text: 't' }], images: { k: { data: 'AAAA' } } }));
+  setBranchFields({ keep: ['canvas', 'labels', 'missing'], drop: ['images'] });
+  const nc = branchOf(chat, 1, 'n', 1);
+  assert.deepStrictEqual(Object.keys(nc).slice(7), ['canvas', 'labels'], 'in the order given; a field the chat lacks is not added');
+  assert.deepStrictEqual(nc.canvas, { title: 'x' });
+  assert.notStrictEqual(nc.canvas, chat.canvas, 'a copy, not the same object');
+  assert.deepStrictEqual(nc.messages[1], reply('a', { compare: [{ text: 't' }] }));
+  assert.deepStrictEqual(chat.messages[1].images, { k: { data: 'AAAA' } }, 'the chat itself keeps everything');
+  setBranchFields(MAIN_FIELDS);
 });

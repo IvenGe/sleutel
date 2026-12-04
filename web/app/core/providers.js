@@ -10,13 +10,14 @@
 //   quietEnd       its streams do not always say why they stopped, so a stream that just ends is a whole reply
 //   reasoningBack  it wants the thinking of a round handed back together with the results of the tools
 //   quick          what makes a short one-off call quick here (the name of a chat is asked that way)
+//   lengthSetting  the name of the setting of Sleutel that limits how long its replies are (a cut-off reply names it)
 
 const JSON_BODY = { 'content-type': 'application/json' };
 const bearer = key => key ? { ...JSON_BODY, 'authorization': 'Bearer ' + key } : { ...JSON_BODY };   // a local server often wants no key at all
 export const PROVIDERS = {
   anthropic: { name: 'Anthropic', host: 'this site', base: '/anthropic/v1', hint: 'optional — a key is already included', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
     fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }],
-    format: 'anthropic', serverTools: 'anthropic',
+    format: 'anthropic', serverTools: 'anthropic', lengthSetting: 'Longest Claude reply',
     headers: key => ({ ...JSON_BODY, 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }) },
   openai: { name: 'OpenAI', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys', prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
     fallback: [{ id: 'gpt-6-sol', name: 'gpt-6-sol' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }, { id: 'gpt-5.6-terra', name: 'gpt-5.6-terra' }, { id: 'gpt-6-astra', name: 'gpt-6-astra' }],

@@ -1,7 +1,9 @@
 // The steps of a reply (thinking, searching, commands): how they are drawn, what the user opened, and the live timer.
+// What the line above them says is in ui/step-lines.js.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { reasoningOf } from '../core/chats.js';
+import { liveLabel, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -41,42 +43,24 @@ function drawCommand(st, { live, isLive }) {
   if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
   return { label, sub: (st.command || '').split('\n')[0].slice(0, 90), body, asks: asking };
 }
-const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
-const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
-// What each kind of step shows. To add a kind of step, add a line here; nothing below this table names a kind.
-//   draw(st, { live, isLive })   one step: the label of its row, the smaller text after it (sub), what is folded
-//                                under it (body), and asks: true when it waits for an answer of the user
-//   sum(mine, all)               its part of the line above the steps of a finished reply; mine are its own steps
-//   live(st)                     that line while the reply is written and st is the last step
-//   hold(mine)                   that line as long as one of its steps keeps the whole reply waiting
-// The parts of the summary come in the order of this table.
+// How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the
+// line above the steps says about it); nothing below this table names a kind.
+//   draw(st, { live, isLive })   one step as { label, sub, body, asks }: the label of its row, the smaller text after
+//                                it, what is folded under it, and true when it waits for an answer of the user. What
+//                                a kind leaves out is nothing to show: '', null and false.
 const KINDS = [
-  { t: 'agent', draw: st => ({ label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null }), live: () => 'Agents discussing…',
-    sum: mine => `${new Set(mine.map(x => x.who)).size} agents discussed${roundsOf(mine) > 1 ? ` in ${roundsOf(mine)} rounds` : ''}` },
-  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }),
-    sum: (mine, all) => mine[0].done && !all.some(x => x.t === 'agent') ? mine[0].label : '' },      // which model was chosen says little once agents discussed
-  { t: 'search', draw: drawSearch, live: st => st.done ? '' : 'Searching the web…', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}` },
-  { t: 'tool', draw: drawTool, live: st => st.done ? '' : 'Using a tool…', sum: mine => `Used ${plural(mine.length, 'tool')}` },
-  { t: 'cmd', draw: drawCommand, live: st => st.done ? '' : 'Running a command…', sum: mine => `Ran ${plural(mine.length, 'command')}`,
-    hold: mine => mine.some(x => x.ask && !x.done) ? 'Waiting for your OK…' : mine.some(x => x.wait && !x.done) ? 'Setting up the environment…' : '' },
-  { t: 'think', draw: drawThink, live: st => st.done ? '' : 'Thinking…', sum: () => 'Thought it through' },
+  { t: 'agent', draw: st => ({ label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null }) },
+  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }) },
+  { t: 'search', draw: drawSearch },
+  { t: 'tool', draw: drawTool },
+  { t: 'cmd', draw: drawCommand },
+  { t: 'think', draw: drawThink },
 ];
-const kindOf = st => KINDS.find(k => k.t === st.t);
-const TOOL = KINDS.find(k => k.t === 'tool');       // a step of a kind this table does not know is shown the way a tool is
+const TOOL = KINDS.find(k => k.t === 'tool');
+const kindOf = st => KINDS.find(k => k.t === st.t) || TOOL;       // a step of a kind this table does not know is shown the way a tool is
+const shownOf = (st, how) => ({ sub: '', body: null, asks: false, ...kindOf(st).draw(st, how) });
 
 /* ---- the line above the steps ---- */
-const stepsOfKind = (steps, k) => steps.filter(x => x.t === k.t);
-// A finished reply: what was done, in a few words, with a capital for the first part only.
-function summary(steps) {
-  const parts = KINDS.map(k => { const mine = stepsOfKind(steps, k); return mine.length ? k.sum(mine, steps) : ''; }).filter(Boolean);
-  return parts.map((x, i) => i ? x[0].toLowerCase() + x.slice(1) : x).join(', ');
-}
-// A reply in the making: what it waits for, or else what its last step is doing.
-function liveLabel(steps) {
-  for (const k of KINDS) { const held = k.hold && k.hold(stepsOfKind(steps, k)); if (held) return held; }
-  const last = steps[steps.length - 1], kind = kindOf(last);
-  return (kind && kind.live && kind.live(last)) || 'Working…';
-}
 function headEl(steps, live, ui) {
   const head = el('summary', 'steps-head'); const hl = el('span', 'step-label'); hl.textContent = live ? liveLabel(steps) : summary(steps);
   if (live) { if (!ui.t0) ui.t0 = Date.now(); hl.dataset.t0 = ui.t0; hl.dataset.base = hl.textContent; hl.classList.add('is-timed'); hl.textContent += ' ' + clock(Date.now() - ui.t0); }
@@ -106,7 +90,7 @@ export function stepsEl(m, live) {
   box.appendChild(headEl(steps, live, ui));
   steps.forEach((st, i) => {
     const isLive = live && !st.done && i === steps.length - 1;
-    const shown = (kindOf(st) || TOOL).draw(st, { live, isLive });
+    const shown = shownOf(st, { live, isLive });
     if (shown.asks) box.open = true;
     box.appendChild(stepEl(st, shown, isLive));
   });
@@ -126,4 +110,8 @@ function keepScroll(body, u, live) {
   requestAnimationFrame(() => { if (!body.isConnected) return; body.scrollTop = live && u.atEnd !== false ? body.scrollHeight : (u.scroll || 0); });
 }
 export const clock = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-setInterval(() => document.querySelectorAll('.steps-head .is-timed').forEach(h => { if (h.isConnected) h.textContent = h.dataset.base + ' ' + clock(Date.now() - +h.dataset.t0); }), 1000);
+// Every second, the line above the steps of a reply in the making shows how long it has taken. main.js starts this
+// once, so that loading the module does nothing by itself.
+export function startStepClock() {
+  setInterval(() => document.querySelectorAll('.steps-head .is-timed').forEach(h => { if (h.isConnected) h.textContent = h.dataset.base + ' ' + clock(Date.now() - +h.dataset.t0); }), 1000);
+}

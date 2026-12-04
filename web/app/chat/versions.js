@@ -22,12 +22,17 @@ export const versionsOf = m => !m.versions || m.versions.length < 2 ? null
   : { label: `${m.vi + 1}/${m.versions.length}`, first: m.vi === 0, last: m.vi === m.versions.length - 1 };
 // A question after it was edited: the new text, with the files that were attached to it.
 export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), { type: 'text', text }] });
+// What a branch takes from its chat besides the messages (keep: fields of the chat, copied in this order), and what
+// the copied messages lose (drop: fields of a message). The features that keep state there decide, so main.js hands
+// the names over.
+let branchFields = { keep: [], drop: [] };
+export function setBranchFields(fields) { branchFields = fields; }
 // A branch of a chat: a new chat with the messages up to and including index i, as they are shown now. The copies
-// lose their other versions and the answers of Compare models; a reply that is still being written is left out.
+// lose their other versions; a reply that is still being written is left out.
 export function branchOf(chat, i, id, now) {
-  const messages = chat.messages.slice(0, i + 1).filter(m => !m.pending).map(m => { const c = JSON.parse(JSON.stringify(stripV(m))); delete c.compare; return c; });
+  const messages = chat.messages.slice(0, i + 1).filter(m => !m.pending)
+    .map(m => { const c = JSON.parse(JSON.stringify(stripV(m))); branchFields.drop.forEach(k => delete c[k]); return c; });
   const nc = { id, title: ('Branch of ' + String(chat.title || 'chat').replace(/^(Branch of )+/, '')).slice(0, 60), pinned: false, createdAt: now, updatedAt: now, messages, branchOf: chat.id };
-  ['projectId', 'private', 'labels'].forEach(k => { if (chat[k] != null) nc[k] = JSON.parse(JSON.stringify(chat[k])); });
-  if (chat.maskMap) nc.maskMap = { ...chat.maskMap };
+  branchFields.keep.forEach(k => { if (chat[k] != null) nc[k] = JSON.parse(JSON.stringify(chat[k])); });
   return nc;
 }

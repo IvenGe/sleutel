@@ -24,7 +24,7 @@ export const VISUAL_HINT = `This app also shows pictures live and lets the user 
 Write at most one sentence outside such blocks unless the user asks for an explanation.`;
 export const WANTS_VISUAL = /diagra|schem|flow|chart|grafiek|graph|infograph|visual|tekening|teken|draw|presentat|slide|dia's|foto|photo|image|afbeeld|plaatje|illustr|logo|poster|dashboard|tijdlijn|timeline|mind ?map|kaart|overzicht|architect|netwerk|network|picture|icon/i;
 const VIS_CSP = "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net";
-app.proseCtx = null; let visSeq = 0;
+let visSeq = 0;
 const visFrames = new Map(), imgBusy = new Set();
 window.addEventListener('message', e => {
   const d = e.data; if (!d || typeof d.sleutelFrame !== 'string') return;
@@ -124,6 +124,7 @@ const visualKindOf = b => b.lang === 'mermaid' || /\.mmd$/i.test(b.file) ? 'merm
   : (b.lang === 'html' || /\.html?$/i.test(b.file)) && /<(svg|div|section|body|table|canvas|style|main|header)[\s>]/i.test(b.raw) ? 'html' : '';
 export const visualBlock = {
   wants: b => b.final && !!visualKindOf(b),
+  buttons: () => [],
   extend(b, { wrap }) {
     const kind = visualKindOf(b), card = visualCard(b.raw, kind, b.named ? b.file.split('/').pop() : { mermaid: 'diagram.mmd', svg: 'drawing.svg', html: 'page.html' }[kind], wrap);
     wrap.replaceWith(card); card.appendChild(wrap); wrap.hidden = true;
@@ -166,8 +167,9 @@ async function makeImage(chat, m, key, prompt, size) {
     if (app.currentId === chat.id && !app.streaming) { const s = $('scroll'), top = s.scrollTop; renderThread(); s.scrollTop = top; }
   }
 }
-export function imageCard(raw, final) {
-  const ctx = app.proseCtx, { size, prompt, key } = parseImageBlock(raw);
+// ctx is { chat, m }, the chat and the message the block is in; without it the picture is not made.
+export function imageCard(raw, final, ctx = null) {
+  const { size, prompt, key } = parseImageBlock(raw);
   const card = el('div', 'vis vis-image'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
   const nm = el('span', 'code-name', I.image); const nt = el('span'); nt.textContent = 'Image'; nm.appendChild(nt); head.append(nm, tools); card.appendChild(head);
   const body = el('div'), pr = el('div', 'vis-prompt'); pr.textContent = prompt; pr.hidden = true;
@@ -197,8 +199,12 @@ export function imageCard(raw, final) {
   card.append(body, pr);
   return card;
 }
-// For the list of block kinds that main.js gives to ui/markdown.js: a block that describes an image is shown as that image.
-export const imageBlock = { wants: b => b.lang === 'image' || b.lang === 'imagine' || b.lang === 'picture', draw: b => imageCard(b.raw, b.final) };
+// For the list of block drawers that main.js gives to ui/markdown.js: a block that describes an image is shown as
+// that image, made for the chat and the message the block is in.
+export const imageBlock = {
+  wants: b => b.lang === 'image' || b.lang === 'imagine' || b.lang === 'picture',
+  draw: b => imageCard(b.raw, b.final, b.ctx),
+};
 /* ---- the Create menu: starters for the things above ---- */
 function starter(text) { const i = $('input'); i.value = text + (i.value.trim() ? i.value.trim() : ''); i.focus(); i.setSelectionRange(i.value.length, i.value.length); autosize(); }
 export function openCreateMenu() {

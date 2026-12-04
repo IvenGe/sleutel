@@ -62,6 +62,7 @@ export function runUi(chat, m, code, tools, wrap) {
 // For the list of block kinds that main.js gives to ui/markdown.js: a finished block of Python in a message can be run.
 export const pythonBlock = {
   wants: b => b.final && !!b.ctx && /^(python|py|python3)$/i.test(b.lang || ''),
+  buttons: () => [],       // runUi puts the Run button in front of the others itself
   extend: (b, frame) => runUi(b.ctx.chat, b.ctx.m, b.raw, frame.tools, frame.wrap),
 };
 let runRaf = 0;
