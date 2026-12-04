@@ -179,6 +179,30 @@ test('the commands and menus that lead to a part of Settings open the page it st
   } finally { await page.fill('#input', ''); await closeAll(); }
 });
 
+// After a change that its part of Settings shows, a feature has the page filled again, but only while Settings shows the
+// page that holds the part: sandbox/envs.js does so when the environments change, and refreshPart is the way that names
+// the part instead of the page. The box of the sandbox gets a mark, which a fill takes away.
+test('a change that a part of Settings shows fills its page again, only while that page is shown', async () => {
+  const mark = () => page.evaluate(() => { const m = document.createElement('i'); m.dataset.mark = ''; document.getElementById('setSandbox').appendChild(m); });
+  const marked = () => page.evaluate(() => !!document.querySelector('#setSandbox > i[data-mark]'));
+  const tab = other => page.evaluate(other => { const home = 'tab-' + document.getElementById('setSandbox').closest('.set-sec').dataset.tab;
+    return other ? [...document.querySelectorAll('#setTabs .set-tab')].find(b => !b.hidden && b.id !== home).id : home; }, other);
+  const ways = [
+    ['A change of the environments', () => S(async () => (await import('/app/sandbox/envs.js')).envsChanged())],
+    ['refreshPart', () => S(async () => (await import('/app/ui/settings-pages.js')).refreshPart('setSandbox'))],
+  ];
+  try {
+    for (const [what, tell] of ways) {
+      await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]'); await page.click('#' + await tab(false));
+      await mark(); await tell(); assert.equal(await marked(), false, `${what} did not fill the page that holds the part`);
+      await page.click('#' + await tab(true));
+      await mark(); await tell(); assert.equal(await marked(), true, `${what} filled the page of the part while Settings showed another page`);
+      await closeAll();
+      await mark(); await tell(); assert.equal(await marked(), true, `${what} filled the page of the part while Settings was closed`);
+    }
+  } finally { await closeAll(); }
+});
+
 const words = n => 'slow: ' + Array.from({ length: n }, (_, i) => 'word' + i).join(' ');
 const writing = () => page.waitForFunction(() => /word3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 30000 });
 const stopReply = async () => { if (await stillWriting()) await page.click('#send'); await page.waitForFunction(() => document.querySelector('#send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000 }); };
