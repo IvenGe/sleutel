@@ -12,9 +12,22 @@ const argv = process.argv.slice(2);
 const state = JSON.parse(fs.readFileSync(FILE, 'utf8')), faults = state.faults || {};
 const save = () => fs.writeFileSync(FILE, JSON.stringify(state, null, 1));
 fs.appendFileSync(path.join(WORLD, 'calls.log'), JSON.stringify(argv) + '\n');
+// The installer itself, as a terminal or kill reaches it: the outermost bash that runs install.sh, also when this call
+// comes from a subshell of it ($(...)), which the signal would otherwise end without the installer hearing of it.
+function installer() {
+  let pid = process.ppid, found = pid;
+  for (let i = 0; i < 20 && pid > 1; i++) {
+    let cmd, stat;
+    try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { break; }
+    if (!cmd.includes('install.sh')) break;
+    found = pid;
+    pid = +stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1];      // "pid (name) state ppid ..."
+  }
+  return found;
+}
 // faults.signalAt: [{ call: 'rename sleutel_egress_old', signal: 'SIGTERM' }] sends the installer that signal when
 // it makes a call that starts like that.
-for (const s of faults.signalAt || []) if (argv.join(' ').startsWith(s.call)) process.kill(process.ppid, s.signal);
+for (const s of faults.signalAt || []) if (argv.join(' ').startsWith(s.call)) process.kill(installer(), s.signal);
 const out = s => process.stdout.write(s + '\n'), die = (code, msg) => { if (msg) process.stderr.write(msg + '\n'); process.exit(code); };
 const unknown = () => die(99, 'fake docker: a call this stand-in does not know: docker ' + argv.join(' '));
 const has = name => Object.prototype.hasOwnProperty.call(state.containers, name);
@@ -90,11 +103,13 @@ else if (cmd === 'run') {
       egressDir: o.name === 'sleutel_egress' && egress ? egress[0] : '', log: dies ? ['the pretend program was told to stop at once'] : [`${o.name} is listening`] };
     if (c.answers) touchAlive(c);
     save(); out('c0ffee' + c.made);
-    if (faults.hangsUp === o.name) process.kill(process.ppid, 'SIGHUP');      // the terminal of the installer goes away at this moment
+    if (faults.hangsUp === o.name) process.kill(installer(), 'SIGHUP');      // the terminal of the installer goes away at this moment
   }
   else if (o.entrypoint === 'node' && script === '-e 0') process.exit(0);                                            // the settings are tried: reading the files was the test
   else if (o.entrypoint === 'tar') {                                                                                 // the copy of the data
     if (faults.backup === 'fails') die(1, 'tar: write error: No space left on device');
+    // The running API replaced a file while tar read the folder (BusyBox tar of the API's image): this copy only.
+    if (faults.backup === 'changes once') { faults.backup = ''; save(); die(1, 'tar: ./users/u2/c415.json.7.1796373680705248.tmp: No such file or directory\ntar: error exit delayed from previous errors'); }
     if (faults.backup === 'cut off') process.stdout.write(zlib.gzipSync('the data of the pretend server').subarray(0, 12));
     else if (faults.backup !== 'empty') process.stdout.write(zlib.gzipSync('the data of the pretend server'));
   }

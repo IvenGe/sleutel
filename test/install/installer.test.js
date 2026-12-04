@@ -314,13 +314,28 @@ test('the data is copied with the image that was just built, before a container 
   assert.equal(zlib.gunzipSync(fs.readFileSync(path.join(dir, 'sleutel_data.tgz'))).toString(), 'the data of the pretend server');
 });
 
-for (const [fault, why] of [['fails', 'tar cannot write it'], ['empty', 'the archive is empty'], ['cut off', 'the archive is cut off']]) {
+test('a file the running API replaces while the data is copied: the copy is made again, and the update goes on', async () => {
+  w.change(s => { s.faults.backup = 'changes once'; });
+  const r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(lines(r).filter(l => / --entrypoint tar /.test(l)).length, 2, 'copied twice');
+  assert.match(r.out, /^ {3}the copy of the data did not work \(tar: \.\/users\/u2\/c415\.json\.7\.1796373680705248\.tmp: No such file or directory\); it is made again$/m);
+  const dir = /^backup:\s+(\S+) \(page, vhost, settings and data\)/m.exec(r.out)[1];
+  assert.equal(zlib.gunzipSync(fs.readFileSync(path.join(dir, 'sleutel_data.tgz'))).toString(), 'the data of the pretend server');
+  assert.match(lastLine(r), /^Done\./);
+});
+
+for (const [fault, why, said] of [['fails', 'tar cannot write it', 'tar: write error: No space left on device'], ['empty', 'the archive is empty', 'what came out cannot be read back'],
+  ['cut off', 'the archive is cut off', 'what came out cannot be read back']]) {
   test(`a copy of the data that fails (${why}) stops the run, and nothing was touched`, async () => {
     const old = made(w);
     w.change(s => { s.faults.backup = fault; });
     const r = await w.install([]);
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /The data \(volume sleutel_data\) could not be copied to .*, so the update stops here\. Nothing was changed/);
+    assert.equal(lines(r).filter(l => / --entrypoint tar /.test(l)).length, 3, 'tried three times');
+    assert.ok(r.out.includes(`It was tried three times; the last time: ${said}.`), r.out);
+    assert.match(r.out, /^\d+ MB are free on that disk\. Older backups are in .*\/plugin-updates\.$/m);
     assert.deepEqual(touched(r).filter(l => !/^build /.test(l)), []);
     assert.deepEqual(made(w), old);
     const dir = fs.readdirSync(w.backups).sort().pop();

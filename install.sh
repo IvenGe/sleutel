@@ -480,15 +480,32 @@ docker run --rm --user 1000:1000 --group-add "$DGID" --cap-drop ALL -v "$SOCK":/
 # The data: every chat, project and setting. The copy is made with the image that was just built, so that nothing has
 # to be fetched for it, and the update does not go on without it. It is written under another name and gets its own
 # only once it can be read back, so that a run that is stopped while it copies leaves no archive that looks whole.
-if docker volume inspect sleutel_data >/dev/null 2>&1; then
+# The API goes on running meanwhile, and a file it replaces or removes while tar reads the folder makes tar fail: a
+# copy that fails is made again, three tries in all.
+copy_data() {
+  local try why="" free
   PART=$BACKUP/sleutel_data.tgz.part
-  if ! docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - -C /data . > "$PART" || ! whole_copy "$PART"; then
-    rm -f "$PART"
-    echo "The data (volume sleutel_data) could not be copied to $BACKUP, so the update stops here. Nothing was changed: what ran"
-    echo "before this run still runs. Is the disk full? Older backups are in $BACKUPS."
-    exit 1
-  fi
-  mv "$PART" "$BACKUP/sleutel_data.tgz"; PART=""
+  for try in 1 2 3; do
+    [ -z "$why" ] || echo "   the copy of the data did not work ($why); it is made again"
+    if why=$(docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - -C /data . 2>&1 >"$PART"); then
+      if whole_copy "$PART"; then
+        mv "$PART" "$BACKUP/sleutel_data.tgz" || { why="it could not be given its name"; break; }
+        PART=""; return 0
+      fi
+      why="what came out cannot be read back"
+    else
+      why=$(grep -m 1 . <<<"$why" || echo "tar stopped with a failure")      # the first line says what went wrong
+    fi
+  done
+  rm -f "$PART"; PART=""
+  echo "The data (volume sleutel_data) could not be copied to $BACKUP, so the update stops here. Nothing was changed: what ran"
+  echo "before this run still runs. It was tried three times; the last time: $why."
+  free=$(df -Pm "$BACKUPS" 2>/dev/null | awk 'NR==2 {print $4}' || true)
+  echo "${free:+$free MB are free on that disk. }Older backups are in $BACKUPS."
+  return 1
+}
+if docker volume inspect sleutel_data >/dev/null 2>&1; then
+  copy_data || exit 1
   echo "backup:     $BACKUP (page, vhost, settings and data)"
 else
   echo "backup:     $BACKUP (page, vhost and settings; there is no data yet)"
