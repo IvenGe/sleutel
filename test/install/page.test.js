@@ -17,13 +17,14 @@ const LIBRARIES = 4, OUTSIDE = LIBRARIES + 1;      // what index.html takes from
 let w, web, outside, browser, ctx, page, copy, nMods, v1, v2, current;
 const errors = [];
 
+// Nothing of this test may reach a real site (a CDN, a model provider), whatever the page asks for: only the two
+// servers of this test, on 127.0.0.1, answer.
+const shield = c => c.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, route => route.abort()).then(() => c);
 // A browser of its own: no worker and nothing kept yet.
 async function newContext() {
   const c = await browser.newContext();
   await c.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
-  // Nothing of this test may reach the real sites, whatever the page asks for.
-  await c.route(/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)\//, route => route.abort());
-  return c;
+  return shield(c);
 }
 // Installs the page of a repository (the copy of this one, when none is given); gives the version (the name of the
 // folder its scripts went to).
@@ -289,9 +290,11 @@ test('a page of the site that is not the app is shown, and is not kept as the ap
 test('a script address that answers with a page is not kept as a script', async () => {
   // What a vhost without the /app/ route says for a script it does not have: the page, with status 200.
   web.fault = (req, res) => { if (!req.url.endsWith('/lost.js')) return false; res.writeHead(200, { 'content-type': 'text/html' }); res.end('<title>the page, not a script</title>'); return true; };
+  const before = (await kept()).versions[current];
   assert.equal(await page.evaluate(v => fetch(`/app/${v}/lost.js`).then(r => r.status), current), 200);
   await sleep(500); online();
-  assert.equal((await kept()).versions[current], nMods);
+  assert.equal(await page.evaluate(async ([name, v]) => !!(await (await caches.open(name)).match(`/app/${v}/lost.js`)), [CACHE, current]), false, 'the page was kept as that script');
+  assert.equal((await kept()).versions[current], before);
 });
 
 test('the libraries of other sites are kept with the page: they are there when those sites are not', async () => {
@@ -330,7 +333,7 @@ test('a library the page no longer lists is no longer kept', async () => {
 });
 
 test('without a kept copy there is nothing to fall back on: the error is shown, or that there is no connection', async () => {
-  const fresh = await browser.newContext(), first = await fresh.newPage();
+  const fresh = await shield(await browser.newContext()), first = await fresh.newPage();
   try {
     // The worker is installed while the server cannot give the page, so it has nothing to keep.
     web.fault = (req, res) => { if (req.url === '/sw.js') return false; const blank = req.url === '/blank'; res.writeHead(blank ? 200 : 503, { 'content-type': 'text/html' }); res.end(blank ? '<title>blank</title>' : '<title>503</title>'); return true; };
@@ -347,7 +350,7 @@ test('without a kept copy there is nothing to fall back on: the error is shown, 
 });
 
 test('what a worker of before kept as the page (an icon, a sign-in page) goes when this worker takes over', async () => {
-  const fresh = await browser.newContext(), tab = await fresh.newPage(), file = path.join(w.site, 'sw.js'), text = fs.readFileSync(file, 'utf8');
+  const fresh = await shield(await browser.newContext()), tab = await fresh.newPage(), file = path.join(w.site, 'sw.js'), text = fs.readFileSync(file, 'utf8');
   try {
     await tab.goto(web.url + '/');
     await tab.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready));
