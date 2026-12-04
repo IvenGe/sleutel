@@ -23,6 +23,9 @@ export const VISUAL_HINT = `This app also shows pictures live and lets the user 
 - Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with \`\`\`image (one block per picture). Put "size: wide", "size: square" or "size: tall" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.
 Write at most one sentence outside such blocks unless the user asks for an explanation.`;
 export const WANTS_VISUAL = /diagra|schem|flow|chart|grafiek|graph|infograph|visual|tekening|teken|draw|presentat|slide|dia's|foto|photo|image|afbeeld|plaatje|illustr|logo|poster|dashboard|tijdlijn|timeline|mind ?map|kaart|overzicht|architect|netwerk|network|picture|icon/i;
+// A part of the system text (chat/system.js): the pictures this app shows, when file hints are on, unless the
+// conversation was shortened and what the user wrote last asks for no picture.
+export const visualHint = (chat, { lean, latest }) => S.fileHint && (!lean || WANTS_VISUAL.test(latest || '')) ? VISUAL_HINT : '';
 const VIS_CSP = "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net";
 app.proseCtx = null; let visSeq = 0;
 const visFrames = new Map(), imgBusy = new Set();

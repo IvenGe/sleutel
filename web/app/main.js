@@ -83,6 +83,13 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
 SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
 SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
+// ---- One reply: the parts of its system text, in their order ----
+import { fileHint, leanNote, ownInstructions, projectInstructions, researchHint, setSystemParts, skillInstructions } from './chat/system.js';
+import { memoryFacts } from './features/memory.js';
+import { codeHint } from './features/python.js';
+import { visualHint } from './features/visuals.js';
+setSystemParts([ownInstructions, memoryFacts, projectInstructions, skillInstructions, researchHint, codeHint, fileHint, visualHint, leanNote]);
+// ---- (end of one reply) ----
 applyTheme();
 paintChrome();
 buildKeyBlocks();

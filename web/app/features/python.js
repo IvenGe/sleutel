@@ -13,6 +13,9 @@ import { autosize } from '../ui/composer.js';
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
 export const WANTS_PY = /python|\bcode\b|bereken|reken|analy|grafiek|plot|chart|csv|excel|xlsx|tabel|data|statist|gemiddeld|simul|calculat|average|sum\b/i;
 export const CODE_HINT = 'Running code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as "<name>.txt"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.';
+// A part of the system text (chat/system.js): how the user runs Python here, unless the conversation was shortened
+// and what the user wrote last asks for nothing that code would help with.
+export const codeHint = (chat, { lean, latest }) => !lean || WANTS_PY.test(latest || '') ? CODE_HINT : '';
 const PY_WORKER = `
 let py = null;
 self.onmessage = async e => {
