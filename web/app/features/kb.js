@@ -103,6 +103,11 @@ function kbSearch(docs, q, budget = 10000, max = 8) {
   for (const x of scored) { if (pick.length >= max || used + x.p.text.length > budget) continue; pick.push(x.p); used += x.p.text.length; }
   return pick;
 }
+// A step of the system text of a reply (chat/turn.js): the passages of the project files that match the question.
+export async function knowledgeText(turn, text) {
+  const note = await knowledgeNote(turn.chat, turn.history, turn.step, turn.queue, turn.provider, turn.signal);
+  return note ? [text, note].join('\n\n') : text;
+}
 export async function knowledgeNote(chat, history, step, queue, prov, signal) {
   const pr = projectById(chat.projectId); if (!pr || !pr.kb || !pr.kb.length) return '';
   const st = step({ t: 'route', label: 'Searching the project files', reason: '' });

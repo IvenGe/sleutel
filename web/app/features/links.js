@@ -43,6 +43,8 @@ async function getPage(u, signal) {
   if (/html|xml/i.test(j.type) || /^\s*</.test(j.text || '')) { const h = htmlToText(j.text || ''); return { url: j.url, title: h.title, text: h.text, cut: j.cut }; }
   return { url: j.url, title: '', text: j.text || '', cut: j.cut };
 }
+// A step of a reply (chat/turn.js): the pages the message links to are read first and go along with it.
+export const readTurnLinks = turn => readLinks(turn.chat, turn.history, turn.step, turn.queue, turn.signal);
 export async function readLinks(chat, history, step, queue, signal) {
   if (S.readLinks === false) return;
   const last = history[history.length - 1]; if (!last || last.role !== 'user') return;

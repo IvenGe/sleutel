@@ -6,7 +6,7 @@ import { current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { submit } from '../chat/send.js';
+import { submit } from '../ui/composer.js';
 import { openChat } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
 

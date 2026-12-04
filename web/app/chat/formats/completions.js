@@ -37,7 +37,7 @@ function start(ctx) {
       const ch = ev.choices && ev.choices[0]; if (!ch) return;
       const d = ch.delta || {}, rc = d.reasoning_content || d.reasoning;
       if (Array.isArray(d.tool_calls)) d.tool_calls.forEach(tc => {
-        const k = tc.index || 0, c = wanted[k] || (wanted[k] = { id: '', name: '', args: '', st: reply.call() });
+        const k = tc.index || 0, c = wanted[k] || (wanted[k] = { id: '', name: '', args: '', st: reply.call(tc.function && tc.function.name) });
         if (tc.id) c.id = tc.id;
         if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c.args += tc.function.arguments; }
         reply.repaint();
@@ -49,7 +49,7 @@ function start(ctx) {
     // A stream may end without a finish reason after tool calls, and at a service that is known to leave it out.
     complete: () => !!stop || !!provider.quietEnd || wanted.length > 0,
     calls: () => wanted.filter(Boolean).map(c => {
-      const input = parseArgs(c.args); reply.show(c.st, input);
+      const input = parseArgs(c.args); reply.show(c.st, input, c.name);
       return { id: c.id, name: c.name, input, st: c.st };
     }),
     answer(calls, results, text) {

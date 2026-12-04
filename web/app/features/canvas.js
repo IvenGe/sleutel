@@ -25,6 +25,8 @@ export function canvasNote(chat) {
   const cv = chat.canvas, t = cv.versions[cv.vi].text;
   return `The user has "${cv.title}" open in a canvas next to the chat (${cv.kind === 'code' ? 'code' + (cv.lang ? ', ' + cv.lang : '') : 'document'}). Its current text:\n<canvas>\n${t.slice(0, 60000)}\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.`;
 }
+// A step of the system text of a reply (chat/turn.js): an open canvas goes along with the message.
+export const canvasText = (turn, text) => turn.chat.canvas && turn.chat.canvas.open ? [text, canvasNote(turn.chat)].filter(Boolean).join('\n\n') : text;
 function canvasSave(text, note) {
   const c = current(); if (!c || !c.canvas) return; const cv = c.canvas;
   if (cv.versions[cv.vi].text === text) return;

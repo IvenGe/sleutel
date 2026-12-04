@@ -1,4 +1,5 @@
 // Starts Sleutel: loads every part, then paints the page and starts the sync.
+import { on } from './core/events.js';
 import './core/icons.js';
 import { isSmall } from './core/dom.js';
 import './core/storage.js';
@@ -83,12 +84,42 @@ SLASH_BUILTIN.push({ name: 'memory', note: 'what Sleutel remembers about you', r
 SLASH_BUILTIN.push({ name: 'tasks', note: 'scheduled tasks', run: () => openTasks() }, { name: 'share', note: 'share this chat with a link', run: () => { const c = current(); if (c && !c.private) shareChat(c); else toast('Open a saved chat first'); } });
 SLASH_BUILTIN.push({ name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() }, { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsTab('auto') },
   { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: () => openTerminal(envOfChat(current()), current()) });
-// ---- One reply: the parts of its system text, in their order ----
-import { fileHint, leanNote, ownInstructions, projectInstructions, researchHint, setSystemParts, skillInstructions } from './chat/system.js';
-import { memoryFacts } from './features/memory.js';
+// What the layers below say happened (core/events.js), and the parts of the screen that hear it, in the order they
+// are told. The listeners are in place before the app starts: nothing is said while the modules load.
+on('notice', toast);
+// ---- One reply: the parts of its system text, and the steps of the send loop, in their order ----
+import { baseText, fileHint, leanNote, ownInstructions, projectInstructions, researchHint, setSystemParts, skillInstructions } from './chat/system.js';
+import { memoryFacts, memoryHint, rememberReply } from './features/memory.js';
 import { codeHint } from './features/python.js';
 import { visualHint } from './features/visuals.js';
+import { configureSend } from './chat/send.js';
+import { routeTurn, shortenTurn } from './chat/router.js';
+import { serviceTools } from './chat/talk.js';
+import { offerTools } from './chat/tools.js';
+import { nameChat } from './chat/title.js';
+import { planFirst, planNoteText, planTurn } from './features/plan.js';
+import { readTurnLinks } from './features/links.js';
+import { maskPrivacy, maskTurn, sealSystem, unmaskReply } from './features/mask.js';
+import { councilNote, holdCouncil } from './features/council.js';
+import { canvasText } from './features/canvas.js';
+import { knowledgeText } from './features/kb.js';
+import { compareTap } from './features/compare.js';
+import { countSpend } from './features/costs.js';
+import { readAloud } from './features/voice.js';
+import { commandTool } from './sandbox/tool.js';
+import { liveView, paintName } from './ui/live.js';
 setSystemParts([ownInstructions, memoryFacts, projectInstructions, skillInstructions, researchHint, codeHint, fileHint, visualHint, leanNote]);
+configureSend({
+  takeover: [planFirst],                                    // a message the work plan answers its own way
+  prepare: [planTurn, readTurnLinks, routeTurn, shortenTurn, serviceTools, maskTurn, holdCouncil],
+  system: [baseText, councilNote, planNoteText, canvasText, knowledgeText, memoryHint, compareTap, sealSystem, offerTools],
+  tools: [commandTool],
+  finish: [unmaskReply, rememberReply, countSpend],
+  after: [readAloud, nameChat],
+  privacy: maskPrivacy,
+  view: liveView,
+});
+on('chat-named', paintName);
 // ---- (end of one reply) ----
 applyTheme();
 paintChrome();

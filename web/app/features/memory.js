@@ -12,6 +12,8 @@ export const MEMORY_HINT = `Memory: when the user tells you a lasting fact about
 - one short fact per line, written about the user in the third person
 \`\`\`
 Only new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block \`\`\`forget with the facts to drop.`;
+// A step of the system text of a reply (chat/turn.js): the model is told how to ask to remember something.
+export const memoryHint = (turn, text) => S.memory.on && !turn.chat.private && !turn.planNote ? [text, MEMORY_HINT].join('\n\n') : text;
 export function memoryFacts(chat) {
   if (!S.memory || !S.memory.on || !S.memory.items.length || (chat && chat.private)) return '';
   return `# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n${S.memory.items.map(x => '- ' + x.text).join('\n')}`;
@@ -37,6 +39,8 @@ export function memoryAfter(chat, msg) {
   msg.steps.push({ t: 'route', label: [fresh.length ? `Remembered ${fresh.length} thing${fresh.length > 1 ? 's' : ''}` : '', gone ? `forgot ${gone}` : ''].filter(Boolean).join(', ').replace(/^f/, c => fresh.length ? c : 'F'), reason: fresh.join('; ').slice(0, 200), done: true });
   saveSettings(); toast(fresh.length ? 'Saved to memory' : 'Removed from memory');
 }
+// A step at the end of a reply (chat/turn.js): what the model asked to remember is kept, and taken out of the reply.
+export function rememberReply(turn) { try { memoryAfter(turn.chat, turn.msg); } catch {} }
 function editMemory(x) {
   openEditor({ title: x ? 'Edit memory' : 'Add to memory', saveLabel: 'Save', values: x || {},
     fields: [{ id: 'text', label: 'What Sleutel should remember', type: 'textarea', placeholder: 'For example: Iven runs servers with Pterodactyl and Cloudflare.' }],

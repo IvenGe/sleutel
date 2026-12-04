@@ -24,3 +24,5 @@ export const leanNote = (chat, { lean }) => lean ? 'Keep the answer as short as 
 export function systemText(chat, lean, latest) {
   return parts.flatMap(part => part(chat, { lean, latest })).filter(Boolean).join('\n\n');
 }
+// The first step of the system text of a reply (chat/turn.js): these parts, for that reply.
+export const baseText = (turn, text) => [text, systemText(turn.chat, turn.lean, turn.latest)].filter(Boolean).join('\n\n');

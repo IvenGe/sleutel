@@ -1,8 +1,23 @@
-// The message box: its height, the send button, and the files waiting to be sent.
+// The message box: sending what is in it, its height, the send button, and the files waiting to be sent.
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { ready, S } from '../core/settings.js';
+import { answer, postMessage } from '../chat/send.js';
+import { toast } from './toast.js';
+import { openSettings } from './settings.js';
 
+// What is in the box is sent, with the files waiting to go along; while a reply is written, the button stops it.
+export async function submit() {
+  if (app.streaming) { app.streaming.controller.abort(); return; }
+  const input = $('input'), text = input.value.trim();
+  if (!text && !app.pendingFiles.length) return;
+  if (!ready(S.provider)) { openSettings(); return; }
+  if (!S.model) { toast('No model found on your local server. Load one there, then check the connection in Settings.'); return; }
+  const chat = postMessage(text, app.pendingFiles);
+  input.value = ''; autosize(); app.pendingFiles = [];
+  await answer(chat);
+}
 export function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * .4) + 'px'; syncSend(); }
 export function syncSend() {
   const b = $('send'), busy = !!app.streaming;

@@ -48,7 +48,7 @@ function start(ctx) {
         if (b.type === 'thinking') b._step = reply.step({ t: 'think', text: b.thinking || '' });
         else if (b.type === 'server_tool_use') b._step = byId[b.id] = reply.step(b.name === 'web_search' ? { t: 'search', query: '', results: [] } : { t: 'tool', server: '', name: b.name, input: '' });
         else if (b.type === 'mcp_tool_use') b._step = byId[b.id] = reply.step({ t: 'tool', server: b.server_name || '', name: b.name, input: '' });
-        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.call();
+        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.call(b.name);
         else if (b.type === 'web_search_tool_result') { const st = byId[b.tool_use_id]; if (st) { if (Array.isArray(b.content)) st.results = b.content.filter(r => r.type === 'web_search_result').map(r => ({ title: r.title || r.url, url: r.url })); else st.error = (b.content && b.content.error_code) || 'error'; st.done = true; } reply.repaint(); }
         else if (b.type === 'mcp_tool_result') { const st = byId[b.tool_use_id]; if (st) { st.output = (Array.isArray(b.content) ? b.content.map(c => c.text || '').join('\n') : String(b.content || '')).slice(0, 4000); st.error = b.is_error ? 'error' : ''; st.done = true; } reply.repaint(); }
         else if (b.type === 'text' && b.text) reply.text(b.text);
@@ -65,7 +65,7 @@ function start(ctx) {
         const b = blocks[ev.index]; if (!b) return;
         if (b._json) { try { b.input = JSON.parse(b._json); } catch {} }
         // The step of a tool the page runs is the page's own: it is told the input, and shows it as it likes.
-        if (b.type === 'tool_use') { if (!b.input) b.input = {}; reply.show(b._step, b.input); }
+        if (b.type === 'tool_use') { if (!b.input) b.input = {}; reply.show(b._step, b.input, b.name); }
         else if (b._step && b._step.t === 'search') b._step.query = (b.input && b.input.query) || '';
         else if (b._step && b._step.t === 'tool') b._step.input = pretty(b.input);
         else if (b._step && b._step.t === 'think') b._step.done = true;

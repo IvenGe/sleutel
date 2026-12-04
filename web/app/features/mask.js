@@ -92,6 +92,24 @@ export async function scanAttachments(chat, signal, progress) {
   }
   return note;
 }
+// A step of a reply (chat/turn.js): before anything leaves this device, the local model looks for names in the
+// message, the files are read here, and the private values are replaced.
+export function maskTurn(turn) { if (maskOn(turn.chat, turn.provider)) return maskBeforeSending(turn); }
+async function maskBeforeSending(turn) {
+  const { chat, signal, latest } = turn;
+  const st = turn.step({ t: 'route', label: 'Masking private values', reason: '' });
+  if (S.mask.detect && ready('local') && latest) { st.reason = 'your local model looks for names'; turn.queue(); try { const found = await detectNames(chat, latest, limitSignal(signal, 45000)); if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; } catch (e) { if (e.name === 'AbortError') throw e; } }
+  const hadFiles = turn.sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
+  const say = t => { st.reason = t; turn.queue(); };
+  turn.sendChat = await maskFiles(chat, turn.sendChat, say);
+  let slowNote = ''; try { slowNote = await scanAttachments(chat, signal, say); } catch (e) { if (e.name === 'AbortError') throw e; }
+  const before = maskCount(chat); maskText(chat, latest);
+  turn.sendChat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }));
+  const now = maskCount(chat);
+  const held = turn.sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
+  st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
+  st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', slowNote].filter(Boolean).join(', '); st.done = true; turn.queue();
+}
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
 export function maskText(chat, text) {
   if (!text) return text;
@@ -105,13 +123,24 @@ export function maskText(chat, text) {
   words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'), () => put('NAME', w)); });
   return out;
 }
+// A step of the system text (chat/turn.js): the text so far is masked too, and says what the placeholders are.
+export const sealSystem = (turn, text) => maskOn(turn.chat, turn.provider) ? [maskText(turn.chat, text), MASK_HINT].filter(Boolean).join('\n\n') : text;
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
+// A step at the end of a reply (chat/turn.js): what the model wrote gets the real values back before it is kept.
+export function unmaskReply({ chat, msg }) {
+  if (!chat.maskMap) return;
+  msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning);
+  (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); });
+}
 export const maskOn = (chat, prov) => !!(S.mask.on && prov !== 'local' && chat);
 export function maskMessages(chat, prov, msgs) {                                   // walk any request shape and mask every text field
   if (!maskOn(chat, prov)) return msgs;
   const walk = v => typeof v === 'string' ? maskText(chat, v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'data' || k === 'image_url' || k === 'file_data' || k === 'source' ? x : walk(x)])) : v;
   return walk(msgs);
 }
+// The mask as the privacy of a chat, which is all the send loop knows of it (chat/send.js): what leaves this device
+// for a cloud model is masked, and what comes back gets the real values.
+export const maskPrivacy = { hide: (chat, prov, text) => maskOn(chat, prov) ? maskText(chat, text) : text, hideRequest: maskMessages, reveal: unmaskText };
 export async function detectNames(chat, text, signal, allowed) {                            // ask the local model which names and organisations appear
   const model = routerModel(); if (!model || !text.trim()) return [];
   const system = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';

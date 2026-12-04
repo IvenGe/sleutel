@@ -39,6 +39,8 @@ export function addSpend(prov, model, u) {
   if (S.spend.budget > 0 && S.spend.warned !== d && monthSpend() > S.spend.budget) { S.spend.warned = d; toast(`You passed your monthly budget of ${money(S.spend.budget)} (now ${money(monthSpend())}).`); }
   saveSettings();
 }
+// A step at the end of a reply (chat/turn.js): its tokens count towards what was spent.
+export function countSpend(turn) { const { msg } = turn; if (msg.usage) addSpend(msg.provider || turn.provider, msg.model || turn.model, msg.usage); }
 export function openCosts() { openSettingsTab('usage'); }
 export function fillCosts(body) {
   body.textContent = ''; {

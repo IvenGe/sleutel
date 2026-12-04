@@ -43,7 +43,7 @@ function start(ctx) {
         if (it.type === 'mcp_call') { st.input = pretty(it.arguments); st.output = String(it.output || '').slice(0, 4000); st.error = it.error ? 'error' : ''; }
         st.done = true; reply.repaint();
       }
-      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.call(); reply.repaint(); }
+      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.call(ev.item.name); reply.repaint(); }
       else if (t === 'response.output_item.done' && ev.item && ev.item.type === 'function_call') wanted.push({ call_id: ev.item.call_id, name: ev.item.name, arguments: ev.item.arguments || '{}', st: byId[ev.item.id] });
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
@@ -58,7 +58,7 @@ function start(ctx) {
     // once the page runs the call, as it always was.
     calls: () => wanted.map(f => {
       const input = parseArgs(f.arguments);
-      if (f.st) reply.show(f.st, input); else f.st = reply.call();
+      if (f.st) reply.show(f.st, input, f.name); else f.st = reply.call(f.name);
       return { id: f.call_id, name: f.name, input, st: f.st };
     }),
     answer(calls, results, text) {

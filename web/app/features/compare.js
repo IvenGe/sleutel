@@ -29,6 +29,12 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
       .finally(() => { delete c.busy; if (app.chats.includes(chat)) { saveChats(); if (app.currentId === chat.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); } } });
   });
 }
+// A step of the system text of a reply (chat/turn.js): the models to compare with get the same question and the system
+// text so far, before the mask and the tools change it. It does not wait for them.
+export function compareTap(turn, text) {
+  if (S.compare.on && !turn.planNote && !turn.options.noCompare) startCompare(turn.chat, turn.msg, turn.sendChat, text, turn.provider, turn.model, turn.signal);
+  return text;
+}
 export function compareEl(chat, m) {
   const w = el('div', 'cmp'), head = el('div', 'cmp-head'), grid = el('div', 'cmp-grid');
   head.textContent = `Above: ${modelName(m.provider || S.provider, m.model)}. The same question to ${m.compare.length === 1 ? 'another model' : m.compare.length + ' other models'}; pick the best answer to continue with it.`;

@@ -9,7 +9,7 @@ import { uiOf } from '../ui/steps.js';
 import { maskOn, maskText, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
 import { envGone, envName, envNet, envOfChat, envPkgs, envSpec, PKG_KINDS } from './envs.js';
-import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { sandboxReady, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 
 export const SANDBOX_MAX_ROUNDS = 30;
@@ -142,6 +142,17 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
 }
+// The run_command tool as the send loop sees it (chat/tools.js): offered while the sandbox is on, explained in the
+// system text, shown as the command, and run in the sandbox of the chat.
+export const commandTool = { ...RUN_TOOL,
+  available: turn => sandboxReady(turn.chat, turn.provider),
+  // The hint names what the server offers; wait for that the first time, but never long.
+  hint: turn => { if (sbxInfo) { sbxLoad(); return sandboxHint(turn.chat); } return Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]).then(() => sandboxHint(turn.chat)); },
+  look: () => ({ t: 'cmd', command: '' }),
+  show: (turn, st, input) => { st.command = turn.reveal(String(input.command || '')); },     // with the private values the mask took out put back
+  run: (turn, call) => sandboxTool(turn.chat, turn.provider, call, turn.signal, turn.queue, turn.msg),
+  rounds: SANDBOX_MAX_ROUNDS,
+  overLimit: `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.` };
 async function sandboxDownload(chat, m, f) {
   try {
     const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path: f.path } : { session: chat.id, path: f.path }) });

@@ -1,5 +1,6 @@
 // Voice: dictation and reading aloud.
 import { $, el } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
@@ -16,6 +17,8 @@ const guessLang = t => { const w = (t.toLowerCase().match(/\p{L}+/gu) || []).sli
   const best = Object.entries(s).sort((a, b) => b[1] - a[1])[0]; return best[1] ? { nl: 'nl-BE', en: 'en-US', fr: 'fr-BE', de: 'de-DE' }[best[0]] : (navigator.language || 'nl-BE'); };
 export let speaking = null;
 const speechText = m => answerOf(m).replace(/```[\s\S]*?```/g, ' (code) ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_>|~]/g, ' ').replace(/\s+/g, ' ').trim();
+// A step after a reply (chat/turn.js): with reading aloud on, a finished answer in the open chat is read aloud.
+export function readAloud({ chat, msg }) { if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true); }
 export function speak(m, auto) {
   if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
   speechSynthesis.cancel();

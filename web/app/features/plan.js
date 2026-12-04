@@ -24,6 +24,13 @@ let planRunning = null;   // id of the chat whose plan is being worked on
 export function planNote(p, i) {
   return `You are working through a work plan for the user, one step per reply.\nPlan: ${p.title}\n${p.steps.map((s, j) => `${j + 1}. ${s.title}${s.detail ? ` (${s.detail})` : ''}${j < i ? ' [done]' : j === i ? ' [now]' : ''}`).join('\n')}\n\nDo only step ${i + 1} now, completely, and give its full result. Do not start later steps and do not ask whether to continue: the app moves on to the next step by itself.${i === p.steps.length - 1 ? ' This is the last step.' : ''}`;
 }
+// Two steps of a reply (chat/turn.js): a reply to a step of the plan carries the plan, so that the model does that
+// step and no more. A step asked for again (Retry) finds its plan from the message it answers.
+export function planTurn(turn) {
+  const u = turn.history[turn.history.length - 1];
+  turn.planNote = turn.options.planNote || (u && u.planStep && turn.chat.plan ? planNote(turn.chat.plan, u.planStep - 1) : '');
+}
+export const planNoteText = (turn, text) => turn.planNote ? [text, turn.planNote].filter(Boolean).join('\n\n') : text;
 export async function makePlan(chat) {
   const controller = new AbortController();
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: S.provider, model: S.model, pending: true, steps: [{ t: 'route', label: 'Making a work plan', reason: '' }] };
@@ -43,6 +50,8 @@ export async function makePlan(chat) {
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
   if (plan.state !== 'draft') await runPlan(chat);
 }
+// With the work plan on, a message is answered with a plan (chat/send.js, takeover), except in a private chat.
+export const planFirst = chat => S.planMode && !chat.private && makePlan(chat);
 async function runPlan(chat) {
   const p = chat.plan; if (!p || planRunning || app.streaming) return;
   p.state = 'running'; p.hidden = false; planRunning = chat.id; saveChats(); paintPlan();

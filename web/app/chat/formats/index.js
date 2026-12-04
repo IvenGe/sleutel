@@ -23,9 +23,9 @@
 //     text(t)              more text of the answer
 //     step(st) -> st       a new step: { t: 'think', text } | { t: 'search', query, results } | { t: 'tool', server, name, input };
 //                          the wire fills it in further as the stream goes on
-//     call() -> st         the model begins to call a tool the page runs: the step that shows it (the page makes it; the
-//                          wire hands it back with the call)
-//     show(st, input)      the input of that call is known (it may be told again, unchanged)
+//     call(name) -> st     the model begins to call a tool the page runs (name: of the tool, when the stream has told it
+//                          yet): the step that shows it (the page makes it; the wire hands it back with the call)
+//     show(st, input, name)   the input of that call is known (it may be told again, unchanged)
 //     repaint()            a step changed
 //     source(c)            a page the answer cites: { url, title }
 //     usage(in, out)       the tokens of the reply so far

@@ -8,7 +8,7 @@ import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
 import { closeMenu } from './menu.js';
 import { setSide } from './theme.js';
-import { submit } from '../chat/send.js';
+import { submit } from './composer.js';
 import { renderList } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';

@@ -1,262 +1,98 @@
-// Sending a message and receiving the reply as it is written.
-import { $, uid } from '../core/dom.js';
-import { capEffort, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
+// Sending a message and writing the reply. A reply is a turn (chat/turn.js): the steps that the features give
+// prepare it, write its system text and finish it, in the order main.js lists them (configureSend), and the
+// format of the service does the talking (chat/talk.js). This module knows no feature and no screen.
+import { uid } from '../core/dom.js';
 import { app } from '../core/app.js';
-import { baseOf, keyOf, ready, S } from '../core/settings.js';
-import { answerOf, current, plainText, projectById } from '../core/chats.js';
-import { saveChats, saveSettings } from '../core/save.js';
-import { toast } from '../ui/toast.js';
-import { stepsEl } from '../ui/steps.js';
-import { modelList, modelName } from './models.js';
-import { apiError, ask, explain, headers } from './api.js';
-import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
-import { formatFor } from './formats/index.js';
-import { readEvents } from './stream.js';
-import { systemText } from './system.js';
+import { S } from '../core/settings.js';
+import { current, plainText, projectById } from '../core/chats.js';
+import { saveChats } from '../core/save.js';
+import { explain } from './api.js';
+import { talk } from './talk.js';
+import { setTools } from './tools.js';
+import { runTurn } from './turn.js';
 import { stripV, tailFrom } from './versions.js';
-import { renderProse } from '../ui/markdown.js';
-import { renderList } from '../ui/sidebar.js';
-import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
-import { renderAll } from '../ui/navigation.js';
-import { autosize } from '../ui/composer.js';
-import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from '../features/mask.js';
-import { runCouncil } from '../features/council.js';
-import { makePlan, planNote } from '../features/plan.js';
-import { speak } from '../features/voice.js';
-import { canvasNote } from '../features/canvas.js';
-import { MEMORY_HINT, memoryAfter } from '../features/memory.js';
-import { knowledgeNote } from '../features/kb.js';
-import { readLinks } from '../features/links.js';
-import { startCompare } from '../features/compare.js';
-import { addSpend } from '../features/costs.js';
-import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
-import { RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
-import { openSettings } from '../ui/settings.js';
 
-export async function submit() {
-  if (app.streaming) { app.streaming.controller.abort(); return; }
-  const input = $('input'), text = input.value.trim();
-  if (!text && !app.pendingFiles.length) return;
-  if (!ready(S.provider)) { openSettings(); return; }
-  if (!S.model) { toast('No model found on your local server. Load one there, then check the connection in Settings.'); return; }
+// Until main.js hands them over, a reply has no steps, hides nothing and is painted nowhere.
+const OPEN = { hide: (chat, prov, text) => text, hideRequest: (chat, prov, part) => part, reveal: (chat, text) => text };
+const UNSEEN = { start() {}, changed() {}, done() {}, versioned() {} };
+let parts = { takeover: [], prepare: [], system: [], finish: [], after: [], privacy: OPEN, view: UNSEEN };
+
+// What main.js hands over:
+//   takeover   chat => false, or the promise of an answer given another way (a work plan)
+//   prepare, system, finish, after   the steps of a reply, in their order (chat/turn.js)
+//   tools      the tools the page runs (chat/tools.js)
+//   privacy    { hide(chat, provider, text), hideRequest(chat, provider, part), reveal(chat, text) }
+//   view       paints the reply: start(turn), changed(turn) while it is written, done(turn), and versioned() when it
+//              became a version of an earlier answer
+export function configureSend(given) {
+  const { tools, ...rest } = given;
+  parts = { ...parts, ...rest };
+  if (tools) setTools(tools);
+}
+
+// A message from the person joins the open chat, or starts a new one.
+export function postMessage(text, files) {
   let chat = current();
-  if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
-  const content = app.pendingFiles.map(f => f.block);
+  if (!chat) { chat = { id: uid(), title: (text || files[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
+  const content = files.map(f => f.block);
   if (text) content.push({ type: 'text', text });
   chat.messages.push({ role: 'user', content });
-  input.value = ''; autosize(); app.pendingFiles = [];
-  if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
+  return chat;
 }
-export async function retry(chat, opts) {
+
+// The answer to that message: one reply, unless a feature answers it its own way.
+export async function answer(chat) {
+  for (const take of parts.takeover) { const busy = take(chat); if (busy) { await busy; return; } }
+  await runAssistant(chat);
+}
+
+// The last answer once more: the new reply becomes the next version of that answer (chat/versions.js).
+export async function retry(chat, options) {
   if (app.streaming) return;
   const last = chat.messages[chat.messages.length - 1];
-  let keep = null, at = -1;
-  if (last && last.role === 'assistant') { at = chat.messages.length - 1; keep = last.versions ? last.versions.slice() : []; keep[last.versions ? last.vi : 0] = tailFrom(chat, at); chat.messages.pop(); }
-  if (keep) {                                                                       // the new reply becomes version n+1 of this answer
-    const u0 = chat.messages[chat.messages.length - 1];
-    if (u0 && u0.planStep && chat.plan) opts = { ...(opts || {}), planNote: planNote(chat.plan, u0.planStep - 1) };
-    await runAssistant(chat, opts);
-    const nm = chat.messages[at];
-    if (nm && nm.role === 'assistant') { keep.push([stripV(nm)]); chat.messages[at] = { ...stripV(nm), versions: keep, vi: keep.length - 1 }; saveChats(); renderAll(); }
-    return;
-  }
-  const u = chat.messages[chat.messages.length - 1];
-  if (u && u.planStep && chat.plan) opts = { ...(opts || {}), planNote: planNote(chat.plan, u.planStep - 1) };
-  await runAssistant(chat, opts);
+  if (!last || last.role !== 'assistant') { await runAssistant(chat, options); return; }
+  const at = chat.messages.length - 1, keep = last.versions ? last.versions.slice() : [];
+  keep[last.versions ? last.vi : 0] = tailFrom(chat, at); chat.messages.pop();
+  await runAssistant(chat, options);
+  const nm = chat.messages[at];
+  if (nm && nm.role === 'assistant') { keep.push([stripV(nm)]); chat.messages[at] = { ...stripV(nm), versions: keep, vi: keep.length - 1 }; saveChats(); parts.view.versioned(); }
 }
-export async function runAssistant(chat, opts = {}) {
-  let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3;
-  const history = chat.messages.slice();
-  const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, steps: [], sources: [] };
+
+// One reply to the chat as it stands.
+export async function runAssistant(chat, options = {}) {
+  const turn = begin(chat, options);
+  parts.view.start(turn);
+  await runTurn(turn, { prepare: parts.prepare, system: parts.system, send: talk, failed, finish: [stopWriting, ...parts.finish, keepReply], after: parts.after });
+}
+
+// The reply joins the chat, empty, and is written from now on: until it is done, the composer can only stop it.
+function begin(chat, options) {
+  const history = chat.messages.slice(), latest = plainText(history[history.length - 1] || { content: [] });
+  const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: S.provider, model: S.model, pending: true, steps: [], sources: [] };
   chat.messages.push(msg); chat.updatedAt = Date.now();
   const controller = new AbortController();
   app.streaming = { controller, chatId: chat.id };
-  renderAll(); toBottom();
-
-  let raf = 0;
-  const paint = () => {
-    raf = 0;
-    if (app.currentId !== chat.id) return;
-    const node = $('thread').lastElementChild; if (!node || !node._prose) return;
-    const stick = nearBottom();
-    const fresh = stepsEl(msg, true); node._steps.replaceWith(fresh); node._steps = fresh;
-    const shown = answerOf(msg);
-    if (shown) {
-      renderProse(node._prose, unmaskText(chat, shown), false);
-      const lastBlock = node._prose.lastElementChild;
-      if (lastBlock && !lastBlock.classList.contains('code')) (lastBlock.tagName === 'UL' || lastBlock.tagName === 'OL' ? lastBlock.lastElementChild || lastBlock : lastBlock).insertAdjacentHTML('beforeend', ' <span class="caret"></span>');
-    }
-    if (stick) toBottom();
-  };
-  const queue = () => { if (!raf) raf = requestAnimationFrame(paint); };
-  const step = st => { msg.steps.push(st); queue(); return st; };
-  const addSource = c => { if (c && /^https?:/i.test(c.url || '') && !msg.sources.some(x => x.url === c.url)) msg.sources.push({ url: c.url, title: c.title || c.url }); };
-
-  try {
-    await readLinks(chat, history, step, queue, controller.signal);
-    // Save tokens: let the local model decide whether it can answer itself or the question has to go to the cloud model.
-    const frontierName = modelName(prov, model);
-    if (opts.forceFrontier) step({ t: 'route', label: `Sent to ${frontierName}`, reason: 'because you asked for it', done: true });
-    else if (S.saveTokens && !PROVIDERS[prov].onDevice && ready('local') && routerModel()) {
-      const lastUser = history[history.length - 1] || { content: [] };
-      const rule = S.research ? 'research needs the cloud model' : S.connectors.some(c => c.on) ? 'connectors need the cloud model'
-        : lastUser.content.some(b => b.type === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => b.type === 'image') ? 'the message has an image' : '';
-      const options = allowedOptions(), cloud = options.filter(o => !PROVIDERS[o.prov].onDevice);
-      const st = step({ t: 'route', label: 'Asking your local model who should answer', reason: '' });
-      let d;
-      if (!cloud.length) d = { pick: { prov, model }, web: false, reason: 'no cloud models allowed, using your chosen model' };
-      else if (rule) d = { pick: cloud[cloud.length - 1], web: false, reason: rule };
-      else { try { d = await routeQuestion(history, controller.signal, options); } catch (e) { if (e.name === 'AbortError') throw e; d = { pick: cloud[cloud.length - 1], web: false, reason: 'the local model did not respond' }; } }
-      if (d.web && S.saveWeb && !toolsOk(d.pick.prov)) { const alt = cloud.find(o => toolsOk(o.prov) && o.tier >= d.pick.tier) || cloud.find(o => toolsOk(o.prov)); if (alt) d.pick = alt; }
-      routed = true;
-      if (PROVIDERS[d.pick.prov].onDevice) { prov = d.pick.prov; model = routerModel(); st.label = 'Answered by your local model'; S.saved.local++; }
-      else {
-        prov = d.pick.prov; model = d.pick.model; level = tierOf(model);
-        st.label = `Sent to ${modelName(prov, model)}${prov !== S.provider ? ` (${PROVIDERS[prov].name})` : ''}`; routeWeb = d.web && S.saveWeb && toolsOk(prov);
-        if (routeWeb && !S.webSearch && !S.research) st.label += ', with web search';
-        S.saved.frontier++;
-      }
-      st.reason = d.reason; st.done = true; msg.provider = prov; msg.model = model; msg.routed = PROVIDERS[d.pick.prov].onDevice ? 'local' : 'cloud'; saveSettings(); queue();
-    }
-    // Extreme saving: the local model shortens the earlier conversation, so the cloud model reads notes instead of the whole history.
-    let sendChat = chat, lean = false;
-    if (S.saveTokens && S.saveExtreme && !PROVIDERS[prov].onDevice && ready('local') && routerModel()) {
-      lean = true;
-      const st = step({ t: 'route', label: 'Shortening the conversation on your computer', reason: '' });
-      try {
-        const cut = await shortenHistory(chat, history, controller.signal);
-        if (cut) { sendChat = { ...chat, messages: cut.messages }; st.label = 'Shortened the conversation on your computer'; st.reason = `about ${cut.before.toLocaleString()} → ${cut.after.toLocaleString()} tokens`; S.saved.trimmed = (S.saved.trimmed || 0) + Math.max(0, cut.before - cut.after); saveSettings(); }
-        else { st.label = 'Sent as it is'; st.reason = 'too short to shorten'; }
-      } catch (e) { if (e.name === 'AbortError') throw e; st.label = 'Sent in full'; st.reason = 'the local model could not shorten it'; }
-      st.done = true; queue();
-    }
-    const web = toolsOk(prov) && (S.webSearch || S.research || routeWeb), conns = toolsOk(prov) ? S.connectors.filter(c => c.on && c.url) : [];
-    if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Claude and OpenAI models. This reply is written without them.');
-    // Privacy mask: find names with the local model, then replace private values before anything leaves this device.
-    if (maskOn(chat, prov)) {
-      const last = history[history.length - 1], lastText = last ? plainText(last) : '';
-      const st = step({ t: 'route', label: 'Masking private values', reason: '' });
-      if (S.mask.detect && ready('local') && lastText) { st.reason = 'your local model looks for names'; queue(); try { const found = await detectNames(chat, lastText, limitSignal(controller.signal, 45000)); if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; } catch (e) { if (e.name === 'AbortError') throw e; } }
-      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
-      const say = t => { st.reason = t; queue(); };
-      sendChat = await maskFiles(chat, sendChat, say);
-      let slowNote = ''; try { slowNote = await scanAttachments(chat, controller.signal, say); } catch (e) { if (e.name === 'AbortError') throw e; }
-      const before = maskCount(chat); maskText(chat, lastText);
-      sendChat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }));
-      const now = maskCount(chat);
-      const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
-      st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', slowNote].filter(Boolean).join(', '); st.done = true; queue();
-    }
-    const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
-    let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
-    if (councilNote) sys = [sys, councilNote].filter(Boolean).join('\n\n');
-    if (opts.planNote) sys = [sys, opts.planNote].filter(Boolean).join('\n\n');
-    if (chat.canvas && chat.canvas.open) sys = [sys, canvasNote(chat)].filter(Boolean).join('\n\n');
-    const kbNote = await knowledgeNote(chat, history, step, queue, prov, controller.signal); if (kbNote) sys = [sys, kbNote].join('\n\n');
-    if (S.memory.on && !chat.private && !opts.planNote) sys = [sys, MEMORY_HINT].join('\n\n');
-    if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
-    if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
-    const sbx = sandboxReady(chat, prov) && !opts.noTools;
-    if (sbx) {
-      // The hint names what the server offers; wait for that the first time, but never long.
-      if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
-      sys = [sys, sandboxHint(chat)].filter(Boolean).join('\n\n');
-    }
-    // From here the request format of the service does the talking (chat/formats): it writes the requests of every
-    // round of this reply, reads what comes back and reports it to "reply".
-    const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
-    const tools = sbx ? [RUN_TOOL] : [];
-    // The one tool the page runs is the sandbox's: a call of it is shown as the command, with the private values the
-    // mask took out put back.
-    const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
-      call: () => step({ t: 'cmd', command: '' }), show: (st, input) => { st.command = unmaskText(chat, String(input.command || '')); },
-      usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
-    const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
-    const format = formatFor(PROVIDERS[prov], { searches, connectors });
-    const wire = format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
-      mask: part => maskMessages(chat, prov, part), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
-    // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
-    const tries = wire.variants(effort), okKey = `${format.id}:${model}:${effort}`;
-    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1);
-    const open = async () => {
-      for (;; vi++) {
-        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal: controller.signal });
-        if (res.ok) return res;
-        const err = await apiError(res, prov);
-        if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !/effort|think|reason|output_config|max_tokens|param|support|unknown|unrecognized|extra|invalid|summary/i.test(err.message)) throw err;
-      }
-    };
-
-    msg.usage = { in: 0, out: 0 };
-    let drops = 0, toolRounds = 0;
-    for (let round = 0; ; round++) {
-      const textBefore = msg.content[0].text, stepsBefore = msg.steps.length, t0 = Date.now();
-      try {
-        const res = await open();
-        if (round === 0) {
-          if (S.effortOk[okKey] !== vi) { S.effortOk[okKey] = vi; saveSettings(); }
-          msg.effort = tries[vi].effort;
-        }
-        await readEvents(res.body, ev => wire.read(ev));
-        if (!wire.complete() && !controller.signal.aborted) throw Object.assign(new Error('The stream ended before the reply was finished.'), { name: 'TypeError' });
-      } catch (e) {
-        const dropped = e.name !== 'AbortError' && !e.status && !controller.signal.aborted && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || ''));
-        if (!dropped) throw e;
-        const secs = Math.round((Date.now() - t0) / 1000);
-        if (drops >= 2) { e.dropped = secs; throw e; }
-        drops++; msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind();
-        step({ t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3`, done: true });
-        await new Promise(r => setTimeout(r, 1500 * drops));
-        round--; continue;
-      }
-      // The model may ask for the tools it was offered: run them, hand the results over and let it go on.
-      const calls = tools.length ? wire.calls() : [];
-      if (calls.length) {
-        toolRounds++;
-        const limit = toolRounds > SANDBOX_MAX_ROUNDS;
-        const results = [];
-        for (const c of calls) results.push(limit ? `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.` : await sandboxTool(chat, prov, c, controller.signal, queue, msg));
-        wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
-        delete msg.stopReason;
-        if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
-        if (limit && toolRounds > SANDBOX_MAX_ROUNDS + 1) break;
-        continue;
-      }
-      // A long search turn can pause; hand the work so far back and let the model continue.
-      if (wire.paused() && round < 6) { wire.resume(); delete msg.stopReason; continue; }
-      break;
-    }
-  } catch (e) {
-    if (e.name === 'AbortError') msg.stopped = true; else msg.error = explain(e, prov);
-  } finally {
-    if (raf) cancelAnimationFrame(raf);
-    if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }
-    delete msg.pending; app.streaming = null; chat.updatedAt = Date.now();
-    try { memoryAfter(chat, msg); } catch {}
-    msg.steps.forEach(st => { st.done = true; }); if (!msg.steps.length) delete msg.steps; if (!msg.sources.length) delete msg.sources;
-    if (msg.usage && !msg.usage.in && !msg.usage.out) delete msg.usage;
-    if (msg.usage) addSpend(msg.provider || prov, msg.model || model, msg.usage);
-    saveChats();
-    const stick = nearBottom();
-    if (app.chats.includes(chat)) { renderAll(); if (stick) toBottom(); }
-  }
-  if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
-  if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
+  const { privacy, view } = parts;
+  const turn = { chat, options, msg, history, latest, signal: controller.signal, provider: S.provider, model: S.model, level: 3, routed: false, routeWeb: false,
+    sendChat: chat, lean: false, web: false, connectors: [], planNote: '', notes: {}, system: '', tools: [],
+    queue: () => view.changed(turn), step: st => { msg.steps.push(st); turn.queue(); return st; },
+    hide: (text, prov = turn.provider) => privacy.hide(chat, prov, text), hideRequest: part => privacy.hideRequest(chat, turn.provider, part), reveal: text => privacy.reveal(chat, text) };
+  return turn;
 }
-async function nameChat(chat) {
-  chat.titled = true;
-  if (!S.autoTitle) { saveChats(); return; }
-  try {
-    const last = chat.messages[chat.messages.length - 1], p = last.provider || S.provider, P = PROVIDERS[p];
-    if (!ready(p)) return;
-    const small = (modelList(p).find(m => P.small.test(m.id)) || { id: last.model }).id;
-    const first = (maskOn(chat, p) ? maskText(chat, plainText(chat.messages[0])) : plainText(chat.messages[0])).slice(0, 1200) || 'A conversation about attached files';
-    const reply = (maskOn(chat, p) ? maskText(chat, answerOf(last)) : answerOf(last)).slice(0, 600);
-    const sys = 'You name conversations. Reply with a title of 2 to 6 words in the same language as the user message. No quotes, no final punctuation, nothing else.';
-    const question = `User message:\n${first}\n\nStart of the reply:\n${reply}\n\nTitle:`;
-    const { text } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true, quiet: true });
-    const t = text.trim().replace(/^["'“”]+|["'“”.]+$/g, '').split('\n')[0].slice(0, 70);
-    if (t && app.chats.includes(chat)) { chat.title = unmaskText(chat, t); saveChats(); renderList(); paintTop(); }
-  } catch {} finally { saveChats(); }
+
+// Stopped by the person, or failed: the reply says so.
+function failed(turn, e) {
+  if (e.name === 'AbortError') turn.msg.stopped = true; else turn.msg.error = explain(e, turn.provider);
+}
+
+// The first and the last of the finishing steps: the reply is no longer being written, and what is left of it is kept.
+function stopWriting(turn) {
+  delete turn.msg.pending; app.streaming = null; turn.chat.updatedAt = Date.now();
+}
+function keepReply(turn) {
+  const { msg } = turn;
+  msg.steps.forEach(st => { st.done = true; }); if (!msg.steps.length) delete msg.steps; if (!msg.sources.length) delete msg.sources;
+  if (msg.usage && !msg.usage.in && !msg.usage.out) delete msg.usage;
+  saveChats();
+  parts.view.done(turn);
 }

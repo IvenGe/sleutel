@@ -2,7 +2,8 @@
 import { COST, keyOfModel, PIDS, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
-import { allModels, modelList } from './models.js';
+import { saveSettings } from '../core/save.js';
+import { allModels, modelList, modelName } from './models.js';
 import { ask } from './api.js';
 import { WANTS_FILE } from './system.js';
 
@@ -74,4 +75,47 @@ export async function shortenHistory(chat, history, signal) {
     : [{ role: 'user', content: [...latest.content.filter(b => b.fileName), { type: 'text', text: `${head}\n\nMy message now:\n${text}` }] }];
   const keptText = kept ? answerOf(kept) : '';
   return { messages, before: roughTokens(full + keptText + text), after: roughTokens(notes + keptText + text) };
+}
+
+// Two steps of a reply (chat/turn.js). First the local model decides who answers, unless the person asked for the
+// model they chose; then, to save even more, it shortens the earlier conversation into notes for the cloud model.
+export function routeTurn(turn) {
+  if (turn.options.forceFrontier) turn.step({ t: 'route', label: `Sent to ${modelName(turn.provider, turn.model)}`, reason: 'because you asked for it', done: true });
+  else if (S.saveTokens && !PROVIDERS[turn.provider].onDevice && ready('local') && routerModel()) return route(turn);
+}
+function ruleOf(lastUser) {                                                             // what the local model cannot take on
+  return S.research ? 'research needs the cloud model' : S.connectors.some(c => c.on) ? 'connectors need the cloud model'
+    : lastUser.content.some(b => b.type === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => b.type === 'image') ? 'the message has an image' : '';
+}
+async function route(turn) {
+  const { history, msg } = turn, rule = ruleOf(history[history.length - 1] || { content: [] });
+  const options = allowedOptions(), cloud = options.filter(o => !PROVIDERS[o.prov].onDevice);
+  const st = turn.step({ t: 'route', label: 'Asking your local model who should answer', reason: '' });
+  let d;
+  if (!cloud.length) d = { pick: { prov: turn.provider, model: turn.model }, web: false, reason: 'no cloud models allowed, using your chosen model' };
+  else if (rule) d = { pick: cloud[cloud.length - 1], web: false, reason: rule };
+  else { try { d = await routeQuestion(history, turn.signal, options); } catch (e) { if (e.name === 'AbortError') throw e; d = { pick: cloud[cloud.length - 1], web: false, reason: 'the local model did not respond' }; } }
+  if (d.web && S.saveWeb && !toolsOk(d.pick.prov)) { const alt = cloud.find(o => toolsOk(o.prov) && o.tier >= d.pick.tier) || cloud.find(o => toolsOk(o.prov)); if (alt) d.pick = alt; }
+  turn.routed = true;
+  if (PROVIDERS[d.pick.prov].onDevice) { turn.provider = d.pick.prov; turn.model = routerModel(); st.label = 'Answered by your local model'; S.saved.local++; }
+  else {
+    const prov = turn.provider = d.pick.prov, model = turn.model = d.pick.model; turn.level = tierOf(model);
+    st.label = `Sent to ${modelName(prov, model)}${prov !== S.provider ? ` (${PROVIDERS[prov].name})` : ''}`; turn.routeWeb = d.web && S.saveWeb && toolsOk(prov);
+    if (turn.routeWeb && !S.webSearch && !S.research) st.label += ', with web search';
+    S.saved.frontier++;
+  }
+  st.reason = d.reason; st.done = true; msg.provider = turn.provider; msg.model = turn.model; msg.routed = PROVIDERS[d.pick.prov].onDevice ? 'local' : 'cloud'; saveSettings(); turn.queue();
+}
+export function shortenTurn(turn) {
+  if (S.saveTokens && S.saveExtreme && !PROVIDERS[turn.provider].onDevice && ready('local') && routerModel()) return shorten(turn);
+}
+async function shorten(turn) {
+  turn.lean = true;
+  const st = turn.step({ t: 'route', label: 'Shortening the conversation on your computer', reason: '' });
+  try {
+    const cut = await shortenHistory(turn.chat, turn.history, turn.signal);
+    if (cut) { turn.sendChat = { ...turn.chat, messages: cut.messages }; st.label = 'Shortened the conversation on your computer'; st.reason = `about ${cut.before.toLocaleString()} → ${cut.after.toLocaleString()} tokens`; S.saved.trimmed = (S.saved.trimmed || 0) + Math.max(0, cut.before - cut.after); saveSettings(); }
+    else { st.label = 'Sent as it is'; st.reason = 'too short to shorten'; }
+  } catch (e) { if (e.name === 'AbortError') throw e; st.label = 'Sent in full'; st.reason = 'the local model could not shorten it'; }
+  st.done = true; turn.queue();
 }

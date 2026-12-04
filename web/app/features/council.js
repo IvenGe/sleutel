@@ -77,6 +77,12 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
   if (!said.length) return '';
   return `Before you answer, a panel of AI agents (${panel}) discussed the user's latest message. Their discussion:\n\n${said.map(x => `### ${x.name}, round ${x.round}\n${x.text}`).join('\n\n')}\n\nNow write the final answer for the user. Build on the strongest points, fix the errors the panel found, and where the agents disagree, say briefly which view you follow and why. Answer the user directly; mention the panel only where it helps.`;
 }
+// Two steps of a reply (chat/turn.js): with the council on, the panel discusses the message first, and what it said
+// goes into the system text of the final answer.
+export function holdCouncil(turn) {
+  if (S.council.on && !turn.options.noCouncil) return runCouncil(turn.chat, turn.sendChat, turn.step, turn.queue, turn.signal).then(note => { turn.notes.council = note; });
+}
+export const councilNote = (turn, text) => turn.notes.council ? [text, turn.notes.council].filter(Boolean).join('\n\n') : text;
 export function openCouncilMenu() {
   const n = S.council.agents.length, r = S.council.rounds || 2, svcs = mixServices(current());
   const mixSub = S.mask.on ? 'Paused while Privacy mask is on: every agent uses your chat model' : svcs.length < 2 ? 'Add API keys for at least two of ChatGPT, Claude and DeepSeek' : `Agents take turns on ${svcs.map(svcName).join(', ')}`;
