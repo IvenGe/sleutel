@@ -183,6 +183,35 @@ test('without the server Settings has no Account page, and asking for that page 
   } finally { await ctx.close(); }
 });
 
+// The buttons around the key fields: Show keys shows and hides every key, the Check button asks the local model for its
+// models, and a preset fills in the address of a local model server and checks it (Turn off empties it). The Ollama
+// address is answered here, by the test. Nothing is saved: the dialog is cancelled at the end.
+test('Settings › Models & keys: Show keys, and the Check button and the presets of the local model', async () => {
+  const OLLAMA = 'http://localhost:11434/**';
+  const keys = () => page.evaluate(() => ({ types: [...document.querySelectorAll('#keyBlocks input, #fLocalKey')].map(i => i.type), button: document.querySelector('#keyShow').textContent }));
+  const local = () => page.evaluate(() => ({ url: document.querySelector('#fLocal').value, status: document.querySelector('#status-local').textContent }));
+  const checked = () => page.waitForFunction(() => /^Connected/.test(document.querySelector('#status-local').textContent), null, { timeout: 15000 });
+  const had = await S(() => JSON.stringify(window.__sl.S.models.local ?? null));
+  await closeAll(); await page.route(OLLAMA, r => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data: [{ id: 'llama-on-ollama' }] }) }));
+  try {
+    await S(() => window.__sl.openSettingsTab('models')); await page.waitForSelector('#settings[open]');
+    const n = (await keys()).types.length;
+    assert.deepEqual(await keys(), { types: Array(n).fill('password'), button: 'Show keys' });
+    await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('text'), button: 'Hide keys' });
+    await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('password'), button: 'Show keys' });
+    await page.fill('#fLocal', app.url + 'local/v1'); await page.click('#check-local'); await checked();
+    assert.deepEqual(await local(), { url: app.url + 'local/v1', status: 'Connected. 1 model found: local-test-model' });
+    await page.click('[data-preset=""]');
+    assert.deepEqual(await local(), { url: '', status: 'Local model turned off. Save changes to apply.' });
+    await page.click('[data-preset="http://localhost:11434/v1"]'); await checked();
+    assert.deepEqual(await local(), { url: 'http://localhost:11434/v1', status: 'Connected. 1 model found: llama-on-ollama' });
+  } finally {
+    if (await page.evaluate(() => document.querySelector('#settings').open)) await page.click('#setCancel');
+    await closeAll(); await page.unroute(OLLAMA);
+    await S(m => { const s = window.__sl.S; if (m === null) delete s.models.local; else s.models.local = m; }, JSON.parse(had));
+  }
+});
+
 // Which page shows a part is said in main.js. The commands and menus that lead to a part have to arrive at its page.
 test('the commands and menus that lead to a part of Settings open the page it stands on', async () => {
   const shown = () => page.evaluate(() => ({ open: document.querySelector('#settings').open, tab: (document.querySelector('#setTabs .set-tab.is-on') || {}).id,

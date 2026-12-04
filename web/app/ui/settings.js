@@ -63,6 +63,12 @@ export async function checkLocal() {
   try { const list = await fetchModels('local', $('fLocalKey').value.trim(), url); S.models.local = list; ks.textContent = list.length ? `Connected. ${list.length} model${list.length === 1 ? '' : 's'} found: ${list.slice(0, 4).map(m => m.id).join(', ')}${list.length > 4 ? '…' : ''}` : 'Connected, but no models are loaded on the server yet.'; ks.className = 'key-status ' + (list.length ? 'ok' : 'bad'); }
   catch (e) { const was = S.localUrl; S.localUrl = url; ks.textContent = explain(e, 'local'); S.localUrl = was; ks.className = 'key-status bad'; }
 }
+// The buttons around the key fields: Show keys, and the Check button and the presets of the local model.
+export function wireKeyFields() {
+  $('keyShow').addEventListener('click', () => { const show = $('key-anthropic').type === 'password'; PIDS.forEach(p => { $('key-' + p).type = show ? 'text' : 'password'; }); $('fLocalKey').type = show ? 'text' : 'password'; $('keyShow').textContent = show ? 'Hide keys' : 'Show keys'; });
+  $('check-local').addEventListener('click', checkLocal);
+  document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { $('fLocal').value = b.dataset.preset; const ks = $('status-local'); ks.textContent = b.dataset.preset ? '' : 'Local model turned off. Save changes to apply.'; ks.className = 'key-status'; if (b.dataset.preset) checkLocal(); }));
+}
 async function checkKey(p) {
   const key = $('key-' + p).value.trim(), ks = $('status-' + p);
   if (!key && p !== 'anthropic') { ks.textContent = 'Paste a key first.'; ks.className = 'key-status bad'; return; }

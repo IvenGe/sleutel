@@ -72,7 +72,7 @@ import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
 import { showUnlock } from './ui/lock.js';
 import './ui/backup.js';
-import { buildKeyBlocks, settingsEntry } from './ui/settings.js';
+import { buildKeyBlocks, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
 import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
 import { input, wirePage } from './ui/events.js';
@@ -105,10 +105,10 @@ setSettingsPages([
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
-// The buttons, boxes and keys. A feature wires its own controls. The / list comes before the page: on the message box it
-// has to hear a key before the box grows and before Enter sends the message.
+// The buttons, boxes and keys. A feature wires its own controls, and the Settings dialog its key fields. The / list comes
+// before the page: on the message box it has to hear a key before the box grows and before Enter sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
-wirePage(); wireModelButton(); wireShortcuts(slashOpen);
+wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 
 applyTheme();
 paintChrome();
