@@ -111,6 +111,16 @@ test('a new API that does not answer: the new containers are taken away and the 
   assert.doesNotMatch(r.out, /^Done\./m);
 });
 
+test('a new API that takes the connection and never answers is given up on in time, and the ones from before run again', async () => {
+  const old = made(w);
+  w.change(s => { s.faults.hangs = ['sleutel_api']; });
+  const r = await w.install([], { limit: 60000 });
+  assert.ok(!r.killed, 'after a minute the installer still waited for an answer, with the containers from before stopped');
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /!! The new sleutel_api does not work: the API does not answer on its port\./);
+  assert.deepEqual(made(w), old);
+});
+
 test('a new container that stops by itself is noticed at once, and its last words are shown', async () => {
   const old = made(w), log = path.join(w.dir, 'other.log'), sleeps = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter(l => l.startsWith('sleep ')).length, n = sleeps();
   w.change(s => { s.faults.dies = ['sleutel_runner']; });

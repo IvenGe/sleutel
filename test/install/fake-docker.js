@@ -116,11 +116,15 @@ else if (cmd === 'exec') {
   }
   else if (what[0] === 'nginx' && what[1] === '-s' && what[2] === 'reload') process.exit(0);
   else if (what[0] === 'printenv') { const v = c.env.filter(e => e.startsWith(what[1] + '=')).pop(); if (!v) process.exit(1); out(v.slice(what[1].length + 1)); }
-  else if (what[0] === 'node' && what[1] === '-e' && /RUNNER_URL/.test(script) && /\/health/.test(script)) {         // does the API reach the runner?
-    const runner = state.containers.sleutel_runner;
-    process.exit(c.answers && runner && runner.status === 'running' && runner.answers && !faults.noWay ? 0 : 1);
+  else if (what[0] === 'node' && what[1] === '-e' && /\/health/.test(script)) {
+    // Does it answer on its own port, or (RUNNER_URL) does the API reach the runner? A server in faults.hangs takes the
+    // connection and never answers: as with fetch, the question then ends only when it has a time limit. Without
+    // one it ends here after 90 seconds, which a test sees as an installer that waits for ever.
+    const toRunner = /RUNNER_URL/.test(script), server = toRunner ? state.containers.sleutel_runner : c;
+    if (server && listed('hangs', toRunner ? 'sleutel_runner' : name)) { if (/AbortSignal\.timeout\(\d+\)/.test(script)) process.exit(1); setTimeout(() => process.exit(1), 90000); }
+    else if (toRunner) process.exit(c.answers && server && server.status === 'running' && server.answers && !faults.noWay ? 0 : 1);
+    else process.exit(c.answers ? 0 : 1);
   }
-  else if (what[0] === 'node' && what[1] === '-e' && /\/health/.test(script)) process.exit(c.answers ? 0 : 1);        // does it answer on its own port?
   else if (what[0] === 'node' && what[1] === '-') {
     // The check of the sandbox is a script for Node: it is really run, against a pretend runner (state.runnerUrl).
     const r = spawnSync(process.execPath, ['-'], { input: fs.readFileSync(0), env: { ...process.env, ...env, RUNNER_URL: state.runnerUrl || 'http://127.0.0.1:9', RUNNER_TOKEN: 'pretend' }, encoding: 'utf8' });

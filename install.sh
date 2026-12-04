@@ -192,8 +192,9 @@ STARTED=()     # containers this run started in their place
 # the script then ends the way it ends for a command that fails, through on_exit below.
 heed_signals() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 141' PIPE; }
 exists() { docker container inspect "$1" >/dev/null 2>&1; }
-# Asks a container, from inside it, whether its server answers.
-asks() { docker exec "$1" node -e "fetch($2).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" >/dev/null 2>&1; }
+# Asks a container, from inside it, whether its server answers. A server that takes the connection and then says
+# nothing would keep fetch waiting for minutes, with the containers from before stopped all that time.
+asks() { docker exec "$1" node -e "fetch($2, { signal: AbortSignal.timeout(3000) }).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" >/dev/null 2>&1; }
 
 # Does this container do its work? The proxy shows it by keeping the file .alive in its folder fresh (the runner
 # looks at the same file); the runner and the API by answering on their own port.
@@ -205,10 +206,11 @@ answers() {
   esac
 }
 # Waits until a container that was just started does its work. It gives up at once when the container stopped by
-# itself (Docker then starts it again and again), and after the given number of seconds otherwise.
+# itself (Docker then starts it again and again), and after the given number of seconds otherwise: of tries, and of
+# the clock, since one try can take a few seconds.
 wait_for() {
-  local i
-  for ((i = 0; i < $2; i++)); do
+  local i end=$((SECONDS + $2))
+  for ((i = 0; i < $2 && SECONDS < end; i++)); do
     ! answers "$1" || return 0
     [ "$(docker inspect "$1" --format '{{.State.Status}} {{.RestartCount}}' 2>/dev/null)" = "running 0" ] || break
     sleep 1

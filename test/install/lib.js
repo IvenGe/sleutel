@@ -57,16 +57,19 @@ function world({ repo = REPO } = {}) {
     state, change(fn) { const s = state(); fn(s); write(s); },
     names: () => Object.keys(state().containers).filter(n => n.startsWith('sleutel_')).sort(),
     // Runs the installer of repo (default: this repository) on the pretend server. deafAt: the reader of the output
-    // goes away when this was written, as "bash install.sh | tee log" does when Ctrl-C stops tee.
-    async install(args = [], { from = repo, deafAt = null } = {}) {
+    // goes away when this was written, as "bash install.sh | tee log" does when Ctrl-C stops tee. limit: after this
+    // many milliseconds the installer is killed, and killed is true in what this gives.
+    async install(args = [], { from = repo, deafAt = null, limit = 0 } = {}) {
       if (!sandbox.server) await startSandbox();
       const before = fs.readFileSync(calls, 'utf8').length;
       const child = spawn('bash', [path.join(from, 'install.sh'), ...args], { env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: root, FAKE_WORLD: dir } });
-      let out = '';
+      let out = '', killed = false;
       const hear = d => { out += d; if (deafAt && deafAt.test(out)) { child.stdout.destroy(); child.stderr.destroy(); } };
       child.stdout.on('data', hear); child.stderr.on('data', hear);
+      const timer = limit && setTimeout(() => { killed = true; child.kill('SIGKILL'); }, limit);
       const code = await new Promise(r => child.on('close', r));
-      return { code, out, calls: fs.readFileSync(calls, 'utf8').slice(before).split('\n').filter(Boolean).map(l => JSON.parse(l)) };
+      clearTimeout(timer);
+      return { code, out, killed, calls: fs.readFileSync(calls, 'utf8').slice(before).split('\n').filter(Boolean).map(l => JSON.parse(l)) };
     },
     remove() { if (sandbox.server) sandbox.server.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
