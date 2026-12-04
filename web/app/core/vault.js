@@ -22,3 +22,7 @@ export function saveVault() {
     catch { emit('notice', 'Browser storage is full. Export and delete old chats to keep saving.'); }
   }, 150);
 }
+// The key is forgotten: nothing more is sealed or opened with it, and a write of the vault that was waiting is not done.
+export function forgetKey() { app.vaultKey = null; clearTimeout(vaultTimer); }
+// The vault this browser keeps is gone.
+export function removeVault() { try { localStorage.removeItem(LS_VAULT); } catch {} }

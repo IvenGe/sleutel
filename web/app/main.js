@@ -6,6 +6,7 @@ import './core/storage.js';
 import './core/providers.js';
 import './core/app.js';
 import { S } from './core/settings.js';
+import './features/setting-places.js';         // before any feature is loaded: their settings get the place they always had
 import './core/vault.js';
 import './core/chats.js';
 import './core/save.js';
@@ -88,10 +89,10 @@ on('sync-state-changed', paintUser);
 on('sync-state-changed', paintSyncState);
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
-on('chats-changed', renderAll);
+on('data-changed', renderAll);
 on('passphrase-needed', showUnlock);
-on('model-changed', paintModel);
-on('model-changed', renderModes);
+on('model-checked', paintModel);
+on('model-checked', renderModes);
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([

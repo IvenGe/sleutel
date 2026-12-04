@@ -1,7 +1,8 @@
 // Sync with the Sleutel server: chats, projects and settings are kept the same on every device of this person.
-// This module pulls and pushes. The calls to the server are in server.js, who is signed in is in account.js, the
-// sealing of what goes over the line in wire.js, the copy in this browser in local.js, and the rules that say
-// which version wins in sync-merge.js.
+// This module pulls and pushes; every other job of sync has a module of its own.
+
+// The calls to the server are in server.js, who is signed in is in account.js, the sealing of what goes over the
+// line in wire.js, the copy in this browser in local.js, and the rules that say which version wins in sync-merge.js.
 import { emit } from './events.js';
 import { ACCT, LS_SYNC, read } from './storage.js';
 import { app } from './app.js';
@@ -9,9 +10,10 @@ import { S } from './settings.js';
 import { api } from './server.js';
 import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
+import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
-import { carriedBack, deleteApplies, deletedHere, isChat, keysOfBoth, localChatWins, lockTag, secretsOf, secretsToUse, settingsToTake, settingsVerdict,
-  signature, syncable, syncedSettings, unknownTo, uploadSteps } from './sync-merge.js';
+import { carriedBack, deleteApplies, deletedHere, isChat, keysOfBoth, localChatWins, lockTag, projectsAfterPull, secretsOf, secretsToUse, settingsToTake,
+  settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-merge.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -69,9 +71,9 @@ async function takeSettings(theirs, mix) {
   writeSettingsLocal();
 }
 function takeProjects(theirs) {
-  // Changed here since the last sync: the list here only gains what it does not know. Otherwise the server's replaces it.
-  if (projSig() !== meta.proj) { const isNew = unknownTo(app.projects); theirs.forEach(p => { if (isNew(p)) app.projects.push(p); }); }
-  else { app.projects = theirs; meta.proj = projSig(); }
+  const changedHere = projSig() !== meta.proj;
+  app.projects = projectsAfterPull(app.projects, theirs, changedHere);
+  if (!changedHere) meta.proj = projSig();
   writeProjectsLocal();
 }
 // The three below say whether anything changed here.
@@ -102,6 +104,17 @@ function takeCarried() {
   carriedBack(app.chats, carry).forEach(c => app.chats.push(c)); carry = [];
   return true;
 }
+// Encryption was turned on, or the passphrase changed, on another device. This device takes the new lock and forgets
+// what it holds, which was not sealed with that passphrase: the key, and the chats and projects in memory and in this
+// browser. They come back from the server once it is unlocked. first: this device had not synced yet; the chats it
+// had are kept aside and merged after unlocking.
+async function relock(theirs, first) {
+  if (first) carry = app.chats.filter(syncable);
+  await takeSettings(theirs, false);
+  forgetKey(); app.chats = []; app.projects = []; app.currentId = null;
+  dropLocalCopy();
+  Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
+}
 
 async function pull() {
   if (!on || paused()) { if (on) setState('locked'); return; }
@@ -109,16 +122,14 @@ async function pull() {
   busy = true;
   try {
     const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
+    // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
+    // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
     let changed = false;
     if (r.settings && r.settings.data) {
       const theirs = { ...r.settings.data }, verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first);
       if (verdict === 'relock') {
-        // Encryption was turned on, or the passphrase changed, on another device: unlock with that passphrase here.
-        if (first) carry = app.chats.filter(syncable);   // chats this device had before joining, merged after unlocking
-        await takeSettings(theirs, false);
-        dropLocalCopy();
-        Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
-        busy = false; emit('chats-changed'); setState('locked'); emit('passphrase-needed'); return;
+        await relock(theirs, first);
+        busy = false; emit('data-changed'); setState('locked'); emit('passphrase-needed'); return;
       }
       if (verdict !== 'keep') {
         await takeSettings(theirs, verdict === 'mix');
@@ -134,44 +145,69 @@ async function pull() {
     for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
     if (takeCarried()) changed = true;
     meta.since = r.now; saveMeta();
-    if (changed) { writeChatsLocal(); emit('chats-changed'); }
+    if (changed) { writeChatsLocal(); emit('data-changed'); }
     lastOk = Date.now(); pulled = true; setState('ok');
   } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
   finally { busy = false; }
   if (again) { again = false; pull(); return; }
   schedule(0);
 }
+// The steps of push. Each sends what was changed here since the last sync, and once the server has it, remembers
+// that it went up.
+async function sendSettings() {
+  const ss = setSig();
+  if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
+}
+async function sendProjects() {
+  const ps = projSig();
+  if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
+}
+// The chats changed here, as they go over the line (put), and the signature of each by its id (sigs). The chat that is
+// being answered right now goes with a later push.
+async function changedChats() {
+  const sigs = {}, put = [];
+  for (const c of app.chats) {
+    if (!syncable(c) || streamingHere(c.id)) continue;
+    const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
+  }
+  return { put, sigs };
+}
+// The changed chats and the ids of the chats deleted here, in one request after the other (uploadBatches says what goes
+// together). After each request, sync remembers what the server now has.
+async function sendChats(put, sigs) {
+  const send = async (p, d) => {
+    await api('POST', '/batch', { put: p, del: d });
+    p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
+  };
+  for (const batch of uploadBatches(put, deletedHere(meta.sig, app.chats), { tooBig: tellTooBig })) await send(batch.put, batch.del);
+}
+// Once per device: the chats of scheduled tasks that this device took in readable before it knew better (takeChat)
+// are sent again, sealed. An older server wrote them that way while encryption was on.
+function resendTaskChatsSealed() {
+  if (!S.lock || meta.sealedTasks) return;
+  app.chats.forEach(c => { if (c.taskId || (c.messages || []).some(m => m && m.task)) delete meta.sig[c.id]; });
+  meta.sealedTasks = 1; saveMeta();
+}
 async function push() {
   if (!on || paused()) return;
   if (busy) { again = true; return; }
   clearTimeout(timer); busy = true;
   try {
-    const ss = setSig();
-    if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
-    const ps = projSig();
-    if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
-    // Once per device: the chats of scheduled tasks that this device took in readable before it knew better (above)
-    // are sent again, sealed. An older server wrote them that way while encryption was on.
-    if (S.lock && !meta.sealedTasks) { app.chats.forEach(c => { if (c.taskId || (c.messages || []).some(m => m && m.task)) delete meta.sig[c.id]; }); meta.sealedTasks = 1; saveMeta(); }
-    const sigs = {}, put = [];
-    for (const c of app.chats) {
-      if (!syncable(c) || streamingHere(c.id)) continue;
-      const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
-    }
-    const send = async (p, d) => {
-      await api('POST', '/batch', { put: p, del: d });
-      p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
-    };
-    for (const step of uploadSteps(put, deletedHere(meta.sig, app.chats))) {
-      if (!step.tooBig) { await send(step.put, step.del); continue; }
-      if (toldTooBig.has(step.tooBig.id)) continue;
-      toldTooBig.add(step.tooBig.id);
-      emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
-    }
+    await sendSettings();
+    await sendProjects();
+    resendTaskChatsSealed();
+    const { put, sigs } = await changedChats();
+    await sendChats(put, sigs);
     lastOk = Date.now(); setState('ok');
   } catch (e) { setState(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
   finally { busy = false; }
   if (again) { again = false; pull(); }
+}
+// A chat over 95 MB stays in this browser. That is said once per chat while the page is open.
+function tellTooBig(c) {
+  if (toldTooBig.has(c.id)) return;
+  toldTooBig.add(c.id);
+  emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
 }
 function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
 function resume() { if (on) pull(); }

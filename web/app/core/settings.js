@@ -24,10 +24,6 @@ function bringUpToDate() {
   if (!S.memory || typeof S.memory !== 'object' || !Array.isArray(S.memory.items)) S.memory = { on: true, items: [] };
   if (!S.compare || typeof S.compare !== 'object') S.compare = { on: false, models: [] };
   if (S.readLinks === undefined) S.readLinks = true;
-  // Six features add their settings while their modules load, in whatever order the modules load in, and that changes with
-  // every import. Their keys get their place here, so that new settings are stored with their keys in the same order as
-  // before. Each feature fills in its own a moment later; a key without a value is not stored.
-  for (const k of ['voice', 'spend', 'sandbox', 'prompts', 'mask', 'council']) if (!(k in S)) S[k] = undefined;
 }
 bringUpToDate();
 

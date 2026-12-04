@@ -6,9 +6,9 @@
 // the code as it stood inside core/sync.js before the rules got a module of their own, copied word for word and
 // run over every combination of what can differ. A rule that decides differently from the old code fails here.
 const test = require('node:test'), assert = require('node:assert');
-const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
+const fs = require('fs'), os = require('os'), path = require('path'), { pathToFileURL } = require('url');
 
-const FILE = path.join(__dirname, '..', '..', 'web', 'app', 'core', 'sync-merge.js');
+const CORE = path.join(__dirname, '..', '..', 'web', 'app', 'core'), FILE = path.join(CORE, 'sync-merge.js');
 const rules = () => import(pathToFileURL(FILE).href);          // Node loads the modules of the app as ES modules
 const is = assert.strictEqual, same = assert.deepStrictEqual;
 
@@ -120,12 +120,20 @@ const chat = (id, updatedAt, extra = {}) => ({ id, title: 'Chat ' + id, ...(upda
 
 /* ================= the module itself ================= */
 
-test('the rules import nothing and name neither the page, the storage, the network nor the clock', () => {
-  const code = fs.readFileSync(FILE, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
-  assert.doesNotMatch(code, /\bimport\b/, 'the module imports something');
-  const names = ['document', 'window', 'globalThis', 'localStorage', 'sessionStorage', 'indexedDB', 'fetch', 'XMLHttpRequest', 'location', 'navigator',
-    'crypto', 'Date', 'setTimeout', 'setInterval', 'Math.random'];
-  for (const name of names) assert.ok(!new RegExp('\\b' + name.replace('.', '\\.') + '\\b').test(code), `the module names ${name}`);
+// The rules lean on secrets.js alone (which settings are secrets), and that module leans on nothing.
+const PLAIN = { 'sync-merge.js': ['./secrets.js'], 'secrets.js': [] };
+
+test('the rules import only secrets.js, and neither module names the page, the storage, the network or the clock', () => {
+  for (const [file, allowed] of Object.entries(PLAIN)) {
+    let code = fs.readFileSync(path.join(CORE, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+    const imports = [...code.matchAll(/^import\s[^'"]*['"]([^'"]+)['"];?$/gm)].map(m => m[1]);
+    same(imports, allowed, `what ${file} imports`);
+    code = code.replace(/^import\s[^'"]*['"]([^'"]+)['"];?$/gm, '');
+    assert.doesNotMatch(code, /\bimport\b|\brequire\b|\sfrom\s*['"]/, `${file} loads something in another way`);
+    const names = ['document', 'window', 'globalThis', 'localStorage', 'sessionStorage', 'indexedDB', 'fetch', 'XMLHttpRequest', 'location', 'navigator',
+      'crypto', 'Date', 'setTimeout', 'setInterval', 'Math.random'];
+    for (const name of names) assert.ok(!new RegExp('\\b' + name.replace('.', '\\.') + '\\b').test(code), `${file} names ${name}`);
+  }
 });
 
 /* ================= has it changed since the last sync? ================= */
@@ -261,6 +269,38 @@ test('taking the settings: what a device has of the secrets, and the keys of bot
   same(Object.keys(both), ['openai', 'mistral', 'groq'], 'the keys of this device come first, as before');
 });
 
+test('taking the settings: a secret that secrets.js names is taken from the vault, or kept, like the others', async () => {
+  // As when a secret is added: only secrets.js names it. sync-merge.js is loaded here next to a secrets.js that has one
+  // secret more than the real one, and takes the server's settings as core/sync.js does. Had the rules named the
+  // secrets themselves, the new one would be taken as the empty value the readable settings carry, and lost.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-secrets-'));
+  try {
+    const real = pathToFileURL(path.join(CORE, 'secrets.js')).href;
+    fs.writeFileSync(path.join(dir, 'secrets.js'), [
+      `import * as real from '${real}';`,
+      'export const secretsIn = s => ({ ...real.secretsIn(s), token: s.token });',
+      "export const emptySecrets = s => ({ ...real.emptySecrets(s), token: '' });",
+      "export const secretsFrom = vault => ({ ...real.secretsFrom(vault), token: vault.token || '' });",
+      'export const withoutSecrets = s => ({ ...s, ...emptySecrets(s) });', ''].join('\n'));
+    fs.copyFileSync(FILE, path.join(dir, 'sync-merge.js'));
+    const r = await import(pathToFileURL(path.join(dir, 'sync-merge.js')).href);
+    const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, token: '' };   // what the server can read
+    const take = (opened, mix) => {
+      const S = { ...copy(sealed), token: 'token-here', keys: { openai: 'sk-here' }, lock: copy(LOCK_A), sideClosed: false };
+      const mine = r.secretsOf(S), { values, vault } = r.settingsToTake(S, frozen({ ...sealed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }));
+      Object.assign(S, values);
+      if (S.lock) Object.assign(S, r.secretsToUse(vault ? opened : null, mine));
+      if (mix) S.keys = r.keysOfBoth(mine.keys, S.keys);
+      return S;
+    };
+    is(take(frozen({ token: 'token-vault', keys: { openai: 'sk-vault' } })).token, 'token-vault', 'the vault was opened here: its token is used');
+    is(take(frozen({ keys: { openai: 'sk-vault' } })).token, '', 'a vault without one empties it, as it empties the keys');
+    is(take(null).token, 'token-here', 'the vault could not be opened: the token of this device stays');
+    is(take(null, true).token, 'token-here');
+    same(r.secretsOf(frozen({ keys: {}, localKey: '', connectors: [], memory: null, token: 't' })).token, 't', 'what a device has of its secrets');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('taking the settings: used as core/sync.js uses them, the rules leave the settings exactly as the old code did', async () => {
   const r = await rules();
   const memory = text => ({ on: true, items: [{ text }] });
@@ -316,25 +356,40 @@ test('taking the settings: used as core/sync.js uses them, the rules leave the s
 test('projects changed here: the list only gains the projects of the server it does not know', async () => {
   const r = await rules(), here = frozen([{ id: 'pppp1', name: 'Mine' }, { id: 'pppp2', name: 'Also mine' }]);
   const there = frozen([{ id: 'pppp3', name: 'New there' }, { id: 'pppp1', name: 'Renamed there' }, { id: 'pppp4', name: 'Newer there' }]);
-  same(there.filter(r.unknownTo(here)), [there[0], there[2]], 'in the order of the server; the one that is here too keeps the name it has here');
-  same(there.filter(r.unknownTo(frozen([]))), [...there]);
+  const after = r.projectsAfterPull(here, there, true);
+  same(after, [...here, there[0], there[2]], 'in the order of the server, after those here; the one that is here too keeps the name it has here');
+  is(after[0], here[0]); is(after[2], there[0], 'the very projects: the app goes on working on them');
+  same(there.filter(r.unknownTo(here)), [there[0], there[2]]);
+  same(r.projectsAfterPull(frozen([]), there, true), [...there]);
+  same(r.projectsAfterPull(here, frozen([]), true), [...here], 'the server has none: the list here stays');
   same(here.filter(r.unknownTo(here)), []);
   const twice = frozen([{ id: 'pppp9' }, { id: 'pppp9' }]);
-  is(twice.filter(r.unknownTo(here)).length, 2, 'the ids are those of the list when asked: a project the server lists twice is gained twice, as before');
+  is(r.projectsAfterPull(here, twice, true).length, 4, 'the ids are those of the list when asked: a project the server lists twice is gained twice, as before');
 });
 
-test('projects: the same projects are gained as with the old code, for every pair of lists', async () => {
+test('projects not changed here: the server\'s list replaces the one here, whatever it holds', async () => {
+  const r = await rules(), here = frozen([{ id: 'pppp1', name: 'Mine' }]), there = frozen([{ id: 'pppp1', name: 'Renamed there' }]);
+  is(r.projectsAfterPull(here, there, false), there, 'the very list of the server');
+  const none = frozen([]);
+  is(r.projectsAfterPull(here, none, false), none, 'also when it is empty: the projects deleted elsewhere go here too');
+});
+
+test('projects: the same list as with the old code, for every pair of lists, changed here or not', async () => {
   const r = await rules(), next = dice(11), S = { keys: {} };
   const list = () => Array.from({ length: pick(next, 6) }, () => ({ id: next() < 0.15 ? undefined : 'pppp' + pick(next, 6), name: 'P' + pick(next, 100) }));
   for (let i = 0; i < 500; i++) {
     const here = list(), there = frozen(list());
+    // Changed here: the old code pushed the projects it did not know into the list here.
     const app = { projects: copy(here) }, meta = { proj: 'changed here, so another signature' };
     OLD.projects(S, app, meta, there);
-    same(app.projects.slice(here.length), there.filter(r.unknownTo(frozen(here))));
-    // Not changed here: the old code took the server's list as it is, and so does core/sync.js without asking a rule.
+    const after = r.projectsAfterPull(frozen(copy(here)), there, true);
+    same(after, app.projects);
+    after.slice(here.length).forEach((p, k) => is(p, app.projects[here.length + k], 'the gained ones are the server\'s very projects'));
+    is(meta.proj, 'changed here, so another signature', 'and the signature of the last sync stays: the list goes up with the next push');
+    // Not changed here: the old code took the server's list as it is.
     const clean = { projects: copy(here) }, cleanMeta = { proj: OLD.projSig(S, { projects: here }) };
     OLD.projects(S, clean, cleanMeta, there);
-    is(clean.projects, there);
+    is(r.projectsAfterPull(frozen(copy(here)), there, false), clean.projects);
   }
 });
 
@@ -513,8 +568,13 @@ test('joining an encrypted account: the same chats come back as with the old cod
 /* ================= what goes up ================= */
 
 const MB = 1e6, sized = (id, n) => ({ id, n }), bySize = c => c.n, ids = l => l.map(c => c.id);
-// The steps as a list: ['send', the ids of the chats, the deletes] or ['too big', the id].
-const plan = (r, put, del) => [...r.uploadSteps(frozen(put), frozen(del), bySize)].map(s => s.tooBig ? ['too big', s.tooBig.id] : ['send', ids(s.put), s.del]);
+// The requests and the "too big" calls as they happen, in one list: ['send', the ids of the chats, the deletes] or
+// ['too big', the id].
+const plan = (r, put, del) => {
+  const log = [];
+  for (const b of r.uploadBatches(frozen(put), frozen(del), { sizeOf: bySize, tooBig: c => log.push(['too big', c.id]) })) log.push(['send', ids(b.put), b.del]);
+  return log;
+};
 
 test('going up: chats travel together until a request would pass 8 MB, and the deletes go with the last request', async () => {
   const r = await rules(), three = [sized('a', 3 * MB), sized('b', 3 * MB), sized('c', 3 * MB)];
@@ -539,27 +599,37 @@ test('going up: a chat over 95 MB is not sent, and the rest goes on as if it wer
   const withHuge = [sized('a', 1), sized('huge', 200 * MB), sized('b', 1)];
   same(plan(r, withHuge, ['gone1']), [['too big', 'huge'], ['send', ['a', 'b'], ['gone1']]], 'it is told when its turn comes; the others still travel together');
   same(plan(r, [sized('huge', 200 * MB)], ['gone1']), [['too big', 'huge'], ['send', [], ['gone1']]], 'the deletes still go');
+  const between = [sized('a', 5 * MB), sized('b', 5 * MB), sized('huge', 200 * MB), sized('c', 1)];
+  same(plan(r, between, []), [['send', ['a'], []], ['too big', 'huge'], ['send', ['b', 'c'], []]], 'told after the request before it has gone, before the next');
+});
+
+test('going up: every request has the same shape, whatever the chats are', async () => {
+  const r = await rules(), put = frozen([sized('a', 1), sized('huge', 200 * MB), sized('b', 9 * MB), sized('c', 1)]);
+  const batches = [...r.uploadBatches(put, frozen(['gone1']), { sizeOf: bySize, tooBig: () => {} })];
+  same(batches.map(b => ids(b.put)), [['a'], ['b'], ['c']]);
+  for (const b of batches) { same(Object.keys(b), ['put', 'del']); assert.ok(Array.isArray(b.put) && Array.isArray(b.del)); }
 });
 
 test('going up: a chat is measured when its turn comes, not before', async () => {
   const r = await rules(), log = [], measure = c => { log.push('measure ' + c.id); return c.n; };
-  const steps = r.uploadSteps(frozen([sized('a', 5 * MB), sized('b', 5 * MB), sized('c', 5 * MB)]), frozen([]), measure);
-  same(log, [], 'nothing is measured before the first step is asked for');
-  for (const s of steps) log.push('send ' + ids(s.put).join('+'));
-  same(log, ['measure a', 'measure b', 'send a', 'measure c', 'send b', 'send c']);
+  const batches = r.uploadBatches(frozen([sized('a', 5 * MB), sized('b', 5 * MB), sized('huge', 200 * MB), sized('c', 5 * MB)]), frozen([]),
+    { sizeOf: measure, tooBig: c => log.push('too big ' + c.id) });
+  same(log, [], 'nothing is measured before the first request is asked for');
+  for (const b of batches) log.push('send ' + ids(b.put).join('+'));
+  same(log, ['measure a', 'measure b', 'send a', 'measure huge', 'too big huge', 'measure c', 'send b', 'send c']);
 });
 
 test('going up: the size of a chat is the length of what is sent', async () => {
-  const r = await rules(), c = frozen(chat('aaaa1', 1000, { title: 'héllo 😀' }));
+  const r = await rules(), c = frozen(chat('aaaa1', 1000, { title: 'héllo 😀' })), quiet = { tooBig: () => {} };
   is(r.wireSize(c), JSON.stringify(c).length);
   // With the real measure: two chats of exactly 4 MB travel together, one character more and they do not.
   const big = (id, n) => { const c = { id, t: '' }; c.t = 'x'.repeat(n - JSON.stringify(c).length); return c; };
   is(r.wireSize(big('a', 4 * MB)), 4 * MB);
-  is([...r.uploadSteps(frozen([big('a', 4 * MB), big('b', 4 * MB)]), frozen([]))].length, 1);
-  is([...r.uploadSteps(frozen([big('a', 4 * MB), big('b', 4 * MB + 1)]), frozen([]))].length, 2);
+  is([...r.uploadBatches(frozen([big('a', 4 * MB), big('b', 4 * MB)]), frozen([]), quiet)].length, 1);
+  is([...r.uploadBatches(frozen([big('a', 4 * MB), big('b', 4 * MB + 1)]), frozen([]), quiet)].length, 2);
 });
 
-test('going up: the same requests in the same order as with the old code, for every list of sizes', async () => {
+test('going up: the same requests and the same "too big" calls in the same order as with the old code, for every list of sizes', async () => {
   const r = await rules(), next = dice(41);
   const sizes = [1, 1000, 1 * MB, 3 * MB, 4 * MB, 4 * MB + 1, 7.99 * MB, 8 * MB, 8 * MB + 1, 20 * MB, 95 * MB, 95 * MB + 1, 300 * MB];
   for (let i = 0; i < 2000; i++) {
