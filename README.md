@@ -1,8 +1,9 @@
 # Sleutel
 
-A self-hosted AI chat web app (installable as a PWA). It talks to **Claude, ChatGPT, DeepSeek** or a local
-OpenAI-compatible model, and syncs chats, projects and settings across devices. It runs on a VPS behind
-**Cloudflare Access**, which handles sign-in.
+A self-hosted AI chat web app (installable as a PWA). It talks to **Claude, ChatGPT, DeepSeek, Gemini**, the models
+on **OpenRouter** (Kimi K3.1 Pro and any other), a model on your own computer, or any other service that speaks the
+OpenAI format, and syncs chats, projects and settings across devices. It runs on a VPS behind **Cloudflare Access**,
+which handles sign-in.
 
 ## How it fits together
 
@@ -68,6 +69,23 @@ So a new feature is a module under `features/` that exports its entries (a menu 
 a Settings page), plus its names in the lists of `main.js`; the modules of the screen are not touched. A new
 request format is a module in `chat/formats/` with the same members as the other three and a line in
 `chat/formats/index.js`. `test/arch.test.js` checks the layers, so an import that points up fails the tests.
+
+**The AI services** are data: what Sleutel knows about a service (its address, where its key goes, its request
+format, which of the models it lists are offered) is an entry in `core/providers.js`. Claude, ChatGPT and DeepSeek
+have a key field in Settings › Models & keys. Below it, under *Found on this computer* (`features/services.js`):
+
+- **Cards** for the services that are added with one key: Gemini, with a free key from Google AI Studio, and Kimi
+  K3.1 Pro through OpenRouter. With an OpenRouter key any other model of its list can be put in the menu as well.
+  Each key is checked before it is kept, and is kept with the other keys (encrypted with them when encryption is on).
+- **Detect** looks for model servers on this computer (Ollama, LM Studio, Jan, GPT4All, KoboldCpp, llama.cpp,
+  vLLM, ...; one that is found becomes the local model with *Use*) and for agent programs on the sandbox computer
+  (Claude Code, Codex CLI, Gemini CLI, Qwen Code, OpenCode, Aider, ...), also from the packages of the
+  environments. What it looks for is listed in `features/findable.js`. A model server must let the page connect
+  (CORS), and the browser may ask whether the page may look on the local network.
+- **Add an AI by its address**: any service in the OpenAI format, in your network or on the internet, with a key
+  if it asks for one. Its list of models is asked first, so what is added works.
+
+Scheduled tasks run on the server and use Claude, ChatGPT or DeepSeek only.
 
 **The API** (`api/`) follows the same idea. `server.js` reads the settings, builds every part in `lib/` with the
 things that part needs (the files, the clock, `fetch`, a rate limiter) and starts listening. No part reads the

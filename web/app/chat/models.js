@@ -7,15 +7,16 @@ import { saveSettings } from '../core/save.js';
 import { apiError, headers } from './api.js';
 
 export const allModels = p => (S.models[p] && S.models[p].length ? S.models[p] : PROVIDERS[p].fallback);
-// Hide dated snapshots, live/realtime models, old "chat-latest" aliases and older generations of the same family (gpt-5.6-luna when gpt-6-luna exists).
+// Hidden at first, where the service says how (core/providers.js: generations, older): dated snapshots, live and preview
+// models, old aliases, and older generations of the same family (gpt-5.6-luna when gpt-6-luna exists).
 export function hiddenIds(p) {
-  const list = allModels(p), hide = new Set();
-  if (p !== 'openai') return hide;
+  const list = allModels(p), hide = new Set(), { generations: gen, older } = PROVIDERS[p] || {};
+  if (!gen) return hide;
   const best = {};
-  list.forEach(m => { const x = m.id.match(/^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/); if (x) { const v = parseFloat(x[1]); if (!(x[2] in best) || v > best[x[2]]) best[x[2]] = v; } });
+  list.forEach(m => { const x = m.id.match(gen); if (x) { const v = parseFloat(x[1]); if (!(x[2] in best) || v > best[x[2]]) best[x[2]] = v; } });
   list.forEach(m => {
-    const id = m.id, x = id.match(/^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/);
-    if (/-\d{4}-\d{2}-\d{2}$/.test(id) || /live|realtime|preview/.test(id) || /^gpt-\d+(\.\d+)?-chat-latest$/.test(id) || (x && parseFloat(x[1]) < best[x[2]])) hide.add(id);
+    const id = m.id, x = id.match(gen);
+    if ((older && older.test(id)) || (x && parseFloat(x[1]) < best[x[2]])) hide.add(id);
   });
   return hide;
 }
@@ -34,16 +35,22 @@ export function ensureModel() {
   if (!list.some(m => m.id === S.model)) S.model = ((dflt || list.find(m => P.prefer.test(m.id)) || list[0]) || { id: '' }).id;
   emit('model-checked');
 }
-const OPENAI_CHAT = /^(gpt-|o\d|chat)/, OPENAI_SKIP = /audio|image|tts|transcribe|whisper|embedding|moderation|codex|search|instruct|deep-research|-pro\b|computer-use/;
+// The models of p that can be picked for a chat, as { id, name }, asked of the service with key (at base, when given).
 export async function fetchModels(p, key, base) {
-  const res = await fetch((base || baseOf(p)) + '/models' + (p === 'anthropic' ? '?limit=100' : ''), { headers: headers(p, key) });
+  const P = PROVIDERS[p], res = await fetch((base || baseOf(p)) + '/models' + (P.listQuery || ''), { headers: headers(p, key) });
   if (!res.ok) throw await apiError(res, p);
-  let list = (await res.json()).data || [];
-  if (p === 'openai') list = list.filter(m => OPENAI_CHAT.test(m.id) && !OPENAI_SKIP.test(m.id)).sort((a, b) => (b.created || 0) - (a.created || 0));
-  return list.map(m => ({ id: m.id, name: m.display_name || m.id }));
+  const j = await res.json(), list = (j && Array.isArray(j.data) ? j.data : []).filter(m => m && typeof m.id === 'string');
+  return P.models ? P.models(list, S.models[p]) : list.map(m => ({ id: m.id, name: m.display_name || m.id }));
+}
+// Whether key works at p: the models it gives. Where the list of models is given to anyone, the service is first asked
+// about the key itself (core/providers.js: keyCheck).
+export async function tryKey(p, key, base) {
+  const P = PROVIDERS[p], at = base || baseOf(p);
+  if (P.keyCheck) { const res = await fetch(at + P.keyCheck, { headers: headers(p, key) }); if (!res.ok) throw await apiError(res, p); }
+  return fetchModels(p, key, at);
 }
 export async function refreshModels() {
   await claude.find();                 // whether this site offers Claude decides whether Claude counts as ready
-  await Promise.all(ALL.filter(ready).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
+  await Promise.all(ALL.filter(p => ready(p) && !PROVIDERS[p].catalog).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
   ensureModel(); saveSettings();
 }

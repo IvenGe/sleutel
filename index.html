@@ -496,6 +496,32 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .btn-primary:hover{background:var(--accent);filter:brightness(1.07)}
 .btn-danger{color:var(--danger)}
 .btn-row{display:flex;flex-wrap:wrap;gap:8px}
+.svc-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.svc-bar .seg{margin-top:0}
+.svc-cards{display:flex;flex-direction:column;gap:10px;margin-top:6px}
+.svc-card{border:1px solid var(--line);border-radius:12px;padding:11px 13px;background:var(--bg)}
+.svc-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.svc-title{font-weight:600;font-size:14px;margin-right:auto}
+.svc-state{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--tok-str)}
+.svc-text{color:var(--muted);font-size:13px;margin:4px 0 8px;overflow-wrap:anywhere}
+.svc-text a{color:var(--accent)}
+.svc-card > .svc-text:last-child{margin-bottom:0}
+#setServices .key-status:empty{display:none}
+.svc-chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.svc-chip{display:inline-flex;align-items:center;gap:2px;height:28px;padding:0 4px 0 11px;border:1px solid var(--line);border-radius:14px;font-size:13px}
+.svc-chip:not(:has(button)){padding-right:11px}
+.svc-chip button{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
+.svc-chip button:hover{background:var(--surface-2);color:var(--text)}
+.svc-more{border-top:1px solid var(--line-soft);margin-top:10px;padding-top:8px}
+.svc-form{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.svc-form .input:first-child{grid-column:1 / -1}
+.svc-form .svc-key{font-family:var(--mono);font-size:13.5px}
+.svc-form .btn{justify-self:start}
+.svc-own-row{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--line-soft);font-size:13.5px}
+.svc-own-row:first-child{margin-top:4px}
+.svc-own-name{font-weight:600}
+.svc-own-sub{color:var(--muted);font-size:12.5px;margin-right:auto;overflow-wrap:anywhere}
+@media (max-width:560px){.svc-form{grid-template-columns:1fr}}
 .confirm-text{margin:0;line-height:1.55;color:var(--muted)}
 
 .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:10px;font-size:13.5px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:80;max-width:calc(100vw - 32px)}
@@ -814,6 +840,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 <link rel="modulepreload" href="/app/sandbox/editor.js">
 <link rel="modulepreload" href="/app/sandbox/terminal.js">
 <link rel="modulepreload" href="/app/sandbox/settings.js">
+<link rel="modulepreload" href="/app/features/findable.js">
+<link rel="modulepreload" href="/app/features/services.js">
 <link rel="modulepreload" href="/app/ui/appearance.js">
 <link rel="modulepreload" href="/app/ui/install.js">
 <link rel="modulepreload" href="/app/ui/settings-pages.js">

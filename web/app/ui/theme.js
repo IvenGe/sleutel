@@ -37,7 +37,7 @@ export function paintUser() {
   // nothing is claimed, and nothing is said to be missing either.
   const unsure = !S.keys.anthropic && claude.state === 'asking';
   const on = ALL.filter(p => ready(p) && !(p === 'anthropic' && unsure)), nKeys = on.length;
-  st.textContent = !nKeys ? (unsure ? '' : 'Add API key') : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
+  st.textContent = !nKeys ? (unsure ? '' : 'Add API key') : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : PROVIDERS[on[0]].own ? `${PROVIDERS[on[0]].name} connected` : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
   st.classList.toggle('is-missing', !nKeys && !unsure);
   const sy = SYNC.state();
   if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }

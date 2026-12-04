@@ -1,7 +1,7 @@
 // Multi-agent: several agents discuss the question, then one final answer is written.
 import { I } from '../core/icons.js';
 import { $, uid } from '../core/dom.js';
-import { ALL, keyOfModel, PROVIDERS } from '../core/providers.js';
+import { ALL, keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { current } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
@@ -24,13 +24,15 @@ const COUNCIL_ROLES = [
   { name: 'Pragmatist', role: 'Focus on what works in practice: concrete steps, trade-offs, costs, and what the user should actually do.' },
 ];
 if (!Array.isArray(S.council.agents) || S.council.agents.length < 2) S.council.agents = COUNCIL_ROLES.map(r => ({ id: uid(), ...r, model: '' }));
-// "Mix AI services": the agents are spread over ChatGPT (OpenAI), Claude (Anthropic) and DeepSeek, as far as there are keys.
+// "Mix AI services": the agents are spread over ChatGPT (OpenAI), Claude (Anthropic) and DeepSeek, as far as there are keys,
+// and over the services set up from their card (Gemini, OpenRouter, an AI added by its address) once they are set up.
 // Paused while the privacy mask is on, so the conversation does not go to more companies than the chat model's.
-const MIX_ORDER = ['openai', 'anthropic', 'deepseek'];
+const MIX_FIRST = ['openai', 'anthropic', 'deepseek'];
+const mixOrder = () => [...MIX_FIRST, ...PIDS.filter(p => PROVIDERS[p].extra && ready(p))];
 export const mixOn = () => !!S.council.mix && !S.mask.on;
 export const canRead = (p, chat) => !(chat && p === 'deepseek' && chat.messages.some(m => (m.content || []).some(b => b.type === 'image' || b.type === 'document')));   // DeepSeek reads no images or PDFs
 export function mixServices(chat) {
-  const all = MIX_ORDER.filter(p => ready(p) && modelList(p).length && mixChosen(p)).sort((x, y) => (y === S.provider) - (x === S.provider));   // the chat model's service first
+  const all = mixOrder().filter(p => ready(p) && modelList(p).length && mixChosen(p)).sort((x, y) => (y === S.provider) - (x === S.provider));   // the chat model's service first
   const okay = all.filter(p => canRead(p, chat));
   return okay.length ? okay : all;
 }
@@ -84,7 +86,7 @@ export function openCouncilMenu() {
     { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, checked: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); openCouncilMenu(); } },
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, run: () => { S.council.rounds = r % 3 + 1; saveSettings(); openCouncilMenu(); } },
     { label: 'Mix AI services', sub: mixSub, icon: I.globe, checked: !!S.council.mix, run: () => { S.council.mix = !S.council.mix; saveSettings(); renderModes(); openCouncilMenu(); } },
-    ...(S.council.mix ? MIX_ORDER.map(p => ({ label: svcName(p), sub: !ready(p) ? 'Add an API key in Settings to use it' : mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}` : 'Not used in the discussion',
+    ...(S.council.mix ? mixOrder().map(p => ({ label: svcName(p), sub: !ready(p) ? 'Add an API key in Settings to use it' : mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}` : 'Not used in the discussion',
       checked: ready(p) && mixChosen(p), run: () => { if (ready(p)) openMixService(p); else { closeMenu(); openSettings(); $('key-' + p).focus(); } } })) : []),
     { heading: 'Agents' },
     ...S.council.agents.map((a, i) => { const m = agentModel(a, i, current()); return { label: a.name, sub: `${a.model ? '' : mixOn() && svcs.length > 1 ? 'Mixed: ' : 'Chat model: '}${modelName(m.prov, m.model)}${m.prov !== 'local' ? ` (${svcName(m.prov)})` : ''}`, icon: I.pen, run: () => openAgentMenu(a) }; }),
@@ -100,7 +102,7 @@ export const councilPill = ({ chat }) => S.council.on && { text: `${S.council.ag
 // The / command that switches Multi-agent.
 export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } };
 function openMixService(p) {
-  const on = mixChosen(p), toggle = () => { const cur = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : MIX_ORDER.slice(); S.council.svcs = on ? cur.filter(x => x !== p) : [...cur, p]; saveSettings(); renderModes(); openMixService(p); };
+  const on = mixChosen(p), toggle = () => { const cur = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : mixOrder(); S.council.svcs = on ? cur.filter(x => x !== p) : [...cur, p]; saveSettings(); renderModes(); openMixService(p); };
   const items = [{ label: 'Back', icon: I.back, run: openCouncilMenu },
     { label: `Use ${svcName(p)} in the discussion`, sub: `${PROVIDERS[p].name} gets the conversation when an agent is on this service`, icon: I.agents, checked: on, run: toggle },
     { heading: `Model for ${svcName(p)}` },

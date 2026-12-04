@@ -5,7 +5,7 @@ import { isSmall } from './core/dom.js';
 import './core/storage.js';
 import './core/providers.js';
 import './core/app.js';
-import { S } from './core/settings.js';
+import { placeServices, S } from './core/settings.js';
 import './features/setting-places.js';         // before any feature is loaded: their settings get the place they always had
 import './core/vault.js';
 import './core/chats.js';
@@ -68,6 +68,7 @@ import { computerCommand, computerEntry, computerPill } from './sandbox/menu.js'
 import './sandbox/editor.js';
 import { terminalCommand } from './sandbox/terminal.js';
 import { environmentsCommand, sandboxSettings } from './sandbox/settings.js';
+import { servicesSettings } from './features/services.js';
 import { appearanceSettings } from './ui/appearance.js';
 import './ui/install.js';
 import { setSettingsPages } from './ui/settings-pages.js';
@@ -87,6 +88,7 @@ import './testhook.js';
 on('notice', toast);
 on('sync-state-changed', paintUser);
 on('sync-state-changed', paintSyncState);
+on('settings-replaced', placeServices);         // first: the services another device added are known before a model is picked
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
 on('data-changed', renderAll);
@@ -113,7 +115,7 @@ setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, p
 // The pages of Settings, in the order of their tabs, and what stands on each. What is changed on a live page is saved right away.
 setSettingsPages([
   { id: 'general', label: 'General', icon: I.gear, intro: 'Your name, instructions for every chat, replies and voice.', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem', { row: 'fMax' }, 'fFiles', voiceSettings] },
-  { id: 'models', label: 'Models & keys', icon: I.key(16, 1.8), intro: 'The AI services you use and the model on your own computer.', parts: ['keyBlocks', 'fLocal'] },
+  { id: 'models', label: 'Models & keys', icon: I.key(16, 1.8), intro: 'The AI services you use and the model on your own computer.', parts: ['keyBlocks', 'fLocal', servicesSettings] },
   // The old list of themes stays on its page, out of sight: saving the dialog still reads it.
   { id: 'look', label: 'Appearance', icon: I.palette, intro: 'Theme, colour, text size and width.', live: true, parts: [appearanceSettings, { field: 'fTheme', hidden: true }] },
   { id: 'memory', label: 'Memory', icon: I.brain, intro: 'What Sleutel remembers about you across chats.', live: true, parts: [memorySettings] },

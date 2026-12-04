@@ -15,9 +15,12 @@ import { explain } from '../chat/api.js';
 import { setTab, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
 
+// The services with a key field of their own here. The others are set up from their card (features/services.js), and
+// this form leaves their keys alone.
+const fields = () => PIDS.filter(p => !PROVIDERS[p].extra);
 export function buildKeyBlocks() {
   const box = $('keyBlocks'); box.textContent = '';
-  PIDS.forEach(p => {
+  fields().forEach(p => {
     const P = PROVIDERS[p], blk = el('div', 'key-block');
     const label = `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>`;
     const extra = p === 'anthropic' ? `<p class="key-status" id="included-anthropic" hidden>Included for everyone on this site. Leave this empty unless you want your own key.</p>` : '';
@@ -52,7 +55,7 @@ export function paintAcctHelp() {
 export function openSettings() {
   if (isSmall()) setSide(true);                                                     // on a phone the sidebar makes room for the dialog
   paintLock();
-  PIDS.forEach(p => { const k = $('key-' + p); k.value = S.keys[p] || ''; k.type = 'password'; const st = $('status-' + p); st.textContent = ''; st.className = 'key-status'; });
+  fields().forEach(p => { const k = $('key-' + p); k.value = S.keys[p] || ''; k.type = 'password'; const st = $('status-' + p); st.textContent = ''; st.className = 'key-status'; });
   $('keyShow').textContent = 'Show keys';
   $('fLocal').value = S.localUrl; $('fLocalKey').value = S.localKey; $('fLocalKey').type = 'password'; $('status-local').textContent = ''; $('status-local').className = 'key-status';
   $('fName').value = S.name; $('fTheme').value = S.theme; $('fSystem').value = S.system; $('fMax').value = S.maxTokens; $('fTitles').checked = S.autoTitle; $('fFiles').checked = S.fileHint;
@@ -73,7 +76,7 @@ export async function checkLocal() {
 }
 // The buttons around the key fields: Show keys, and the Check button and the presets of the local model.
 export function wireKeyFields() {
-  $('keyShow').addEventListener('click', () => { const show = $('key-anthropic').type === 'password'; PIDS.forEach(p => { $('key-' + p).type = show ? 'text' : 'password'; }); $('fLocalKey').type = show ? 'text' : 'password'; $('keyShow').textContent = show ? 'Hide keys' : 'Show keys'; });
+  $('keyShow').addEventListener('click', () => { const show = $('key-anthropic').type === 'password'; fields().forEach(p => { $('key-' + p).type = show ? 'text' : 'password'; }); $('fLocalKey').type = show ? 'text' : 'password'; $('keyShow').textContent = show ? 'Hide keys' : 'Show keys'; });
   $('check-local').addEventListener('click', checkLocal);
   document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { $('fLocal').value = b.dataset.preset; const ks = $('status-local'); ks.textContent = b.dataset.preset ? '' : 'Local model turned off. Save changes to apply.'; ks.className = 'key-status'; if (b.dataset.preset) checkLocal(); }));
 }
@@ -91,7 +94,7 @@ async function checkKey(p) {
 }
 export function saveSettingsForm() {
   let keyChanged = false;
-  PIDS.forEach(p => { const v = $('key-' + p).value.trim(); if (v !== (S.keys[p] || '')) keyChanged = true; if (v) S.keys[p] = v; else { delete S.keys[p]; if (p !== 'anthropic') delete S.models[p]; } });
+  fields().forEach(p => { const v = $('key-' + p).value.trim(); if (v !== (S.keys[p] || '')) keyChanged = true; if (v) S.keys[p] = v; else { delete S.keys[p]; if (p !== 'anthropic') delete S.models[p]; } });
   const lu = cleanLocal($('fLocal').value), lk = $('fLocalKey').value.trim();
   if (lu !== S.localUrl || lk !== S.localKey) { keyChanged = true; S.localUrl = lu; S.localKey = lk; if (!lu) delete S.models.local; }
   S.name = $('fName').value.trim(); S.theme = $('fTheme').value; S.system = $('fSystem').value;

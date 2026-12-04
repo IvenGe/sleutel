@@ -1,6 +1,6 @@
 // Scheduled tasks, which the Sleutel server runs on its own.
 import { $, el, uid } from '../core/dom.js';
-import { PIDS } from '../core/providers.js';
+import { SERVER_PIDS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
@@ -34,7 +34,7 @@ function tasksBlocked() {
 }
 async function saveTasks() { const j = await SYNC.api('PUT', '/tasks', { tasks: taskList }); taskList = j.tasks || []; }
 function editTask(t) {
-  const prov = S.provider === 'local' ? PIDS.find(ready) : S.provider;
+  const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
     values: t ? { title: t.title, prompt: t.prompt, time: t.time, when: repeatInput(t), web: t.web === false ? 'no' : 'yes' } : { time: '07:30', when: 'weekdays', web: 'yes' },
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },

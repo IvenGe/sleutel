@@ -7,6 +7,10 @@
 //       /openai/v1      OpenAI: chat completions and the Responses API
 //       /deepseek       DeepSeek: chat completions
 //       /local/v1       a local model server (Ollama, LM Studio): chat completions
+//       /gemini/v1beta/openai   Gemini at its OpenAI-compatible address (the tests send generativelanguage.googleapis.com here):
+//                       a key with "bad" in it is refused as Google refuses one, with 400
+//       /openrouter/api/v1      OpenRouter (the tests send openrouter.ai here): its list of models needs no key, /key
+//                       answers 401 for a key with "bad" in it
 //       /api.anthropic.com/v1   Anthropic at its own address, where a key of one's own goes (the tests send
 //                       https://api.anthropic.com/ here), and where the API sends Claude in a test that wants that
 //   - handMade(false) makes it a server without the hand-made nginx block for /anthropic/, as the vhost of install.sh:
@@ -40,7 +44,14 @@ const MODELS = {
   openai: [{ id: 'gpt-6-sol', object: 'model', created: 2 }, { id: 'gpt-6-luna', object: 'model', created: 1 }, { id: 'local-test-model', object: 'model' }],
   deepseek: [{ id: 'deepseek-flash', object: 'model' }, { id: 'deepseek-v4-pro', object: 'model' }],
   local: [{ id: 'local-test-model', object: 'model' }],
+  // As Google lists them: with "models/" in front, and models that write no chat among them.
+  gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-image', 'text-embedding-005', 'gemma-3-27b-it']
+    .map(id => ({ id: 'models/' + id, object: 'model', owned_by: 'google' })),
+  openrouter: [{ id: 'moonshotai/kimi-k3.1-pro', name: 'MoonshotAI: Kimi K3.1 Pro', pricing: { prompt: '0.000000253', completion: '0.0000088' } },
+    { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek: DeepSeek V4 Pro', pricing: { prompt: '0.00000055', completion: '0.0000022' } },
+    { id: 'google/gemini-3.8-flash', name: 'Google: Gemini 3.8 Flash', pricing: { prompt: '0.000000825', completion: '0.000004125' } }],
 };
+const keyIn = req => String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
 const FOUND = [{ url: 'https://example.com/one', title: 'First source' }, { url: 'https://example.org/two', title: 'Second source' }];
 const textOf = c => typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text' || b.type === 'output_text')).map(b => b.text).join('\n');
 const lastText = c => typeof c === 'string' ? c : ((Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text')).pop() || {}).text || '';
@@ -178,12 +189,16 @@ const FORMATS = {
 
 // Which provider and which format a path belongs to: /openai/v1/responses -> ['openai', 'responses'].
 function route(pathname) {
-  const m = /^\/(anthropic|openai|deepseek|local)(?:\/v1)?\/(models|messages|chat\/completions|responses)$/.exec(pathname);
+  const m = /^\/(anthropic|openai|deepseek|local)(?:\/v1)?\/(models|messages|chat\/completions|responses)$/.exec(pathname)
+    || /^\/(gemini)\/v1beta\/openai\/(models|chat\/completions)$/.exec(pathname) || /^\/(openrouter)\/api\/v1\/(models|chat\/completions|key)$/.exec(pathname);
   if (!m) return null;
-  return { provider: m[1], what: m[2] === 'models' ? 'models' : m[2] === 'messages' ? 'anthropic' : m[2] === 'responses' ? 'responses' : 'chat' };
+  return { provider: m[1], what: m[2] === 'models' || m[2] === 'key' ? m[2] : m[2] === 'messages' ? 'anthropic' : m[2] === 'responses' ? 'responses' : 'chat' };
 }
 
 async function model(req, res, to, state, log) {
+  const bad = /bad/.test(keyIn(req));
+  if (to.what === 'key') return bad || !keyIn(req) ? json(res, 401, { error: { message: 'User not found.', code: 401 } }) : json(res, 200, { data: { label: 'sk-or-v1-…', usage: 0, limit: null } });
+  if (to.provider === 'gemini' && (bad || !keyIn(req))) return json(res, 400, [{ error: { code: 400, message: 'Please pass a valid API key', status: 'INVALID_ARGUMENT' } }]);
   if (to.what === 'models') return json(res, 200, { object: 'list', data: MODELS[to.provider] });
   if (req.method !== 'POST') return json(res, 405, { error: { message: 'POST only' } });
   const body = await readBody(req), format = FORMATS[to.what];

@@ -63,9 +63,10 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
   if (!browser) browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...context });
   await ctx.route(/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdn);
-  // OpenAI and DeepSeek are called at their own address; here those calls go to the pretend models.
-  await ctx.route(/^https:\/\/api\.(openai|deepseek)\.com\//, async route => {
-    const req = route.request(), u = new URL(req.url()), to = app.url + (u.hostname === 'api.openai.com' ? 'openai' : 'deepseek') + u.pathname + u.search;
+  // OpenAI, DeepSeek, Gemini and OpenRouter are called at their own address; here those calls go to the pretend models.
+  const AWAY = { 'api.openai.com': 'openai', 'api.deepseek.com': 'deepseek', 'generativelanguage.googleapis.com': 'gemini', 'openrouter.ai': 'openrouter' };
+  await ctx.route(/^https:\/\/(api\.openai\.com|api\.deepseek\.com|generativelanguage\.googleapis\.com|openrouter\.ai)\//, async route => {
+    const req = route.request(), u = new URL(req.url()), to = app.url + AWAY[u.hostname] + u.pathname + u.search;
     try { const res = await ctx.request.fetch(to, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined }); await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } }); }
     catch { await route.abort().catch(() => {}); }
   });

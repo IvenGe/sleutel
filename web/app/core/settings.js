@@ -1,7 +1,7 @@
 // The settings of this person (S): read from this browser when the page loads, brought up to date when they
 // come from an older version, and saved after every change.
 import { LS_SET, read } from './storage.js';
-import { ALL, EFFORTS, PROVIDERS } from './providers.js';
+import { ALL, EFFORTS, PROVIDERS, setOwnServices } from './providers.js';
 import { claude } from './claude-route.js';
 
 export const S = Object.assign({ keys: {}, localUrl: '', localKey: '', effort: 'medium', effortOk: {}, provider: 'anthropic', name: '', theme: 'dark', system: '', maxTokens: 8192, autoTitle: true, fileHint: true, model: '', models: {}, sideClosed: false }, read(LS_SET, {}));
@@ -27,11 +27,16 @@ function bringUpToDate() {
   if (S.readLinks === undefined) S.readLinks = true;
 }
 bringUpToDate();
+// The services the person added by their address take their place among the providers: now, and again whenever the
+// settings are replaced by those of another device (main.js).
+export const placeServices = () => setOwnServices(S.services);
+placeServices();
 
 // Can a provider be used, with which key, and where is it? Claude goes to Anthropic itself with a key of one's own, and
-// without one through this site when the site offers that (core/claude-route.js).
+// without one through this site when the site offers that (core/claude-route.js). A service added by its address can
+// be used for as long as it is there, with or without a key.
 const claudeRoad = () => claude.road(S.keys.anthropic);
-export const ready = p => p === 'anthropic' ? !!claudeRoad() : p === 'local' ? !!S.localUrl : !!S.keys[p];
-export const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (claudeRoad() || { key: '' }).key : S.keys[p];
+export const ready = p => !!PROVIDERS[p] && (p === 'anthropic' ? !!claudeRoad() : p === 'local' ? !!S.localUrl : PROVIDERS[p].own ? true : !!S.keys[p]);
+export const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (claudeRoad() || { key: '' }).key : S.keys[p] || '';
 export const baseOf = p => p === 'local' ? S.localUrl.replace(/\/+$/, '') : p === 'anthropic' ? (claudeRoad() || PROVIDERS[p]).base : PROVIDERS[p].base;
 export const hasAnyKey = () => ALL.some(ready);

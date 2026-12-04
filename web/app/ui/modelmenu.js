@@ -16,9 +16,10 @@ function openEffortMenu() {
 function openModelMenu() {
   const items = [{ label: 'Effort', right: (EFFORTS.find(e => e.id === S.effort) || EFFORTS[1]).label, keep: true, run: () => { closeMenu(); openEffortMenu(); } }];
   ALL.forEach(p => {
+    if (PROVIDERS[p].extra && !ready(p)) return;              // a service set up from its card shows up once it is set up
     items.push({ heading: PROVIDERS[p].name });
     if (!ready(p)) { items.push({ label: p === 'local' ? 'Connect a local model' : `Add ${/^[aeiou]/i.test(PROVIDERS[p].name) ? 'an' : 'a'} ${PROVIDERS[p].name} key`, icon: I.key(16, 1.8), run: () => { openSettings(); $(p === 'local' ? 'fLocal' : 'key-' + p).focus(); } }); return; }
-    if (!modelList(p).length) { items.push({ label: 'No models found. Check the connection', run: () => { openSettings(); $('fLocal').focus(); } }); return; }
+    if (!modelList(p).length) { items.push({ label: 'No models found. Check the connection', run: () => { openSettings(); if (p === 'local') $('fLocal').focus(); } }); return; }
     modelList(p).forEach(m => items.push({ label: m.name, sub: m.name !== m.id ? m.id : '', checked: p === S.provider && m.id === S.model,
       run: () => { S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
     const hidden = hiddenIds(p).size;

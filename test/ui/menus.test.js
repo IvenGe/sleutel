@@ -155,7 +155,7 @@ test('Settings: the pages in the order of their tabs, what stands on each, and w
   const live = 'Done — Changes on this page are saved right away.';
   assert.deepEqual(pages, [
     ['{gear} General', 'General: Your name, instructions for every chat, replies and voice.', '[420px] .field #fName', '.field #fSystem', '.two #fMax #fTitles', '.field #fFiles', '#setVoice', 'Cancel, Save changes'],
-    ['{key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer.', '.field #keyBlocks #key-anthropic', '.field #fLocal #check-local', 'Cancel, Save changes'],
+    ['{key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer.', '.field #keyBlocks #key-anthropic', '.field #fLocal #check-local', '#setServices', 'Cancel, Save changes'],
     ['{palette} Appearance', 'Appearance: Theme, colour, text size and width.', '#setLook', '(hidden) .field #fTheme', live],
     ['{brain} Memory', 'Memory: What Sleutel remembers about you across chats.', '#setMemory', live],
     ['{coin} Usage & costs', 'Usage & costs: What your use of the AI services costs.', '#setUsage', live],

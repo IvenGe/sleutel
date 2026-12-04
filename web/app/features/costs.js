@@ -1,5 +1,6 @@
 // Costs: what the replies have cost, per model and per day, and what the scheduled tasks cost on the server.
 import { el } from '../core/dom.js';
+import { PROVIDERS } from '../core/providers.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -15,6 +16,12 @@ opus = 5 / 25
 sonnet = 3 / 15
 haiku = 1 / 5
 claude = 3 / 15
+gemini-4-neon = 3 / 15
+gemini-4-hydrogen = 1.5 / 7.5
+gemini-4 = 4 / 20
+flash-lite = 0.3 / 2.5
+gemini = 0.83 / 4.13
+kimi = 0.25 / 8.8
 nano = 0.05 / 0.4
 mini = 0.25 / 2
 luna = 0.25 / 2
@@ -22,10 +29,13 @@ gpt = 1.25 / 10
 deepseek-v4-pro = 0.55 / 2.2
 deepseek = 0.28 / 0.42`;
 if (!S.spend || typeof S.spend !== 'object' || !S.spend.days) S.spend = { days: {}, budget: 0 };
+// The price of a model: from the prices the person wrote if they did, else the price its service lists for it (OpenRouter),
+// else from the prices above. A model of a service the person added by its address costs nothing unless a line names it.
+const fromTable = (table, model) => { for (const line of String(table).split('\n')) { const x = line.match(/^\s*([^#=]+?)\s*=\s*([\d.]+)\s*\/\s*([\d.]+)/); if (x && String(model || '').toLowerCase().includes(x[1].toLowerCase())) return [+x[2], +x[3]]; } return null; };
 function priceOf(prov, model) {
   if (prov === 'local') return [0, 0];
-  for (const line of String(S.prices || PRICE_DEFAULT).split('\n')) { const x = line.match(/^\s*([^#=]+?)\s*=\s*([\d.]+)\s*\/\s*([\d.]+)/); if (x && String(model || '').toLowerCase().includes(x[1].toLowerCase())) return [+x[2], +x[3]]; }
-  return [2, 10];
+  const listed = ((S.models && S.models[prov]) || []).find(m => m && m.id === model && Array.isArray(m.price));
+  return (S.prices ? fromTable(S.prices, model) : null) || (listed && listed.price) || (S.prices ? null : fromTable(PRICE_DEFAULT, model)) || (PROVIDERS[prov] && PROVIDERS[prov].own ? [0, 0] : [2, 10]);
 }
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const costOf = (k, r) => { const c = k.indexOf('::'), [pi, po] = priceOf(k.slice(0, c), k.slice(c + 2)); return r.in / 1e6 * pi + r.out / 1e6 * po; };

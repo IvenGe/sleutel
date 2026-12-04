@@ -28,7 +28,7 @@ export async function ask(p, q) {
 }
 export async function apiError(res, p) {
   let detail = '';
-  try { const j = await res.json(); detail = j?.error?.message || j?.message || ''; } catch {}
+  try { const got = await res.json(), j = Array.isArray(got) ? got[0] : got; detail = j?.error?.message || j?.message || ''; } catch {}      // Google answers some errors as a list of one
   const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p; return e;
 }
 export function explain(e, p) {
@@ -40,7 +40,7 @@ export function explain(e, p) {
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';
   }
-  if (e.status === 401) return `The ${P.name} key was rejected. Check the key in Settings.`;
+  if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
