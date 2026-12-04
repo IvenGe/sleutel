@@ -10,9 +10,10 @@ import { S } from './settings.js';
 import { api } from './server.js';
 import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
+import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
-import { carriedBack, deleteApplies, deletedHere, isChat, keysOfBoth, localChatWins, lockTag, secretsOf, secretsToUse, settingsToTake, settingsVerdict,
-  signature, syncable, syncedSettings, unknownTo, uploadSteps } from './sync-merge.js';
+import { carriedBack, deleteApplies, deletedHere, isChat, keysOfBoth, localChatWins, lockTag, projectsAfterPull, secretsOf, secretsToUse, settingsToTake,
+  settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-merge.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -70,9 +71,9 @@ async function takeSettings(theirs, mix) {
   writeSettingsLocal();
 }
 function takeProjects(theirs) {
-  // Changed here since the last sync: the list here only gains what it does not know. Otherwise the server's replaces it.
-  if (projSig() !== meta.proj) { const isNew = unknownTo(app.projects); theirs.forEach(p => { if (isNew(p)) app.projects.push(p); }); }
-  else { app.projects = theirs; meta.proj = projSig(); }
+  const changedHere = projSig() !== meta.proj;
+  app.projects = projectsAfterPull(app.projects, theirs, changedHere);
+  if (!changedHere) meta.proj = projSig();
   writeProjectsLocal();
 }
 // The three below say whether anything changed here.
@@ -99,6 +100,17 @@ function takeCarried() {
   carriedBack(app.chats, carry).forEach(c => app.chats.push(c)); carry = [];
   return true;
 }
+// Encryption was turned on, or the passphrase changed, on another device. This device takes the new lock and forgets
+// what it holds, which was not sealed with that passphrase: the key, and the chats and projects in memory and in this
+// browser. They come back from the server once it is unlocked. first: this device had not synced yet; the chats it
+// had are kept aside and merged after unlocking.
+async function relock(theirs, first) {
+  if (first) carry = app.chats.filter(syncable);
+  await takeSettings(theirs, false);
+  forgetKey(); app.chats = []; app.projects = []; app.currentId = null;
+  dropLocalCopy();
+  Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
+}
 
 async function pull() {
   if (!on || paused()) { if (on) setState('locked'); return; }
@@ -110,11 +122,7 @@ async function pull() {
     if (r.settings && r.settings.data) {
       const theirs = { ...r.settings.data }, verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first);
       if (verdict === 'relock') {
-        // Encryption was turned on, or the passphrase changed, on another device: unlock with that passphrase here.
-        if (first) carry = app.chats.filter(syncable);   // chats this device had before joining, merged after unlocking
-        await takeSettings(theirs, false);
-        dropLocalCopy();
-        Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
+        await relock(theirs, first);
         busy = false; emit('chats-changed'); setState('locked'); emit('passphrase-needed'); return;
       }
       if (verdict !== 'keep') {
@@ -156,16 +164,17 @@ async function push() {
       await api('POST', '/batch', { put: p, del: d });
       p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
     };
-    for (const step of uploadSteps(put, deletedHere(meta.sig, app.chats))) {
-      if (!step.tooBig) { await send(step.put, step.del); continue; }
-      if (toldTooBig.has(step.tooBig.id)) continue;
-      toldTooBig.add(step.tooBig.id);
-      emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
-    }
+    for (const batch of uploadBatches(put, deletedHere(meta.sig, app.chats), { tooBig: tellTooBig })) await send(batch.put, batch.del);
     lastOk = Date.now(); setState('ok');
   } catch (e) { setState(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
   finally { busy = false; }
   if (again) { again = false; pull(); }
+}
+// A chat over 95 MB stays in this browser. That is said once per chat while the page is open.
+function tellTooBig(c) {
+  if (toldTooBig.has(c.id)) return;
+  toldTooBig.add(c.id);
+  emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
 }
 function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
 function resume() { if (on) pull(); }

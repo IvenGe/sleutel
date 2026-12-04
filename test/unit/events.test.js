@@ -27,8 +27,8 @@ test('what is told reaches everyone who asked to hear it, in the order they aske
 
 test('the listeners have been told when emit returns: nothing waits for later', async () => {
   const { on, emit } = await board(), order = [];
-  on('model-changed', () => order.push('listener'));
-  order.push('before'); const answer = emit('model-changed'); order.push('after');
+  on('model-checked', () => order.push('listener'));
+  order.push('before'); const answer = emit('model-checked'); order.push('after');
   same(order, ['before', 'listener', 'after']);
   is(answer, undefined, 'the teller gets nothing back: it does not know who listens');
 });
@@ -38,10 +38,10 @@ test('what a listener tells in turn is heard before the next listener of the fir
   // before anything after it runs.
   const { on, emit } = await board(), order = [];
   on('settings-replaced', () => order.push('theme'));
-  on('settings-replaced', () => { order.push('model'); emit('model-changed'); });
+  on('settings-replaced', () => { order.push('model'); emit('model-checked'); });
   on('settings-replaced', () => order.push('after the model'));
-  on('model-changed', () => order.push('name on the button'));
-  on('model-changed', () => order.push('pills'));
+  on('model-checked', () => order.push('name on the button'));
+  on('model-checked', () => order.push('pills'));
   emit('settings-replaced');
   same(order, ['theme', 'model', 'name on the button', 'pills', 'after the model']);
 });

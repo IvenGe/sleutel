@@ -26,6 +26,11 @@ function bringUpToDate() {
   if (S.readLinks === undefined) S.readLinks = true;
 }
 bringUpToDate();
+// Six features add their settings while their modules load, so in the order the modules load in, and that order changes
+// with every import. Their keys get their place here, in the order they always had, so that settings are stored and
+// sent with their keys in the same order as before. Each feature fills in its own a moment later; a key without a value
+// is not stored.
+for (const k of ['voice', 'spend', 'sandbox', 'prompts', 'mask', 'council']) if (!(k in S)) S[k] = undefined;
 
 // Can a provider be used, with which key, and where is it?
 export const ready = p => p === 'anthropic' ? true : p === 'local' ? !!S.localUrl : !!S.keys[p];

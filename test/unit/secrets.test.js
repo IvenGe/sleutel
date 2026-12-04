@@ -1,0 +1,99 @@
+'use strict';
+// Which settings are secrets (web/app/core/secrets.js), checked without a browser.
+//   node --test test/unit/secrets.test.js
+// Everything that stores, seals, sends, takes or locks away the settings asks this module which of them are secret.
+// So its functions have to agree with each other, and do exactly what the code did where it named the secrets itself:
+// OLD below is that code, copied word for word (S was the settings of the app, app its shared state).
+const test = require('node:test'), assert = require('node:assert');
+const path = require('path'), { pathToFileURL } = require('url');
+
+const secrets = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'secrets.js')).href);
+const is = assert.strictEqual, same = assert.deepStrictEqual;
+const frozen = v => { if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.freeze(v); Object.values(v).forEach(frozen); } return v; };
+const copy = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+// The same text and the same order of keys, all the way down.
+const exactly = (a, b, what) => { is(JSON.stringify(a), JSON.stringify(b), what); same(Object.keys(a), Object.keys(b), what); };
+
+const OLD = {
+  // core/save.js saveSettingsLocal(): the settings as this browser stores them with encryption on.
+  stored: S => ({ ...S, keys: {}, localKey: '', connectors: [], memory: { on: S.memory.on, items: [] } }),
+  // core/sync.js wireSettings(): what the server gets with encryption on (d: the settings but the sidebar), and what
+  // is sealed in the vault next to them.
+  sent: (d, S) => ({ ...d, keys: {}, localKey: '', connectors: [], memory: { on: S.memory.on, items: [] } }),
+  sealed: S => ({ keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }),
+  // core/vault.js saveVault() and ui/lock.js enableLock(): what this browser keeps in its vault.
+  vault: (S, app) => ({ chats: app.chats.filter(c => !c.private), projects: app.projects, keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }),
+  // core/sync.js applySettings() and ui/lock.js showUnlock(): the secrets taken from a vault that was opened (v).
+  fromVault(S, v) { S.keys = v.keys || {}; S.localKey = v.localKey || ''; S.connectors = Array.isArray(v.connectors) ? v.connectors : []; if (v.memory) S.memory = v.memory; },
+  // ui/lock.js lockNow(): what the settings in memory keep of the secrets once the app is locked.
+  locked(S) { S.keys = {}; S.localKey = ''; S.connectors = []; S.models = {}; S.memory = { on: S.memory.on, items: [] }; },
+};
+
+const memory = (on, ...texts) => ({ on, items: texts.map(text => ({ text })) });
+// Settings as the app has them, with the secrets in other places among the other settings, and some without one of
+// them (settings that came from somewhere else).
+const SETTINGS = [
+  () => ({ keys: { openai: 'sk-1', mistral: 'm-1' }, localUrl: 'http://x', localKey: 'lk', effort: 'medium', theme: 'dark',
+    connectors: [{ id: 'c1', url: 'https://c' }], memory: memory(true, 'likes tea'), models: { openai: [{ id: 'gpt' }] },
+    sideClosed: true, lock: { salt: 'c2FsdA==' } }),
+  () => ({ theme: 'light', memory: memory(false), keys: {}, connectors: [], localKey: '', models: {} }),
+  () => ({ memory: { on: true, items: [], auto: 'kept?' }, keys: { groq: 'g' }, models: {} }),
+  () => ({ keys: { openai: 'sk' }, localKey: 'lk', memory: memory(true, 'a', 'b'), models: {}, extra: [1, 2] }),
+];
+const VAULTS = [{}, { keys: { openai: 'sk-v' }, localKey: 'lk-v', connectors: [{ id: 'cv' }], memory: memory(false, 'from the vault') },
+  { keys: null, localKey: 0, connectors: 'x', memory: null }, { keys: { a: '1' } }, { connectors: [] }, { memory: { on: true, items: [] } },
+  { localKey: 'only' }, { keys: '', localKey: null, connectors: {}, memory: 0 }, { chats: [], projects: [] }];
+
+test('the three functions name the same secrets, in the same order', async () => {
+  const s = await secrets(), full = SETTINGS[0]();
+  const names = Object.keys(s.secretsIn(full));
+  same(names, ['keys', 'localKey', 'connectors', 'memory']);
+  same(Object.keys(s.emptySecrets(full)), names);
+  same(Object.keys(s.secretsFrom(full)), names, 'from a vault that has every secret');
+  same(Object.keys(s.secretsFrom({})), names.filter(n => n !== 'memory'), 'from a vault that has none: all but the memory, which then stays');
+});
+
+test('the secrets of the settings are the very values the settings hold', async () => {
+  const s = await secrets(), S = frozen(SETTINGS[0]()), got = s.secretsIn(S);
+  for (const [k, v] of Object.entries(got)) is(v, S[k], k);
+  same(s.secretsIn(frozen({ memory: memory(true) })), { keys: undefined, localKey: undefined, connectors: undefined, memory: memory(true) });
+});
+
+test('stored or sent with encryption on, the settings carry every secret empty, the switch of the memory aside', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    const S = frozen(make()), what = JSON.stringify(S);
+    exactly(s.withoutSecrets(S), OLD.stored(S), what);
+    const { sideClosed, ...d } = S;
+    exactly(s.withoutSecrets(d), OLD.sent(d, S), what);
+    exactly(s.secretsIn(S), OLD.sealed(S), what);
+    const app = { chats: [{ id: 'a' }, { id: 'p', private: true }], projects: [{ id: 'pr' }] };
+    exactly({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...s.secretsIn(S) }, OLD.vault(S, app), what);
+    is(s.withoutSecrets(S).memory.on, S.memory.on);
+    assert.notStrictEqual(s.emptySecrets(S).keys, s.emptySecrets(S).keys, 'new empty values every time: the settings may change them');
+  }
+});
+
+test('taken from an opened vault, the secrets are what the old code took, for every vault', async () => {
+  const s = await secrets();
+  // Whose object a secret is afterwards: the app goes on working on the very objects of the vault.
+  const whose = (S, before, vault) => ['keys', 'connectors', 'memory'].map(k => S[k] === vault[k] ? 'vault' : S[k] === before[k] ? 'settings' : 'new');
+  for (const make of SETTINGS) for (const v of VAULTS) {
+    const was = make(), wasBefore = { ...was }, oldVault = frozen(copy(v)), now = make(), nowBefore = { ...now }, vault = frozen(copy(v));
+    const what = JSON.stringify({ settings: was, vault: v });
+    OLD.fromVault(was, oldVault);
+    Object.assign(now, s.secretsFrom(vault));
+    exactly(now, was, what);
+    same(whose(now, nowBefore, vault), whose(was, wasBefore, oldVault), what);
+  }
+});
+
+test('locked away, the settings in memory keep of the secrets only what the old code kept', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    const was = make(), now = make();
+    OLD.locked(was);
+    Object.assign(now, s.emptySecrets(now)); now.models = {};
+    exactly(now, was, JSON.stringify(make()));
+  }
+});

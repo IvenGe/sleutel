@@ -4,7 +4,7 @@ import { LS_CHATS, LS_PROJ, LS_SET } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
 import { withoutSecrets } from './secrets.js';
-import { LS_VAULT, saveVault, vaultTimer } from './vault.js';
+import { forgetKey, removeVault, saveVault } from './vault.js';
 
 export function writeSettingsLocal() { try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? withoutSecrets(S) : S)); if (S.lock) saveVault(); } catch {} }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
@@ -23,10 +23,7 @@ export function writeChatsLocal() {
 
 // Encryption was turned off on another device: the key and the vault go, and chats and projects are written in the
 // open again.
-export function leaveVault() { app.vaultKey = null; clearTimeout(vaultTimer); try { localStorage.removeItem(LS_VAULT); } catch {} writeChatsLocal(); writeProjectsLocal(); }
-// Another passphrase was set on another device. What this browser holds was not sealed with it, so the key, the
-// chats and the projects go, from memory and from storage: they come back from the server once it is unlocked.
-export function dropLocalCopy() {
-  app.vaultKey = null; clearTimeout(vaultTimer); app.chats = []; app.projects = []; app.currentId = null;
-  try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ); localStorage.removeItem(LS_VAULT); } catch {}
-}
+export function leaveVault() { forgetKey(); removeVault(); writeChatsLocal(); writeProjectsLocal(); }
+// Another passphrase was set on another device. What this browser keeps was not sealed with it: the chats, the
+// projects and the vault leave its storage.
+export function dropLocalCopy() { try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ); } catch {} removeVault(); }

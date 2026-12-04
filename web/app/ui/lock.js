@@ -4,6 +4,7 @@ import { ACCT, LS_CHATS, LS_PROJ } from '../core/storage.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { b64, deriveKey, LS_VAULT, saveVault, seal, unseal, vaultTimer } from '../core/vault.js';
+import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
@@ -37,7 +38,7 @@ async function enableLock(pass) {
   try {
     app.vaultKey = await deriveKey(pass, salt);
     S.lock = { salt, check: await seal({ ok: true }, app.vaultKey) };
-    localStorage.setItem(LS_VAULT, JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, keys: S.keys, localKey: S.localKey, connectors: S.connectors, memory: S.memory }, app.vaultKey)));
+    localStorage.setItem(LS_VAULT, JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) }, app.vaultKey)));
     localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ);
     saveSettings(); paintLock(); toast('Encryption is on');
   } catch (e) { console.error(e); toast('Encryption could not be turned on in this browser.'); }
@@ -49,7 +50,7 @@ async function turnLockOff() {
   saveSettings(); paintLock(); toast('Encryption is off');
 }
 function lockNow() {
-  clearTimeout(vaultTimer); saveVault(); setTimeout(() => { app.vaultKey = null; app.chats = []; app.projects = []; S.keys = {}; S.localKey = ''; S.connectors = []; S.models = {}; S.memory = { on: S.memory.on, items: [] }; app.currentId = null; renderAll(); paintUser(); showUnlock(); }, 200);
+  clearTimeout(vaultTimer); saveVault(); setTimeout(() => { app.vaultKey = null; app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {}; app.currentId = null; renderAll(); paintUser(); showUnlock(); }, 200);
 }
 export function showUnlock() {
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'); inp.value = ''; err.textContent = '';
@@ -58,7 +59,7 @@ export function showUnlock() {
     try {
       const key = await deriveKey(inp.value, S.lock.salt); await unseal(S.lock.check, key);
       const v = JSON.parse(localStorage.getItem(LS_VAULT) || 'null'); const data = v ? await unseal(v, key) : {};
-      app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; S.keys = data.keys || {}; S.localKey = data.localKey || ''; S.connectors = Array.isArray(data.connectors) ? data.connectors : []; if (data.memory) S.memory = data.memory;
+      app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; Object.assign(S, secretsFrom(data));
       app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
       d.close(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); SYNC.resume();
     } catch { err.textContent = 'That passphrase does not unlock the vault.'; }

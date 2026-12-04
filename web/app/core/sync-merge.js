@@ -3,6 +3,7 @@
 
 // Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
 // the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
+import { secretsFrom, secretsIn } from './secrets.js';
 
 /* ---- Has it changed here since the last sync? ---- */
 
@@ -42,25 +43,24 @@ export function settingsToTake(local, server) {
   return { values, vault, lockOff: !('lock' in server) };
 }
 
-// The keys, the connectors and the memory are the secrets: with encryption on they are not among the settings the
+// The secrets (secrets.js says which settings they are): with encryption on they are not among the settings the
 // server can read, but in the sealed vault next to them. This is what a device has of them before it takes the
-// server's settings.
-export const secretsOf = settings => ({ keys: { ...settings.keys }, localKey: settings.localKey, connectors: settings.connectors, memory: settings.memory });
+// server's settings; the keys are copied, because the settings get other keys before these are used.
+export const secretsOf = settings => ({ ...secretsIn(settings), keys: { ...settings.keys } });
 // With encryption on, the secrets come from the vault the server sent (opened) when it could be opened here.
 // Otherwise this device keeps the ones it had (mine).
-export function secretsToUse(opened, mine) {
-  if (!opened) return mine;
-  const { keys, localKey, connectors, memory } = opened;
-  return { keys: keys || {}, localKey: localKey || '', connectors: Array.isArray(connectors) ? connectors : [], ...(memory ? { memory } : {}) };
-}
+export const secretsToUse = (opened, mine) => opened ? secretsFrom(opened) : mine;
 // For the verdict 'mix': the keys of both. Where both have a key for the same provider, the one that was taken wins.
 export const keysOfBoth = (here, taken) => ({ ...here, ...taken });
 
 /* ---- The projects ---- */
 
-// The list of projects was changed here since the last sync, so the server's list does not replace it: the list
-// here only gains the projects it does not know. This gives the test for one project of the server's list. A project
-// is known by its id, and the ids are those the list has at the moment this is asked.
+// The list of projects after the server's list (theirs) came in. Not changed here since the last sync (changedHere):
+// the server's list replaces the one here. Changed here: the list here stays as it is, so that the change goes up with
+// the next push, and only gains the projects of the server it does not know.
+export const projectsAfterPull = (here, theirs, changedHere) => changedHere ? here.concat(theirs.filter(unknownTo(here))) : theirs;
+// The test for one project of the server's list: does the list here not know it? A project is known by its id, and the
+// ids are those the list has at the moment this is asked.
 export function unknownTo(projects) { const ids = new Set(projects.map(p => p.id)); return p => !ids.has(p.id); }
 
 /* ---- The chats ---- */
@@ -94,16 +94,16 @@ export function carriedBack(chats, carried) {
 
 // The size of a chat as it goes over the line.
 export const wireSize = c => JSON.stringify(c).length;
-// The requests that carry the changed chats (put) and the deletes (del) to the server, one step at a time:
-//   { put, del }      one request. Chats go together until the next would take the request over 8 MB; a chat that
-//                     is bigger by itself goes alone. The deletes go with the last request.
-//   { tooBig: chat }  this chat is over 95 MB and is not sent at all (Cloudflare limit: 100 MB per request).
+// The requests that carry the changed chats (put) and the deletes (del) to the server, one { put, del } at a time.
+// Chats go together until the next would take the request over 8 MB; a chat that is bigger by itself goes alone. The
+// deletes go with the last request. A chat over 95 MB is not sent at all (Cloudflare limit: 100 MB per request):
+// tooBig(chat) is called when its turn comes, so after the requests before it and before the ones after it.
 // A chat is measured only when its turn comes, because it can change while an earlier request is on its way.
-export function* uploadSteps(put, del, sizeOf = wireSize) {
+export function* uploadBatches(put, del, { tooBig, sizeOf = wireSize }) {
   let batch = [], size = 0;
   for (const c of put) {
     const n = sizeOf(c);
-    if (n > 95e6) { yield { tooBig: c }; continue; }
+    if (n > 95e6) { tooBig(c); continue; }
     if (batch.length && size + n > 8e6) { yield { put: batch, del: [] }; batch = []; size = 0; }
     batch.push(c); size += n;
   }

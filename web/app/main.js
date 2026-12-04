@@ -95,8 +95,8 @@ on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
 on('chats-changed', renderAll);
 on('passphrase-needed', showUnlock);
-on('model-changed', paintModel);
-on('model-changed', renderModes);
+on('model-checked', paintModel);
+on('model-checked', renderModes);
 
 applyTheme();
 paintChrome();

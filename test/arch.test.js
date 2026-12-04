@@ -146,7 +146,38 @@ test('main.js adds its listeners before it starts the app', () => {
   const STARTS = /^(applyTheme|paintChrome|buildKeyBlocks|paintUser|ensureModel|setSide|renderAll|refreshModels)\(|^SYNC\.init\(/;
   const lines = linesOf('main.js'), start = lines.findIndex(l => STARTS.test(l));
   assert.notStrictEqual(start, -1, 'main.js no longer starts the app with a call this test knows: name its first call in STARTS');
-  lines.forEach((l, i) => assert.ok(!/^on\(/.test(l) || i < start, `main.js:${i + 1} adds a listener after the app was started on line ${start + 1}: what is told before it is missed`));
+  lines.forEach((l, i) => assert.ok(!/^on\(/.test(l) || i < start,
+    `main.js:${i + 1} adds a listener after the app was started on line ${start + 1}: what is told before it is missed`));
+});
+
+// What is told is heard only by the listeners of that very name: spelt another way it reaches nobody, and nothing
+// fails. So every name that is told has a listener, and every name that is listened to is told somewhere. The test
+// reads the calls of on() and emit() of core/events.js, so their names have to be written out where they are called.
+test('every event that is told is listened to, and every event that is listened to is told', () => {
+  const told = new Map(), heard = new Map(), note = (map, name, where) => map.set(name, [...(map.get(name) || []), where]);
+  for (const f of files) {
+    if (f === 'core/events.js') continue;
+    const text = fs.readFileSync(path.join(APP, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''), local = {};
+    for (const m of text.matchAll(/^import\s*([^'"]*?)\s*from\s*['"]([^'"]+)['"]/gm)) {
+      if (path.posix.normalize(path.posix.join(path.posix.dirname(f), m[2])) !== 'core/events.js') continue;
+      const named = /^\{([^}]*)\}$/.exec(m[1].trim());
+      assert.ok(named, `${f} imports core/events.js as "${m[1].trim()}": import on and emit by name, so that this test sees where they are called`);
+      for (const part of named[1].split(',').map(s => s.trim()).filter(Boolean)) { const [name, as = name] = part.split(/\s+as\s+/); local[as] = name; }
+    }
+    for (const [as, name] of Object.entries(local)) {
+      const call = new RegExp(`(?<![\\w$.])${as.replace(/\$/g, '\\$')}\\(\\s*(?:(['"])([^'"\\n]+)\\1)?`, 'g');
+      for (const m of text.matchAll(call)) {
+        const where = `${f}:${text.slice(0, m.index).split('\n').length}`;
+        assert.ok(m[2] !== undefined, `${where} calls ${name}() without its name written out: write the name of the event there`);
+        note(name === 'emit' ? told : heard, m[2], where);
+      }
+    }
+  }
+  const list = (map, other) => [...map].filter(([n]) => !other.has(n)).map(([n, where]) => `'${n}' (${where.join(', ')})`);
+  assert.ok(told.size > 0 && heard.size > 0, 'this test no longer finds the calls of on() and emit()');
+  const unheard = list(told, heard), untold = list(heard, told);
+  assert.deepStrictEqual(unheard, [], 'told, but nobody listens to that name (is it spelt the same where main.js listens?):\n  ' + unheard.join('\n  '));
+  assert.deepStrictEqual(untold, [], 'listened to, but nothing tells that name (is it spelt the same where it is told?):\n  ' + untold.join('\n  '));
 });
 
 test('the page preloads every module, and nothing that is not there', () => {
