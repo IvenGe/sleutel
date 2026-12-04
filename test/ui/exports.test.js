@@ -10,13 +10,14 @@ const { stack, open, done } = require('./lib');
 let app, ui;
 // The fonts a PDF borrows characters from are fetched by the page, which needs the header that lets it read a file of
 // another site. lib.js keeps the files of the CDN without it, so the fonts are served here, from the same folder.
-const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
+// A font the CDN does not give is noted: a test that needs it is skipped, as other tests that need a CDN are.
+const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn'), fontsDown = [];
 async function fonts(route) {
   const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
   try {
-    if (!fs.existsSync(file)) { const res = await route.fetch(); if (!res.ok()) return route.fulfill({ response: res }); fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
+    if (!fs.existsSync(file)) { const res = await route.fetch(); if (!res.ok()) { fontsDown.push(url); return route.fulfill({ response: res }); } fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
     await route.fulfill({ body: fs.readFileSync(file), contentType: 'font/ttf', headers: { 'access-control-allow-origin': '*' } });
-  } catch { await route.abort().catch(() => {}); }
+  } catch { fontsDown.push(url); await route.abort().catch(() => {}); }
 }
 before(async () => {
   app = await stack(); ui = await open(app); await ui.use('anthropic', 'claude-haiku-5-5');
@@ -57,10 +58,11 @@ const toast = re => ui.page.waitForFunction(([s, f]) => { const t = document.get
   .catch(async () => { throw new Error(`waited for the message ${re}, the last one was: ${await ui.sl(() => document.getElementById('toast').textContent)}`); });
 // The text of a PDF as the page's PDF reader finds it: pieces of text, each with the font it is drawn in (the name the
 // font has in the file, without the tag of its subset). pdfmake draws word by word; neighbours in one font are one piece.
+// null when the reader could not be fetched from its CDN.
 async function pdfText(bytes) {
   return ui.sl(async b64 => {
     const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
-    if (!window.pdfjsLib) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = PDFJS + 'pdf.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+    if (!window.pdfjsLib && !(await new Promise(ok => { const s = document.createElement('script'); s.src = PDFJS + 'pdf.min.js'; s.onload = () => ok(true); s.onerror = () => { s.remove(); ok(false); }; document.head.appendChild(s); }))) return null;
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
     const doc = await window.pdfjsLib.getDocument({ data: Uint8Array.from(atob(b64), c => c.charCodeAt(0)), isEvalSupported: false }).promise, out = [];
     for (let n = 1; n <= doc.numPages; n++) {
@@ -108,7 +110,7 @@ const RICH = `# Quarterly report 中文 ✅
 
 Entities: 5&nbsp;km &mdash; 10&euro; &copy; 2026 &lt;tag&gt; AT&T.
 
-Emoji 🚀 and arrows → ← ✓ ✗ and a warning ⚠️ done.
+Emoji 🚀 and arrows → ← ✓ ✗ and a warning ⚠\uFE0F done.
 
 Inline \`code_span()\` here.
 
@@ -122,13 +124,16 @@ def f(x):
 | Apples | ✓ cheap |
 `;
 
-test('a reply as a PDF draws arrows, check marks, emoji and Chinese in fonts that have them, code in a monospaced font, and entities as their characters', async () => {
+test('a reply as a PDF draws arrows, check marks, emoji and Chinese in fonts that have them, code in a monospaced font, and entities as their characters', async t => {
   await addChat('Export test', [['user', 'make a report'], ['assistant', RICH]]);
   await quiet();
   const pdf = await download(() => downloadReply('PDF'));
   assert.equal(pdf.name, 'export-test.pdf');
+  if (fontsDown.length) return t.skip('a font of the PDF could not be fetched from its CDN: ' + fontsDown[0]);
   await toast(/^export-test\.pdf downloaded$/);
-  const pieces = await pdfText(pdf.bytes), all = pieces.map(p => p.text).join(' ');
+  const pieces = await pdfText(pdf.bytes);
+  if (!pieces) return t.skip('the PDF reader of this test could not be fetched from its CDN');
+  const all = pieces.map(p => p.text).join(' ');
   assert.equal(fontOf(pieces, 'Quarterly report'), 'Roboto-Medium');
   assert.equal(fontOf(pieces, '中文'), 'NotoSansSC-Regular');
   assert.equal(fontOf(pieces, '✅'), 'NotoEmoji-Regular');
@@ -146,12 +151,14 @@ test('a reply as a PDF draws arrows, check marks, emoji and Chinese in fonts tha
   assert.match(doc, /Entities: 5\u00a0km — 10€ © 2026 &lt;tag&gt; AT&amp;T\./);
 });
 
-test('a PDF with characters that no font of it has says so when it is saved', async () => {
+test('a PDF with characters that no font of it has says so when it is saved', async t => {
   await addChat('Thai notes', [['user', 'hello in Thai?'], ['assistant', 'In Thai: สวัสดี, said with a smile.']]);
   await quiet();
   const pdf = await download(() => downloadReply('PDF'));
   await toast(/^thai-notes\.pdf downloaded\. The PDF shows ส วั ดี as empty boxes; a Word document shows them\.$/);      // each letter as it is read, with its vowel
-  assert.equal(fontOf(await pdfText(pdf.bytes), 'said with a smile'), 'Roboto-Regular');
+  const pieces = await pdfText(pdf.bytes);
+  if (!pieces) return t.skip('the PDF reader of this test could not be fetched from its CDN');
+  assert.equal(fontOf(pieces, 'said with a smile'), 'Roboto-Regular');
 });
 
 /* ================= tables as an Excel workbook ================= */
