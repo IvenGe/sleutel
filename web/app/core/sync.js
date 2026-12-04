@@ -146,25 +146,44 @@ async function pull() {
   if (again) { again = false; pull(); return; }
   schedule(0);
 }
+// The steps of push. Each sends what was changed here since the last sync, and once the server has it, remembers
+// that it went up.
+async function sendSettings() {
+  const ss = setSig();
+  if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
+}
+async function sendProjects() {
+  const ps = projSig();
+  if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
+}
+// The chats changed here, as they go over the line (put), and the signature of each by its id (sigs). The chat that is
+// being answered right now goes with a later push.
+async function changedChats() {
+  const sigs = {}, put = [];
+  for (const c of app.chats) {
+    if (!syncable(c) || streamingHere(c.id)) continue;
+    const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
+  }
+  return { put, sigs };
+}
+// The changed chats and the ids of the chats deleted here, in one request after the other (uploadBatches says what goes
+// together). After each request, sync remembers what the server now has.
+async function sendChats(put, sigs) {
+  const send = async (p, d) => {
+    await api('POST', '/batch', { put: p, del: d });
+    p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
+  };
+  for (const batch of uploadBatches(put, deletedHere(meta.sig, app.chats), { tooBig: tellTooBig })) await send(batch.put, batch.del);
+}
 async function push() {
   if (!on || paused()) return;
   if (busy) { again = true; return; }
   clearTimeout(timer); busy = true;
   try {
-    const ss = setSig();
-    if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
-    const ps = projSig();
-    if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
-    const sigs = {}, put = [];
-    for (const c of app.chats) {
-      if (!syncable(c) || streamingHere(c.id)) continue;
-      const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
-    }
-    const send = async (p, d) => {
-      await api('POST', '/batch', { put: p, del: d });
-      p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
-    };
-    for (const batch of uploadBatches(put, deletedHere(meta.sig, app.chats), { tooBig: tellTooBig })) await send(batch.put, batch.del);
+    await sendSettings();
+    await sendProjects();
+    const { put, sigs } = await changedChats();
+    await sendChats(put, sigs);
     lastOk = Date.now(); setState('ok');
   } catch (e) { setState(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
   finally { busy = false; }
