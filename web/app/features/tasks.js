@@ -32,7 +32,19 @@ function tasksBlocked() {
   if (S.lock) return 'Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.';
   return '';
 }
-async function saveTasks() { const j = await SYNC.api('PUT', '/tasks', { tasks: taskList }); taskList = j.tasks || []; }
+// Every change to the tasks goes through here. The server keeps the list and takes it back whole, so a change is made
+// to the list as the server has it at that moment, to the task with that id: the row or the editor it comes from may
+// have been drawn from a list that was loaded again since (Run now does that), and another device may have added,
+// changed or deleted a task in the meantime. change(list) changes the list in place and gives false when there is
+// nothing to send, because the task it is about is no longer there. Gives whether the list was sent.
+async function changeTasks(change) {
+  const list = (await SYNC.api('GET', '/tasks')).tasks || [];
+  if (change(list) === false) return false;
+  taskList = (await SYNC.api('PUT', '/tasks', { tasks: list })).tasks || [];
+  return true;
+}
+const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
+// t: the task as its row showed it, or nothing for a new one. Only its id is used to save: see changeTasks.
 function editTask(t) {
   const prov = S.provider === 'local' ? PIDS.find(ready) : S.provider;
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
@@ -42,17 +54,17 @@ function editTask(t) {
       { id: 'time', label: 'Time', type: 'time' },
       { id: 'when', label: 'Repeat', placeholder: 'every day / weekdays / weekend / Mon, Wed, Fri / every hour / once', help: 'Days can be written as Mon, Tue, Wed, Thu, Fri, Sat, Sun.' },
       { id: 'web', label: 'Search the web (yes / no)', placeholder: 'yes', help: `Uses ${t ? modelName(t.provider, t.model) : modelName(prov, prov === S.provider ? S.model : bestModel(prov))}. The result is added to the chat of this task, with a dot in the sidebar.` }],
-    onDelete: t ? async () => { taskList = taskList.filter(x => x !== t); try { await saveTasks(); } catch {} openTasks(); } : null,
+    onDelete: t ? () => deleteTask(t) : null,
     onSave: v => {
       if (!v.title) return 'Give the task a name.'; if (!v.prompt) return 'Write what Sleutel should do.';
       const r = parseRepeat(v.when); if (!r) return 'Write when, for example "weekdays" or "Mon, Wed, Fri".';
       if (!/^\d{1,2}:\d{2}$/.test(v.time || '')) return 'Pick a time.';
       if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
-      const x = t || { id: uid(), provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
-      Object.assign(x, { title: v.title, prompt: v.prompt, time: v.time, repeat: r.repeat, days: r.days || [], web: !/^n/i.test(v.web || 'yes') });
-      if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60);
-      if (!t) taskList.push(x);
-      saveTasks().then(() => { toast('Task saved'); openTasks(); }).catch(() => toast('The task could not be saved. Try again.'));
+      const fields = { title: v.title, prompt: v.prompt, time: v.time, repeat: r.repeat, days: r.days || [], web: !/^n/i.test(v.web || 'yes') };
+      const chatOf = x => { if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60); };
+      const saved = t ? changeTask(t.id, x => { Object.assign(x, fields); chatOf(x); })
+        : changeTasks(list => { const x = { id: uid(), provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...fields }; chatOf(x); list.push(x); });
+      saved.then(sent => { toast(sent ? 'Task saved' : 'This task was deleted in the meantime, so the change was not saved.'); openTasks(); }).catch(() => toast('The task could not be saved. Try again.'));
     } });
 }
 export function openTasks() { openSettingsTab('auto'); }
@@ -60,11 +72,13 @@ export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () =>
 // What this feature has in Settings: a box under its own heading, filled by fillTasks.
 export const tasksSettings = { heading: 'Scheduled tasks', box: 'setTasks', fill: fillTasks };
 const openTaskChat = t => { $('settings').close(); const c = app.chats.find(x => x.id === t.chatId); if (c) openChat(c.id); else toast('The chat appears after the first run.'); };
-const pauseTask = async t => { t.enabled = !t.enabled; try { await saveTasks(); } catch {} openTasks(); };
+// Pause and Resume do what the row said, whatever another device did with the task since the row was drawn.
+const pauseTask = async t => { try { await changeTask(t.id, x => { x.enabled = !t.enabled; }); } catch {} openTasks(); };
 async function deleteTask(t) {
   if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task'))) return;
-  const before = taskList; taskList = taskList.filter(x => x !== t);
-  try { await saveTasks(); toast('Task deleted'); } catch { taskList = before; toast('The task could not be deleted. Try again.'); }
+  // A task that is no longer there is deleted already.
+  try { await changeTasks(list => { const i = list.findIndex(x => x.id === t.id); if (i < 0) return false; list.splice(i, 1); }); toast('Task deleted'); }
+  catch { toast('The task could not be deleted. Try again.'); }
   openTasks();
 }
 // With encryption on, the server runs no task, but the tasks are still there and what they should do is readable on
