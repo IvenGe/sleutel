@@ -105,8 +105,9 @@ setSettingsPages([
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);
-// The buttons, boxes and keys. A feature wires its own controls, and the Settings dialog its key fields. The / list comes
-// before the page: on the message box it has to hear a key before the box grows and before Enter sends the message.
+// The buttons, boxes and keys. A feature wires its own controls, and the Settings dialog its key fields. The / list is
+// wired before the page, so that its listeners on the message box keep their old place, before the one that sets the
+// height. Its key listener captures, so Enter on a line of the list picks that line and never sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 
