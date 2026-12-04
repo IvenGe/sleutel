@@ -1,0 +1,731 @@
+{
+"texts": {
+ "1fe2ad4031": "Conversation:\nUser: say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 runs to the sea and is 189 km long. River 28 runs to the sea and is 196 km long. River 29 runs to the sea and is 203 km long. River 30 runs to the sea and is 210 km long. River 31 runs to the sea and is 217 km long. River 32 runs to the sea and is 224 km long. River 33 runs to the sea and is 231 km long. River 34 runs to the sea and is 238 km long. River 35 runs to the sea and is 245 km long. River 36 runs to the sea and is 252 km long. River 37 runs to the sea and is 259 km long. River 38 runs to the sea and is 266 km long. River 39 runs to the sea and is 273 km long. River 40 runs to the sea and is 280 km long. River 41 runs to the sea and is 287 km long. River 42 runs to the sea and is 294 km long. River 43 runs to the sea and is 301 km long. River 44 runs to the sea and is 308 km long. River 45 runs to the sea and is 315 km long. River 46 runs to the sea and is 322 km long. River 47 runs to the sea and is 329 km long. River 48 runs to the sea and is 336 km long. River 49 runs to the sea and is 343 km long. River 50 runs to the sea and is 350 km long. River 51 runs to the sea and is 357 km long. River 52 runs to the sea and is 364 km long. River 53 runs to the sea and is 371 km long. River 54 runs to the sea and is 378 km long. River 55 runs to the sea and is 385 km long. River 56 runs to the sea and is 392 km long. River 57 runs to the sea and is 399 km long. River 58 runs to the sea and is 406 km long. River 59 runs to the sea and is 413 km long.",
+ "28552a9c34": "say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 runs to the sea and is 189 km long. River 28 runs to the sea and is 196 km long. River 29 runs to the sea and is 203 km long. River 30 runs to the sea and is 210 km long. River 31 runs to the sea and is 217 km long. River 32 runs to the sea and is 224 km long. River 33 runs to the sea and is 231 km long. River 34 runs to the sea and is 238 km long. River 35 runs to the sea and is 245 km long. River 36 runs to the sea and is 252 km long. River 37 runs to the sea and is 259 km long. River 38 runs to the sea and is 266 km long. River 39 runs to the sea and is 273 km long. River 40 runs to the sea and is 280 km long. River 41 runs to the sea and is 287 km long. River 42 runs to the sea and is 294 km long. River 43 runs to the sea and is 301 km long. River 44 runs to the sea and is 308 km long. River 45 runs to the sea and is 315 km long. River 46 runs to the sea and is 322 km long. River 47 runs to the sea and is 329 km long. River 48 runs to the sea and is 336 km long. River 49 runs to the sea and is 343 km long. River 50 runs to the sea and is 350 km long. River 51 runs to the sea and is 357 km long. River 52 runs to the sea and is 364 km long. River 53 runs to the sea and is 371 km long. River 54 runs to the sea and is 378 km long. River 55 runs to the sea and is 385 km long. River 56 runs to the sea and is 392 km long. River 57 runs to the sea and is 399 km long. River 58 runs to the sea and is 406 km long. River 59 runs to the sea and is 413 km long.",
+ "35ebe0dc2e": "# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user likes lists.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are working through a work plan for the user, one step per reply.\nPlan: Two lists\n1. The first list (Ten fruits.) [done]\n2. The second list [now]\n\nDo only step 2 now, completely, and give its full result. Do not start later steps and do not ask whether to continue: the app moves on to the next step by itself. This is the last step.",
+ "3fb5462262": "⟦NAME-1⟧ runs ⟦NAME-2⟧.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- ⟦NAME-1⟧ likes ⟦NAME-2⟧.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nMemory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:\n```memory\n- one short fact per line, written about the user in the third person\n```\nOnly new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block ```forget with the facts to drop.\n\nPrivacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one.\n\n«what the model is told about its sandbox»",
+ "60f6aa55ec": "Answer in English.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user lives in Ghent.\n- The user grows tomatoes.\n\n# Project: Garden\nUse metric units.\n\n# Skill: Plain language\nUse short sentences.\n\n# Skill: Study coach\nAsk one question at a time.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are \"Pragmatist\", one of 3 AI agents (Analyst, Critic, Pragmatist) on a panel that discusses the user's latest message before one final answer is written for the user. Focus on what works in practice: concrete steps, trade-offs, costs, and what the user should actually do.\n\nGive your own answer to the user's latest message. Be concise: at most about 250 words.",
+ "6d4b208562": "You are the router of a chat app. The user allows only these models, listed from cheapest to most expensive:\n1. \"local-test-model\" — runs on the user's own computer: free and private, but no internet, limited reasoning, knowledge may be out of date\n2. \"claude-haiku-5-5\" — Anthropic cloud model, small, cheap and fast, can search the web\n3. \"claude-sonnet-5\" — Anthropic cloud model, mid-sized, medium price, can search the web\n\nPick the cheapest model that will still give a good answer to the user's latest message.\nA local model is fine for greetings, simple stable facts, rewriting, translating or summarising text the user supplied, simple code, simple maths, brainstorming and everyday advice.\nA small cloud model is fine for lookups, short answers that must be right, and simple work that is too long or fiddly for a local model.\nA mid-sized model is right for normal coding and debugging, documents, analysis, explanations of specialised topics and anything with several steps.\nThe strongest model is for difficult reasoning or maths, subtle code problems, architecture and design decisions, legal, medical, financial or security advice where a mistake would matter, long important documents, and follow-ups to a conversation already at that level.\nSet \"web\" to true whenever a good answer depends on current or online information (news, prices, versions, schedules, weather, recent events, \"latest\", \"now\", \"today\", a specific website); then pick a model that can search the web. When you hesitate between two models, pick the stronger one.\n\nReply with JSON only, nothing else: {\"model\":\"<one key from the list>\",\"web\":true or false,\"reason\":\"at most 12 words, in the user's language\"}",
+ "7628e1773e": "Today is «date».\n\nConversation so far:\nUser: say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 2\nAssistant: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 run\n\nLatest message:\nUser: say: Make a python chart of those rivers as a pdf file.",
+ "776954379f": "You shorten a chat conversation so that another AI model can answer the user's next message without reading the whole conversation. Write a compact summary of the conversation so far.\nKeep every fact, decision, name, number, requirement, preference and open question. Keep short code, commands and exact wording the user may refer to literally; describe long code or documents briefly (what they are, what they do, what was changed). Drop greetings, repetition and wording that adds nothing. Do not answer the user. Do not add anything new.\nWrite in the language of the conversation, as plain notes, at most about 250 words.",
+ "85b05569c0": "Answer in English.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user lives in Ghent.\n- The user grows tomatoes.\n\n# Project: Garden\nUse metric units.\n\n# Skill: Plain language\nUse short sentences.\n\n# Skill: Study coach\nAsk one question at a time.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are \"Analyst\", one of 3 AI agents (Analyst, Critic, Pragmatist) on a panel that discusses the user's latest message before one final answer is written for the user. Reason carefully and step by step. Give a thorough, well-founded answer and say what you assume.\n\nGive your own answer to the user's latest message. Be concise: at most about 250 words.",
+ "91183da0fb": "Be kind.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nKeep the answer as short as completeness allows. No preamble, no repeating the question, no closing offers.",
+ "91915fd1e6": "Today is «date».\n\nLatest message:\nUser: say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 2",
+ "948151ad56": "Running code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.",
+ "a9e0b02c2d": "Answer in English.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user lives in Ghent.\n- The user grows tomatoes.\n\n# Project: Garden\nUse metric units.\n\n# Skill: Plain language\nUse short sentences.\n\n# Skill: Study coach\nAsk one question at a time.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are \"Critic\", one of 3 AI agents (Analyst, Critic, Pragmatist) on a panel that discusses the user's latest message before one final answer is written for the user. Be a sharp but fair critic. Look for errors, weak assumptions, missing cases and risks, in the question and in the other answers. Point them out concretely and say how to fix them.\n\nGive your own answer to the user's latest message. Be concise: at most about 250 words.",
+ "ada6bb541c": "Answer in English.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user lives in Ghent.\n\n# Project: Garden\nUse metric units.\n\n# Skill: Plain language\nUse short sentences.\n\n# Skill: Study coach\nAsk one question at a time.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\n# Project files\nPassages from the files of the project \"Garden\" that match the question. Use them when they help and say which file you used. If they don't contain the answer, say so instead of guessing.\n\n<file name=\"tomatoes.txt\">\nTomatoes need six hours of sun a day.\n\n</file>\n\nMemory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:\n```memory\n- one short fact per line, written about the user in the third person\n```\nOnly new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block ```forget with the facts to drop.",
+ "c0be09356d": "River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 runs to the sea and is 189 km long. River 28 runs to the sea and is 196 km long. River 29 runs to the sea and is 203 km long. River 30 runs to the sea and is 210 km long. River 31 runs to the sea and is 217 km long. River 32 runs to the sea and is 224 km long. River 33 runs to the sea and is 231 km long. River 34 runs to the sea and is 238 km long. River 35 runs to the sea and is 245 km long. River 36 runs to the sea and is 252 km long. River 37 runs to the sea and is 259 km long. River 38 runs to the sea and is 266 km long. River 39 runs to the sea and is 273 km long. River 40 runs to the sea and is 280 km long. River 41 runs to the sea and is 287 km long. River 42 runs to the sea and is 294 km long. River 43 runs to the sea and is 301 km long. River 44 runs to the sea and is 308 km long. River 45 runs to the sea and is 315 km long. River 46 runs to the sea and is 322 km long. River 47 runs to the sea and is 329 km long. River 48 runs to the sea and is 336 km long. River 49 runs to the sea and is 343 km long. River 50 runs to the sea and is 350 km long. River 51 runs to the sea and is 357 km long. River 52 runs to the sea and is 364 km long. River 53 runs to the sea and is 371 km long. River 54 runs to the sea and is 378 km long. River 55 runs to the sea and is 385 km long. River 56 runs to the sea and is 392 km long. River 57 runs to the sea and is 399 km long. River 58 runs to the sea and is 406 km long. River 59 runs to the sea and is 413 km long.",
+ "e72697387e": "# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user likes lists.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are working through a work plan for the user, one step per reply.\nPlan: Two lists\n1. The first list (Ten fruits.) [now]\n2. The second list\n\nDo only step 1 now, completely, and give its full result. Do not start later steps and do not ask whether to continue: the app moves on to the next step by itself.",
+ "f0d15fe350": "Answer in English.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- The user lives in Ghent.\n- The user grows tomatoes.\n\n# Project: Garden\nUse metric units.\n\n# Skill: Plain language\nUse short sentences.\n\n# Skill: Study coach\nAsk one question at a time.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nBefore you answer, a panel of AI agents (Analyst, Critic, Pragmatist) discussed the user's latest message. Their discussion:\n\n### «an agent», round 1\nWhen should I plant them?\n\n### «an agent», round 1\nWhen should I plant them?\n\n### «an agent», round 1\nWhen should I plant them?\n\nNow write the final answer for the user. Build on the strongest points, fix the errors the panel found, and where the agents disagree, say briefly which view you follow and why. Answer the user directly; mention the panel only where it helps.\n\nThe user has \"Plan\" open in a canvas next to the chat (document). Its current text:\n<canvas>\nPlant in May.\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.\n\n# Project files\nPassages from the files of the project \"Garden\" that match the question. Use them when they help and say which file you used. If they don't contain the answer, say so instead of guessing.\n\n<file name=\"tomatoes.txt\">\nTomatoes need six hours of sun a day.\n\n</file>\n\nMemory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:\n```memory\n- one short fact per line, written about the user in the third person\n```\nOnly new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block ```forget with the facts to drop.",
+ "f17095fe92": "You plan work for a chat assistant. The assistant will carry out your plan itself, one step per reply, and sees the whole conversation (including earlier steps) at every step.\nTurn the user's latest request into a work plan. Use as few steps as possible, but split big or repetitive work into steps that each fit comfortably in one reply, for example batches of about 10 items, one chapter, one file or one section. Give 2 to 20 steps. If the request is small enough for one good reply, give exactly 1 step.\nEach step gets a short title in the user's language (at most 8 words) and, where useful, one sentence of detail saying exactly what that step must produce.\nReply with JSON only, nothing else: {\"title\":\"<short name for the whole job, in the user's language>\",\"steps\":[{\"title\":\"…\",\"detail\":\"…\"}]}",
+ "f652871752": "⟦NAME-1⟧ runs ⟦NAME-2⟧.\n\n# What you remember about the user\nFrom earlier chats. Use it when it helps; don't recite it.\n- ⟦NAME-1⟧ likes ⟦NAME-2⟧.\n\nRunning code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nMemory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:\n```memory\n- one short fact per line, written about the user in the third person\n```\nOnly new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block ```forget with the facts to drop.\n\nPrivacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one."
+},
+"scenes": {
+"every part: a project with a file, memory and skills, and a fact to remember": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text ada6bb541c»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [{"role":"user","content":[{"type":"text","text":"remember: I grow tomatoes."}]}]
+  }
+ }
+],
+
+"every part: the agents, then the reply with the canvas, the files and the memory hint": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "max_tokens": 3000,
+   "system": "«text 85b05569c0»",
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"remember: I grow tomatoes."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Noted."}]},
+    {"role":"user","content":[{"type":"text","text":"say: When should I plant them?"}]}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "max_tokens": 3000,
+   "system": "«text a9e0b02c2d»",
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"remember: I grow tomatoes."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Noted."}]},
+    {"role":"user","content":[{"type":"text","text":"say: When should I plant them?"}]}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "max_tokens": 3000,
+   "system": "«text 60f6aa55ec»",
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"remember: I grow tomatoes."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Noted."}]},
+    {"role":"user","content":[{"type":"text","text":"say: When should I plant them?"}]}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text f0d15fe350»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"remember: I grow tomatoes."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Noted."}]},
+    {"role":"user","content":[{"type":"text","text":"say: When should I plant them?"}]}
+   ]
+  }
+ }
+],
+
+"every part: the replies as kept": [
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"Noted."}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [
+   {"t":"route","label":"Used 1 passage from the project files","reason":"tomatoes.txt","done":true},
+   {"t":"route","label":"Remembered 1 thing","reason":"The user grows tomatoes.","done":true}
+  ],
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ },
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"When should I plant them?"}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [
+   {
+    "t": "agent",
+    "who": "Analyst",
+    "round": 1,
+    "label": "Analyst, round 1",
+    "reason": "Claude Sonnet 5 (Claude)",
+    "text": "When should I plant them?",
+    "done": true
+   },
+   {"t":"agent","who":"Critic","round":1,"label":"Critic, round 1","reason":"Claude Sonnet 5 (Claude)","text":"When should I plant them?","done":true},
+   {
+    "t": "agent",
+    "who": "Pragmatist",
+    "round": 1,
+    "label": "Pragmatist, round 1",
+    "reason": "Claude Sonnet 5 (Claude)",
+    "text": "When should I plant them?",
+    "done": true
+   },
+   {"t":"route","label":"Used 1 passage from the project files","reason":"tomatoes.txt","done":true}
+  ],
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ }
+],
+
+"a work plan: the question for the plan, and two steps": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "max_tokens": 3000,
+   "system": "«text f17095fe92»",
+   "messages": [{"role":"user","content":[{"type":"text","text":"Make two lists."}]}]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text e72697387e»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"Make two lists."}]},
+    {"role":"assistant","content":[{"type":"text","text":"**Work plan: Two lists**\n\n1. The first list\n2. The second list"}]},
+    {"role":"user","content":[{"type":"text","text":"Step 1 of 2: The first list\nTen fruits."}]}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 35ebe0dc2e»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"Make two lists."}]},
+    {"role":"assistant","content":[{"type":"text","text":"**Work plan: Two lists**\n\n1. The first list\n2. The second list"}]},
+    {"role":"user","content":[{"type":"text","text":"Step 1 of 2: The first list\nTen fruits."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Say \"run: <command>\" and I will run it."}]},
+    {"role":"user","content":[{"type":"text","text":"Step 2 of 2: The second list"}]}
+   ]
+  }
+ }
+],
+
+"a work plan: the last step tried again": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 35ebe0dc2e»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"Make two lists."}]},
+    {"role":"assistant","content":[{"type":"text","text":"**Work plan: Two lists**\n\n1. The first list\n2. The second list"}]},
+    {"role":"user","content":[{"type":"text","text":"Step 1 of 2: The first list\nTen fruits."}]},
+    {"role":"assistant","content":[{"type":"text","text":"Say \"run: <command>\" and I will run it."}]},
+    {"role":"user","content":[{"type":"text","text":"Step 2 of 2: The second list"}]}
+   ]
+  }
+ }
+],
+
+"a work plan: the chat as kept": {
+ "messages": [
+  {"role":"user","content":[{"type":"text","text":"Make two lists."}]},
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"**Work plan: Two lists**\n\n1. The first list\n2. The second list"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "planMsg": true
+  },
+  {"role":"user","planStep":1,"content":[{"type":"text","text":"Step 1 of 2: The first list\nTen fruits."}]},
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Say \"run: <command>\" and I will run it."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  },
+  {"role":"user","planStep":2,"content":[{"type":"text","text":"Step 2 of 2: The second list"}]},
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Say \"run: <command>\" and I will run it."}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn",
+   "versions": [
+    [
+     {
+      "role": "assistant",
+      "content": [{"type":"text","text":"Say \"run: <command>\" and I will run it."}],
+      "provider": "anthropic",
+      "model": "claude-sonnet-5",
+      "usage": {"in":10,"out":5},
+      "effort": "medium",
+      "stopReason": "end_turn"
+     }
+    ],
+    [
+     {
+      "role": "assistant",
+      "content": [{"type":"text","text":"Say \"run: <command>\" and I will run it."}],
+      "provider": "anthropic",
+      "model": "claude-sonnet-5",
+      "usage": {"in":10,"out":5},
+      "effort": "medium",
+      "stopReason": "end_turn"
+     }
+    ]
+   ],
+   "vi": 1
+  }
+ ],
+ "plan": {"title":"Two lists","state":"done","steps":[["The first list","Ten fruits.","done"],["The second list","","done"]]}
+},
+
+"the mask: the reply and the second model": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-haiku-5-5",
+   "max_tokens": 8000,
+   "system": "«text f652871752»",
+   "messages": [{"role":"user","content":[{"type":"text","text":"say: Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]}]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 3fb5462262»",
+   "tools": [
+    {
+     "name": "run_command",
+     "description": "Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {"type":"string","description":"The bash command or script to run."},
+       "timeout_seconds": {"type":"integer","description":"Time limit, 1 to 90 seconds (default 60)."}
+      },
+      "required": ["command"]
+     }
+    }
+   ],
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [{"role":"user","content":[{"type":"text","text":"say: Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]}]
+  }
+ }
+],
+
+"the mask: a command with a private value, and the second model": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-haiku-5-5",
+   "max_tokens": 8000,
+   "system": "«text f652871752»",
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"say: Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"assistant","content":[{"type":"text","text":"Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"user","content":[{"type":"text","text":"run: echo ⟦NAME-2⟧"}]}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 3fb5462262»",
+   "tools": [
+    {
+     "name": "run_command",
+     "description": "Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {"type":"string","description":"The bash command or script to run."},
+       "timeout_seconds": {"type":"integer","description":"Time limit, 1 to 90 seconds (default 60)."}
+      },
+      "required": ["command"]
+     }
+    }
+   ],
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"say: Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"assistant","content":[{"type":"text","text":"Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"user","content":[{"type":"text","text":"run: echo ⟦NAME-2⟧"}]},
+    {
+     "role": "assistant",
+     "content": [{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo ⟦NAME-2⟧","timeout_seconds":60}}]
+    },
+    {
+     "role": "user",
+     "content": [{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nran: echo ⟦NAME-2⟧\n\n--- stderr ---\n"}]
+    }
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 3fb5462262»",
+   "tools": [
+    {
+     "name": "run_command",
+     "description": "Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {"type":"string","description":"The bash command or script to run."},
+       "timeout_seconds": {"type":"integer","description":"Time limit, 1 to 90 seconds (default 60)."}
+      },
+      "required": ["command"]
+     }
+    }
+   ],
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"say: Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"assistant","content":[{"type":"text","text":"Does ⟦NAME-2⟧ suit ⟦NAME-1⟧?"}]},
+    {"role":"user","content":[{"type":"text","text":"run: echo ⟦NAME-2⟧"}]}
+   ]
+  }
+ }
+],
+
+"the mask: the replies as kept": [
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"Does Linux suit Jan Peeters?"}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [{"t":"route","label":"Masked 2 private values","reason":"2 new","done":true}],
+  "compare": [{"prov":"anthropic","model":"claude-haiku-5-5","text":"Does Linux suit Jan Peeters?"}],
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ },
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"Result: exit code: 0\n--- stdout ---\nran: echo Linux\n\n--- stderr ---\n"}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [
+   {"t":"route","label":"Masked 2 private values","reason":"","done":true},
+   {"t":"cmd","command":"echo Linux","done":true,"output":"ran: echo Linux\n","exit":0,"ms":12,"note":""}
+  ],
+  "compare": [{"prov":"anthropic","model":"claude-haiku-5-5","text":"I have no run_command tool in this chat."}],
+  "usage": {"in":20,"out":10},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ }
+],
+
+"extreme saving: a question that asks for no hint": [
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": false,
+   "temperature": 0,
+   "max_tokens": 1500,
+   "messages": [{"role":"system","content":"«text 6d4b208562»"},{"role":"user","content":"«text 91915fd1e6»"}]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "Be kind.\n\nKeep the answer as short as completeness allows. No preamble, no repeating the question, no closing offers.",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [{"role":"user","content":[{"type":"text","text":"«text 28552a9c34»"}]}]
+  }
+ }
+],
+
+"extreme saving: a question that asks for code, a file and a picture": [
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": false,
+   "temperature": 0,
+   "max_tokens": 1500,
+   "messages": [{"role":"system","content":"«text 6d4b208562»"},{"role":"user","content":"«text 7628e1773e»"}]
+  }
+ },
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": false,
+   "temperature": 0,
+   "max_tokens": 2500,
+   "messages": [{"role":"system","content":"«text 776954379f»"},{"role":"user","content":"«text 1fe2ad4031»"}]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 91183da0fb»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [
+    {"role":"user","content":[{"type":"text","text":"Notes on our conversation so far (shortened to save tokens):\nThe user listed sixty rivers."}]},
+    {"role":"assistant","content":[{"type":"text","text":"«text c0be09356d»"}]},
+    {"role":"user","content":[{"type":"text","text":"say: Make a python chart of those rivers as a pdf file."}]}
+   ]
+  }
+ }
+],
+
+"extreme saving: the replies as kept": [
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"«text c0be09356d»"}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [
+   {"t":"route","label":"Sent to Claude Sonnet 5","reason":"a long text","done":true},
+   {"t":"route","label":"Sent as it is","reason":"too short to shorten","done":true}
+  ],
+  "routed": "cloud",
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ },
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"Make a python chart of those rivers as a pdf file."}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [
+   {"t":"route","label":"Sent to Claude Sonnet 5","reason":"a long text","done":true},
+   {"t":"route","label":"Shortened the conversation on your computer","reason":"about 1,353 → 689 tokens","done":true}
+  ],
+  "routed": "cloud",
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn"
+ }
+],
+
+"the cloud model instead: the local model answers": [
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": false,
+   "temperature": 0,
+   "max_tokens": 1500,
+   "messages": [{"role":"system","content":"«text 6d4b208562»"},{"role":"user","content":"Today is «date».\n\nLatest message:\nUser: say: Hello."}]
+  }
+ },
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": true,
+   "stream_options": {"include_usage":true},
+   "messages": [{"role":"system","content":"«text 948151ad56»"},{"role":"user","content":"say: Hello."}],
+   "reasoning_effort": "medium"
+  }
+ }
+],
+
+"the cloud model instead: asked again without the router": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 948151ad56»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [{"role":"user","content":[{"type":"text","text":"say: Hello."}]}]
+  }
+ }
+],
+
+"the cloud model instead: the reply as kept": [
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"Hello."}],
+  "provider": "anthropic",
+  "model": "claude-sonnet-5",
+  "steps": [{"t":"route","label":"Sent to Claude Sonnet 5","reason":"because you asked for it","done":true}],
+  "usage": {"in":10,"out":5},
+  "effort": "medium",
+  "stopReason": "end_turn",
+  "versions": [
+   [
+    {
+     "role": "assistant",
+     "content": [{"type":"text","text":"Hello."}],
+     "provider": "local",
+     "model": "local-test-model",
+     "steps": [{"t":"route","label":"Answered by your local model","reason":"a greeting","done":true}],
+     "routed": "local",
+     "usage": {"in":10,"out":5},
+     "effort": "medium",
+     "stopReason": "stop"
+    }
+   ],
+   [
+    {
+     "role": "assistant",
+     "content": [{"type":"text","text":"Hello."}],
+     "provider": "anthropic",
+     "model": "claude-sonnet-5",
+     "steps": [{"t":"route","label":"Sent to Claude Sonnet 5","reason":"because you asked for it","done":true}],
+     "usage": {"in":10,"out":5},
+     "effort": "medium",
+     "stopReason": "end_turn"
+    }
+   ]
+  ],
+  "vi": 1
+ }
+],
+
+"a link: the router, then the reply with the page": [
+ {
+  "to": "local /local/v1/chat/completions",
+  "headers": {"content-type":"application/json"},
+  "body": {
+   "model": "local-test-model",
+   "stream": false,
+   "temperature": 0,
+   "max_tokens": 1500,
+   "messages": [
+    {"role":"system","content":"«text 6d4b208562»"},
+    {"role":"user","content":"Today is «date».\n\nLatest message:\nUser: say: What does https://rivers.example.com/scheldt say?"}
+   ]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-haiku-5-5",
+   "stream": true,
+   "system": "«text 948151ad56»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"low"},
+   "max_tokens": 10192,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "<web_page url=\"https://rivers.example.com/scheldt\" title=\"Rivers of Belgium\">\nThe Scheldt is 350 km long.\n</web_page>"
+      },
+      {"type":"text","text":"say: What does https://rivers.example.com/scheldt say?"}
+     ]
+    }
+   ]
+  }
+ }
+],
+
+"a link: the reply as kept": [
+ {
+  "role": "assistant",
+  "content": [{"type":"text","text":"What does https://rivers.example.com/scheldt say?"}],
+  "provider": "anthropic",
+  "model": "claude-haiku-5-5",
+  "steps": [
+   {"t":"route","label":"Read rivers.example.com","reason":"Rivers of Belgium","done":true},
+   {"t":"route","label":"Sent to Claude Haiku 5.5","reason":"a page to read","done":true}
+  ],
+  "routed": "cloud",
+  "usage": {"in":10,"out":5},
+  "effort": "low",
+  "stopReason": "end_turn"
+ }
+],
+
+"no web search: the request": [
+ {
+  "to": "deepseek /deepseek/chat/completions",
+  "headers": {"content-type":"application/json","authorization":"Bearer sk-test-deepseek"},
+  "body": {
+   "model": "deepseek-flash",
+   "stream": true,
+   "stream_options": {"include_usage":true},
+   "messages": [{"role":"system","content":"«text 948151ad56»"},{"role":"user","content":"say: Without them then."}],
+   "reasoning_effort": "medium"
+  }
+ }
+],
+
+"after a reply: the reply and the name of the chat": [
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-sonnet-5",
+   "stream": true,
+   "system": "«text 948151ad56»",
+   "thinking": {"type":"adaptive","display":"summarized"},
+   "output_config": {"effort":"medium"},
+   "max_tokens": 14192,
+   "messages": [{"role":"user","content":[{"type":"text","text":"say: Hello there. How are you?"}]}]
+  }
+ },
+ {
+  "to": "anthropic /anthropic/v1/messages",
+  "headers": {"content-type":"application/json","x-api-key":"included","anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+  "body": {
+   "model": "claude-haiku-5-5",
+   "max_tokens": 30,
+   "system": "You name conversations. Reply with a title of 2 to 6 words in the same language as the user message. No quotes, no final punctuation, nothing else.",
+   "messages": [{"role":"user","content":"User message:\nsay: Hello there. How are you?\n\nStart of the reply:\nHello there. How are you?\n\nTitle:"}]
+  }
+ }
+],
+
+"after a reply: what was read aloud, counted and named": {
+ "spoken": ["Hello there. ","How are you?"],
+ "title": "Test chat",
+ "spend": {"anthropic::claude-sonnet-5":{"in":10,"out":5,"n":1}},
+ "replies": [
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Hello there. How are you?"}],
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "usage": {"in":10,"out":5},
+   "effort": "medium",
+   "stopReason": "end_turn"
+  }
+ ]
+}
+}
+}
