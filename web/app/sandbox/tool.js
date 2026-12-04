@@ -100,10 +100,11 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
         files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
-      if (r.step !== 'image') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
+      // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
+      if (r.step !== 'image' && r.step !== 'queue') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
       // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
-      st.wait = r.setup !== 'running' ? 'Setup finished.'
+      st.wait = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? 'Another command is still running in this sandbox. This one runs when it is done.'
         : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
       if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
       if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);

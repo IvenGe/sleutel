@@ -7,13 +7,13 @@ const createRoutes = require('../../lib/routes');
 const createQueue = require('../../lib/queue');
 const { boxName } = require('../../lib/sandbox');
 const { fail } = require('../../lib/util');
-const { settle, aSpec } = require('./fakes');
+const { settle, aSpec, fakeClock } = require('./fakes');
 
 const ANN = 'aaaaaaaa1111', BOB = 'bbbbbbbb2222', BOX = 'sbx-0123456789abcdef0123';
 // asked: what the parts behind the routes were asked, in order. runs: the commands that are running; each one
-// ends when the test calls its end(answer).
+// ends when the test calls its end(answer). waits: [ms, end] of each wait for a turn; end() says the time is up.
 function setup() {
-  const asked = [], runs = [], queue = createQueue();
+  const asked = [], runs = [], waits = [], clock = fakeClock(), queue = createQueue({ sleep: ms => new Promise(end => waits.push([ms, end])) });
   const part = name => async b => { asked.push([name, b]); return { from: name }; };
   const routes = createRoutes({
     status: part('status'), stop: part('stop'), bootLog: part('bootLog'), queued: queue.queued,
@@ -23,7 +23,7 @@ function setup() {
       if (env && env.id === 'broken') throw fail(400, 'The environment has no valid id.');
       return aSpec(env || {});
     },
-    run: (b, spec, ctl) => new Promise(end => { asked.push(['run', b.command]); runs.push({ b, spec, ctl, end }); }),
+    run: (b, spec, ctl) => new Promise(end => { asked.push(['run', b.command]); runs.push({ b, spec, ctl, end }); }), clock,
   });
   // Asks one route and gives what it answered: ['json', code, object] or ['download', size, what was written].
   // leave(): the one who asked goes away. bodyDone: how often the route said that it is done with the files.
@@ -31,7 +31,7 @@ function setup() {
   const answerTo = out => ({ json: (code, obj) => { out.answer = ['json', code, obj]; },
     download: size => { out.answer = ['download', size, '']; return { end: text => { out.answer[2] += text; } }; }, onLeave: fn => { out.leave = fn; }, bodyDone: () => { out.bodyDone++; } });
   const answer = async (path, b) => { const out = await ask(path, b); await out.done; return out.answer; };
-  return { asked, runs, busy: queue.busy, routes, ask, answer };
+  return { asked, runs, waits, clock, busy: queue.busy, routes, ask, answer };
 }
 
 test('the routes of the runner', () => {
@@ -88,8 +88,8 @@ test('/run checks the environment, runs the command in the sandbox of the chat a
   const [running] = r.runs;
   assert.equal(running.b, b);
   assert.deepEqual(running.spec, aSpec({ id: 'work', net: 'open' }));
-  assert.deepEqual(Object.keys(running.ctl), ['gone', 'stop', 'filesIn']);
-  assert.deepEqual([running.ctl.gone, running.ctl.stop], [false, null]);
+  assert.deepEqual(Object.keys(running.ctl), ['gone', 'stop', 'filesIn', 'came']);
+  assert.deepEqual([running.ctl.gone, running.ctl.stop, running.ctl.came], [false, null, r.clock()], 'came: what the time it may take counts from');
   running.ctl.filesIn();
   assert.equal(out.bodyDone, 1, 'the part that runs it can say when the files that came along are in the sandbox');
   assert.equal(r.busy.has(boxName(ANN, running.spec, 'chat-1')), true, 'the sandbox has work while the command runs');
@@ -120,6 +120,26 @@ test('/run: two commands for one sandbox run one after the other', async () => {
   assert.deepEqual(r.asked.filter(a => a[0] === 'run'), [['run', 'sleep 5'], ['run', 'ls']]);
   r.runs[1].end({ exit: 0 }); await second.done;
   assert.deepEqual([first.answer, second.answer], [['json', 200, { exit: 0 }], ['json', 200, { exit: 0 }]]);
+});
+
+// It would otherwise run on after the API gave up on it (after 110 seconds), unseen and not in the activity log.
+test('/run: a command that does not get its turn in time is not run; the page hears that it can ask again', async () => {
+  const r = setup(), b = { owner: ANN, session: 'chat-1' };
+  const first = await r.ask('/run', { ...b, command: 'sleep 85' }), second = await r.ask('/run', { ...b, command: 'ls' });
+  await settle();
+  assert.deepEqual(r.waits.map(w => w[0]), [20000], 'the second waits twenty seconds at most');
+  r.waits[0][1](); await second.done;
+  assert.deepEqual(second.answer, ['json', 200, { env: 'default', setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' }]);
+  r.runs[0].end({ exit: 0 }); await first.done; await settle();
+  assert.deepEqual(r.asked.filter(a => a[0] === 'run'), [['run', 'sleep 85']], 'and it does not run later either');
+  assert.equal(r.busy.has(boxName(ANN, aSpec(), 'chat-1')), false);
+});
+
+test('/run: the longer a command may take, the shorter it waits for its turn, so that both fit in the time of a request', async () => {
+  const r = setup(), b = { owner: ANN, session: 'chat-1', command: 'ls' };
+  await r.ask('/run', { ...b, command: 'sleep 85' }); await settle();
+  for (const timeout of [undefined, 1, 70, 75, 89, 90, 600]) { await r.ask('/run', { ...b, timeout }); await settle(); }
+  assert.deepEqual(r.waits.map(w => w[0]), [20000, 20000, 20000, 15000, 1000, 0, 0]);
 });
 
 test('/run: other chats, other environments and other users do not wait', async () => {

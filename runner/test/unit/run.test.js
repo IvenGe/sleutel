@@ -139,6 +139,14 @@ test('when the scripts get ready during the wait, the command runs if it still f
   assert.deepEqual([s.exec.calls, st.booted], [[], false]);
 });
 
+test('the time a request may take counts from when it came in, so also the time it waited for its turn', async () => {
+  const r = setup(); fresh(r);
+  r.boot = { state: 'running', log: '' }; r.afterWait = { state: 'ok', log: 'done' }; r.waited = 5000;
+  const ctl = { gone: false, stop: null, came: r.clock() - 15000 };                  // it waited 15 seconds for another command
+  assert.deepEqual(await r.run(ask({ timeout: 70 }), aSpec(), ctl), { ...ABOUT, setup: 'ready', log: 'done' }, '15 + 5 + 70 is more than 85');
+  assert.deepEqual(r.exec.calls, []);
+});
+
 test('scripts that failed are reported once, with their exit code and what they wrote; after that commands run', async () => {
   const r = setup(), st = fresh(r);
   r.boot = { state: 'failed', code: 2, log: 'pip: no such package', told: false };

@@ -51,6 +51,42 @@ test('a sandbox has work from the moment a command is queued until its last one 
   assert.equal(busy.has('box-1'), false);
 });
 
+// A sleep that ends when the test says so: waits holds [ms, end] for every wait that was asked for.
+function handSleep() {
+  const waits = [], sleep = ms => new Promise(end => waits.push([ms, end]));
+  return Object.assign(sleep, { waits });
+}
+const late = () => ({ notYet: true });
+
+test('a command that does not get its turn in time is not run, and the answer says so', async () => {
+  const sleep = handSleep(), { queued, busy } = createQueue({ sleep }), seen = [], a = job('a', seen), b = job('b', seen), c = job('c', seen);
+  const first = queued('box-1', a.run, { waitMs: 20000, late });
+  assert.deepEqual(sleep.waits, [], 'the first one does not wait, so no time is set for it');
+  const second = queued('box-1', b.run, { waitMs: 20000, late });
+  await settle(); assert.deepEqual(sleep.waits.map(w => w[0]), [20000]);
+  sleep.waits[0][1]();                                               // twenty seconds later, a is still running
+  assert.deepEqual(await second, { notYet: true });
+  const third = queued('box-1', c.run, { waitMs: 20000, late });
+  await settle(); a.end('answer of a'); await settle();
+  assert.equal(await first, 'answer of a');
+  assert.deepEqual(seen, ['a starts', 'a ends', 'c starts'], 'b never runs, and c waited for a, not for b');
+  assert.equal(busy.has('box-1'), true);
+  c.end('answer of c'); assert.equal(await third, 'answer of c');
+  assert.equal(busy.has('box-1'), false);
+});
+
+test('a command whose turn comes in time runs, and its answer or its failure is its own', async () => {
+  const sleep = handSleep(), { queued } = createQueue({ sleep }), seen = [], a = job('a', seen), b = job('b', seen), c = job('c', seen);
+  queued('box-1', a.run, { waitMs: 20000, late });
+  const second = queued('box-1', b.run, { waitMs: 20000, late }), third = queued('box-1', c.run, { waitMs: 20000, late });
+  await settle(); a.end(); await settle();
+  sleep.waits[0][1]();                                               // b's time is up, but b runs already
+  await settle(); b.end('answer of b');
+  assert.equal(await second, 'answer of b');
+  await settle(); c.fail(new Error('c went wrong'));
+  await assert.rejects(third, /c went wrong/);
+});
+
 test('the other parts can only ask whether a sandbox has work', () => {
   const { busy } = createQueue();
   assert.deepEqual(Object.keys(busy), ['has']);

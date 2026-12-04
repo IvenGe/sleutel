@@ -11,7 +11,7 @@ const createHttp = require('../../lib/http');
 const createRoutes = require('../../lib/routes');
 const createQueue = require('../../lib/queue');
 const { fail } = require('../../lib/util');
-const { settle, fakeLog, aSpec } = require('./fakes');
+const { settle, fakeLog, aSpec, fakeClock, endlessSleep } = require('./fakes');
 
 const TOKEN = 'the-shared-secret', ANN = 'aaaaaaaa1111';
 // Starts a server with these routes for one test. Gives { ask, log }.
@@ -252,14 +252,15 @@ test('a large body that waits too long for its turn gets a 503, and the turn is 
 
 /* ---------------- with the real routes and the real queue ---------------- */
 
-// The parts behind the routes: each says who it is. A command runs until the test calls its end().
+// The parts behind the routes: each says who it is. A command runs until the test calls its end(). A command that
+// waits for its turn here always gets it in time.
 function layer(t) {
-  const asked = [], runs = [], queue = createQueue();
+  const asked = [], runs = [], queue = createQueue({ sleep: endlessSleep() });
   const routes = createRoutes({
     status: async b => ({ ok: true, for: b.owner }), stop: async () => ({ ok: true, removed: 1 }), bootLog: async () => ({ state: 'ok', log: 'done' }),
     readFile: async (b, download) => { if (b.path !== 'a.txt') throw fail(404, 'not found'); download(8).end('contents'); },
     normSpec: async env => { if (env && env.net === 'everything') throw fail(400, 'The network setting of this environment is not valid.'); return aSpec(env || {}); },
-    run: (b, spec, ctl) => new Promise(end => { asked.push(b.command); runs.push({ ctl, end }); }), queued: queue.queued });
+    run: (b, spec, ctl) => new Promise(end => { asked.push(b.command); runs.push({ ctl, end }); }), queued: queue.queued, clock: fakeClock() });
   return serve(t, routes).then(s => ({ ...s, asked, runs }));
 }
 

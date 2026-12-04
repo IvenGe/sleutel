@@ -51,7 +51,9 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
       try {
         r = await fetch(runnerUrl + '/' + what, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': runnerToken }, body: JSON.stringify(fwd), signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), left.signal]) });
         buf = Buffer.from(await r.arrayBuffer());
-      } catch {
+      } catch (e) {
+        // The runner took the request but did not answer in time: a command may have run, at least in part, so it is logged.
+        if (!left.signal.aborted && kind.logged && e && e.name === 'TimeoutError') record(a.dir, what, fwd, 504, Buffer.from(JSON.stringify({ error: `no answer within ${Math.round(timeoutMs / 1000)} seconds; it may have run in part` })));
         if (!left.signal.aborted) return reply(502, { error: 'The sandbox service is not reachable.' });
         if (kind.loggedWhenLeft) record(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
         return;

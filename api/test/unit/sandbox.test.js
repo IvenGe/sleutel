@@ -124,6 +124,18 @@ test('a runner that cannot be reached is a 502, and nothing is logged', async ()
   assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' }); assert.deepEqual(recorded, []);
 });
 
+test('a command the runner does not answer in time is a 502 as well, but it is logged: it may have run', async () => {
+  const late = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const { post, recorded } = setup({ answer: late });
+  const r = await post('run', { session: 'chat-1', command: 'sleep 200' });
+  assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' });
+  assert.equal(recorded.length, 1);
+  assert.deepEqual(recorded[0].slice(0, 2), ['/data/users/0123abcd', 'run']); assert.equal(recorded[0][2].command, 'sleep 200'); assert.equal(recorded[0][3], 504);
+  assert.equal(recorded[0][4].toString(), '{"error":"no answer within 110 seconds; it may have run in part"}');
+  const status = setup({ answer: late });
+  await status.post('status', {}); assert.deepEqual(status.recorded, [], 'what is not logged anyway is not logged now either');
+});
+
 test('when the caller gives up on a command, the runner is told, and the log says it was cancelled', async () => {
   const { post, recorded, hold, sent } = setup(); hold();
   const res = fakeRes(), going = post('run', { session: 'chat-1', command: 'sleep 60' }, { res });

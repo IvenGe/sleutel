@@ -3,7 +3,7 @@
 // then the sandbox, the files that came along, the scripts of the environment, and then the command itself, with
 // a time limit and a way to stop it. It also says what happened when things went wrong on the way (the workspace
 // over its disk limit, the sandbox out of processes, the network proxy refusing a host).
-const { boxName, TMP } = require('./sandbox');
+const { boxName, commandSec, TMP } = require('./sandbox');
 const { fail } = require('./util');
 
 // Stops a command that is running: its shell wrote "<mark> <pid>" before it became "timeout", which leads a process
@@ -25,7 +25,8 @@ exit 0`;
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
   disks, started, lastUse, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
-  // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped.
+  // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped. ctl.came:
+  // when the request came in, before it waited for its turn; the time it may take in all counts from then.
   const cancelled = ctl => { if (ctl && ctl.gone) throw fail(499, 'The request was cancelled.'); };
   async function run(b, spec, ctl) {
     const name = boxName(b.owner, spec, b.session);
@@ -44,13 +45,13 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     }
   }
   async function runOnce(b, spec, swept, ctl) {
-    const began = clock(), { name, gen, up } = await ensure(b.owner, b.session, spec);
+    const began = (ctl && ctl.came) || clock(), { name, gen, up } = await ensure(b.owner, b.session, spec);
     const about = { box: name, env: spec.id, gen, up }, w = disks.get(name);
     // The client left files out because it sent them before, but to a workspace that is gone by now: ask for them.
     if (+b.has > 0 && b.gen !== gen) return { ...about, resend: true };
     if (b.files && b.files.length) await putFiles(name, b.files);
     b.files = null; if (ctl && ctl.filesIn) ctl.filesIn();               // they are in the sandbox: their memory is free
-    const t = Math.max(1, Math.min(+b.timeout || 60, 600));
+    const t = commandSec(b);
     // Scripts first. Waiting for them and running the command must fit in one request together; if not, the
     // command is left for the next request, so that every request ends in time.
     const st = started.get(name);

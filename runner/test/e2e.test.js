@@ -132,6 +132,22 @@ t('a command is stopped when the one who asked for it leaves, and jobs stay', as
   assert.strictEqual((await run('ls /tmp/second 2>/dev/null | wc -l; job stop keep > /dev/null')).stdout, '0\n');
 });
 
+// The API gives up on a request after 110 seconds. A command that waited for another one in its sandbox used to run
+// on after that, unseen; now it waits as long as it can still run in full after it, and the page asks again.
+t('a command that waits for another one in its sandbox does not wait past the time of a request', async () => {
+  const session = 'chat-queue', first = run('sleep 30; echo first', { session });
+  await sleep(1500);
+  const t0 = Date.now(), second = await post('run', { owner: ME, session, command: 'touch /workspace/second-ran' });
+  assert.ok(Date.now() - t0 < 25000, `it waited ${Date.now() - t0} ms`);
+  assert.deepStrictEqual([second.status, second.json.setup, second.json.step, second.json.gen], [200, 'running', 'queue', 'none'], JSON.stringify(second.json));
+  const t1 = Date.now(), long = await post('run', { owner: ME, session, command: 'touch /workspace/second-ran', timeout: 90 });
+  assert.ok(Date.now() - t1 < 3000 && long.json.step === 'queue', 'one that may take 90 seconds does not wait at all');
+  const a = await first;
+  assert.strictEqual(a.stdout, 'first\n');
+  assert.strictEqual((await run('ls /workspace/second-ran 2>/dev/null | wc -l', { session })).stdout, '0\n', 'neither of them ran after the first one');
+  await post('stop', { owner: ME, box: a.box });
+});
+
 t('files go in and come out, and only for their owner', async () => {
   const r = await run('cat "/workspace/data/note one.txt"; mkdir -p /workspace/out/sub; echo deep > /workspace/out/sub/d.txt', { files: [{ name: '../../etc/note one.txt', b64: Buffer.from('hello\n').toString('base64') }] });
   assert.strictEqual(r.stdout, 'hello\n'); assert.deepStrictEqual(r.files, [{ path: 'sub/d.txt', size: 5 }]);

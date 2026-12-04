@@ -660,6 +660,28 @@ test('when a sandbox was replaced behind the back of the page, the files are sen
   assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('5\n') + '\n--- files in /workspace/out ---\nagain.txt (11 bytes)']);
 });
 
+// The server lets a command wait for one that runs in the same sandbox (of another chat in a shared environment, or
+// of the terminal) for twenty seconds at most; then it tells the page to ask again, as while a setup script runs.
+test('a command that had to wait for another one in its sandbox is asked for again, with the files of the first try', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'waited.txt', mimeType: 'text/plain', buffer: Buffer.from('it waited\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  let first = true;
+  await page.route('**/api/sandbox/run', route => {
+    if (!first) return route.continue();
+    first = false;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ env: 'default', setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' }) });
+  });
+  try {
+    const n = runs().length;
+    await say('run: cat /workspace/data/waited.txt');
+    await page.waitForFunction(() => /^Another command is still running in this sandbox\. This one runs when it is done\.$/.test(([...document.querySelectorAll('.msg-assistant')].pop().querySelector('.cmd-body pre:not(.cmd-in)') || {}).textContent || ''), null, { timeout: 10000, polling: 50 });
+    await ended();
+    const mine = runs().slice(n).map(c => c.body);
+    assert.deepEqual(mine.map(b => [b.files.map(f => f.name), b.has]), [[['waited.txt'], 5], [['waited.txt'], 5]], 'the second try is the first one again');
+    assert.deepEqual(results().map(main), [ok('it waited\n')]);
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
 test('a second device of the same person sees the steps of a reply and gets its files', { skip }, async () => {
   // The page saves a chat on the server a moment after its reply has ended; the other device is opened after that.
   const saved = page.waitForRequest(r => /\/api\/batch$/.test(r.url()) && (r.postData() || '').includes('for-another-device.txt ('), { timeout: 20000 });

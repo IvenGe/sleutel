@@ -210,6 +210,9 @@ running `install.sh` again does not make every environment install its packages 
 - A sandbox that ran out of processes (a fork bomb) is cleaned out instead of left unusable.
 - A command stops when the one who asked for it leaves (Stop in the app, a closed page), with what it started in
   the foreground. Background jobs of the `job` helper stay.
+- A sandbox runs one command at a time. One that comes while another runs (a second chat in a shared workspace,
+  the terminal) waits at most 20 seconds, less when it may take long itself, so that it still fits in the time the
+  API gives a request; then the app hears that it has not run yet and asks again a moment later.
 - Extra packages are the one thing that is installed as root, so that is kept apart: a container of its own from
   the image, without anybody's files, on the firewalled sandbox network, with only the rights a package manager
   needs, for at most `BUILD_MAX_MIN` minutes. Of the request only package names reach it, after a check that
