@@ -19,6 +19,8 @@
 const { parseRule, REGISTRIES } = require('./hosts');
 const { fail } = require('./util');
 
+// The most hosts the user may put on the list of an environment; the package registries come on top.
+const MAX_HOSTS = 300;
 // In a sandbox with "limited" network, this turns the proxy socket into an HTTP proxy on 127.0.0.1:3128.
 const FORWARD = 'while :; do socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; sleep 1; done & exec sleep infinity';
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map(k => `${k}=http://127.0.0.1:3128`).concat('NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1');
@@ -38,8 +40,10 @@ module.exports = function createNets({ ALLOW_OPEN, NET, egress }) {
     ...none,
     refusal: () => egress.up() ? '' : egress.installed ? 'Limited network access is not available right now: the network proxy on the server is not running.' : 'Limited network access is not installed on this server. Run install.sh again.',
     hosts(e) {
-      const rules = [];
-      for (const h of [...(e.registries ? REGISTRIES : []), ...(Array.isArray(e.hosts) ? e.hosts : [])].slice(0, 300)) {
+      const asked = Array.isArray(e.hosts) ? e.hosts : [], rules = [];
+      // A longer list is refused, not cut short: the hosts at its end would be refused later without a word.
+      if (asked.length > MAX_HOSTS) throw fail(400, `The network list can have at most ${MAX_HOSTS} hosts; this one has ${asked.length}. Remove the ones that are not needed.`);
+      for (const h of [...(e.registries ? REGISTRIES : []), ...asked]) {
         const r = parseRule(h); if (!r) throw fail(400, `"${String(h).slice(0, 80)}" is not a host name the network list can use. Write it like example.com or *.example.com.`);
         if (!rules.includes(r.text)) rules.push(r.text);
       }

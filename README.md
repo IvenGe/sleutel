@@ -126,11 +126,11 @@ every command the browser sends its description along, and the runner checks and
 | Start folder | Where commands start, for example `/workspace/project`. Until that folder exists they start in `/workspace`. |
 | Sandboxes | *One per chat* (thrown away with its files after a while without use) or *one shared workspace* that all chats in the environment use and that is kept on the server until you reset it. |
 | Storage | In memory (RAM disks that take their room from the sandbox's memory: /workspace up to half of it, the home folder a quarter, /tmp an eighth) or on disk with a size limit. A shared workspace is always on disk. |
-| Network | *No network*, *limited* (only the listed hosts, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
+| Network | *No network*, *limited* (only the listed hosts, at most 300, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
 | Memory, CPU, processes, idle time | Within what the server allows. |
 | Setup script | Runs once, when the workspace is made: clone a repository, install packages. Progress shows in the chat, and the log is in Settings. A script that fails is tried again at the next start of the sandbox, so write it so that it can run twice. |
 | Start script | Runs every time the sandbox starts: start a database, for example. |
-| Variables | Set for every command. Not for passwords or keys: they are stored with the settings. |
+| Variables | Set for every command, at most 50. Not for passwords or keys: they are stored with the settings. |
 | Ask before a command runs | For this environment only: never, always, or for risky commands. Left alone, the general setting counts. |
 | Notes for the model | Added to what the model is told about its sandbox: where the code is, how to build and test it. |
 
