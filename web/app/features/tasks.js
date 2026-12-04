@@ -4,7 +4,7 @@ import { PIDS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { toast } from '../ui/toast.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
@@ -56,11 +56,32 @@ function editTask(t) {
     } });
 }
 export function openTasks() { openSettingsTab('auto'); }
+const openTaskChat = t => { $('settings').close(); const c = app.chats.find(x => x.id === t.chatId); if (c) openChat(c.id); else toast('The chat appears after the first run.'); };
+const pauseTask = async t => { t.enabled = !t.enabled; try { await saveTasks(); } catch {} openTasks(); };
+async function deleteTask(t) {
+  if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task'))) return;
+  const before = taskList; taskList = taskList.filter(x => x !== t);
+  try { await saveTasks(); toast('Task deleted'); } catch { taskList = before; toast('The task could not be deleted. Try again.'); }
+  openTasks();
+}
+// With encryption on, the server runs no task, but the tasks are still there and what they should do is readable on
+// the server: they are listed to be paused or deleted. Changing them would write readable text again, so not that.
+function lockedTasks(box) {
+  if (!taskList.length) return;
+  const p = el('p', 'pn-note'); p.textContent = 'What these tasks should do is kept readable on the server until you delete them.'; box.appendChild(p);
+  taskList.forEach(t => {
+    const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
+    b.textContent = t.title + (t.enabled ? '' : ' (paused)'); s.textContent = `${repeatText(t)} · ${modelName(t.provider, t.model)}`; main.append(b, s);
+    acts.append(pbtn('Open chat', () => openTaskChat(t)), pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)), pbtn('Delete', () => deleteTask(t), 'btn btn-danger'));
+    row.append(main, acts); box.appendChild(row);
+  });
+}
 export async function fillTasks(box) {
-  const blocked = tasksBlocked();
+  const blocked = tasksBlocked(), locked = SYNC.on() && !!S.lock;
   box.textContent = ''; const p0 = el('p', 'pn-note'); p0.textContent = blocked || 'Loading…'; box.appendChild(p0);
-  if (blocked) return;
-  try { taskList = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { p0.textContent = 'The server could not be reached.'; return; }
+  if (blocked && !locked) return;
+  try { taskList = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (!locked) p0.textContent = 'The server could not be reached.'; return; }
+  if (locked) { lockedTasks(box); return; }
   box.textContent = '';
   (body => {
     const p = el('p', 'pn-note'); p.textContent = 'Sleutel does these on the server at the set time, also when your devices are off. Each result is added to the chat of the task.'; body.appendChild(p);
@@ -79,8 +100,8 @@ export async function fillTasks(box) {
             await SYNC.pull();
           } catch { toast('The server could not be reached.'); }
           if ($('settings').open && setTab === 'auto') refreshTab(); }),
-        pbtn('Open chat', () => { $('settings').close(); const c = app.chats.find(x => x.id === t.chatId); if (c) openChat(c.id); else toast('The chat appears after the first run.'); }),
-        pbtn(t.enabled ? 'Pause' : 'Resume', async () => { t.enabled = !t.enabled; try { await saveTasks(); } catch {} openTasks(); }),
+        pbtn('Open chat', () => openTaskChat(t)),
+        pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)),
         pbtn('Edit', () => editTask(t)));
       row.append(main, acts); body.appendChild(row);
     });

@@ -134,7 +134,10 @@ export const SYNC = (() => {
         if (lc && !lc._slim && meta.sig[sc.id] !== sigOf(lc) && (lc.updatedAt || 0) >= (sc.updatedAt || 0)) continue;   // newer edits here win
         sc.messages.forEach(m => { delete m.pending; });
         if (lc) app.chats[i] = sc; else app.chats.push(sc);
-        meta.sig[sc.id] = sigOf(sc); changed = true;
+        // A chat that comes readable while encryption is on (an older server wrote the answers of scheduled tasks that
+        // way) is not marked as sent: the next push sends it sealed, in place of the readable copy on the server.
+        if (S.lock && !(rec.data && rec.data.enc)) delete meta.sig[sc.id]; else meta.sig[sc.id] = sigOf(sc);
+        changed = true;
       }
       for (const id of r.deleted || []) {
         const i = app.chats.findIndex(c => c.id === id);
@@ -165,6 +168,9 @@ export const SYNC = (() => {
       if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
       const ps = projSig();
       if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
+      // Once per device: the chats of scheduled tasks that this device took in readable before it knew better (above)
+      // are sent again, sealed. An older server wrote them that way while encryption was on.
+      if (S.lock && !meta.sealedTasks) { app.chats.forEach(c => { if (c.taskId || (c.messages || []).some(m => m && m.task)) delete meta.sig[c.id]; }); meta.sealedTasks = 1; saveMeta(); }
       const sigs = {}, put = [];
       for (const c of app.chats) {
         if (c.private || c._slim || (app.streaming && app.streaming.chatId === c.id)) continue;

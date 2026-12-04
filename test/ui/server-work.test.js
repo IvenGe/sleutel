@@ -129,3 +129,53 @@ test('what scheduled tasks cost on the server is in Usage & costs and counts for
   await seen('empty costs', s => { const t = document.getElementById('setUsage').innerText; return t.includes('Nothing used yet this month.') && !t.includes(s); }, SITE);
   await ui.page.keyboard.press('Escape');
 });
+
+/* ================= encryption ================= */
+
+test('with encryption on, the tasks are still listed, to be paused or deleted, with a note that what they do is readable on the server', async () => {
+  await api('PUT', '/tasks', { tasks: [{ id: 'task-morning', title: 'Morning check', prompt: 'say: the secret morning prompt', time: '07:30', repeat: 'weekdays', tz: await zone(), provider: 'anthropic', model: 'claude-sonnet-5', web: true, enabled: true }] });
+  await lockOn();
+  await ui.sl(() => window.__sl.openTasks());
+  const box = () => ui.page.evaluate(() => ({ notes: [...document.querySelectorAll('#setTasks .pn-note')].map(p => p.textContent),
+    rows: [...document.querySelectorAll('#setTasks .pn-row')].map(r => [r.querySelector('b').textContent, ...[...r.querySelectorAll('button')].map(b => b.textContent)]), foot: !!document.querySelector('#setTasks .pn-foot') }));
+  await seen('the tasks under encryption', () => document.querySelectorAll('#setTasks .pn-row').length === 1);
+  assert.deepEqual(await box(), { notes: ['Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.',
+    'What these tasks should do is kept readable on the server until you delete them.'], rows: [['Morning check', 'Open chat', 'Pause', 'Delete']], foot: false });      // no Run now, Edit or New task
+  await ui.page.click('#setTasks .pn-row button:has-text("Pause")');
+  await until(async () => (await api('GET', '/tasks')).tasks[0].enabled === false, 'the task to be paused on the server');
+  await seen('the task to show as paused', () => (document.querySelector('#setTasks .pn-row b') || {}).textContent === 'Morning check (paused)');
+  await ui.page.click('#setTasks .pn-row button:has-text("Delete")');
+  assert.deepEqual(await question(), { title: 'Delete this task?', text: '“Morning check” and what it should do are removed from the server. The chat with its results stays.', yes: 'Delete task' });
+  await ui.page.click('#cfYes'); await toast(/^Task deleted$/);
+  assert.deepEqual((await api('GET', '/tasks')).tasks, []); assert.deepEqual(where('the secret morning prompt'), []);
+  await seen('no tasks in the list', () => !document.querySelector('#setTasks .pn-row'));
+  await ui.page.keyboard.press('Escape');
+});
+
+test('a chat that an older server wrote readable while encryption was on is sent again sealed, also when this device took it in before', async () => {
+  if (!(await ui.sl(() => !!window.__sl.S.lock))) await lockOn();
+  const at = Date.now(), digest = { id: 'tasktask-digest', title: 'Digest', pinned: false, createdAt: at, updatedAt: at, taskId: 'task-digest', unread: true,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'old task prompt secret' }], task: 'task-digest', at }, { role: 'assistant', content: [{ type: 'text', text: 'The digest of today.' }], provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-digest', at }] };
+  const sealed = async () => { const c = await kept(digest.id); return !!c && !!c.enc && where('old task prompt secret').length === 0; };
+
+  // The server before this version wrote the answer of a task like this, while encryption was on.
+  await api('POST', '/batch', { put: [digest] });
+  await news();
+  await until(sealed, 'the chat to be sent again, sealed');
+  assert.ok(await listed('Digest'));
+
+  // The same once more, for a device that took the readable copy in with an older page: it has the chat, counts it
+  // as sent, and asks the server only for what came after it.
+  const { now } = await api('POST', '/batch', { put: [digest] });
+  assert.equal((await kept(digest.id)).enc, undefined);
+  await sleep(800);      // the encrypted copy in this browser is written
+  await ui.ctx.addInitScript(since => {
+    if (sessionStorage.getItem('as-before')) return; sessionStorage.setItem('as-before', '1');
+    const k = Object.keys(localStorage).find(x => /\.sync\.v1$/.test(x)), meta = JSON.parse(localStorage.getItem(k));
+    meta.since = since; delete meta.sealedTasks; localStorage.setItem(k, JSON.stringify(meta));
+  }, now);
+  await ui.page.reload();
+  await ui.page.waitForSelector('#unlock[open]'); await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo'); await ui.ready();
+  await until(sealed, 'the chat to be sent again, sealed, by a device that had it already');
+  assert.ok(await listed('Digest'));
+});

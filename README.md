@@ -61,7 +61,9 @@ Scheduled tasks run only for people who can still sign in: not for an address th
 are kept and pick up again at the next visit. The day of the last visit is kept in `meta.json`; for a folder from
 before that was kept, the newest of the settings, projects, knowledge files and sandbox log stands in for it. With encryption turned on in the app the server runs no task either,
 and writes nothing for one: it cannot read the user's keys, and question and answer would have to be kept readable.
-Such a task says `paused: encryption is on` and picks up when encryption is turned off.
+Such a task says `paused: encryption is on` and picks up when encryption is turned off. What a task should do stays
+readable on the server, so the app still lists the tasks then, to be paused or deleted. Chats of tasks that an older
+server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
