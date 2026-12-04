@@ -16,17 +16,21 @@ const { hash, fail } = require('./util');
 // Returns { ensure, removeBox, forget, stop }.
 module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, nets, stores, boxConfig, boot, egress, busy,
   lastUse, idleMin, started, disks, usage, making, MAX_PER_USER, MEM, clock }) {
-  // Drops what the runner remembers about a sandbox that is gone, and its folder for the egress proxy.
-  function forget(name) {
-    lastUse.delete(name); idleMin.delete(name); started.delete(name); disks.delete(name);
+  // Drops what the runner remembers about a sandbox that is gone, and its folder for the egress proxy. kept: its
+  // workspace on disk waits for it to be made again (cleanup.js), so when it was used last and its idle time stay.
+  function forget(name, { kept = false } = {}) {
+    if (!kept) { lastUse.delete(name); idleMin.delete(name); }
+    started.delete(name); disks.delete(name);
     egress.remove(name);
   }
   // Removes a sandbox. Its workspace on disk goes too, unless it belongs to a shared environment (then only with wipe).
+  // scope 'shared' is also how a sandbox that is about to be made again keeps its workspace (bringUp, prepare).
   async function removeBox(name, { wipe = false, scope } = {}) {
     if (scope === undefined) { const info = await docker('GET', `/containers/${name}/json`).catch(() => null); scope = info ? info.Config.Labels['sleutel.scope'] : 'shared'; }
+    const stays = !wipe && scope === 'shared';
     try { await docker('DELETE', `/containers/${name}?force=1&v=1`); } catch {}
-    forget(name);
-    if (wipe || scope !== 'shared') { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
+    forget(name, { kept: stays });
+    if (!stays) { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
   }
   // Keeps a user within the number of sandboxes and the server within its memory, by removing that user's sandboxes
   // that have been unused longest. A workspace of a shared environment survives this; only its processes stop.
@@ -66,12 +70,13 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
   async function ensureOnce(name, owner, spec) {
     const net = nets.get(spec.net), store = stores.get(spec.storage);
     let info = await docker('GET', `/containers/${name}/json`).catch(gone);
+    // Used now, also when it cannot be made: a workspace on disk that waits for its sandbox counts from here (cleanup.js).
+    lastUse.set(name, clock()); idleMin.set(name, spec.idleMin);
     if (info && info.State.Running && info.Config.Labels['sleutel.spec'] === spec.hash) net.use(name, spec);   // what its network needs may have changed
     else {
       making.add(name);                                                 // its workspace on disk is not left over while it waits
       try { info = await oneAtATime(() => bringUp(name, owner, spec, info)); } finally { making.delete(name); }
     }
-    lastUse.set(name, clock()); idleMin.set(name, spec.idleMin);
     await store.arm(name, owner, spec);
     let st = started.get(name);
     if (!st || st.at !== info.State.StartedAt) {

@@ -158,7 +158,7 @@ test('a sandbox that cannot be prepared is removed, and the user hears why', asy
   assert.equal(r.docker.asked().pop(), `DELETE /containers/${name}`);
   assert.equal(r.docker.containers.has(name), false);
   assert.deepEqual(r.boots, [], 'its scripts are not started');
-  assert.equal(r.notes.lastUse.has(name), false);
+  assert.equal(r.notes.started.has(name), false, 'and it does not count as prepared');
 
   const web = aSpec({ id: 'web', net: 'limited', hosts: ['example.com'] });
   r.exec.answer('mkdir -p /workspace/data', { exit: 3 });
@@ -173,6 +173,18 @@ test('a workspace on disk survives a sandbox that could not be prepared', async 
   r.exec.answer('mkdir -p /workspace/data', { exit: 1 });
   await refused(r.ensure(ANN, 'chat-1', spec), 500, 'The sandbox could not be prepared.');
   assert.deepEqual([...r.docker.volumes.keys()], [`${name}-ws`, `${name}-home`]);
+});
+
+// The clean-up (cleanup.js) lets such a workspace wait for its sandbox as long as the sandbox would have stayed unused.
+test('when a sandbox cannot be made again, its workspace on disk stays, and so does when it was last used, counted from this try', async () => {
+  const r = setup(), spec = onDisk(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.clock.tick(50 * 60000); r.egress.removed.length = 0;
+  r.docker.answer('POST', '/containers/create', dockerError(500, 'no room'));
+  await assert.rejects(r.ensure(ANN, 'chat-1', { ...spec, memMb: 1024, idleMin: 120, hash: 'spec-2' }), { status: 500 });
+  assert.equal(r.docker.containers.has(first.name), false);
+  assert.deepEqual([...r.docker.volumes.keys()], [`${first.name}-ws`, `${first.name}-home`]);
+  assert.deepEqual([r.notes.lastUse.get(first.name), r.notes.idleMin.get(first.name)], [r.clock(), 120]);
+  assert.deepEqual([r.notes.started.has(first.name), r.notes.disks.has(first.name), r.egress.removed], [false, false, [first.name, first.name]], 'what belonged to the container goes');
 });
 
 test('when making a sandbox fails, a workspace that was new goes again, and one that was there before stays', async () => {

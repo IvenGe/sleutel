@@ -339,6 +339,11 @@ t('the first commands of eight chats at the same moment make no more than three 
 
 // The runner looks once a minute; in this run a sandbox counts as unused after 12 seconds.
 t('sandboxes that are not used are removed', { slow: true, timeout: 240000 }, async () => {
+  // A chat whose container is gone (Docker lost it, or making it again failed) gets it back at its next command. Its
+  // workspace on disk waits for that as long as its environment allows: ten minutes here.
+  const waits = { id: 'waits', storage: 'disk', diskMb: 256, idleMin: 10 };
+  const w = await run('echo mine > /workspace/work.txt', { session: 'chat-waits', env: waits });
+  execFileSync('docker', ['rm', '-f', '-v', w.box], { stdio: 'ignore' });          // -v: its volume for temporary files, not the workspace
   await run('job start work sleep 100', { session: 'chat-busy' });
   await run('true', { session: 'chat-idle' });
   await run('echo x > /workspace/kept', { session: 'chat-1', env: { id: 'keeps', scope: 'shared', diskMb: 256 } });
@@ -346,8 +351,10 @@ t('sandboxes that are not used are removed', { slow: true, timeout: 240000 }, as
   let have = (await post('status', { owner: ME })).json.sandboxes;
   assert.strictEqual(have.filter(x => x.env === 'default').length, 1, 'the idle one is gone, the one with a running job is still there: ' + JSON.stringify(have));
   assert.strictEqual(have.find(x => x.env === 'keeps').state, 'stored', 'a shared workspace stays, without its container');
+  assert.strictEqual((have.find(x => x.env === 'waits') || {}).state, 'stored', 'the workspace of a chat waits for its container');
   await sleep(90000);
   have = (await post('status', { owner: ME })).json.sandboxes;
   assert.strictEqual(have.filter(x => x.env === 'default').length, 0, 'and when the job has ended, that one goes too');
   assert.strictEqual((await run('cat /workspace/kept', { session: 'chat-9', env: { id: 'keeps', scope: 'shared', diskMb: 256 } })).stdout, 'x\n', 'the workspace comes back with its files');
+  assert.strictEqual((await run('cat /workspace/work.txt', { session: 'chat-waits', env: waits })).stdout, 'mine\n', 'and so does the one of the chat');
 });

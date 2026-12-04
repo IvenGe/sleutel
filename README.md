@@ -193,7 +193,8 @@ running `install.sh` again does not make every environment install its packages 
 - A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. Sandboxes are
   made and started one at a time, so commands that come at the same moment cannot pass these limits together, and
   without an answer from Docker about the server's memory no sandbox is made. A sandbox is removed after its idle
-  time, unless a background job is still running in it.
+  time, unless a background job is still running in it. A chat's workspace on disk whose sandbox is gone (making it
+  again failed, or Docker lost it) waits just as long for the chat's next command, which makes the sandbox again.
 - **No network** sandboxes have no network interface. **Limited** ones have none either: they get a unix socket to
   `sleutel_egress`, which lets a connection through only when the host is on the list of that sandbox and resolves
   to a public address. What it refuses is shown in the chat and told to the model. **Open** sandboxes are on a
