@@ -180,26 +180,57 @@ test('every event that is told is listened to, and every event that is listened 
   assert.deepStrictEqual(untold, [], 'listened to, but nothing tells that name (is it spelt the same where it is told?):\n  ' + untold.join('\n  '));
 });
 
+// The order in which the browser runs the modules while the page loads: each one after the modules it imports, in the
+// order it names them, and none twice. What a module imports with import() runs later and does not count here.
+function loadOrder() {
+  const order = [], seen = new Set();
+  const visit = f => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    const text = fs.readFileSync(path.join(APP, f), 'utf8');
+    for (const m of text.matchAll(/^(?:import\s*(?:[^'"]*?\sfrom\s*)?|export\s[^'"]*?\sfrom\s*)['"]([^'"]+)['"]/gm)) visit(path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1])));
+    order.push(f);
+  };
+  visit('main.js');
+  return order;
+}
+
 // A setting that a module adds to S while it loads gets its place among the keys of S in the order the modules load in,
 // and that order changes with every import. The order of the keys counts: sync compares the settings as text to see
 // whether they changed here, so another order makes every device send its settings once more, over what was changed on
-// another device. So core/settings.js gives each of them its place, in the order they always had. A statement at the
-// start of a line is one its module runs while it loads; one that assigns S.<name> adds that setting.
-test('the settings that modules add while they load have a fixed place in core/settings.js', () => {
-  const line = linesOf('core/settings.js').find(l => /^for \(const k of \[[^\]]*\]\) if \(!\(k in S\)\) S\[k\] = undefined;$/.test(l));
-  assert.ok(line, 'core/settings.js no longer gives the settings of the features their place with the line this test knows');
-  const placed = [...line.matchAll(/'([^']+)'/g)].map(m => m[1]);
+// another device. So one module gives each of them its place, in the order they always had, and it runs before any of
+// them. It names features, so it is a module of the features: the layers below know nothing of them. A statement at the
+// start of a line is one its module runs while it loads; one that assigns S.<name> adds that setting. Settings added in
+// another way (Object.assign(S, …), S[k] = …) cannot be named here, so they are refused.
+test('the settings that modules add while they load have a fixed place, given before any of them loads', () => {
+  const PLACES = /^\s*for \(const k of \[([^\]]*)\]\) if \(!\(k in S\)\) S\[k\] = undefined;$/, found = [];
+  for (const f of files) linesOf(f).forEach((l, i) => { const m = PLACES.exec(l); if (m) found.push({ f, where: `${f}:${i + 1}`, names: [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]) }); });
+  assert.ok(found.length > 0, 'no module gives the settings of the features their place any more with the line this test knows');
+  assert.strictEqual(found.length, 1, 'more than one module gives the settings of the features their place; keep the one in features/setting-places.js:\n  ' +
+    found.map(p => p.where).join('\n  '));
+  const [{ f: placer, where, names: placed }] = found;
+  assert.ok(!TOP.includes(placer) && layerOf(placer) >= LAYER.features, `${where} names the settings of features, which the layer ${placer.split('/')[0]}/ may not know: ` +
+    'it belongs to the features (features/setting-places.js)');
   assert.deepStrictEqual(placed.slice(0, 6), ['voice', 'spend', 'sandbox', 'prompts', 'mask', 'council'],
     'the first six keep the order they had before the front end was split into modules; a setting added later goes at the end');
-  const added = [];
-  for (const f of files) if (f !== 'core/settings.js') linesOf(f).forEach((l, i) => {
+  const added = [], unread = [];
+  for (const f of files) if (f !== 'core/settings.js' && f !== placer) linesOf(f).forEach((l, i) => {
     if (!/^\S/.test(l) || /^(\/\/|\/\*|(export\s+)?(default\s+)?(async\s+)?function\b)/.test(l)) return;
-    for (const m of l.split('=>')[0].matchAll(/\bS\.([A-Za-z_$][\w$]*)\s*(?:\?\?|\|\||&&)?=(?!=)/g)) added.push(`${m[1]} (${f}:${i + 1})`);
+    const now = l.split('=>')[0];
+    for (const m of now.matchAll(/\bS\.([A-Za-z_$][\w$]*)\s*(?:\?\?|\|\||&&)?=(?!=)/g)) added.push({ name: m[1], f, where: `${f}:${i + 1}` });
+    if (/\bObject\.(assign|defineProperty|defineProperties)\(\s*S\b|\bS\[[^\]]*\]\s*(?:\?\?|\|\||&&)?=(?!=)/.test(now)) unread.push(`${f}:${i + 1}`);
   });
+  assert.deepStrictEqual(unread, [], 'these lines add settings while their module loads in a way this test cannot read: write each as S.<name> = … ' +
+    'so that its name can be checked:\n  ' + unread.join('\n  '));
   assert.ok(added.length > 0, 'this test no longer finds the settings that modules add while they load');
-  const loose = added.filter(a => !placed.includes(a.split(' ')[0]));
+  const loose = added.filter(a => !placed.includes(a.name)).map(a => `${a.name} (${a.where})`);
   assert.deepStrictEqual(loose, [], 'these settings are added while their module loads, so their place among the keys changes with the imports.\n' +
-    'Add their names at the end of the list in core/settings.js:\n  ' + loose.join('\n  '));
+    `Add their names at the end of the list in ${placer}:\n  ` + loose.join('\n  '));
+  const order = loadOrder(), first = order.indexOf(placer);
+  assert.ok(first > -1, `the page does not load ${placer} while it loads`);
+  const early = added.filter(a => order.includes(a.f) && order.indexOf(a.f) < first).map(a => `${a.name} (${a.where})`);
+  assert.deepStrictEqual(early, [], `these settings are added by a module that loads before ${placer}, so they take a place of their own first. ` +
+    `Import ${placer} in main.js right after core/settings.js:\n  ` + early.join('\n  '));
 });
 
 test('the page preloads every module, and nothing that is not there', () => {

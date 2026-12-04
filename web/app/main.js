@@ -6,6 +6,7 @@ import './core/storage.js';
 import './core/providers.js';
 import { app } from './core/app.js';
 import { S } from './core/settings.js';
+import './features/setting-places.js';         // before any feature is loaded: their settings get the place they always had
 import './core/vault.js';
 import { current, projectById } from './core/chats.js';
 import { saveSettings } from './core/save.js';
