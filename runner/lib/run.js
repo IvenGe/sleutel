@@ -74,7 +74,9 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const script = (spec.workdir !== '/workspace' ? `cd '${spec.workdir}' 2>/dev/null\n` : '') + String(b.command);
     // The shell only notes who it is (without starting anything, which a sandbox that is out of processes could not) and then becomes "timeout".
     const mark = randomHex(8), pidFile = `${TMP}/cmd.pid`;
-    const t0 = clock(), go = () => exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
+    const t0 = clock();
+    let from = t0;                                                       // when the last try began
+    const go = () => { from = clock(); return exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) }); };
     cancelled(ctl);
     if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
     let r;
@@ -84,12 +86,15 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       await sweep(name, spec); swept = true;
       if (untouched && !(ctl && ctl.gone)) r = await go();
     }
+    // A command that ignores TERM is killed three seconds after its time was up, and then ends with 137, as one that was
+    // killed because it needed more memory than the sandbox has. Only the first ran for its whole time.
+    const outOfTime = r.exit === 124 || r.late || (r.exit === 137 && clock() - from >= t * 1000);
     lastUse.set(name, clock());
     const disk = w ? await diskReport(w) : null, killed = !!(w && w.killed);
     const blocked = nets.get(spec.net).refused(name, t0), out = killed ? { files: [] } : await outFiles(name).catch(() => ({ files: [] }));
     // notes: sentences for the user and the model about what went otherwise than asked, apart from the command itself.
     const notes = [...(about.notes || []), ...(out.note ? [out.note] : [])];
-    return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && (r.exit === 124 || r.late), cut: r.cut, ms: clock() - t0,
+    return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && outOfTime, cut: r.cut, ms: clock() - t0,
       files: out.files, ...(notes.length ? { notes } : {}), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
   }
   return run;

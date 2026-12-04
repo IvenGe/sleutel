@@ -79,6 +79,17 @@ test('a command that ran out of time says so', async () => {
   assert.deepEqual(await r.run(ask(), aSpec()), { ...ABOUT, stdout: '', stderr: '', exit: 3, timedOut: false, cut: false, ms: 0, files: [] });
 });
 
+// "timeout -k 3" kills a command that ignores TERM three seconds after its time; the page then told the model that
+// the program needed more memory than the sandbox has.
+test('a command that was killed because it did not stop when its time was up ran out of time; one killed before did not', async () => {
+  const r = setup(), spec = aSpec();
+  r.exec.answer('timeout -k 3', () => { r.clock.tick(63000); return { exit: 137 }; }, 1);
+  assert.deepEqual(await r.run(ask(), spec), { ...ABOUT, stdout: '', stderr: '', exit: 137, timedOut: true, cut: false, ms: 63000, files: [] });
+  r.exec.answer('timeout -k 3', () => { r.clock.tick(5000); return { exit: 137 }; }, 1);
+  const r2 = await r.run(ask({ timeout: 10 }), spec);
+  assert.deepEqual([r2.exit, r2.timedOut], [137, false], 'killed for its memory after five of its ten seconds');
+});
+
 test('files that came along are put in the sandbox before the command; when the files it left cannot be listed, there are none', async () => {
   const r = setup(); r.out = new Error('the sandbox does not answer');
   const answer = await r.run(ask({ files: [{ name: 'a.csv', b64: 'YQ==' }, { name: 'b.csv', b64: 'Yg==' }] }), aSpec());

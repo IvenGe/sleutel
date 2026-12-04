@@ -135,7 +135,8 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
   if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
-  if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
+  // A command that did not stop when its time was up is killed too (timedOut then says so): that is not about memory.
+  if (r.exit === 137 && !killed && !r.timedOut) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));

@@ -102,6 +102,9 @@ t('a command ends on time, also with something left running in the background', 
   assert.strictEqual(a.stdout, 'started\n'); assert.ok(a.ms < 5000, `took ${a.ms} ms`);
   const b = await run('echo a; sleep 30; echo b', { timeout: 2 });
   assert.strictEqual(b.exit, 124); assert.strictEqual(b.timedOut, true); assert.strictEqual(b.stdout, 'a\n');
+  // One that ignores TERM is killed three seconds later, with the exit code of a program killed for its memory.
+  const c = await run("trap '' TERM; echo a; sleep 30; echo b", { timeout: 2 });
+  assert.deepStrictEqual([c.exit, c.timedOut, c.stdout], [137, true, 'a\n']);
 });
 
 t('a command is stopped when the one who asked for it leaves, and jobs stay', async () => {
@@ -192,6 +195,8 @@ t('a sandbox that runs out of processes is cleaned out and works again', async (
 t('too much memory stops the program, not the sandbox', async () => {
   const r = await run('python3 -c "a=[]\nwhile True: a.append(bytearray(50*1024*1024))"; echo "exit $?"', { timeout: 40 });
   assert.match(r.stdout, /exit 137/);
+  const alone = await run('python3 -c "a=[]\nwhile True: a.append(bytearray(50*1024*1024))"', { timeout: 40 });
+  assert.deepStrictEqual([alone.exit, alone.timedOut], [137, false], 'not a command that ran out of time');
 });
 
 t('a full RAM disk says so, and the sandbox can still clean up and hand out files', async () => {
