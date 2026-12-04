@@ -3,7 +3,7 @@
 // clock time in a time zone, and when a task runs next.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { zoned, fromZoned, dayOf, zoneOf, nextRun } = require('../../lib/schedule');
+const { zoned, fromZoned, dayOf, zoneOf, sameSchedule, nextRun } = require('../../lib/schedule');
 
 const utc = (y, mo, d, h = 0, mi = 0, s = 0) => Date.UTC(y, mo - 1, d, h, mi, s);
 const iso = ms => (ms === null ? null : new Date(ms).toISOString());
@@ -144,4 +144,16 @@ test('the next run is always later than the moment asked about', () => {
     const after = utc(2026, 1, 1) + k * 23 * 3600e3 + k * 61e3, t = nextRun(task, after);
     assert.ok(t > after && t - after <= 8 * 86400e3, `${JSON.stringify(task)} after ${iso(after)} gave ${iso(t)}`);
   }
+});
+
+test('sameSchedule: two ways of writing the same schedule are the same, a change of time, day, repeat or time zone is not', () => {
+  const t = (more = {}) => ({ time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', ...more });
+  const same = [[t(), t({ repeat: 'weekly', days: [7, 6, 5, 4, 3, 2, 1] })], [t({ repeat: 'weekdays' }), t({ repeat: 'weekly', days: [5, 4, 3, 2, 1] })],
+    [t({ repeat: 'weekend' }), t({ repeat: 'weekly', days: [6, 7, 7] })], [t({ repeat: 'weekly', days: [1, 3] }), t({ repeat: 'weekly', days: [3, 1] })],
+    [t({ time: '8:00' }), t()], [t({ repeat: 'hourly', time: '09:20' }), t({ repeat: 'hourly', time: '14:20' })], [t(), t({ repeat: 'once' })],
+    [t({ repeat: 'monthly' }), t()], [t({ tz: 'Mars/Olympus' }), t()], [{}, t()]];
+  for (const [a, b] of same) assert.equal(sameSchedule(a, b), true, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+  const other = [[t(), t({ time: '08:01' })], [t({ repeat: 'weekdays' }), t({ repeat: 'weekly', days: [1, 2, 3, 4] })], [t({ repeat: 'weekly', days: [1] }), t({ repeat: 'weekly', days: [2] })],
+    [t(), t({ tz: 'Europe/London' })], [t({ repeat: 'hourly', time: '09:20' }), t({ repeat: 'hourly', time: '09:21' })], [t({ repeat: 'hourly' }), t()], [t({ repeat: 'weekend' }), t()]];
+  for (const [a, b] of other) assert.equal(sameSchedule(a, b), false, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
 });

@@ -1,32 +1,19 @@
 // Scheduled tasks, which the Sleutel server runs on its own.
 import { $, el, uid } from '../core/dom.js';
-import { PIDS } from '../core/providers.js';
+import { keyOfModel, PIDS, PROVIDERS, toolsOk } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { modelName } from '../chat/models.js';
+import { modelList, modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
 import { bestModel } from './council.js';
 import { openSettingsTab, refreshTab, setTab } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
+import { DAYS, formOf, scheduleOf, scheduleText } from './task-schedule.js';
 
 let taskList = [];
-const DAYN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-function parseRepeat(t) {
-  t = String(t || '').toLowerCase().trim();
-  if (!t || /elke dag|iedere dag|dagelijks|daily|every ?day/.test(t)) return { repeat: 'daily' };
-  if (/werkdag|weekday/.test(t)) return { repeat: 'weekdays' };
-  if (/weekend/.test(t)) return { repeat: 'weekend' };
-  if (/uur|hour/.test(t)) return { repeat: 'hourly' };
-  if (/eenmalig|once|één keer|1 keer|een keer/.test(t)) return { repeat: 'once' };
-  const map = { ma: 1, maa: 1, mon: 1, di: 2, din: 2, tue: 2, wo: 3, woe: 3, wed: 3, do: 4, don: 4, thu: 4, vr: 5, vri: 5, fri: 5, za: 6, zat: 6, sat: 6, zo: 7, zon: 7, sun: 7 };
-  const days = [...new Set((t.match(/\p{L}+/gu) || []).map(w => map[w.slice(0, 3)] || map[w.slice(0, 2)]).filter(Boolean))].sort();
-  return days.length ? { repeat: 'weekly', days } : null;
-}
-const repeatText = t => ({ daily: 'every day', weekdays: 'on weekdays', weekend: 'in the weekend', hourly: 'every hour', once: 'once' }[t.repeat] || 'on ' + (t.days || []).map(d => DAYN[d]).join(', ')) + (t.repeat === 'hourly' ? ` at :${String(t.time).split(':')[1]}` : ` at ${t.time}`);
-const repeatInput = t => !t ? 'every day' : ({ daily: 'every day', weekdays: 'weekdays', weekend: 'weekend', hourly: 'every hour', once: 'once' }[t.repeat] || (t.days || []).map(d => DAYN[d]).join(', '));
 function tasksBlocked() {
   if (!SYNC.on()) return 'Scheduled tasks run on the Sleutel server. Open Sleutel through its own web address (sleutel.schreiffaut.be) and sign in.';
   if (S.lock) return 'Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.';
@@ -44,29 +31,49 @@ async function changeTasks(change) {
   return true;
 }
 const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
-// t: the task as its row showed it, or nothing for a new one. Only its id is used to save: see changeTasks.
+// The models a task can use: those a chat can use, of the services the server can ask too (a model on the user's own
+// computer is out of its reach). The model the task has stays in the list, also when it is not offered any more, so
+// that saving the task does not change its model unasked. Values are "service::model".
+function modelOptions(t) {
+  const opts = [];
+  for (const p of PIDS) if (ready(p)) for (const m of modelList(p)) opts.push([keyOfModel(p, m.id), `${PROVIDERS[p].name} · ${m.name}`]);
+  const own = t && keyOfModel(t.provider, t.model);
+  if (own && !opts.some(([v]) => v === own)) opts.unshift([own, `${PROVIDERS[t.provider] ? PROVIDERS[t.provider].name : t.provider} · ${modelName(t.provider, t.model) || t.model}${ready(t.provider) ? '' : ' (no key saved)'}`]);
+  return opts;
+}
+const serviceOf = value => String(value || '').split('::')[0];
+// t: the task as its row showed it, or nothing for a new one. Only its id is used to save: see changeTasks. What the
+// editor does not show (the history, the next run, the chat) is the server's, and stays as it is.
 function editTask(t) {
-  const prov = S.provider === 'local' ? PIDS.find(ready) : S.provider;
+  const prov = S.provider === 'local' ? PIDS.find(ready) : S.provider, form = formOf(t);
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
-    values: t ? { title: t.title, prompt: t.prompt, time: t.time, when: repeatInput(t), web: t.web === false ? 'no' : 'yes' } : { time: '07:30', when: 'weekdays', web: 'yes' },
+    values: { title: t ? t.title : '', prompt: t ? t.prompt : '', model: t ? keyOfModel(t.provider, t.model) : keyOfModel(prov, prov === S.provider ? S.model : bestModel(prov)),
+      web: t ? t.web !== false : true, repeat: form.kind, time: form.time, days: form.days.map(String) },
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
       { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
-      { id: 'time', label: 'Time', type: 'time' },
-      { id: 'when', label: 'Repeat', placeholder: 'every day / weekdays / weekend / Mon, Wed, Fri / every hour / once', help: 'Days can be written as Mon, Tue, Wed, Thu, Fri, Sat, Sun.' },
-      { id: 'web', label: 'Search the web (yes / no)', placeholder: 'yes', help: `Uses ${t ? modelName(t.provider, t.model) : modelName(prov, prov === S.provider ? S.model : bestModel(prov))}. The result is added to the chat of this task, with a dot in the sidebar.` }],
+      { id: 'model', label: 'Model', type: 'select', options: modelOptions(t), help: 'The result is added to the chat of this task, with a dot in the sidebar.' },
+      { id: 'web', label: 'Search the web', type: 'checkbox', show: v => toolsOk(serviceOf(v.model)) },
+      ...(form.sure ? [] : [{ id: 'unsure', type: 'note', label: `This task was saved to run ${form.as}, which this editor cannot show for certain. Its days stay as they are until you tick some or pick another repeat.` }]),
+      { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [['days', 'On the days below'], ['hourly', 'Every hour'], ['once', 'Once']] },
+      { id: 'time', label: 'Time', type: 'time', half: true },
+      { id: 'hourly', type: 'note', label: 'Every hour at the minutes of this time: 08:20 runs at twenty past every hour.', show: v => v.repeat === 'hourly' },
+      { id: 'days', label: 'Days', type: 'checks', options: DAYS.map((d, i) => [String(i + 1), d]), show: v => v.repeat === 'days' }],
     onDelete: t ? () => deleteTask(t) : null,
     onSave: v => {
       if (!v.title) return 'Give the task a name.'; if (!v.prompt) return 'Write what Sleutel should do.';
-      const r = parseRepeat(v.when); if (!r) return 'Write when, for example "weekdays" or "Mon, Wed, Fri".';
       if (!/^\d{1,2}:\d{2}$/.test(v.time || '')) return 'Pick a time.';
-      if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
-      const fields = { title: v.title, prompt: v.prompt, time: v.time, repeat: r.repeat, days: r.days || [], web: !/^n/i.test(v.web || 'yes') };
+      if (v.repeat === 'days' && !v.days.length && form.sure) return 'Tick at least one day.';
+      if (!v.model) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
+      const provider = serviceOf(v.model), fields = { title: v.title, prompt: v.prompt, provider, model: v.model.slice(provider.length + 2), web: v.web,
+        ...scheduleOf({ kind: v.repeat, days: v.days.map(Number), time: v.time }, t) };
       const chatOf = x => { if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60); };
       const saved = t ? changeTask(t.id, x => { Object.assign(x, fields); chatOf(x); })
-        : changeTasks(list => { const x = { id: uid(), provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...fields }; chatOf(x); list.push(x); });
+        : changeTasks(list => { const x = { id: uid(), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...fields }; chatOf(x); list.push(x); });
       saved.then(sent => { toast(sent ? 'Task saved' : 'This task was deleted in the meantime, so the change was not saved.'); openTasks(); }).catch(() => toast('The task could not be saved. Try again.'));
     } });
 }
+// Whether the row of a task says that it searches the web: only a service that can search does.
+const searches = t => t.web !== false && toolsOk(t.provider);
 export function openTasks() { openSettingsTab('auto'); }
 export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
 // What this feature has in Settings: a box under its own heading, filled by fillTasks.
@@ -88,7 +95,7 @@ function lockedTasks(box) {
   const p = el('p', 'pn-note'); p.textContent = 'What these tasks should do is kept readable on the server until you delete them.'; box.appendChild(p);
   taskList.forEach(t => {
     const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
-    b.textContent = t.title + (t.enabled ? '' : ' (paused)'); s.textContent = `${repeatText(t)} · ${modelName(t.provider, t.model)}`; main.append(b, s);
+    b.textContent = t.title + (t.enabled ? '' : ' (paused)'); s.textContent = `${scheduleText(t)} · ${modelName(t.provider, t.model)}`; main.append(b, s);
     acts.append(pbtn('Open chat', () => openTaskChat(t)), pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)), pbtn('Delete', () => deleteTask(t), 'btn btn-danger'));
     row.append(main, acts); box.appendChild(row);
   });
@@ -106,7 +113,7 @@ export async function fillTasks(box) {
     taskList.forEach(t => {
       const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), s2 = el('span'), acts = el('div', 'pn-acts');
       b.textContent = t.title + (t.enabled ? '' : ' (paused)');
-      s.textContent = `${repeatText(t)} · ${modelName(t.provider, t.model)}${t.web !== false ? ' · web search' : ''}`;
+      s.textContent = `${scheduleText(t)} · ${modelName(t.provider, t.model)}${searches(t) ? ' · web search' : ''}`;
       s2.textContent = [t.nextRun && t.enabled ? `next: ${new Date(t.nextRun).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '', t.lastResult ? `last: ${t.lastResult === 'ok' ? 'done' : t.lastResult === 'running' ? 'running now…' : t.lastResult}` : ''].filter(Boolean).join(' · ');
       main.append(b, s, s2);
       acts.append(pbtn('Run now', async e => { const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Running…';

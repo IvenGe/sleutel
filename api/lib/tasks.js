@@ -5,10 +5,11 @@
 // service is asked (models.js), and the timer that starts a round (server.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRun, zoneOf, dayOf } = require('./schedule');
+const { nextRun, zoneOf, dayOf, sameSchedule } = require('./schedule');
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
 const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
+const REPEATS = ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'];
 
 // userDirs(): the folders of the users the scheduler works for. accountAt(dir): the chats in a folder and their index.
 // settingsOf(dir): what the user saved in the app. nextRev(): the next revision number.
@@ -116,13 +117,17 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       const b = await body(), old = tasksOf(a.dir);
       const list = (Array.isArray(b.tasks) ? b.tasks : []).slice(0, 30).filter(t => t && isId(t.id)).map(t => {
         const o = old.find(x => x.id === t.id) || {};
-        // What makes no sense is put right, not refused: a time that is no time of day becomes 08:00, and of the days only whole weekdays stay, each once.
+        // What makes no sense is put right, not refused: a time that is no time of day becomes 08:00, and of the days only
+        // whole weekdays stay, each once. A repeat this server does not know runs every day (schedule.js); one that was
+        // stored so already is kept as it was written, so that the editor shows it with a warning, not as a schedule it never had.
         const x = { id: t.id, title: String(t.title || 'Task').slice(0, 80), prompt: String(t.prompt || '').slice(0, 20000), time: typeof t.time === 'string' && TIME.test(t.time) ? t.time : '08:00',
-          repeat: ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'].includes(t.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? [...new Set(t.days.filter(weekday))] : [],
+          repeat: REPEATS.includes(t.repeat) || (typeof t.repeat === 'string' && t.repeat === o.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? [...new Set(t.days.filter(weekday))] : [],
           tz: typeof t.tz === 'string' && t.tz.length < 60 ? t.tz : 'Europe/Brussels', provider: services.includes(t.provider) ? t.provider : 'anthropic', model: String(t.model || '').slice(0, 120),
           web: t.web !== false, enabled: t.enabled !== false, chatId: isId(t.chatId) ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult };
         x.tz = zoneOf(x);      // a time zone that does not exist becomes Brussels
-        const same = o.time === x.time && o.repeat === x.repeat && String(o.days) === String(x.days) && o.tz === x.tz && o.enabled === x.enabled;
+        // The next run stays while the task runs at the same moments, also when the editor writes its schedule another
+        // way than the one it was saved in ("weekly" on Monday to Friday is "weekdays"): a run that is due right now is not skipped.
+        const same = sameSchedule(o, x) && o.enabled === x.enabled;
         x.nextRun = x.enabled ? (same && o.nextRun ? o.nextRun : nextRun(x, now())) : null;
         return x;
       });

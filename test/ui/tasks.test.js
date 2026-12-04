@@ -5,6 +5,7 @@
 // The tests build on each other in this order. "Another device" is played by requests to the API.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { stack, open, done } = require('./lib');
 
 let app, ui;
@@ -30,6 +31,19 @@ async function question() {
 // The row of a task in the list, and one of its buttons.
 const row = title => ui.page.locator('#setTasks .pn-row').filter({ has: ui.page.locator('b', { hasText: title }) });
 const press = (title, button) => row(title).locator('button', { hasText: button }).click();
+// The line under the name of a task in its row: its schedule, its model and whether it searches the web.
+const rowLine = title => row(title).locator('.pn-main span').first().textContent();
+// What the editor shows: the models it offers and the one picked, the repeat, the time, the days ticked, web search
+// ('hidden' when the model cannot search) and the warning about a schedule it cannot show for certain.
+const form = () => ui.page.evaluate(() => {
+  const $ = id => document.getElementById(id), warn = $('edf-unsure');
+  return { models: [...$('ed-model').options].map(o => o.textContent), model: $('ed-model').value, repeat: $('ed-repeat').value, time: $('ed-time').value,
+    days: $('edf-days').hidden ? 'hidden' : [...$('ed-days').querySelectorAll('input:checked')].map(c => c.parentNode.textContent),
+    web: $('edf-web').hidden ? 'hidden' : $('ed-web').checked, warning: warn ? warn.textContent : '' };
+});
+const day = name => ui.page.locator('#ed-days label', { hasText: name }).locator('input');
+// The file in which the server keeps the tasks of this person, for what no editor of Sleutel writes.
+const tasksFile = () => path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'tasks.json');
 // Opens the list of tasks and waits until it has been loaded.
 async function list() {
   await ui.sl(() => window.__sl.openTasks());
@@ -39,7 +53,7 @@ async function list() {
 async function newTask(title, prompt) {
   await list();
   await ui.page.click('#setTasks button:has-text("New task")');
-  await ui.page.fill('#ed-title', title); await ui.page.fill('#ed-prompt', prompt); await ui.page.fill('#ed-web', 'no');
+  await ui.page.fill('#ed-title', title); await ui.page.fill('#ed-prompt', prompt); await ui.page.uncheck('#ed-web');
   await clickFor('#edSave', /^Task saved$/);
 }
 // Run now, and the editor opened while the task runs; gives back once the run has ended and the list behind the
@@ -109,4 +123,73 @@ test('Delete in the editor asks first, and deletes the task also when Run now lo
   await ui.page.click('#edDelete'); await question(); await clickFor('#cfYes', /^Task deleted$/);
   assert.deepEqual(await tasks(), []);
   await seen('the empty list', () => !document.querySelector('#setTasks .pn-row') && document.getElementById('setTasks').textContent.includes('No tasks yet.'));
+});
+
+/* ================= the editor ================= */
+
+test('the editor picks a model from the services and models of a chat, the days with checkboxes, the time with a clock, and web search with a checkbox', async () => {
+  await ui.sl(async () => { const sl = window.__sl; sl.S.keys.deepseek = 'sk-test-deepseek'; sl.saveSettings(); await sl.refreshModels(); });      // a second service with a key
+  await list();
+  await ui.page.click('#setTasks button:has-text("New task")'); await ui.page.waitForSelector('#editor[open]');
+  assert.deepEqual(await form(), { models: ['Anthropic · Claude Haiku 5.5', 'Anthropic · Claude Sonnet 5', 'DeepSeek · deepseek-flash', 'DeepSeek · deepseek-v4-pro'], model: 'anthropic::claude-haiku-5-5',
+    repeat: 'days', time: '07:30', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], web: true, warning: '' });      // the model of the chat, on weekdays at 07:30, as before
+  await ui.page.selectOption('#ed-model', 'deepseek::deepseek-flash');
+  assert.equal((await form()).web, 'hidden');                                       // DeepSeek cannot search the web
+  assert.equal(await ui.page.isVisible('#edf-hourly'), false);
+  await ui.page.selectOption('#ed-repeat', 'hourly');
+  assert.equal((await form()).days, 'hidden');                                      // every hour: no days, and the time gives the minutes
+  assert.equal(await ui.page.textContent('#edf-hourly'), 'Every hour at the minutes of this time: 08:20 runs at twenty past every hour.'); assert.equal(await ui.page.isVisible('#edf-hourly'), true);
+  await ui.page.selectOption('#ed-repeat', 'days'); await ui.page.selectOption('#ed-model', 'anthropic::claude-sonnet-5');
+  await ui.page.fill('#ed-title', 'Market watch'); await ui.page.fill('#ed-prompt', 'say: the markets'); await ui.page.uncheck('#ed-web');
+  for (const d of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) await day(d).uncheck();
+  await ui.page.click('#edSave');
+  await seen('the editor to ask for a day', () => document.querySelector('#edBody .key-status.bad').textContent === 'Tick at least one day.');
+  for (const d of ['Mon', 'Wed', 'Fri', 'Sat']) await day(d).check();
+  await ui.page.fill('#ed-time', '06:15');
+  await clickFor('#edSave', /^Task saved$/);
+  const [t] = await tasks();
+  assert.deepEqual([t.title, t.provider, t.model, t.web, t.repeat, t.days, t.time], ['Market watch', 'anthropic', 'claude-sonnet-5', false, 'weekly', [1, 3, 5, 6], '06:15']);
+  await seen('the row of the task', () => !!document.querySelector('#setTasks .pn-row'));
+  assert.equal(await rowLine('Market watch'), 'on Mon, Wed, Fri, Sat at 06:15 · Claude Sonnet 5');
+  await press('Market watch', 'Edit'); await ui.page.waitForSelector('#editor[open]');
+  const again = await form();
+  assert.deepEqual([again.model, again.repeat, again.time, again.days, again.web], ['anthropic::claude-sonnet-5', 'days', '06:15', ['Mon', 'Wed', 'Fri', 'Sat'], false]);
+  await ui.page.check('#ed-web'); await clickFor('#edSave', /^Task saved$/);
+  assert.equal((await tasks())[0].web, true);
+  await seen('the row to say that the task searches the web', () => [...document.querySelectorAll('#setTasks .pn-main span')].some(s => s.textContent === 'on Mon, Wed, Fri, Sat at 06:15 · Claude Sonnet 5 · web search'));
+});
+
+test('a schedule from before the editor had days and a time is shown converted where that is certain, and as it was written with a warning where it is not', async () => {
+  const old = (id, title, more) => ({ id, title, prompt: 'say: ' + title, time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', provider: 'anthropic', model: 'claude-haiku-5-5', web: false, enabled: true, ...more });
+  await api('PUT', '/tasks', { tasks: [...await tasks(), old('task-mwf', 'Gym days', { repeat: 'weekly', days: [5, 1, 3] }), old('task-hour', 'Hourly check', { repeat: 'hourly', time: '8:20' })] });
+  // One that no editor of Sleutel wrote: by hand, in the file of the server.
+  const kept = JSON.parse(fs.readFileSync(tasksFile(), 'utf8')), firstMonday = Date.UTC(2027, 0, 4, 7, 0);
+  kept.tasks.push(old('task-month', 'Monthly report', { repeat: 'monthly', nextRun: firstMonday })); fs.writeFileSync(tasksFile(), JSON.stringify(kept));
+  await list();
+  assert.deepEqual([await rowLine('Gym days'), await rowLine('Hourly check'), await rowLine('Monthly report')],
+    ['on Mon, Wed, Fri at 08:00 · Claude Haiku 5.5', 'every hour at :20 · Claude Haiku 5.5', '“monthly” at 08:00 · Claude Haiku 5.5']);
+  const opened = async title => { await press(title, 'Edit'); await ui.page.waitForSelector('#editor[open]'); const f = await form(); return [f.repeat, f.time, f.days, f.warning]; };
+  assert.deepEqual(await opened('Gym days'), ['days', '08:00', ['Mon', 'Wed', 'Fri'], '']); await ui.page.click('#edCancel');
+  assert.deepEqual(await opened('Hourly check'), ['hourly', '08:20', 'hidden', '']); await ui.page.click('#edCancel');
+  assert.deepEqual(await opened('Monthly report'), ['days', '08:00', [],
+    'This task was saved to run “monthly” at 08:00, which this editor cannot show for certain. Its days stay as they are until you tick some or pick another repeat.']);
+  await ui.page.fill('#ed-prompt', 'say: the month in figures');
+  await clickFor('#edSave', /^Task saved$/);                                         // no day ticked: no need to, the schedule stays
+  const month = (await tasks()).find(t => t.id === 'task-month');
+  assert.deepEqual([month.prompt, month.repeat, month.days, month.time, month.nextRun], ['say: the month in figures', 'monthly', [], '08:00', firstMonday]);      // not every Monday
+  assert.equal(await rowLine('Monthly report'), '“monthly” at 08:00 · Claude Haiku 5.5');
+});
+
+test('editing a task keeps its id, its chat, how its last run went and its next run', async () => {
+  await list();
+  await quiet(); await press('Gym days', 'Run now'); await toast(/^Done\. The result is in the chat of the task\.$/);
+  const before = (await tasks()).find(t => t.id === 'task-mwf');
+  assert.deepEqual([before.lastResult, typeof before.lastRun, before.chatId, typeof before.nextRun], ['ok', 'number', 'tasktask-mwf', 'number']);
+  await list();
+  await press('Gym days', 'Edit'); await ui.page.waitForSelector('#editor[open]');
+  await ui.page.fill('#ed-prompt', 'say: the gym, changed');
+  await clickFor('#edSave', /^Task saved$/);
+  const all = await tasks();
+  assert.deepEqual(all.find(t => t.id === 'task-mwf'), { ...before, prompt: 'say: the gym, changed', days: [1, 3, 5] });      // the days in order: the same days
+  assert.deepEqual(all.map(t => t.id).sort(), ['task-hour', 'task-month', 'task-mwf', all.find(t => t.title === 'Market watch').id].sort());
 });
