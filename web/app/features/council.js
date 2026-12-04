@@ -58,17 +58,20 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
   const agents = S.council.agents.slice(0, 5), rounds = Math.min(3, Math.max(1, +S.council.rounds || 2)), panel = agents.map(a => a.name).join(', ');
   const base = systemText(chat, false, ''), said = [];
   for (let r = 1; r <= rounds; r++) {
-    const prev = said.filter(x => x.round === r - 1);
+    const prev = said.filter(x => x.round === r - 1), heard = [];      // heard[i]: what agent i said in this round
     await Promise.all(agents.map(async (a, i) => {
       const { prov, model } = agentModel(a, i, sendChat);
       const st = step({ t: 'agent', who: a.name, round: r, label: `${a.name}, round ${r}`, reason: `${modelName(prov, model)}${prov !== 'local' ? ` (${svcName(prov)})` : ''}`, text: '' });
       const sys = [base, `You are "${a.name}", one of ${agents.length} AI agents (${panel}) on a panel that discusses the user's latest message before one final answer is written for the user. ${a.role}`,
         r === 1 || !prev.length ? "Give your own answer to the user's latest message. Be concise: at most about 250 words."
           : `This is round ${r} of ${rounds}. What the panel said in the previous round:\n\n${prev.map(x => `### ${x.name}\n${x.text}`).join('\n\n')}\n\nReact to the others: say where you agree or disagree and why, correct mistakes (your own too), then give your improved answer. Be concise: at most about 250 words.`].filter(Boolean).join('\n\n');
-      try { const t = await askOnce(chat, sendChat, prov, model, sys, signal); if (t) { said.push({ round: r, name: a.name, text: t }); st.text = unmaskText(chat, t); } }
+      try { const t = await askOnce(chat, sendChat, prov, model, sys, signal); if (t) { heard[i] = { round: r, name: a.name, text: t }; st.text = unmaskText(chat, t); } }
       catch (e) { if (e.name === 'AbortError') throw e; st.reason = `${modelName(prov, model)} could not answer: ${explain(e, prov)}`.slice(0, 180); }
       st.done = true; queue();
     }));
+    // In the order of the agents, not in the order their answers came in: what the next round and the final answer
+    // read is then the same however fast each service was.
+    heard.forEach(x => { if (x) said.push(x); });
     if (!said.some(x => x.round === r)) break;
   }
   if (!said.length) return '';
