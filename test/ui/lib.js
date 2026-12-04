@@ -69,6 +69,13 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
     try { const res = await ctx.request.fetch(to, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined }); await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } }); }
     catch { await route.abort().catch(() => {}); }
   });
+  // Anthropic at its own address, where a key of one's own goes: those calls go to the pretend models as well, so that
+  // no test ever reaches the real service. A test that wants to look at such a call catches it first with page.route.
+  await ctx.route(/^https:\/\/api\.anthropic\.com\//, async route => {
+    const req = route.request(), u = new URL(req.url());
+    try { const res = await ctx.request.fetch(app.url + 'api.anthropic.com' + u.pathname + u.search, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined }); await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } }); }
+    catch { await route.abort().catch(() => {}); }
+  });
   await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
   const page = await ctx.newPage(), errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });

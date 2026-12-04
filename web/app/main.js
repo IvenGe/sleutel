@@ -76,6 +76,7 @@ import { renderModes, setPills } from './ui/modes.js';
 import { showUnlock } from './ui/lock.js';
 import './ui/backup.js';
 import { buildKeyBlocks, settingsEntry } from './ui/settings.js';
+import { paintClaudeKey } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
 import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
 import { input, wirePage } from './ui/events.js';
@@ -92,6 +93,10 @@ on('chats-changed', renderAll);
 on('passphrase-needed', showUnlock);
 on('model-changed', paintModel);
 on('model-changed', renderModes);
+// Once it is known whether this site offers Claude (core/claude-route.js): what the page says about it, and a choice of model that works.
+on('claude-route-known', paintUser);
+on('claude-route-known', paintClaudeKey);
+on('claude-route-known', ensureModel);
 // The + menu: its lines, group by group, and the note under it.
 setPlusMenu({
   top: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry],

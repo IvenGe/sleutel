@@ -8,7 +8,7 @@ import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { stepsEl } from '../ui/steps.js';
 import { modelList, modelName } from './models.js';
-import { apiError, ask, explain, headers } from './api.js';
+import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
 import { readEvents } from './stream.js';
@@ -170,6 +170,7 @@ export async function runAssistant(chat, opts = {}) {
     const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
     const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
+    await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
     const wire = format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
       mask: part => maskMessages(chat, prov, part), unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });

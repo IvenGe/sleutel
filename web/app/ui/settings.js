@@ -5,6 +5,7 @@ import { ACCT } from '../core/storage.js';
 import { PIDS, PROVIDERS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { hasAnyKey, S } from '../core/settings.js';
+import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { toast } from './toast.js';
@@ -18,17 +19,24 @@ export function buildKeyBlocks() {
   const box = $('keyBlocks'); box.textContent = '';
   PIDS.forEach(p => {
     const P = PROVIDERS[p], blk = el('div', 'key-block');
-    const label = p === 'anthropic'
-      ? `<label for="key-${p}">${P.name}</label>`
-      : `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>`;
-    const extra = p === 'anthropic' ? `<p class="key-status">Included for everyone on this site. Leave this empty unless you want your own key.</p>` : '';
+    const label = `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>`;
+    const extra = p === 'anthropic' ? `<p class="key-status" id="included-anthropic" hidden>Included for everyone on this site. Leave this empty unless you want your own key.</p>` : '';
     blk.innerHTML = `${label}
-      <div class="key-row"><input class="input" id="key-${p}" type="password" placeholder="${P.hint}" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-${p}">${p === 'anthropic' ? 'Check' : 'Check key'}</button></div>
+      <div class="key-row"><input class="input" id="key-${p}" type="password" placeholder="${P.hint}" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-${p}">Check key</button></div>
       ${extra}
       <p class="key-status" id="status-${p}" role="status"></p>`;
     box.appendChild(blk);
     blk.querySelector('button').addEventListener('click', () => checkKey(p));
   });
+  paintClaudeKey();
+}
+// The Anthropic block as this site offers Claude (core/claude-route.js): with a key included for everyone, the field
+// is for a key of one's own and may stay empty; otherwise it is a service like the others.
+export function paintClaudeKey() {
+  const included = claude.state === 'found', label = $('key-anthropic').closest('.key-block').querySelector('label a');
+  label.hidden = included; $('included-anthropic').hidden = !included;
+  $('key-anthropic').placeholder = included ? 'optional — a key is already included' : PROVIDERS.anthropic.hint;
+  $('check-anthropic').textContent = included ? 'Check' : 'Check key';
 }
 export function paintAcctHelp() {
   const synced = SYNC.on() || !!ACCT;
@@ -66,15 +74,14 @@ export async function checkLocal() {
 async function checkKey(p) {
   const key = $('key-' + p).value.trim(), ks = $('status-' + p);
   if (!key && p !== 'anthropic') { ks.textContent = 'Paste a key first.'; ks.className = 'key-status bad'; return; }
-  if (!key && p === 'anthropic') {
-    ks.textContent = 'Checking…'; ks.className = 'key-status';
-    try { const list = await fetchModels(p, 'included'); S.models[p] = list; ks.textContent = 'Included key works.'; ks.className = 'key-status ok'; }
-    catch (e) { ks.textContent = explain(e, p); ks.className = 'key-status bad'; }
-    return;
-  }
   ks.textContent = 'Checking…'; ks.className = 'key-status';
-  try { const list = await fetchModels(p, key); S.models[p] = list; ks.textContent = `Key works. ${list.length} models available.`; ks.className = 'key-status ok'; }
-  catch (e) { ks.textContent = explain(e, p); ks.className = 'key-status bad'; }
+  // An empty Anthropic field checks the key this site includes, when the site has a road to Claude (core/claude-route.js).
+  const site = key ? null : await claude.find().then(() => claude.road(''));
+  if (!key && !site) { ks.textContent = 'Paste a key first.'; ks.className = 'key-status bad'; return; }
+  try {
+    const list = await fetchModels(p, key || site.key, site ? site.base : PROVIDERS[p].base); S.models[p] = list;
+    ks.textContent = site ? 'Included key works.' : `Key works. ${list.length} models available.`; ks.className = 'key-status ok';
+  } catch (e) { ks.textContent = explain(e, p); ks.className = 'key-status bad'; }
 }
 export function saveSettingsForm() {
   let keyChanged = false;

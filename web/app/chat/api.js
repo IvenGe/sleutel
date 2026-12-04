@@ -1,15 +1,25 @@
 // A request to an AI service: its headers, one question with one whole answer, and what an error from the
 // service means in plain words.
 import { PROVIDERS } from '../core/providers.js';
-import { baseOf, keyOf, S } from '../core/settings.js';
+import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { claude } from '../core/claude-route.js';
 import { splitThink } from '../core/message.js';
 import { formatFor } from './formats/index.js';
 
-export const headers = (p, key) => PROVIDERS[p].headers(key);
+// The headers of a call to p with key. A call to Claude through this site also carries what that road asks for.
+export const headers = (p, key) => p === 'anthropic' ? { ...PROVIDERS[p].headers(key), ...(claude.road(key) || { headers: {} }).headers } : PROVIDERS[p].headers(key);
+// A call to Claude without a key of one's own waits until this page knows whether the site offers Claude
+// (core/claude-route.js); when it does not, the call ends here with what the person can do.
+export async function settle(p) {
+  if (p !== 'anthropic') return;
+  if (!S.keys.anthropic) await claude.find();
+  if (!ready(p)) throw new Error('Claude needs an Anthropic key on this site. Add one in Settings, or pick a model of another service below the message box.');
+}
 // One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
 // thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,
 // temperature, quick), and signal to give up. An answer that is an error is thrown, as apiError makes it.
 export async function ask(p, q) {
+  await settle(p);
   const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
   const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
   if (!res.ok) throw await apiError(res, p);
@@ -38,6 +48,6 @@ export function explain(e, p) {
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
-  if (e.name === 'TypeError') return `Could not reach ${P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
+  if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }

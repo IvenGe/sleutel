@@ -5,6 +5,7 @@ import { ACCT } from '../core/storage.js';
 import { ALL, PROVIDERS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
+import { claude } from '../core/claude-route.js';
 import { current } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -32,13 +33,16 @@ export function paintUser() {
   $('userName').textContent = n || ACCT || 'Settings';
   $('avatar').textContent = n ? n.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() : ACCT ? ACCT[0].toUpperCase() : '?';
   const st = $('userState');
-  const on = ALL.filter(ready), nKeys = on.length;
-  st.textContent = !nKeys ? 'Add API key' : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
-  st.classList.toggle('is-missing', !nKeys);
+  // Claude without a key of one's own counts once this site said it offers Claude (core/claude-route.js); until then
+  // nothing is claimed, and nothing is said to be missing either.
+  const unsure = !S.keys.anthropic && claude.state === 'asking';
+  const on = ALL.filter(p => ready(p) && !(p === 'anthropic' && unsure)), nKeys = on.length;
+  st.textContent = !nKeys ? (unsure ? '' : 'Add API key') : nKeys === 1 ? (on[0] === 'local' ? 'Local model connected' : on[0] === 'anthropic' && !S.keys.anthropic ? 'Anthropic included' : `${PROVIDERS[on[0]].name} key saved`) : `${nKeys} services connected`;
+  st.classList.toggle('is-missing', !nKeys && !unsure);
   const sy = SYNC.state();
   if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }
-  else if (sy === 'offline' && nKeys) st.textContent = 'Offline. Changes sync later';
-  $('keyHint').classList.toggle('is-on', !nKeys);
+  else if (sy === 'offline' && (nKeys || unsure)) st.textContent = 'Offline. Changes sync later';
+  $('keyHint').classList.toggle('is-on', !nKeys && !unsure);
   const h = new Date().getHours();
   const hello = h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   $('greetText').textContent = app.privateNext && !current() ? 'Private chat' : n ? `${hello}, ${n}` : hello;

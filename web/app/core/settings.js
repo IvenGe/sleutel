@@ -2,6 +2,7 @@
 // come from an older version, and saved after every change.
 import { LS_SET, read } from './storage.js';
 import { ALL, EFFORTS, PROVIDERS } from './providers.js';
+import { claude } from './claude-route.js';
 
 export const S = Object.assign({ keys: {}, localUrl: '', localKey: '', effort: 'medium', effortOk: {}, provider: 'anthropic', name: '', theme: 'dark', system: '', maxTokens: 8192, autoTitle: true, fileHint: true, model: '', models: {}, sideClosed: false }, read(LS_SET, {}));
 
@@ -27,8 +28,10 @@ function bringUpToDate() {
 }
 bringUpToDate();
 
-// Can a provider be used, with which key, and where is it?
-export const ready = p => p === 'anthropic' ? true : p === 'local' ? !!S.localUrl : !!S.keys[p];
-export const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (S.keys[p] || 'included') : S.keys[p];
-export const baseOf = p => p === 'local' ? S.localUrl.replace(/\/+$/, '') : PROVIDERS[p].base;
+// Can a provider be used, with which key, and where is it? Claude goes to Anthropic itself with a key of one's own, and
+// without one through this site when the site offers that (core/claude-route.js).
+const claudeRoad = () => claude.road(S.keys.anthropic);
+export const ready = p => p === 'anthropic' ? !!claudeRoad() : p === 'local' ? !!S.localUrl : !!S.keys[p];
+export const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (claudeRoad() || { key: '' }).key : S.keys[p];
+export const baseOf = p => p === 'local' ? S.localUrl.replace(/\/+$/, '') : p === 'anthropic' ? (claudeRoad() || PROVIDERS[p]).base : PROVIDERS[p].base;
 export const hasAnyKey = () => ALL.some(ready);

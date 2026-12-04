@@ -1,0 +1,148 @@
+'use strict';
+// How the page reaches Claude, on each kind of site (web/app/core/claude-route.js and api/lib/claude-route.js):
+//   - a server with the hand-made nginx block for /anthropic/: Claude is included through that block, as before;
+//   - a server set up by install.sh alone, with SITE_ANTHROPIC_KEY: Claude is included through the API's own road;
+//   - a server with neither: Claude needs a key like every other service, and nothing on the page says it is included;
+//   - a person with a key of their own: their calls go to api.anthropic.com itself, never through the site.
+// No test reaches the real Anthropic: its address is caught in the browser and answered by the pretend models.
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+const mock = require('../mock/server');
+
+const opened = [];
+after(async () => { for (const x of opened.reverse()) await x.close().catch(() => {}); await done(); });
+// A site and a tab on it. site: { env } for the API, handMade: whether the hand-made block is there (default yes).
+async function visit({ env = {}, handMade = true } = {}) {
+  const app = await stack({ env }); opened.push({ close: () => app.stop() });
+  app.model.handMade(handMade);
+  const ui = await open(app); opened.push(ui);
+  return { app, ui };
+}
+// Every request of the tab to Claude from now on: "METHOD path" on the site, "METHOD https://host/path" elsewhere.
+function watch(ui) {
+  const seen = [], site = new URL(ui.page.url()).origin;
+  ui.page.on('request', r => { const u = new URL(r.url()); if ((u.host === 'api.anthropic.com' || /^\/(api\/)?anthropic\//.test(u.pathname)) && r.method() !== 'OPTIONS') seen.push(`${r.method()} ${u.origin === site ? '' : u.origin}${u.pathname}`); });
+  return seen;
+}
+// The tab loads again, and waits until it knows how it reaches Claude.
+async function reload(ui) {
+  await ui.reload();
+  await ui.page.waitForFunction(() => !window.__sl.claude || window.__sl.claude.state !== 'asking', null, { timeout: 20000 });
+}
+const footer = ui => ui.page.locator('#userState').innerText();
+// All a person can read on the page: its text, and the hints in its fields and buttons.
+const readable = ui => ui.page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[placeholder],[title],[aria-label]')]
+  .map(e => [e.getAttribute('placeholder'), e.getAttribute('title'), e.getAttribute('aria-label')].filter(Boolean).join(' '))].join('\n'));
+const settings = ui => ui.sl(() => window.__sl.openSettingsTab('models'));
+const closeSettings = ui => ui.sl(() => document.getElementById('settings').close());
+const check = async (ui, p) => { await ui.page.click('#check-' + p); await ui.page.waitForFunction(id => !/^Checking/.test(document.getElementById(id).textContent) && document.getElementById(id).textContent, 'status-' + p, { timeout: 20000 }); return ui.page.locator('#status-' + p).innerText(); };
+const answer = async ui => ui.reply(null, 30000);
+const lastSent = app => app.model.requests.filter(r => r.stream).pop();
+
+test('a server with the hand-made /anthropic/ block: Claude is included through that block, as before', async () => {
+  const { app, ui } = await visit();
+  const seen = watch(ui);
+  await reload(ui);
+  assert.equal(await footer(ui), 'Anthropic included');
+  assert.deepEqual([...new Set(seen)], ['GET /anthropic/v1/models'], 'the block is asked first; the API\'s road is then not asked');
+  await ui.say('say: Hello through the block.');
+  assert.match(await answer(ui), /Hello through the block\./);
+  const r = lastSent(app);
+  assert.equal(r.path, '/anthropic/v1/messages'); assert.equal(r.headers['x-api-key'], 'included');
+  assert.ok(seen.includes('POST /anthropic/v1/messages'));
+  await settings(ui);
+  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'optional — a key is already included');
+  assert.match(await ui.page.locator('#keyBlocks').innerText(), /Included for everyone on this site\. Leave this empty unless you want your own key\./);
+  assert.equal(await check(ui, 'anthropic'), 'Included key works.');
+  await closeSettings(ui);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a person with a key of their own: Claude is called at api.anthropic.com itself, never through the site', async () => {
+  const { app, ui } = await visit();
+  const caught = [];
+  await ui.page.route('https://api.anthropic.com/**', async route => {
+    const req = route.request(), u = new URL(req.url());
+    if (req.method() !== 'OPTIONS') caught.push(`${req.method()} ${u.origin}${u.pathname}${u.search} ${req.headers()['x-api-key'] || ''}`);
+    const res = await ui.ctx.request.fetch(app.url + 'api.anthropic.com' + u.pathname + u.search, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+  });
+  const seen = watch(ui);
+  // The key is typed into Settings and checked there, then saved.
+  await settings(ui);
+  await ui.page.fill('#key-anthropic', 'sk-ant-own-key-for-tests');
+  assert.equal(await check(ui, 'anthropic'), 'Key works. 2 models available.');
+  await ui.page.click('#setSave');
+  await ui.page.waitForFunction(() => window.__sl.S.keys.anthropic === 'sk-ant-own-key-for-tests');
+  assert.equal(await footer(ui), 'Anthropic key saved');
+  await ui.say('say: Hello with my own key.');
+  assert.match(await answer(ui), /Hello with my own key\./);
+  const r = lastSent(app);
+  assert.equal(r.path, '/api.anthropic.com/v1/messages'); assert.equal(r.headers['x-api-key'], 'sk-ant-own-key-for-tests');
+  assert.ok(caught.includes('GET https://api.anthropic.com/v1/models?limit=100 sk-ant-own-key-for-tests'), 'the check of the key: ' + caught.join(', '));
+  assert.ok(caught.includes('POST https://api.anthropic.com/v1/messages sk-ant-own-key-for-tests'), 'the message: ' + caught.join(', '));
+  assert.deepEqual(seen.filter(s => !s.startsWith('GET ') && !s.startsWith('POST https://api.anthropic.com/')), [], 'nothing of it went through the site');
+  assert.deepEqual(app.model.requests.filter(x => x.path === '/anthropic/v1/messages'), [], 'the site\'s road got no message');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a server set up by install.sh alone, with SITE_ANTHROPIC_KEY: Claude is included through the API\'s own road', async () => {
+  const anthropic = await mock.start({ apiPort: 9 });           // Anthropic itself, as the API reaches it
+  opened.push({ close: () => anthropic.close() });
+  const { app, ui } = await visit({ env: { BASE_ANTHROPIC: anthropic.url + 'api.anthropic.com/v1' }, handMade: false });
+  const seen = watch(ui);
+  await reload(ui);
+  assert.equal(await footer(ui), 'Anthropic included');
+  assert.deepEqual([...new Set(seen)], ['GET /anthropic/v1/models', 'GET /api/anthropic/v1/models'], 'first the hand-made road (the page answers: none there), then the API\'s');
+  await ui.say('say: Hello through the API.');
+  assert.match(await answer(ui), /Hello through the API\./);
+  assert.ok(seen.includes('POST /api/anthropic/v1/messages'));
+  assert.ok(!seen.includes('POST /anthropic/v1/messages'), 'nothing is sent to a road that is not there');
+  // What reached Anthropic: the key of the site, and none of what the browser sends to the site.
+  const r = anthropic.requests.filter(x => x.stream).pop();
+  assert.equal(r.path, '/api.anthropic.com/v1/messages'); assert.equal(r.said, 'say: Hello through the API.');
+  assert.equal(r.headers['x-api-key'], 'site-key-for-tests');
+  for (const h of ['cookie', 'x-sleutel', 'cf-access-jwt-assertion', 'anthropic-dangerous-direct-browser-access']) assert.equal(r.headers[h], undefined, h);
+  assert.deepEqual(app.model.requests, [], 'the site itself played no model');
+  // The name of the chat is a call of its own, by the same road.
+  await ui.page.waitForFunction(() => [...document.querySelectorAll('#chatList .chat-item')].some(c => /Test chat/.test(c.innerText)), null, { timeout: 15000 });
+  await settings(ui);
+  assert.equal(await check(ui, 'anthropic'), 'Included key works.');
+  await closeSettings(ui);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a server with neither road: Claude needs a key like every other service, and nothing says it is included', async () => {
+  const { app, ui } = await visit({ env: { SITE_ANTHROPIC_KEY: '' }, handMade: false });
+  const seen = watch(ui);
+  await reload(ui);
+  assert.equal(await footer(ui), 'Add API key');
+  assert.ok(await ui.page.locator('#keyHint').evaluate(e => e.classList.contains('is-on')), 'the hint to add a key is shown');
+  assert.doesNotMatch(await readable(ui), /included/i);
+  await settings(ui);
+  assert.doesNotMatch(await readable(ui), /included/i);
+  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'sk-ant-…');
+  assert.equal(await ui.page.locator('#check-anthropic').innerText(), 'Check key');
+  assert.equal(await check(ui, 'anthropic'), 'Paste a key first.');
+  await closeSettings(ui);
+  // A message opens Settings instead of going anywhere.
+  await ui.say('say: Hello?');
+  await ui.page.waitForFunction(() => document.getElementById('settings').open);
+  await closeSettings(ui);
+  assert.deepEqual(seen.filter(s => !s.startsWith('GET ')), [], 'no message went to a road that is not there');
+  assert.deepEqual(app.model.requests, []);
+  // With a key of another service, that service is chosen, not Claude; the model menu offers to add an Anthropic key.
+  await settings(ui);
+  await ui.page.fill('#key-openai', 'sk-test-openai');
+  await ui.page.click('#setSave');
+  await ui.page.waitForFunction(() => window.__sl.S.provider === 'openai', null, { timeout: 15000 });
+  assert.equal(await footer(ui), 'OpenAI key saved');
+  await ui.page.click('#modelBtn');
+  assert.match(await ui.page.evaluate(() => document.body.innerText), /Add an Anthropic key/);
+  await ui.page.keyboard.press('Escape');
+  await reload(ui);
+  assert.equal(await ui.sl(() => window.__sl.S.provider), 'openai', 'and it stays chosen when the page loads again');
+  // The API's road answers 404 ("not included"): the browser notes that failed request, and nothing else went wrong.
+  assert.deepEqual(ui.errors.filter(e => !/status of 404/.test(e)), []);
+});
