@@ -81,14 +81,14 @@ test('has: whether a character is in the ranges', async () => {
   assert.ok(!has([], 0x41));
 });
 
-const THAI = 'สวัสดี';                    // "hello": four characters as a reader sees them
-const CODER = '\u{1F468}‍\u{1F4BB}', KEYCAP = '1️⃣', THUMB = '\u{1F44D}\u{1F3FD}';
+const THAI = '\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35';                    // "hello": four characters as a reader sees them
+const CODER = '\u{1F468}\u200D\u{1F4BB}', KEYCAP = '1\uFE0F\u20E3', THUMB = '\u{1F44D}\u{1F3FD}';
 function clusterCases(clusters, withFlags) {
-  assert.deepStrictEqual(clusters('éx'), ['é', 'x'], 'a letter with its accent');
+  assert.deepStrictEqual(clusters('e\u0301x'), ['e\u0301', 'x'], 'a letter with its accent');
   assert.deepStrictEqual(clusters(THUMB + '!'), [THUMB, '!'], 'an emoji with its skin tone');
   assert.deepStrictEqual(clusters(KEYCAP), [KEYCAP], 'a keycap');
   assert.deepStrictEqual(clusters(CODER), [CODER], 'an emoji sequence with its joiner');
-  assert.deepStrictEqual(clusters(THAI), ['ส', 'วั', 'ส', 'ดี'], 'a letter with its vowel sign');
+  assert.deepStrictEqual(clusters(THAI), ['\u0E2A', '\u0E27\u0E31', '\u0E2A', '\u0E14\u0E35'], 'a letter with its vowel sign');
   if (withFlags) assert.deepStrictEqual(clusters('\u{1F1F3}\u{1F1F1}\u{1F1E9}\u{1F1EA}'), ['\u{1F1F3}\u{1F1F1}', '\u{1F1E9}\u{1F1EA}'], 'two flags');
   assert.deepStrictEqual(clusters(''), []);
 }
@@ -122,11 +122,11 @@ test('cjkOf and chainOf: the fonts a character is looked for in, in order', asyn
   assert.strictEqual(cjkOf('中文'), 'sc');
   assert.strictEqual(cjkOf('plain'), 'sc');
   assert.deepStrictEqual(chainOf('🚀', 'Roboto'), ['emoji', 'Roboto', 'symbols']);
-  assert.deepStrictEqual(chainOf('⚠️', 'Roboto'), ['emoji', 'Roboto', 'symbols'], 'a sign asked to be drawn as an emoji');
+  assert.deepStrictEqual(chainOf('⚠\uFE0F', 'Roboto'), ['emoji', 'Roboto', 'symbols'], 'a sign asked to be drawn as an emoji');
   assert.deepStrictEqual(chainOf(KEYCAP, 'mono'), ['emoji', 'mono', 'symbols'], 'a keycap: its digit is in the font of the text, the keycap is not');
   assert.deepStrictEqual(chainOf('→', 'Roboto'), ['Roboto', 'symbols', 'emoji']);
   assert.deepStrictEqual(chainOf('✓', 'mono'), ['mono', 'symbols', 'emoji']);
-  assert.deepStrictEqual(chainOf('ส', 'Roboto'), ['Roboto', 'symbols'], 'a letter is not looked for among the emoji');
+  assert.deepStrictEqual(chainOf('\u0E2A', 'Roboto'), ['Roboto', 'symbols'], 'a letter is not looked for among the emoji');
   assert.deepStrictEqual(chainOf('中', 'Roboto'), ['Roboto', 'sc']);
   assert.deepStrictEqual(chainOf('中', 'Roboto', 'jp'), ['Roboto', 'jp', 'sc']);
   assert.deepStrictEqual(chainOf('。', 'Roboto', 'kr'), ['Roboto', 'kr', 'sc']);
@@ -239,7 +239,7 @@ test('fitFonts: a character no font has stays in the font of its text as it was,
   const { fitFonts } = await load();
   const l = loader(), content = [{ text: `In Thai: ${THAI}, with a smile.` }, { text: `${THAI} again` }];
   const r = await fitFonts(content, 'Roboto', l.ranges);
-  assert.deepStrictEqual(r, { used: [], missing: ['ส', 'วั', 'ดี'] });
+  assert.deepStrictEqual(r, { used: [], missing: ['\u0E2A', '\u0E27\u0E31', '\u0E14\u0E35'] });
   assert.deepStrictEqual(content[0].text, [{ text: `In Thai: ${THAI}, with a smile.` }]);
   assert.deepStrictEqual(l.asked, ['Roboto', 'symbols'], 'a letter is not looked for among the emoji');
 });

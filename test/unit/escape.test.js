@@ -8,8 +8,8 @@ const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 
 
 test('unesc: the entities a model writes become their characters', async () => {
   const { unesc } = await load();
-  assert.strictEqual(unesc('5&nbsp;km &mdash; 10&euro; &copy; 2026'), '5 km — 10€ © 2026');
-  assert.strictEqual(unesc('&rarr; &larr; &hArr; &hellip; &ndash; &trade; &times; &deg; &frac12; &laquo;a&raquo;'), '→ ← ⇔ … – ™ × ° ½ «a»');
+  assert.strictEqual(unesc('5&nbsp;km &mdash; 10&euro; &copy; 2026'), '5\u00A0km \u2014 10€ © 2026');
+  assert.strictEqual(unesc('&rarr; &larr; &hArr; &hellip; &ndash; &trade; &times; &deg; &frac12; &laquo;a&raquo;'), '→ ← ⇔ … \u2013 ™ \u00D7 ° ½ «a»');
   assert.strictEqual(unesc('&check; &cross; &starf; &apos;s'), '✓ ✗ ★ \'s');
 });
 
@@ -28,7 +28,7 @@ test('unesc: the named entities of HTML 4 at the ends of each run of the list, G
 
 test('unesc: numbered entities in decimal and hexadecimal; a number that is no character stays as written', async () => {
   const { unesc } = await load();
-  assert.strictEqual(unesc('&#8594; &#x2192; &#X2192; &#x1F680; &#128640; &#160;'), '→ → → \u{1F680} \u{1F680}  ');
+  assert.strictEqual(unesc('&#8594; &#x2192; &#X2192; &#x1F680; &#128640; &#160;'), '→ → → \u{1F680} \u{1F680} \u00A0');
   for (const t of ['&#0;', '&#xD800;', '&#x110000;', '&#12345678;', '&#x;', '&#;']) assert.strictEqual(unesc(t), t);
 });
 
@@ -42,6 +42,6 @@ test('unesc: one pass, so that an escaped entity stays an entity; an unknown nam
 test('xesc: text for the XML of a Word or Excel file, with the XML characters escaped and the characters XML cannot hold left out', async () => {
   const { xesc } = await load();
   assert.strictEqual(xesc('a < b & "c" > d'), 'a &lt; b &amp; &quot;c&quot; &gt; d');
-  assert.strictEqual(xesc('bell\u0007 tab\t line\n return\r ￾￿ end'), 'bell tab\t line\n return\r  end');
+  assert.strictEqual(xesc('bell\u0007 tab\t line\n return\r \uFFFE\uFFFF end'), 'bell tab\t line\n return\r  end');
   assert.strictEqual(xesc(42), '42');
 });
