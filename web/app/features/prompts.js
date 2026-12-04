@@ -24,6 +24,8 @@ let commands = [];
 export function setSlashCommands(list) { commands = list; }
 let slashSel = 0, slashItems = [];
 function slashClose() { $('slash').hidden = true; slashItems = []; }
+// Whether the list is open, for the shortcut that stops a reply with Esc: that key belongs to the list while it is open.
+export const slashOpen = () => !$('slash').hidden;
 function slashUpdate() {
   const v = $('input').value, m = v.match(/^\/([\p{L}\p{N}_-]*)$/u);
   if (!m) { slashClose(); return; }

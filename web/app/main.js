@@ -45,7 +45,7 @@ import { agentsCommand, councilEntry, councilPill } from './features/council.js'
 import { paintPlan, planCommand, planEntry, planPill, wirePlanButton } from './features/plan.js';
 import { createEntry, diagramCommand, imageCommand, slidesCommand } from './features/visuals.js';
 import { voiceSettings, wireMic } from './features/voice.js';
-import { promptsCommand, promptsEntry, setSlashCommands, wireSlash } from './features/prompts.js';
+import { promptsCommand, promptsEntry, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
 import { canvasCommand, paintCanvas } from './features/canvas.js';
 import { memoryCommand, memorySettings } from './features/memory.js';
 import { filesCommand, projectFilesEntry } from './features/kb.js';
@@ -78,14 +78,14 @@ import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
 import { input, wirePage } from './ui/events.js';
 import './testhook.js';
 
-// The + menu: its lines, group by group, and the note under it.
-setPlusMenu({
-  top: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry],
-  tools: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry],
-  web: [researchEntry, readLinksEntry, webSearchEntry],
-  end: [settingsEntry],
-  note: toolsNote,
-});
+// The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
+// the note under it.
+setPlusMenu([
+  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry] },
+  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry] },
+  { heading: 'Web', entries: [researchEntry, readLinksEntry, webSearchEntry] },
+  { heading: ' ', entries: [settingsEntry] },
+], toolsNote);
 // The pills above the message box, in the order they stand in.
 setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comparePill, maskPill, webPill, skillPills, connectorPills]);
 // The / commands, in the order of the list that opens in the message box.
@@ -108,7 +108,7 @@ setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, sy
 // The buttons, boxes and keys. A feature wires its own controls. The / list comes before the page: on the message box it
 // has to hear a key before the box grows and before Enter sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
-wirePage(); wireModelButton(); wireShortcuts();
+wirePage(); wireModelButton(); wireShortcuts(slashOpen);
 
 applyTheme();
 paintChrome();

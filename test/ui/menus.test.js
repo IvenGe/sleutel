@@ -180,6 +180,17 @@ test('Esc on the / list while a reply is being written closes the list and leave
   } finally { await page.fill('#input', ''); await stopReply(); }
 });
 
+// The list that finds nothing keeps the key, so this is where the shortcut has to ask whether the list is open.
+test('Esc on a / list that finds no prompt while a reply is being written leaves the reply and the list alone', async () => {
+  await closeAll(); await ui.say(words(300)); await writing();
+  try {
+    await page.fill('#input', '/zzz'); await page.waitForSelector('#slash:not([hidden]) .slash-note');
+    await page.press('#input', 'Escape');
+    assert.equal(await page.isHidden('#slash'), false);
+    assert.equal(await stillWriting(), true);
+  } finally { await page.fill('#input', ''); await stopReply(); }
+});
+
 // A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
 let roses = null;
 async function openRoses() {
@@ -304,6 +315,24 @@ test('the cross on a pill: the project one takes the chat out and paints everyth
   } finally {
     await everything(false);
     await S(id => { const sl = window.__sl; sl.chats.find(c => c.id === id).projectId = 'garden'; sl.saveChats(); sl.renderAll(); }, roses);
+  }
+});
+
+test('Back in a menu of the + menu leads to the + menu, and in a menu opened from that one to the menu it came from', async () => {
+  await closeAll(); await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-haiku-5-5');
+  const go = async label => { await page.locator('.menu button', { hasText: new RegExp('^' + label) }).first().click(); await page.waitForSelector('.menu'); return menuLines(); };
+  try {
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    const plus = await menuLines(), save = await go('Save tokens');
+    assert.equal(save[0], '{back} Back');
+    const allowed = await go('Models the router may choose from');
+    assert.deepEqual(allowed.slice(0, 2), ['{back} Back', '# Anthropic']);
+    assert.deepEqual(await go('Back'), save);
+    assert.deepEqual(await go('Back'), plus);
+  } finally {
+    await closeAll();
+    await S(() => { const sl = window.__sl; sl.S.localUrl = ''; sl.saveSettings(); });
+    await ui.use('anthropic', 'claude-haiku-5-5');
   }
 });
 

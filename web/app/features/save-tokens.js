@@ -4,7 +4,7 @@ import { $ } from '../core/dom.js';
 import { keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
-import { closeMenu, openMenu } from '../ui/menu.js';
+import { closeMenu } from '../ui/menu.js';
 import { modelList, modelName } from '../chat/models.js';
 import { allowedOptions, describe, routerModel } from '../chat/router.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -39,7 +39,7 @@ export const saveTokensPill = () => {
 };
 function openAllowedMenu() {
   allowedOptions();
-  const items = [{ label: 'Back', icon: I.back, run: openSaveMenu }];
+  const items = [];
   PIDS.filter(ready).forEach(p => { items.push({ heading: PROVIDERS[p].name }); modelList(p).forEach(m => { const k = keyOfModel(p, m.id); items.push({ label: m.name, sub: describe(p, m.id), checked: S.allowed.includes(k), keep: true, run: () => { S.allowed = S.allowed.includes(k) ? S.allowed.filter(x => x !== k) : [...S.allowed, k]; saveSettings(); closeMenu(); openAllowedMenu(); } }); }); });
-  openMenu($('attach'), items, { note: 'Your local model reads each question and picks the cheapest of these that will still answer it well, or answers itself. Your local model is always allowed.' });
+  subMenu(items, { note: 'Your local model reads each question and picks the cheapest of these that will still answer it well, or answers itself. Your local model is always allowed.' }, openSaveMenu);
 }
