@@ -94,7 +94,7 @@ on('sync-state-changed', paintUser);
 on('sync-state-changed', paintSyncState);
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
-on('chats-changed', renderAll);
+on('data-changed', renderAll);
 on('passphrase-needed', showUnlock);
 on('model-checked', paintModel);
 on('model-checked', renderModes);

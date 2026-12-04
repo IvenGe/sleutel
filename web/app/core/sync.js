@@ -118,12 +118,14 @@ async function pull() {
   busy = true;
   try {
     const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
+    // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
+    // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
     let changed = false;
     if (r.settings && r.settings.data) {
       const theirs = { ...r.settings.data }, verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first);
       if (verdict === 'relock') {
         await relock(theirs, first);
-        busy = false; emit('chats-changed'); setState('locked'); emit('passphrase-needed'); return;
+        busy = false; emit('data-changed'); setState('locked'); emit('passphrase-needed'); return;
       }
       if (verdict !== 'keep') {
         await takeSettings(theirs, verdict === 'mix');
@@ -139,7 +141,7 @@ async function pull() {
     for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
     if (takeCarried()) changed = true;
     meta.since = r.now; saveMeta();
-    if (changed) { writeChatsLocal(); emit('chats-changed'); }
+    if (changed) { writeChatsLocal(); emit('data-changed'); }
     lastOk = Date.now(); pulled = true; setState('ok');
   } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
   finally { busy = false; }

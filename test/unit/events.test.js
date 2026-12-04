@@ -16,7 +16,7 @@ const is = assert.strictEqual, same = assert.deepStrictEqual;
 test('what is told reaches everyone who asked to hear it, in the order they asked, with what was told', async () => {
   const { on, emit } = await board(), heard = [];
   on('settings-replaced', (...a) => heard.push(['first', ...a]));
-  on('chats-changed', (...a) => heard.push(['another event', ...a]));
+  on('data-changed', (...a) => heard.push(['another event', ...a]));
   on('settings-replaced', (...a) => heard.push(['second', ...a]));
   on('settings-replaced', (...a) => heard.push(['third', ...a]));
   emit('settings-replaced', 'ok', 1700000000000);
@@ -69,19 +69,19 @@ test('who stops listening is no longer told; the others still are', async () => 
 
 test('the same function may listen more than once, and is then told as often', async () => {
   const { on, emit } = await board(); let n = 0;
-  const count = () => { n++; }, stop = on('chats-changed', count); on('chats-changed', count);
-  emit('chats-changed'); is(n, 2);
-  stop(); emit('chats-changed'); is(n, 3, 'stopping takes one of the two away');
+  const count = () => { n++; }, stop = on('data-changed', count); on('data-changed', count);
+  emit('data-changed'); is(n, 2);
+  stop(); emit('data-changed'); is(n, 3, 'stopping takes one of the two away');
 });
 
 test('who starts or stops listening while something is told changes the next time, not this one', async () => {
   const { on, emit } = await board(), heard = [];
   let stopLast = null;
-  on('chats-changed', () => { heard.push('first'); on('chats-changed', () => heard.push('added meanwhile')); stopLast(); });
-  stopLast = on('chats-changed', () => heard.push('last'));
-  emit('chats-changed');
+  on('data-changed', () => { heard.push('first'); on('data-changed', () => heard.push('added meanwhile')); stopLast(); });
+  stopLast = on('data-changed', () => heard.push('last'));
+  emit('data-changed');
   same(heard, ['first', 'last'], 'the one that was stopped meanwhile is still told this time, the new one is not');
-  heard.length = 0; emit('chats-changed');
+  heard.length = 0; emit('data-changed');
   same(heard, ['first', 'added meanwhile']);
 });
 
