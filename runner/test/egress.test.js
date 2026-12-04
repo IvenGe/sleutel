@@ -2,8 +2,12 @@
 // Tests for the egress proxy. Run with: node --test runner/test/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
 const { parseRule, matcher, privateIp, publicLookup, createProxy, target, REGISTRIES } = require('../egress');
 
 const listen = server => new Promise(r => server.listen(0, '127.0.0.1', () => r(server.address().port)));
@@ -111,4 +115,31 @@ test('plain http goes through for allowed hosts only', async t => {
   assert.strictEqual(no.status, 403); assert.strictEqual(no.headers['x-sleutel-egress'], 'blocked');
   assert.strictEqual((await get(`http://127.0.0.1:${webPort}/`)).status, 403);
   assert.strictEqual(seen.length, 2, 'refused requests never reach the web server');
+});
+
+test('a host that answers with a status Node cannot pass on gets the sandbox a 502, and the proxy goes on', async t => {
+  const web = net.createServer(sock => sock.once('data', d => sock.end(String(d).includes('/odd') ? 'HTTP/1.1 099 Weird\r\ncontent-length: 2\r\n\r\nhi' : 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok')));
+  const webPort = await listen(web);
+  const proxy = createProxy({ allow: matcher([`ok.test:${webPort}`]), lookup: local });
+  const port = await listen(proxy);
+  t.after(() => { web.close(); proxy.close(); proxy.closeAllConnections(); });
+  const odd = await raw(port, `GET http://ok.test:${webPort}/odd HTTP/1.1\r\nHost: ok.test:${webPort}\r\n\r\n`);
+  assert.match(odd, /^HTTP\/1\.1 502 /); assert.match(odd, /x-sleutel-egress: error/);
+  assert.match(odd, /\r\nThe host answered with something that is not valid HTTP\.\n/);
+  const fine = await raw(port, `GET http://ok.test:${webPort}/ HTTP/1.1\r\nHost: ok.test:${webPort}\r\nConnection: close\r\n\r\n`);
+  assert.match(fine, /^HTTP\/1\.1 200 [\s\S]*\r\n\r\nok$/, 'the next request goes through as before');
+});
+
+test('an error that nothing caught does not end the proxy process', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-egress-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Loaded before egress.js: once it runs, something throws where nobody catches it.
+  fs.writeFileSync(path.join(dir, 'throw.js'), "setTimeout(() => { throw new Error('a stray error'); }, 300);");
+  const p = spawn(process.execPath, ['-r', path.join(dir, 'throw.js'), path.join(__dirname, '..', 'egress.js')], { env: { PATH: process.env.PATH, EGRESS_DIR: dir } });
+  let err = ''; p.stderr.on('data', d => { err += d; });
+  t.after(() => p.kill());
+  const ended = await new Promise(resolve => { p.on('exit', code => resolve(`it ended with ${code}`)); setTimeout(() => resolve('still running'), 1500); });
+  assert.strictEqual(ended, 'still running');
+  assert.match(err, /error: Error: a stray error/);
+  assert.ok(fs.existsSync(path.join(dir, '.alive')), 'and it still says that it runs');
 });

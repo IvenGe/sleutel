@@ -101,7 +101,10 @@ function createProxy({ allow, lookup = publicLookup, onBlocked = () => {} }) {
     up.on('error', e => say(...reason(e)));
     up.on('response', r => {
       const h = { ...r.headers }; HOP.forEach(x => delete h[x]);
-      res.writeHead(r.statusCode, h); r.pipe(res);
+      // Node refuses to pass on some answers (a status such as 099, a header it cannot write): the sandbox gets a 502.
+      try { res.writeHead(r.statusCode, h); }
+      catch { up.destroy(); try { return say(502, 'The host answered with something that is not valid HTTP.\n'); } catch { return res.destroy(); } }
+      r.pipe(res);
       r.on('error', () => res.destroy());
     });
     req.on('error', () => up.destroy()); res.on('close', () => up.destroy());
@@ -174,6 +177,9 @@ function main() {
   scan(); setInterval(scan, 500);
   const stop = () => { [...open.keys()].forEach(close); try { fs.unlinkSync('.alive'); } catch {} process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  // One process serves every sandbox with limited network: an error in one connection that nothing caught must not
+  // end it for all of them (and keep it down under Docker's restart back-off). It is written to the log instead.
+  process.on('uncaughtException', err => console.error(`error: ${err && err.stack || err}`));
   console.log(`sleutel-egress watching ${DIR}`);
 }
 
