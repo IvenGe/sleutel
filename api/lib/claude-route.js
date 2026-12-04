@@ -23,19 +23,21 @@ function failed(res, status, type, message, headers = {}) {
 
 // http, https: what makes the call to Anthropic (node's modules). key: the key of the site (none: Claude is not
 // included). upstream: where Anthropic's API is. maxBody: the most a body may hold. allowed(email): may this person
-// make one more call now? log: where failures are told; it never gets a body or the key. connectMs: how long making
-// the connection may take; silentMs: how long the connection may then be silent (a long answer that is not streamed
-// is silent until it is whole).
-function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, allowed, log = () => {}, connectMs = 15000, silentMs = 300000 }) {
+// send one more message now? listings(email): may they ask for the list of models once more now? The page asks for
+// that list when it loads, so it is counted apart: it must not use up the messages. log: where failures are told; it
+// never gets a body or the key. connectMs: how long making the connection may take; silentMs: how long the connection
+// may then be silent (a long answer that is not streamed is silent until it is whole).
+function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, allowed, listings, log = () => {}, connectMs = 15000, silentMs = 300000 }) {
   if (!key) return { routes: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, /^\/anthropic(?:\/.*)?$/, ({ reply }) => reply(404, { error: 'not included' })]) };
   const cap = Number.isFinite(maxBody) && maxBody > 0 ? maxBody : 100 * 1024 * 1024, base = String(upstream).replace(/\/+$/, '');
 
-  // Passes one call on, and its answer back as it comes. Resolves when the call is over, however it ended.
-  function pass({ email, res }, method, path) {
+  // Passes one call on, and its answer back as it comes, when may(email) lets it through. Resolves when the call is
+  // over, however it ended.
+  function pass({ email, res }, method, path, may) {
     const req = res.req;                 // the request itself: its body is passed on as it comes, not read as JSON
     const length = req.headers['content-length'];
     if (method === 'POST' && length !== undefined && !(+length <= cap)) return failed(res, 413, 'request_too_large', 'This request is larger than this site lets through.');
-    if (!allowed(email)) return failed(res, 429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.', { 'retry-after': '60' });
+    if (!may(email)) return failed(res, 429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.', { 'retry-after': '60' });
     const headers = { 'x-api-key': key, 'accept-encoding': 'identity' };
     for (const h of ASKED) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
     if (method === 'POST') { if (length !== undefined) headers['content-length'] = length; else headers['transfer-encoding'] = 'chunked'; }
@@ -87,8 +89,8 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
 
   const listing = query => { const q = new URLSearchParams(); for (const k of LISTING) if (query.has(k)) q.set(k, query.get(k)); const s = q.toString(); return s ? '?' + s : ''; };
   return { routes: [
-    ['POST', '/anthropic/v1/messages', ctx => pass(ctx, 'POST', '/messages')],
-    ['GET', '/anthropic/v1/models', ctx => pass(ctx, 'GET', '/models' + listing(ctx.query))],
+    ['POST', '/anthropic/v1/messages', ctx => pass(ctx, 'POST', '/messages', allowed)],
+    ['GET', '/anthropic/v1/models', ctx => pass(ctx, 'GET', '/models' + listing(ctx.query), listings)],
   ] };
 }
 

@@ -60,7 +60,7 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth).
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
-`SITE_ANTHROPIC_PER_MINUTE` calls a minute per person (default 60): see [Claude included](#claude-included).
+`SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
 
 ## The sandbox computer
 
@@ -286,8 +286,9 @@ What that means:
 - The key stays on the server. The API passes on two calls only, the list of models and a message
   (`/api/anthropic/v1/models` and `/api/anthropic/v1/messages`), and of what the browser sends only the body and
   three headers (`content-type`, `anthropic-version`, `anthropic-beta`): cookies and the token of Cloudflare Access
-  stay on the server. An answer is passed on as it comes. Per person at most `SITE_ANTHROPIC_PER_MINUTE` calls a
-  minute go through (default 60).
+  stay on the server. An answer is passed on as it comes. Per person at most `SITE_ANTHROPIC_PER_MINUTE` messages
+  a minute go through (default 60). The list of models, which the page asks for each time it loads, has a limit of
+  its own (30 a minute) and does not use those up.
 - Somebody who saves a key of their own in Settings uses that key, and their calls go from the browser straight to
   `api.anthropic.com`, not through the site.
 

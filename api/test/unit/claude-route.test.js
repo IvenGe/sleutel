@@ -42,9 +42,9 @@ const whole = req => new Promise(r => (req.readableEnded ? r() : req.on('end', r
 // modules: what makes the calls to Anthropic (default node's http and https). s.who: who is signed in (empty:
 // nobody). s.logs: what the API wrote in its log.
 async function site(options = {}) {
-  const { upstream, maxBody = 1000, allowed = () => true, connectMs, silentMs, modules = { http, https } } = options, key = 'key' in options ? options.key : KEY;
+  const { upstream, maxBody = 1000, allowed = () => true, listings = () => true, connectMs, silentMs, modules = { http, https } } = options, key = 'key' in options ? options.key : KEY;
   const s = { who: 'ann@example.com', logs: [] }, router = createRouter(), log = (...a) => s.logs.push(a.map(String).join(' '));
-  for (const route of createClaudeRoute({ ...modules, key, upstream, maxBody, allowed, log, connectMs, silentMs }).routes) router.add(...route);
+  for (const route of createClaudeRoute({ ...modules, key, upstream, maxBody, allowed, listings, log, connectMs, silentMs }).routes) router.add(...route);
   const handle = createApp({ whoIs: async () => { if (!s.who) throw new Error('no token'); return s.who; }, openAccount: email => ({ dir: '/users/' + email }),
     readBody: createBodyReader(maxBody), findRoute: router.find, publicPages: [] });
   const server = http.createServer(listener(handle, log));
@@ -267,17 +267,30 @@ test('Anthropic that cannot be reached, does not take the connection in time, or
   clean(s);
 });
 
-test('each person has a number of calls a minute; the next one is refused without reaching Anthropic', LIMIT, async () => {
+test('each person has a number of messages a minute; the next one is refused without reaching Anthropic', LIMIT, async () => {
   const up = await anthropic(), clock = fakeClock();
-  const s = await site({ upstream: up.url, allowed: createLimiter({ max: 2, now: clock.now }) });
-  assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  const s = await site({ upstream: up.url, allowed: createLimiter({ max: 2, now: clock.now }), listings: createLimiter({ max: 30, now: clock.now }) });
+  // The page asks for the list of models twice on every load: that does not use up the messages.
+  for (let i = 0; i < 6; i++) assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200);
   assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200);
   const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE });
   assert.equal(r.status, 429); assert.equal(r.headers['retry-after'], '60');
   assert.deepEqual(r.json, { type: 'error', error: { type: 'rate_limit_error', message: 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.' } });
+  assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200, 'and the messages do not use up the lists');
   s.who = 'bob@example.com';
   assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200);      // someone else is not held back
   s.who = 'ann@example.com'; clock.tick(60001);
   assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200);      // a minute later it goes again
+  assert.equal(up.seen.filter(c => c.method === 'POST').length, 4);
+});
+
+test('the list of models has a limit of its own, so that it cannot be asked for without end with the key of the site', LIMIT, async () => {
+  const up = await anthropic(), clock = fakeClock();
+  const s = await site({ upstream: up.url, allowed: createLimiter({ max: 2, now: clock.now }), listings: createLimiter({ max: 3, now: clock.now }) });
+  for (let i = 0; i < 3; i++) assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  const r = await ask(s, 'GET', '/api/anthropic/v1/models');
+  assert.equal(r.status, 429); assert.equal(r.json.error.type, 'rate_limit_error');
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200, 'the messages are counted apart');
   assert.equal(up.seen.length, 4);
 });

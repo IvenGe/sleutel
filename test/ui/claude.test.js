@@ -113,6 +113,20 @@ test('a server set up by install.sh alone, with SITE_ANTHROPIC_KEY: Claude is in
   assert.deepEqual(ui.errors, []);
 });
 
+test('the limit of SITE_ANTHROPIC_PER_MINUTE counts messages: the lists of models the page asks for when it loads do not use it up', async () => {
+  const anthropic = await mock.start({ apiPort: 9 });
+  opened.push({ close: () => anthropic.close() });
+  const { ui } = await visit({ env: { BASE_ANTHROPIC: anthropic.url + 'api.anthropic.com/v1', SITE_ANTHROPIC_PER_MINUTE: '1' }, handMade: false });
+  await ui.reload();      // with the first visit and its sign-in, the third load in this minute: each one asks the API's road for the list of models
+  await ui.say('say: The one message of this minute.');
+  assert.match(await answer(ui), /^The one message of this minute\.$/m);
+  assert.equal(await footer(ui), 'Anthropic included');
+  await ui.say('say: One more.');
+  assert.match(await answer(ui), /Too many requests to Claude through this site in a minute\. Wait a moment, then try again\./);
+  assert.deepEqual(anthropic.requests.filter(x => x.stream).map(x => x.said), ['say: The one message of this minute.'], 'the second message did not reach Anthropic');
+  assert.deepEqual(ui.errors.filter(e => !/status of 429/.test(e)), []);
+});
+
 test('a server with neither road: Claude needs a key like every other service, and nothing says it is included', async () => {
   const { app, ui } = await visit({ env: { SITE_ANTHROPIC_KEY: '' }, handMade: false });
   const seen = watch(ui);
