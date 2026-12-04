@@ -179,6 +179,30 @@ test('what is remembered about sandboxes that are gone is dropped, with their fo
   assert.deepEqual([...r.notes.lastUse.keys()], [A1, A3]);
 });
 
+// It would lose its folder for the egress proxy (its network is dead then) and the watch on its workspace.
+test('a sandbox that is made while the pass runs is not forgotten at its end', async () => {
+  const r = setup(), began = r.clock();
+  box(r, A1, { used: 61 * MIN });
+  r.notes.lastUse.set(A3, began - 2000); r.notes.making.add(A3); r.egress.dirs.push(A3);   // A3 is being made, without its container yet
+  r.exec.answer('/tmp/.jobs/', () => {                                         // while the pass asks around, it is done
+    r.clock.tick(5000); box(r, A3); r.notes.making.delete(A3); r.notes.started.set(A3, { at: 'now' });
+    return { exit: 1 };
+  });
+  await r.reap();
+  assert.deepEqual(r.did, [`remove ${A1} as chat`, `software ${began}`, `forget ${A1}`]);
+  assert.equal(r.notes.lastUse.has(A3), true);
+});
+
+test('when Docker does not say which sandboxes are there at the end of a pass, nothing is forgotten', async () => {
+  const r = setup();
+  r.notes.lastUse.set(A3, 5); r.egress.dirs.push(A3);                         // gone long ago
+  let asked = 0;
+  r.docker.answer('GET', '/containers/json', () => { if (++asked === 2) throw dockerError(500, 'Docker is restarting'); return []; });
+  await r.reap();
+  assert.deepEqual(r.did, [r.software()]);
+  assert.equal(r.notes.lastUse.has(A3), true);
+});
+
 test('after a restart of the runner, the watch on a workspace on disk is picked up again', async () => {
   const r = setup();
   box(r, A1, { used: 0, 'sleutel.disk': '2048' });

@@ -57,9 +57,14 @@ module.exports = function createCleanup({ docker, exec, list, volumes, removeBox
     for (const v of stray.Volumes || []) if (now - (Date.parse(v.CreatedAt) || 0) > 600000) await docker('DELETE', `/volumes/${v.Name}`).catch(() => {});
   }
   // Proxy folders without a sandbox, and what is still remembered about sandboxes that are gone. Of a sandbox whose
-  // workspace waits for it, when it was used last and how long it may stay unused are kept.
-  function forgetGone({ names, waiting }) {
-    const gone = new Set([...egress.names().filter(d => BOX.test(d)), ...lastUse.keys()].filter(n => !names.has(n) && !making.has(n)));
+  // workspace waits for it, when it was used last and how long it may stay unused are kept. Which sandboxes are there
+  // is asked again here: one that was made while the pass ran is not in the list it began with, and forgetting it
+  // would take its proxy folder away (its network would be dead). When Docker does not answer, nothing is forgotten.
+  async function forgetGone({ waiting }) {
+    const cs = await list().catch(() => null);
+    if (!cs) return;
+    const there = new Set(cs.map(nameOf)), isGone = n => !there.has(n) && !making.has(n);
+    const gone = new Set([...egress.names().filter(d => BOX.test(d)), ...lastUse.keys()].filter(isGone));
     for (const n of gone) forget(n, { kept: waiting.has(n) });
   }
   const steps = [idleSandboxes, leftWorkspaces, strayTmpVolumes, ({ now }) => tidySoftware(now), forgetGone];
