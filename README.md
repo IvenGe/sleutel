@@ -251,8 +251,9 @@ fails stops the run and says what was wrong.
    status is 1.
 
 A run that was cut off while it replaced the containers (Ctrl-C, the terminal was closed, the server went down)
-leaves nothing half done for long: the script puts the old containers back when it is stopped, and the next run
-first settles what an earlier one left.
+leaves nothing half done for long: the script puts the old containers back when it is stopped before the new ones
+answered, and leaves the new ones running when it is stopped while it removes the old ones; the next run first
+settles what an earlier one left.
 
 What was added by hand on the server stays:
 

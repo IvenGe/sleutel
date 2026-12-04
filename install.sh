@@ -197,6 +197,7 @@ finish() {
 
 ASIDE=()       # containers of the version before this run that are set aside: stopped, and named <name>_old
 STARTED=()     # containers this run started in their place
+GOING=()       # set-aside containers that are being removed because the new ones work: from then on nothing is put back
 # Ctrl-C, a terminal that goes away, kill, and a reader of the output that goes away (bash install.sh | tee log):
 # the script then ends the way it ends for a command that fails, through on_exit below.
 heed_signals() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 141' PIPE; }
@@ -269,6 +270,26 @@ put_back() {
   heed_signals
 }
 
+# The new containers work, so the ones from before go. Once their removal has begun, nothing is put back: a run that
+# is stopped half-way through it would otherwise take the new ones away while some old ones are gone already, and
+# leave nothing running. So they come off the lists of what is put back first, and a run that stops now leaves the new
+# ones as they are; the next run removes what is left of the old ones (recover).
+let_go() {
+  local left
+  GOING=("${ASIDE[@]/%/_old}")      # one step: on_exit looks at this list before the two below
+  ASIDE=(); STARTED=()
+  if [ ${#GOING[@]} -gt 0 ] && ! docker rm -f "${GOING[@]}" >/dev/null 2>&1; then
+    left=$(there "${GOING[@]}" | tr '\n' ' ')
+    GOING=()
+    [ -n "$left" ] || return 0
+    echo "!! The containers from before could not all be removed. What is left of them is stopped (${left% })."
+    return 1
+  fi
+  GOING=()
+}
+# Those of the given containers that are there.
+there() { local c; for c in "$@"; do ! exists "$c" || echo "$c"; done; }
+
 # A run that was cut off while it replaced the containers (the server went down, the shell was killed) left the old
 # ones set aside. That is settled first: when the new ones of that run all work the old ones go, as that run would
 # have done; otherwise the old ones come back.
@@ -278,7 +299,8 @@ recover() {
   [ ${#ASIDE[@]} -gt 0 ] || return 0
   echo "== an earlier run was cut off while it replaced the containers"
   if exists sleutel_egress && exists sleutel_runner && exists sleutel_api && accept 0 0; then
-    docker rm -f "${ASIDE[@]/%/_old}" >/dev/null; ASIDE=()
+    # Those old ones would be in the way of this run's own setting aside, so the run does not go on without that.
+    let_go || { echo "   The new containers of that run work. Remove what is left of the old ones by hand (docker rm -f), then run this script again."; exit 1; }
     echo "   the new containers of that run work; the old ones it had set aside are removed"
   else
     for c in "${ASIDE[@]}"; do ! exists "$c" || STARTED+=("$c"); done
@@ -317,9 +339,14 @@ prune_backups() {
 # When this script stops half-way, what it set aside comes back. The settings it read never stay behind in /tmp.
 KEPT=""
 on_exit() {
+  local left
   set +e; trap '' HUP INT TERM PIPE
   [ -z "$KEPT" ] || rm -f "$KEPT"
-  if [ ${#ASIDE[@]} -gt 0 ] || [ ${#STARTED[@]} -gt 0 ]; then
+  if [ ${#GOING[@]} -gt 0 ]; then
+    left=$(there "${GOING[@]}" | tr '\n' ' ')
+    echo "!! This run stopped while it removed the containers from before. The new ones run."
+    [ -z "$left" ] || echo "   What is left of the old ones is stopped (${left% }); the next run of this script removes it."
+  elif [ ${#ASIDE[@]} -gt 0 ] || [ ${#STARTED[@]} -gt 0 ]; then
     echo "!! The containers could not be replaced. That is undone:"
     put_back
   fi
@@ -534,8 +561,7 @@ if ! accept 15 30; then
   echo "The page and the vhost were not touched. Solve what the lines above say and run this script again."
   exit 1
 fi
-[ ${#ASIDE[@]} -eq 0 ] || docker rm -f "${ASIDE[@]/%/_old}" >/dev/null 2>&1 || echo "!! The containers from before could not be removed; they are stopped and named ${ASIDE[*]/%/_old}."
-ASIDE=(); STARTED=()
+let_go || echo "   The next run of this script removes it first."      # the new ones work: this run goes on
 # Sandboxes of a runner from before the environments: the new one would not find them again.
 for c in $(docker ps -aq --filter label=sleutel.sandbox=1); do
   [ -n "$(docker inspect "$c" --format '{{index .Config.Labels "sleutel.spec"}}' 2>/dev/null)" ] || docker rm -f "$c" >/dev/null 2>&1 || true

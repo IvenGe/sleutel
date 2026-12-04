@@ -166,10 +166,14 @@ else if (cmd === 'start') {
   save();
 }
 else if (cmd === 'rm') {
-  let missing = false;
-  for (const name of rest.slice(1)) { if (has(name)) delete state.containers[name]; else { missing = true; process.stderr.write(`Error response from daemon: No such container: ${name}\n`); } }
+  // faults.rmLeaves: containers a removal does not get to, as when the docker command is stopped half-way (Ctrl-C).
+  let missing = false, cut = false;
+  for (const name of rest.slice(1)) {
+    if (listed('rmLeaves', name)) { cut = true; continue; }
+    if (has(name)) delete state.containers[name]; else { missing = true; process.stderr.write(`Error response from daemon: No such container: ${name}\n`); }
+  }
   if (rest[0] !== '-f') unknown();
-  save(); process.exit(missing ? 1 : 0);
+  save(); process.exit(cut ? 130 : missing ? 1 : 0);
 }
 else if (cmd === 'logs') { const c = state.containers[rest[rest.length - 1]]; if (!c) die(1, 'Error response from daemon: No such container'); out((c.log || []).join('\n')); }
 else if (cmd === 'info') out(WORLD);

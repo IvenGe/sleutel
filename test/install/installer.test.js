@@ -244,6 +244,48 @@ test('a second signal while the old containers are put back does not leave that 
   assert.deepEqual(made(w), old);
 });
 
+test('Ctrl-C, a terminal that goes away or kill while the old containers are removed: the new ones stay, and the next run removes what is left', async () => {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129], ['SIGTERM', 143]]) {
+    const old = made(w);
+    // The new containers answered, so the ones from before are being removed when the signal comes; that removal is
+    // cut off before it gets to the old API.
+    w.change(s => { s.faults = { signalAt: [{ call: 'rm -f sleutel_egress_old', signal }], rmLeaves: ['sleutel_api_old'] }; });
+    const r = await w.install([]);
+    assert.equal(r.code, code, r.out);
+    for (const name of PARTS) { assert.notEqual(made(w)[name], old[name], `${signal}: ${name} is the new one`); assert.match(made(w)[name], / running$/, `${signal}: ${name}\n${r.out}`); }
+    assert.equal(made(w).sleutel_api_old, old.sleutel_api.replace(/running$/, 'exited'), `${signal}: the old API is left, stopped`);
+    assert.doesNotMatch(r.out, /could not be put back|That is undone|the one from before is running again/, signal);
+    assert.match(r.out, /!! This run stopped while it removed the containers from before\. The new ones run\.\n {3}What is left of the old ones is stopped \(sleutel_api_old\); the next run of this script removes it\./, signal);
+    w.change(s => { s.faults = {}; });
+    const next = await w.install([]);
+    assert.equal(next.code, 0, next.out);
+    assert.match(next.out, /the new containers of that run work; the old ones it had set aside are removed/);
+    assert.deepEqual(w.names(), PARTS);
+  }
+});
+
+test('old containers that cannot be removed stay stopped; the next run removes them first, and stops when it cannot either', async () => {
+  const old = made(w);
+  w.change(s => { s.faults = { rmLeaves: ['sleutel_runner_old'] }; });
+  let r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /!! The containers from before could not all be removed\. What is left of them is stopped \(sleutel_runner_old\)\.\n {3}The next run of this script removes it first\./);
+  assert.match(lastLine(r), /^Done\./, 'the new ones work, so the run goes on');
+  assert.equal(made(w).sleutel_runner_old, old.sleutel_runner.replace(/running$/, 'exited'));
+  const now = made(w);
+  // The next run cannot remove it either: the old runner would be in the way of setting the new one aside.
+  r = await w.install([]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /== an earlier run was cut off while it replaced the containers\n!! The containers from before could not all be removed\. What is left of them is stopped \(sleutel_runner_old\)\.\n {3}The new containers of that run work\. Remove what is left of the old ones by hand \(docker rm -f\), then run this script again\./);
+  assert.deepEqual(touched(r), ['rm -f sleutel_runner_old'], 'nothing else was touched');
+  assert.deepEqual(made(w), now);
+  w.change(s => { s.faults = {}; });
+  r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /the new containers of that run work; the old ones it had set aside are removed/);
+  assert.deepEqual(w.names(), PARTS);
+});
+
 test('whoever reads the output goes away (install.sh | tee, and Ctrl-C) while the containers are replaced: the old ones come back', async () => {
   const old = made(w);
   w.change(s => { s.faults.silent = ['sleutel_api']; });      // the new API does not answer, so the next thing the script does is say so
