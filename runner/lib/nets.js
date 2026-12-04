@@ -12,7 +12,8 @@
 //   cmd                  what the sandbox's container runs
 //   network              the Docker network of the container
 //   binds(name)          folders of the host for the container, as a piece of Docker's HostConfig
-//   use(name, spec)      called before the sandbox is made, and before each use of one that is there
+//   use(name, spec)      called before the sandbox is made, and before each use of one that is there; may give a
+//                        promise, which the command waits for
 //   door, doorError(n)   shell text added to the command that prepares a sandbox, and what its exit code n means
 //   refused(name, since) destinations that were refused since a moment in time
 const { parseRule, REGISTRIES } = require('./hosts');

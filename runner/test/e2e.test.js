@@ -212,8 +212,8 @@ t('the limited network reaches the listed hosts and nothing else', { skip: OFFLI
   const r = await run('for u in http://example.com https://example.com http://example.org https://example.org; do curl -s -m 10 -o /dev/null -w "%{http_code} " $u; done; curl -s -m 4 --noproxy "*" http://example.com >/dev/null; echo "direct $?"', { env, timeout: 60 });
   assert.match(r.stdout, /^200 200 403 000 direct (6|7)\n$/);
   assert.deepStrictEqual(r.blocked.sort(), ['example.org:443', 'example.org:80']);
-  // The list can change while the sandbox runs.
-  const r2 = await run('sleep 1.5; curl -s -m 10 -o /dev/null -w "%{http_code}" http://example.org', { env: { ...env, hosts: ['example.com', 'example.org'] } });
+  // The list can change while the sandbox runs, and the command that comes with the change already gets it.
+  const r2 = await run('curl -s -m 10 -o /dev/null -w "%{http_code}" http://example.org', { env: { ...env, hosts: ['example.com', 'example.org'] } });
   assert.strictEqual(r2.stdout, '200'); assert.strictEqual(r2.up, r.up, 'without a restart');
 });
 

@@ -75,7 +75,7 @@ const { docker, exec: dockerExec } = createDocker({ SOCK });
 const { exec, put } = createExec({ dockerExec });
 const { list, volumes, owned } = createInventory({ docker });
 const { queued, busy } = createQueue({ sleep });
-const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock });
+const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock, sleep });
 const freeMb = createFreeSpace({ PROBE });
 // The images and the memory of this server. The parts ask for them through `server`, so that a test can put a
 // pretend server in its place (see pretend, at the end).

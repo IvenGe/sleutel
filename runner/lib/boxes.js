@@ -72,7 +72,7 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     let info = await docker('GET', `/containers/${name}/json`).catch(gone);
     // Used now, also when it cannot be made: a workspace on disk that waits for its sandbox counts from here (cleanup.js).
     lastUse.set(name, clock()); idleMin.set(name, spec.idleMin);
-    if (info && info.State.Running && info.Config.Labels['sleutel.spec'] === spec.hash) net.use(name, spec);   // what its network needs may have changed
+    if (info && info.State.Running && info.Config.Labels['sleutel.spec'] === spec.hash) await net.use(name, spec);   // what its network needs may have changed
     else {
       making.add(name);                                                 // its workspace on disk is not left over while it waits
       try { info = await oneAtATime(() => bringUp(name, owner, spec, info)); } finally { making.delete(name); }
@@ -96,13 +96,13 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     await makeRoom(owner, spec, name);
     if (info && info.Config.Labels['sleutel.spec'] !== spec.hash) { await removeBox(name, { scope: 'shared' }); info = null; }   // a workspace on disk stays
     if (info) {
-      net.use(name, spec);                                              // the list of hosts may have changed while it was stopped
+      await net.use(name, spec);                                        // the list of hosts may have changed while it was stopped
       try { await docker('POST', `/containers/${name}/start`); return await docker('GET', `/containers/${name}/json`); }
       catch { await removeBox(name, { scope: 'shared' }); }
     }
     let kept = true;                                                    // never remove a workspace that was there before
     try {
-      net.use(name, spec);
+      await net.use(name, spec);
       kept = await store.make(name, owner, spec);
       await docker('POST', `/containers/create?name=${name}`, boxConfig(name, owner, spec));
       await docker('POST', `/containers/${name}/start`);

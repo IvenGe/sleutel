@@ -12,7 +12,7 @@ const createNotes = require('../../lib/notes');
 const createStorage = require('../../lib/storage');
 const { boxName } = require('../../lib/sandbox');
 const { hash } = require('../../lib/util');
-const { fakeClock, fakeSleep, fakeLog, fakeDocker, fakeExec, fakeEgress, dockerError, aSpec } = require('./fakes');
+const { fakeClock, fakeSleep, fakeLog, fakeDocker, fakeExec, fakeEgress, dockerError, aSpec, settle } = require('./fakes');
 
 const ANN = 'aaaaaaaa1111', BOB = 'bbbbbbbb2222';
 const PREPARE = 'umask 022; mkdir -p /workspace/data /workspace/out 2>/dev/null; mkdir -p /home/sandbox/.sleutel /tmp/.sleutel';
@@ -149,6 +149,19 @@ test('with the limited network, the list of hosts is written before the sandbox 
   assert.deepEqual([when[2], r.egress.policies[2]], ['it is stopped', { name, hosts: ['example.net'] }]);
   // Preparing it also waits at the door until the proxy has opened up for this sandbox.
   assert.equal(r.exec.calls[0].cmd[2], PREPARE + ' && { command -v socat >/dev/null || exit 3; } && { n=0; until [ -S /run/egress/proxy.sock ]; do n=$((n+1)); [ $n -gt 80 ] && exit 4; sleep 0.1; done; }');
+});
+
+// Writing the list gives a promise that ends when the proxy has taken a changed list over (egressdir.js).
+test('a changed list of hosts is in force before the command runs, also in a sandbox that had stopped', async () => {
+  const r = setup(), spec = aSpec({ id: 'web', net: 'limited', hosts: ['example.com'] }), name = boxName(ANN, spec, 'chat-1');
+  await r.ensure(ANN, 'chat-1', spec);
+  let taken; r.egress.writePolicy = () => new Promise(resolve => { taken = resolve; });
+  for (const [hosts, how] of [[['example.org'], 'it runs'], [['example.net'], 'it had stopped']]) {
+    let done = false; const p = r.ensure(ANN, 'chat-1', { ...spec, hosts }).then(() => { done = true; });
+    await settle(10); assert.equal(done, false, `${how}: not before the proxy took the list over`);
+    taken(); await p;
+    r.docker.containers.get(name).running = false;
+  }
 });
 
 test('a sandbox that cannot be prepared is removed, and the user hears why', async () => {

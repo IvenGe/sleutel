@@ -122,10 +122,13 @@ function main() {
   // Everything below is addressed from inside DIR: the path of a unix socket may only be about 100 characters long.
   try { process.chdir(DIR); } catch (err) { console.error(`cannot use ${DIR}: ${err.message}`); process.exit(1); }
   const open = new Map();                                    // sandbox -> { server, rules, mtime, sock, log }
-  const readRules = file => {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return (Array.isArray(j.hosts) ? j.hosts : []).slice(0, 500).map(parseRule).filter(Boolean);
+  const readPolicy = file => {
+    const text = fs.readFileSync(file, 'utf8'), j = JSON.parse(text);
+    return { text, rules: (Array.isArray(j.hosts) ? j.hosts : []).slice(0, 500).map(parseRule).filter(Boolean) };
   };
+  // Tells the runner which list is in force now: the text of the policy that was taken over. After a change of the
+  // list the runner waits for this before it runs the next command, so that the command already gets the new list.
+  const applied = (name, text) => { try { fs.writeFileSync(path.join(name, 'applied'), text, { mode: 0o644 }); } catch {} };
   function note(e, host, port) {
     const key = `${host}:${port}`, now = Date.now();
     if (now - (e.seen.get(key) || 0) < 2000) return;         // a retry loop in the sandbox must not fill the log
@@ -138,7 +141,7 @@ function main() {
     } catch {}
   }
   function listen(name, file, st) {
-    let rules; try { rules = readRules(file); } catch (err) { console.error(`${name}: unreadable policy (${err.message})`); return; }
+    let rules, text; try { ({ rules, text } = readPolicy(file)); } catch (err) { console.error(`${name}: unreadable policy (${err.message})`); return; }
     const e = { rules, mtime: st.mtimeMs, sock: path.join(name, 'proxy.sock'), log: path.join(name, 'blocked.log'), logSize: 0, seen: new Map(), at: Date.now() };
     try { e.logSize = fs.statSync(e.log).size; } catch {}
     try { fs.unlinkSync(e.sock); } catch {}
@@ -146,7 +149,7 @@ function main() {
     e.reload = r => { e.rules = r; allow = matcher(r); };
     e.server = createProxy({ allow: (h, p) => allow(h, p), onBlocked: (h, p) => note(e, h, p) });
     e.server.on('error', err => { console.error(`${name}: ${err.message}`); if (open.get(name) === e) open.delete(name); });
-    e.server.listen(e.sock, () => { try { fs.chmodSync(e.sock, 0o666); } catch {} });
+    e.server.listen(e.sock, () => { try { fs.chmodSync(e.sock, 0o666); } catch {} applied(name, text); });
     open.set(name, e);
     console.log(`${name}: open, ${e.rules.length} allowed host${e.rules.length === 1 ? '' : 's'}`);
   }
@@ -166,7 +169,10 @@ function main() {
       let st; try { st = fs.statSync(file); } catch { continue; }
       const e = open.get(name);
       if (!e) listen(name, file, st);
-      else if (e.mtime !== st.mtimeMs) { try { e.reload(readRules(file)); e.mtime = st.mtimeMs; console.log(`${name}: ${e.rules.length} allowed hosts now`); } catch {} }
+      else if (e.mtime !== st.mtimeMs) {
+        try { const p = readPolicy(file); e.reload(p.rules); e.mtime = st.mtimeMs; applied(name, p.text); } catch { continue; }
+        console.log(`${name}: ${e.rules.length} allowed hosts now`);
+      }
       else if (Date.now() - e.at > 5000 && !fs.existsSync(e.sock)) { close(name); listen(name, file, st); }   // its socket was removed: open it again
     }
     for (const name of [...open.keys()]) if (!names.includes(name) || !fs.existsSync(path.join(name, 'policy.json'))) close(name);
