@@ -107,6 +107,32 @@ test('the / list: the saved prompts first, then the commands in their order', as
     '/terminal — run commands yourself in the sandbox of this chat']);
 });
 
+// Picking a line: a command empties the message box and runs; a command that starts a request leaves that start in the
+// box; a saved prompt asks for its words to fill in first and then goes into the box, which stays as it was when that form
+// is closed without them.
+test('picking a line of the / list: a command, the start of a request, a saved prompt with words to fill in', async () => {
+  const box = () => page.evaluate(() => { const i = document.querySelector('#input');
+    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: !document.querySelector('#send').disabled }; });
+  const form = () => page.evaluate(() => ({ title: document.querySelector('#edTitle').textContent, save: document.querySelector('#edSave').textContent,
+    fields: [...document.querySelectorAll('#edBody .field')].map(f => `${f.querySelector('label').textContent}: ${f.querySelector('input, textarea').tagName.toLowerCase()}`) }));
+  try {
+    await closeAll(); await run('/shortcuts'); await page.waitForSelector('#panel[open]');
+    assert.equal(await page.textContent('#pnTitle'), 'Keyboard shortcuts');
+    assert.deepEqual(await box(), { text: '', focus: false, caretAtEnd: true, send: false });
+    await closeAll(); await run('/image');
+    assert.deepEqual(await box(), { text: 'Make an image of: ', focus: true, caretAtEnd: true, send: true });
+    await page.fill('#input', ''); await run('/translate'); await page.waitForSelector('#editor[open]');
+    assert.deepEqual(await form(), { title: '/translate', save: 'Put in the message box', fields: ['Language: input', 'Text: textarea'] });
+    await page.click('#edCancel');
+    assert.equal((await box()).text, '/translate');
+    await page.fill('#input', ''); await run('/translate'); await page.waitForSelector('#editor[open]');
+    await page.fill('#ed-language', 'Dutch'); await page.fill('#ed-text', 'Good morning'); await page.click('#edSave');
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#input'));
+    const { caretAtEnd, ...filled } = await box();      // where the caret goes after the form is not asked here
+    assert.deepEqual(filled, { text: 'Translate into Dutch. Keep the tone and the formatting:\n\nGood morning', focus: true, send: true }, `caret at the end: ${caretAtEnd}`);
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
 test('Settings: the pages in the order of their tabs, what stands on each, and whether changes wait for Save', async () => {
   await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   const pages = [];

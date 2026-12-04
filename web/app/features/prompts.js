@@ -18,19 +18,22 @@ if (!Array.isArray(S.prompts)) S.prompts = [
   { id: uid(), name: 'review', text: 'Review this code. First bugs and security problems, then improvements, with the changed code as a file:\n\n{{code}}' },
   { id: uid(), name: 'minutes', text: 'Write short minutes of this meeting: decisions, action items with owner and deadline, open questions.\n\n{{notes}}' },
 ];
-// Which commands there are comes from main.js, in the order of the list. A command is { name, note } with either run, a
-// function that gets what is open now, or fill, a text that goes into the message box for the user to finish.
+// Which commands there are comes from main.js, in the order of the list. A command is { name, note, run }: run gets what
+// is open now, and finds the message box emptied.
 let commands = [];
 export function setSlashCommands(list) { commands = list; }
 let slashSel = 0, slashItems = [];
 function slashClose() { $('slash').hidden = true; slashItems = []; }
 // Whether the list is open, for the shortcut that stops a reply with Esc: that key belongs to the list while it is open.
 export const slashOpen = () => !$('slash').hidden;
+// The lines of the list are all { name, note, pick }: the saved prompts of the user first, then the commands.
+const promptLine = p => ({ name: p.name, note: p.text.replace(/\s+/g, ' ').slice(0, 80), pick: () => usePrompt(p) });
+const commandLine = c => ({ name: c.name, note: c.note, pick: () => { const inp = $('input'); inp.value = ''; autosize(); c.run(nowOpen()); } });
 function slashUpdate() {
   const v = $('input').value, m = v.match(/^\/([\p{L}\p{N}_-]*)$/u);
   if (!m) { slashClose(); return; }
   const q = m[1].toLowerCase();
-  slashItems = [...S.prompts.map(p => ({ name: p.name, note: p.text.replace(/\s+/g, ' ').slice(0, 80), prompt: p })), ...commands].filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
+  slashItems = [...S.prompts.map(promptLine), ...commands.map(commandLine)].filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
   const box = $('slash'); box.textContent = '';
   if (!slashItems.length) { const n = el('div', 'slash-note'); n.textContent = 'No prompt with that name. Add your own under + › Prompts.'; box.appendChild(n); box.hidden = false; return; }
   slashSel = Math.min(slashSel, slashItems.length - 1);
@@ -43,14 +46,15 @@ function slashKey(e) {
   else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); slashPick(slashItems[slashSel]); }
   else if (e.key === 'Escape') { e.preventDefault(); slashClose(); }
 }
-function slashPick(x) {
-  const inp = $('input'); slashClose(); slashSel = 0;
-  if (x.run) { inp.value = ''; autosize(); x.run(nowOpen()); return; }
-  if (x.fill) { inp.value = x.fill; inp.focus(); autosize(); return; }
-  const fields = [...new Set((x.prompt.text.match(/\{\{\s*([^}]+?)\s*\}\}/g) || []).map(f => f.replace(/[{}]/g, '').trim()))];
-  const fill = v => x.prompt.text.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_, k) => v[k.trim()] || '');
-  if (!fields.length) { inp.value = x.prompt.text; autosize(); inp.focus(); return; }
-  openEditor({ title: '/' + x.name, saveLabel: 'Put in the message box', values: {},
+function slashPick(x) { slashClose(); slashSel = 0; x.pick(); }
+// A saved prompt goes into the message box. Words in double braces are asked for first; the box stays as it was when that
+// form is closed without them.
+function usePrompt(p) {
+  const inp = $('input');
+  const fields = [...new Set((p.text.match(/\{\{\s*([^}]+?)\s*\}\}/g) || []).map(f => f.replace(/[{}]/g, '').trim()))];
+  const fill = v => p.text.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_, k) => v[k.trim()] || '');
+  if (!fields.length) { inp.value = p.text; autosize(); inp.focus(); return; }
+  openEditor({ title: '/' + p.name, saveLabel: 'Put in the message box', values: {},
     fields: fields.map(f => ({ id: f.replace(/[^\p{L}\p{N}_-]/gu, '_'), label: f[0].toUpperCase() + f.slice(1), type: /text|code|notes/i.test(f) ? 'textarea' : 'text' })),
     onSave: v => { const by = {}; fields.forEach(f => { by[f] = v[f.replace(/[^\p{L}\p{N}_-]/gu, '_')]; }); inp.value = fill(by); autosize(); setTimeout(() => inp.focus()); } });
 }
