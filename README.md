@@ -217,39 +217,113 @@ After the first time the tag can be left out:
 bash install.sh
 ```
 
-The script backs up the current page, nginx config and data volume to `/root/plugin-updates/sleutel-<timestamp>`. It then:
+The script does the following, in this order. No container that runs is touched before step 6, and a step that
+fails stops the run and says what was wrong.
 
-1. Builds the images `sleutel-api`, `sleutel-runner`, `sleutel-sandbox` and `sleutel-sandbox-dev` (`--no-dev` skips
-   the last one). Nothing that runs is touched before the builds have succeeded.
-2. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
+1. Copies the current page, the nginx vhost and the settings of `sleutel_api` to
+   `/root/plugin-updates/sleutel-<timestamp>` (a folder for root only: the settings can hold a key).
+2. Builds the images `sleutel-api`, `sleutel-runner`, `sleutel-sandbox` and `sleutel-sandbox-dev` (`--no-dev` skips
+   the last one).
+3. Tries the settings files on the new images, because Docker refuses a file with a line such as
+   `export NAME=value` or `NAME = value`, and checks that the runner may use the Docker socket.
+4. Adds a copy of the data volume to the backup. Without that copy the update does not go on. The newest five
+   backups are kept whole; of older ones only a copy of a vhost that differs from the one in use stays, because
+   it may hold what was added by hand.
+5. Creates the sandbox network and firewall, the folder `/var/lib/sleutel/egress` that the runner, the egress proxy
    and the limited sandboxes share, and the runner token in `/root/.sleutel-runner-token`.
-3. Restarts `sleutel_egress`, `sleutel_runner` and `sleutel_api`. Sandboxes keep running, and their next command
-   starts a new one when their image has changed; workspaces on disk stay.
-4. Copies in the front-end files, and writes the nginx vhost when there is none yet. nginx is only asked to load a
+6. Replaces `sleutel_egress`, `sleutel_runner` and `sleutel_api`. The containers that run are stopped and set aside
+   under the name `<name>_old`, the new ones are started and asked whether they answer (the API also whether it
+   reaches the runner), and only then the old ones are removed. When a new one does not start or does not answer
+   within half a minute, the new ones are taken away, the old ones run again and the script stops with the last
+   lines the failed one wrote. The API is away for the few seconds this takes. Sandboxes keep running, and their
+   next command starts a new one when their image has changed; workspaces on disk stay.
+7. Copies in the page (see below), and writes the nginx vhost when there is none yet. nginx is only asked to load a
    configuration that passes `nginx -t`: a new vhost that it refuses is taken away again (or the one from before
    is put back), so the other sites on that nginx are not at risk. On a server without IPv6 the vhost listens on
    IPv4 only.
-5. Runs smoke checks, among them a command in a sandbox of each kind (no network, limited network, on disk).
+8. Runs checks: nginx serves the page and its scripts, the API answers and refuses a request without a login, and
+   a sandbox of each kind (no network, limited network, on disk) runs a command. Every check prints `ok` or
+   `FAILED`. The last line is `Done.` only when all of them passed; otherwise it starts with `FAILED` and the exit
+   status is 1.
+
+A run that was cut off while it replaced the containers (Ctrl-C, the terminal was closed, the server went down)
+leaves nothing half done for long: the script puts the old containers back when it is stopped, and the next run
+first settles what an earlier one left.
 
 What was added by hand on the server stays:
 
 - `sleutel_api` is started again with the settings the running one has (for example `-e SITE_ANTHROPIC_KEY=...`),
   and with those in `/etc/sleutel/api.env` when that file exists (one `NAME=value` per line; make it readable for
   root only when it holds a key). Never commit a key. To take a setting away that the running container has, give
-  it an empty value in that file (`NAME=`).
+  it an empty value in that file (`NAME=`). When there is no `sleutel_api` container to ask, the settings come from
+  the copy the last run kept in its backup (`api.env`), and the script says so.
 - An existing nginx vhost is left alone, so a `location /anthropic/` block that proxies to `api.anthropic.com` with
   a site-wide `x-api-key` ("Anthropic included") stays. `--nginx` writes the vhost of this repository over it; the
   old one is in the backup.
 
-Updating only the front end does not need `install.sh`; copy the page into the nginx container:
+### The page
+
+The page is `index.html` and the scripts under `web/app/`. The installer copies the scripts to a folder
+`app/<version>/` in the web root, where the version is a hash of what is in them, and makes `index.html` load
+them from `/app/<version>/`. A script therefore never changes at its address:
+
+- the vhost serves `/app/` with a lifetime of a year (`location /app/`), while `index.html`, `sw.js` and the
+  manifest are asked for again on every visit;
+- the service worker keeps the scripts of the page it has and does not ask the server for them again;
+- a tab that still shows the page from before keeps finding its own scripts: the folders of the two versions
+  before the current one stay, older ones are removed.
+
+A vhost from before this layout has no `/app/` route. The page works with it, but browsers then ask for every
+script on each visit; `--nginx` writes the vhost again, and the installer says so when the route is missing.
+
+Updating only the front end needs no images and no containers:
 
 ```bash
-docker exec -i nginx_schreiffaut_webserver sh -c 'cat > /usr/share/nginx/html/sleutel/index.html' < index.html
+bash install.sh --page
 ```
+
+installs the scripts in their versioned folder, `index.html`, the icons, the manifest and the service worker, and
+checks that nginx serves them. It builds nothing, touches no container and makes no backup. (Copying `index.html`
+into the nginx container by hand does not work any more: the page would point at scripts that are not there.)
 
 An older page keeps working with a newer server (it uses the default environment). A newer page with an older
 server works in the default environment only: a chat in an environment of your own runs no commands until
-`install.sh` has been run, because the older server would run them in the default sandbox instead.
+`install.sh` has been run without `--page`, because the older server would run them in the default sandbox instead.
+
+### When the server is of no use
+
+The service worker (`web/sw.js`) asks the server for the page on every visit, and keeps a copy of the last page
+that was whole: the page, every script it lists, and the libraries and the stylesheet of the fonts that it takes
+from other sites. It shows that copy instead of the answer of the server
+
+- when the server cannot be reached,
+- when the server answers with an error of its own (status 500 and up: nginx without the app behind it, the error
+  page of Cloudflare), and
+- when four seconds have passed and the page is not there in full, as on a phone with a poor connection that
+  neither answers nor fails.
+
+A redirect (the way to the sign-in of Cloudflare Access) and a refusal (401, 403, 404) are shown as they come.
+Only the page of the app is ever kept as the page, and a new page takes the place of the kept one only when all
+its scripts could be fetched, so the kept copy can always start. The worker never answers for `/api/`, `/share/`
+or `/cdn-cgi/`: what needs the server still needs it. The copy is made when the worker is installed, at the end
+of the first visit, and after that on every visit.
+
+### Tests of the installer
+
+```bash
+node --test test/install/*.test.js
+```
+
+runs `install.sh` from start to end on a pretend server: a scratch folder with stand-ins for `docker` and `curl`
+that write down every call. They check the order in which containers are replaced, that a failed update leaves
+what ran before (also when the script is stopped half-way), the backup, the checks at the end and `--page`, and
+they open the installed page in a browser to check the versioned scripts and what the service worker shows when
+the server is down, answers with an error, or does not answer. They need no Docker, no server and no internet.
+They cannot show what the real Docker and the real nginx do; after a change to `install.sh`, try on a server (or
+a rehearsal machine): a first install, an update, an update with a bad line in `/etc/sleutel/api.env` (must stop
+at step 3), an update with a setting that keeps the new API from starting, for example `CF_TEAM_DOMAIN=` in
+`api.env` (the old containers must come back), Ctrl-C while step 6 runs (the old containers must come back), and
+`--page`.
 
 ## Local testing
 
