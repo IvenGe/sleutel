@@ -8,6 +8,7 @@
 //   EGRESS_DIR/<sandbox>/policy.json   written by the runner: { "hosts": ["github.com", "*.example.org", ...] }
 //   EGRESS_DIR/<sandbox>/proxy.sock    made here: HTTP proxy (CONNECT for https, absolute addresses for http)
 //   EGRESS_DIR/<sandbox>/blocked.log   written here: one line per refused destination
+//   EGRESS_DIR/<sandbox>/applied       written here: the text of the policy that is in force now
 // Every sandbox has its own socket, so this service knows which allowlist applies without trusting anything the
 // sandbox sends. It has no Docker socket and cannot reach the runner; it only needs to reach the internet.
 // The rules for the lists of hosts are in lib/hosts.js; the runner uses them too.
