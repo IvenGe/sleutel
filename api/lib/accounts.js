@@ -7,10 +7,13 @@ const crypto = require('crypto');
 
 // dir: the folder that holds the folders of all users. mayEnter(email): could this address still sign in, as far
 // as the server can tell? awayDays: after so many days without a visit, the server does no more work for someone.
-module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30 }) {
+// log(...): where a failure is written down that does not stop the request.
+module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30, log = () => {} }) {
   const userDir = email => path.join(usersDir, crypto.createHash('sha256').update(email).digest('hex').slice(0, 32));
   const metaFile = dir => path.join(dir, 'meta.json');
   const day = ms => new Date(ms).toISOString().slice(0, 10);      // the day of a moment, in UTC: 2026-03-27
+  // The folders whose visit was written down today, or tried: once a day is enough, also when the write fails.
+  let noted = { day: '', dirs: new Set() };
 
   // The account in a folder: the index of its chats (as it is now) and where its records are.
   function at(dir) {
@@ -26,10 +29,19 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // The account of someone who is signed in. It is made the first time they are seen, and it keeps the day they
   // were seen last (written once a day at most), so the server knows for whom it still has to do work.
   function open(email) {
-    const dir = userDir(email), meta = files.readJson(metaFile(dir), null), today = day(now());
-    if (!meta) files.writeJson(metaFile(dir), { email, createdAt: new Date(now()).toISOString(), seenAt: today });
-    else if (meta.seenAt !== today) files.writeJson(metaFile(dir), { ...meta, seenAt: today });
+    const dir = userDir(email), today = day(now());
+    if (noted.day !== today) noted = { day: today, dirs: new Set() };
+    if (!noted.dirs.has(dir)) { noted.dirs.add(dir); noteVisit(dir, email, today); }
     return at(dir);
+  }
+  // That note is bookkeeping for the scheduler. A disk that refuses it (full, or broken) must not keep anyone from
+  // their chats: the failure is logged, and the request goes on. It is tried again the next day.
+  function noteVisit(dir, email, today) {
+    try {
+      const meta = files.readJson(metaFile(dir), null);
+      if (!meta) files.writeJson(metaFile(dir), { email, createdAt: new Date(now()).toISOString(), seenAt: today });
+      else if (meta.seenAt !== today) files.writeJson(metaFile(dir), { ...meta, seenAt: today });
+    } catch (e) { log('the day of a visit could not be written down in', metaFile(dir) + ':', e.message); }
   }
   // The folders of all users.
   const dirs = () => files.names(usersDir).map(u => path.join(usersDir, u));

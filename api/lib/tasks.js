@@ -85,9 +85,11 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
   }
   // One round of the scheduler: starts every task of every user that is due. What goes wrong with the list of one
   // user (a disk that refuses, a damaged file) is logged and does not stop the round for the people after them.
+  // A list of folders that cannot be made is logged as well: the next round tries again.
   async function tick() {
     const time = now();
-    for (const dir of userDirs()) try { round(dir, time); } catch (e) { log('tasks', e); }
+    let dirs; try { dirs = userDirs(); } catch (e) { log('tasks', e); return; }
+    for (const dir of dirs) try { round(dir, time); } catch (e) { log('tasks', e); }
   }
   function round(dir, time) {
     const tasks = tasksOf(dir); let changed = false, lock;      // lock: is encryption on? Looked up once, when a task of this user is due.

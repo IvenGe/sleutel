@@ -41,6 +41,28 @@ test('the day someone was seen last is kept, and written once a day at most', ()
   assert.equal(files.disk.get(dir + '/meta.json').seenAt, '2023-12-25'); assert.equal(files.disk.get(dir + '/meta.json').createdAt, '2023-11-14T22:13:20.000Z');
 });
 
+// Makes every write fail, the way a full disk does; gives how often a write was tried.
+const fullDisk = files => { const tried = { n: 0 }; files.writeJson = () => { tried.n++; throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' }); }; return tried; };
+
+test('a visit whose day the disk refuses to keep is let in all the same; the failure is logged, and tried again the next day', () => {
+  const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), dir = folderOf('ann@example.com'), write = files.writeJson;
+  accounts.open('ann@example.com');                                                            // her first visit: the note is made
+  const tried = fullDisk(files); clock.tick(DAY);                                              // the next day the disk is full
+  for (let k = 0; k < 3; k++) { const a = accounts.open('ann@example.com'); assert.equal(a.dir, dir); assert.deepEqual(a.idx, { chats: {}, deleted: {} }); }
+  assert.equal(tried.n, 1, 'a write that failed is not tried at every request'); assert.equal(logged.length, 1); assert.match(logged[0], /ENOSPC/);
+  assert.equal(files.disk.get(dir + '/meta.json').seenAt, '2023-11-14');
+  files.writeJson = write; clock.tick(DAY); accounts.open('ann@example.com');                  // room again, a day later
+  assert.equal(files.disk.get(dir + '/meta.json').seenAt, '2023-11-16');
+});
+
+test('a first visit is let in as well when the disk refuses the note of who it is', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) });
+  fullDisk(files);
+  const a = accounts.open('new@example.com');
+  assert.equal(a.dir, folderOf('new@example.com')); assert.deepEqual(a.idx, { chats: {}, deleted: {} });
+  assert.equal(logged.length, 1); assert.equal(files.disk.size, 0);
+});
+
 test('a folder from before the day was kept is read as it is: who and since when stay, the day comes with the next visit', () => {
   const { accounts, files } = setup(), dir = folderOf('old@example.com');
   files.disk.set(dir + '/meta.json', { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z' });

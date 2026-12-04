@@ -42,7 +42,7 @@ const log = (...a) => console.error(...a);
 const files = createFiles({ now, pid: process.pid });
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
-const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter });
+const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log });
 const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // A deleted chat takes its public links with it, and settings with encryption on take the commands out of the sandbox log.

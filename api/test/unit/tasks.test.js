@@ -9,11 +9,12 @@ const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
 const ANN = '/users/ann', NOON = Date.UTC(2026, 0, 15, 12, 0, 0);      // a Thursday, 13:00 in Brussels
 const settled = () => new Promise(r => setImmediate(r));                // lets what runs in the background finish
 // answer: what the model service gives ({ text, usage, sources }), an Error, or a function of what was asked.
+// s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail.
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
-  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null };
+  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
   let rev = 100;
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => dirs, accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a),
+  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a),
     spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
@@ -360,6 +361,16 @@ test('a list of tasks that cannot be written for one user does not stop the roun
   await tasks.tick(); await settled();
   assert.equal(asked.length, 1); assert.equal(stored('/users/bob')[0].lastResult, 'ok');      // the task of Ann did not start: its start could not be written down
   assert.equal(stored()[0].lastRun, undefined); assert.equal(logged.length, 1); assert.equal(logged[0][0], 'tasks');
+});
+
+test('a round whose list of folders cannot be made is logged and ends quietly; the round after runs as usual', async () => {
+  const { tasks, store, stored, s, asked, logged } = setup();
+  store([task({ nextRun: NOON })]);
+  s.folders = () => { throw Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' }); };
+  await tasks.tick(); await settled();                                         // the timer of the server only logs a round that fails, every half minute
+  assert.equal(asked.length, 0); assert.equal(logged.length, 1); assert.equal(logged[0][0], 'tasks'); assert.equal(logged[0][1].code, 'EACCES');
+  s.folders = null; await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored()[0].lastResult, 'ok');
 });
 
 test('GET /tasks: a task that says "running" while nothing runs it says that the server was restarted', async () => {

@@ -559,6 +559,15 @@ test('when the disk refuses a write, the caller gets a 500 and the server stays 
   } finally { await app.stop(); }
 });
 
+test('when the disk refuses to keep the day of a visit, the visit is answered all the same, and the failure is logged once', async () => {
+  const app = await api({ DEV_EMAIL: 'seen@example.com' }), p = who(app);      // an API of its own: its log is read
+  try {
+    fs.mkdirSync(path.join(p.dir, 'meta.json', 'in-the-way'), { recursive: true });      // a folder where the note should be: it stands in for a full or broken disk
+    for (const route of ['/me', '/sync?since=0', '/tasks', '/shares', '/me']) assert.equal((await p.get(route)).status, 200, route);
+    assert.equal(app.log.join('').split('\n').filter(l => /meta\.json/.test(l)).length, 1, app.log.join(''));
+  } finally { await app.stop(); }
+});
+
 /* ---------------- storage and sync ---------------- */
 test('a new account starts empty', async () => {
   const p = who(), t0 = Date.now(), s = await p.sync();
