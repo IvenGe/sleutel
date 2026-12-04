@@ -107,6 +107,15 @@ t('a command ends on time, also with something left running in the background', 
   assert.deepStrictEqual([c.exit, c.timedOut, c.stdout], [137, true, 'a\n']);
 });
 
+// Glued together with spaces and parsed again, the words of the first ran "bash -c cd" (in /workspace), the second was
+// a syntax error and the third printed an empty line before "two".
+t('a job keeps the words of its command as they were given, and one word is a shell command line', async () => {
+  const r = await run(`mkdir -p /workspace/app
+{ job start a bash -c "cd /workspace/app && pwd"; job start b python3 -c "print('a b')"; job start c sh -c 'echo one; echo two'; job start d "cd /workspace/app && echo in \\$PWD"; } >/dev/null
+for j in a b c d; do job wait $j 20 >/dev/null; echo "$j $?"; cat /tmp/.jobs/$j.log; done`);
+  assert.strictEqual(r.stdout, 'a 0\n/workspace/app\nb 0\na b\nc 0\none\ntwo\nd 0\nin /workspace/app\n', r.stderr);
+});
+
 t('a command is stopped when the one who asked for it leaves, and jobs stay', async () => {
   await run('job start keep sleep 100');
   const t0 = Date.now();

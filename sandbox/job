@@ -10,7 +10,8 @@ RUNNING_MAX=8
 usage() {
   cat <<'EOF'
 Usage:
-  job start NAME COMMAND...   run COMMAND (a shell command line) in the background
+  job start NAME COMMAND...   run COMMAND in the background: one shell command line in quotes
+                              (job start web "cd app && npm start"), or a program and its arguments
   job wait NAME [SECONDS]     wait until it ends, at most SECONDS (default 45), and print its new output
   job log NAME [LINES]        print the last LINES of its output (default 100)
   job list                    all jobs and how they stand
@@ -39,9 +40,12 @@ case "${1:-}" in
     running "$n" && { echo "job: $n is still running. Stop it first (job stop $n) or use another name." >&2; exit 1; }
     count=0; for p in "$D"/*.pid; do [ -f "$p" ] || continue; b=${p##*/}; running "${b%.pid}" && count=$((count + 1)); done
     [ "$count" -lt "$RUNNING_MAX" ] || { echo "job: $RUNNING_MAX jobs are running already. Stop one first (job list)." >&2; exit 1; }
-    rm -f "$D/$n.exit" "$D/$n.seen" "$D/$n.pid"; : > "$D/$n.log"; printf '%s\n' "$*" > "$D/$n.cmd"
+    # One word is a shell command line. More words are a program and its arguments, which keep their own quoting:
+    # glued together with spaces, job start t python3 -c "print('a b')" would be parsed again as something else.
+    if [ $# -eq 1 ]; then cmd=$1; else cmd="${*@Q}"; fi
+    rm -f "$D/$n.exit" "$D/$n.seen" "$D/$n.pid"; : > "$D/$n.log"; printf '%s\n' "$cmd" > "$D/$n.cmd"
     # Its own session, so that "job stop" can find everything the command started.
-    JOB_DIR=$D JOB_NAME=$n JOB_CMD=$* JOB_MAX=$MAX JOB_LIMIT=$LIMIT setsid bash -c '
+    JOB_DIR=$D JOB_NAME=$n JOB_CMD=$cmd JOB_MAX=$MAX JOB_LIMIT=$LIMIT setsid bash -c '
       echo $$ > "$JOB_DIR/$JOB_NAME.pid"
       timeout -k 10 "$JOB_MAX" bash -lc "$JOB_CMD" < /dev/null 2>&1 | head -c "$JOB_LIMIT" >> "$JOB_DIR/$JOB_NAME.log"
       rc=${PIPESTATUS[0]}
