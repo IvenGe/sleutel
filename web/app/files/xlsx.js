@@ -1,4 +1,5 @@
 // Tables and CSV as an Excel workbook.
+import { cellXml } from './cells.js';
 import { xesc } from './escape.js';
 import { flat } from './pdf.js';
 
@@ -33,19 +34,6 @@ export async function toXlsx(text, title, lang) {
   const sheets = sheetsFrom(text, lang, title), names = new Set();
   sheets.forEach((sh, i) => { let n = (sh.name || '').replace(/[\[\]:*?\/\\]/g, ' ').replace(/\s+/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || `Sheet${i + 1}`; while (names.has(n.toLowerCase())) n = n.slice(0, 27) + ` ${i + 1}`; names.add(n.toLowerCase()); sh.name = n; });
   const col = i => { let n = ''; for (i++; i > 0; i = Math.floor((i - 1) / 26)) n = String.fromCharCode(65 + (i - 1) % 26) + n; return n; };
-  const cellXml = (v, ref, head) => {
-    v = v == null ? '' : String(v);
-    if (v === '') return '';
-    if (!head) {
-      if (/^=.+/.test(v)) return `<c r="${ref}"><f>${xesc(v.slice(1))}</f></c>`;
-      let m;
-      if (/^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(v)) return `<c r="${ref}"><v>${v}</v></c>`;
-      if (/^-?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(v)) return `<c r="${ref}" s="3"><v>${v.replace(/,/g, '')}</v></c>`;
-      if (/^-?(0|[1-9]\d{0,14}),\d{1,2}$/.test(v)) return `<c r="${ref}"><v>${v.replace(',', '.')}</v></c>`;
-      if ((m = v.match(/^(-?\d+(?:[.,]\d+)?)\s?%$/))) return `<c r="${ref}" s="2"><v>${parseFloat(m[1].replace(',', '.')) / 100}</v></c>`;
-    }
-    return `<c r="${ref}" t="inlineStr"${head ? ' s="1"' : ''}><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
-  };
   const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const z = new JSZip();
   sheets.forEach((sh, si) => {
