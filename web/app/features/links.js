@@ -11,7 +11,8 @@ export function htmlToText(html) {
   const d = new DOMParser().parseFromString(html, 'text/html');
   const meta = n => { const m = d.querySelector(`meta[property="${n}"],meta[name="${n}"]`); return m ? (m.getAttribute('content') || '').trim() : ''; };
   const title = meta('og:title') || (d.title || '').trim(), desc = meta('og:description') || meta('description');
-  d.querySelectorAll('script,style,noscript,svg,iframe,form,template,button,select,nav,footer,aside,[aria-hidden="true"],[hidden],.cookie,#cookie,.advert,.ads').forEach(e => e.remove());
+  // The controls of a form go, the form stays: some sites (ASP.NET WebForms) put the whole page in one.
+  d.querySelectorAll('script,style,noscript,svg,iframe,template,input,textarea,button,select,nav,footer,aside,[aria-hidden="true"],[hidden],.cookie,#cookie,.advert,.ads').forEach(e => e.remove());
   const BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|BR|TR|UL|OL|TABLE|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|DL|DT|DD|HR)$/;
   const conv = root => { const out = []; const walk = n => { for (const c of n.childNodes) {
     if (c.nodeType === 3) { out.push(c.textContent); continue; } if (c.nodeType !== 1) continue;
