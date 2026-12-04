@@ -252,7 +252,7 @@ change.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `SANDBOX_MEM_MB` | 768 | Memory of a sandbox that asks for nothing else |
+| `SANDBOX_MEM_MB` | 768 (`install.sh` writes it; a runner without the setting gives 1024) | Memory of a sandbox that asks for nothing else |
 | `MAX_MEM_MB` | half of the server's memory, at most 4096 | The most one sandbox may get |
 | `TOTAL_MEM_MB` | 60% of the server's memory | All running sandboxes together |
 | `SANDBOX_CPUS`, `MAX_CPUS`, `MAX_PIDS` | 1, 2, 1024 | CPUs by default and at most; processes at most |
