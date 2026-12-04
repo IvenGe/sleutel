@@ -104,7 +104,12 @@ test('a handler that fails makes the whole request fail, for the server to deal 
   await assert.rejects(ask('GET', '/later'), { message: 'bad json', code: 400 });
 });
 
-test('known problem, kept as it is: an address that cannot be read fails with a code that is not a status', async () => {
-  const { ask } = setup();
-  await assert.rejects(ask('GET', '//'), { code: 'ERR_INVALID_URL' });
+test('a request line that is no address at all is a bad request, for anyone, and nothing else is looked at', async () => {
+  const { ask, seen } = setup({ signedIn: false });
+  for (const url of ['//', '//[/../share/x', '//[', 'http://', '/\\[', '//x:99999/share/abc']) {
+    const r = await ask('GET', url);
+    assert.equal(r.res.status, 400, url); assert.deepEqual(r.json, { error: 'Bad request' });
+  }
+  assert.equal((await ask('POST', '//', { headers: JSON_HEADERS })).res.status, 400);
+  assert.deepEqual(seen, []);
 });

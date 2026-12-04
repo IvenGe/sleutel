@@ -44,15 +44,25 @@ test('a body that is not JSON fails with the status to answer with: 400', async 
   }
 });
 
-test('a body over the limit fails with 413 and the request is cut off; one of exactly the limit is fine', async () => {
-  const big = fakeReq(), tooBig = createBodyReader(10)(big);
-  big.emit('data', Buffer.from('"123456')); assert.equal(big.destroyed, false);
-  big.emit('data', Buffer.from('7890"'));
+test('a body over the limit fails with 413 once it has come in whole, and is not kept; one of exactly the limit is fine', async () => {
+  const big = fakeReq(), tooBig = createBodyReader(10)(big); let settled = false; tooBig.catch(() => {}).then(() => { settled = true; });
+  big.emit('data', Buffer.from('{"a":"1')); big.emit('data', Buffer.from('2345"}')); big.emit('data', Buffer.from(' '.repeat(1000)));
+  await new Promise(r => setImmediate(r));
+  assert.equal(settled, false); assert.equal(big.destroyed, false);      // the caller is still sending: it would not hear an answer yet, and a cut connection says nothing
+  big.emit('end');
   await assert.rejects(tooBig, e => { assert.equal(e.message, 'too large'); assert.equal(e.code, 413); return true; });
-  assert.equal(big.destroyed, true);
+  assert.equal(big.destroyed, false);
   const fits = fakeReq(), ok = createBodyReader(10)(fits);
-  fits.emit('data', Buffer.from('"12345678"')); fits.emit('end');
-  assert.equal(await ok, '12345678');
+  fits.emit('data', Buffer.from('{"a":"12"}')); fits.emit('end');
+  assert.deepEqual(await ok, { a: '12' });
+});
+
+test('a body that is JSON but no object fails with 400: no route has to deal with null, a list, a text or a number', async () => {
+  for (const text of ['null', '[]', '[{"a":1}]', '"text"', '12', 'true', 'false', '0']) {
+    const req = fakeReq(), got = createBodyReader(1000)(req);
+    req.emit('data', Buffer.from(text)); req.emit('end');
+    await assert.rejects(got, e => { assert.equal(e.message, 'The body has to be a JSON object.', text); assert.equal(e.code, 400); return true; });
+  }
 });
 
 test('a request that breaks off while its body is read fails with the failure of the connection', async () => {
@@ -101,6 +111,37 @@ test('a failure that carries a status in its code is answered with that status a
   listener(async () => { throw Object.assign(new Error('too large'), { code: 413 }); }, e => logged.push(e))({}, res);
   await new Promise(r => setImmediate(r));
   assert.equal(res.status, 413); assert.equal(res.text, '{"error":"too large"}'); assert.equal(logged.length, 1);
+});
+
+test('a failure whose code is no status (a full disk, a caller who hung up, an address that cannot be read) is a 500 like any other', async () => {
+  for (const code of ['ENOSPC', 'ECONNRESET', 'ERR_INVALID_URL', '404', 200, 302, 399, 600, 404.5, true]) {
+    const logged = [], res = fakeRes();
+    listener(async () => { throw Object.assign(new Error('secret detail'), { code }); }, e => logged.push(e))({}, res);
+    await new Promise(r => setImmediate(r));
+    assert.equal(res.status, 500, String(code)); assert.equal(res.text, '{"error":"Server error"}'); assert.equal(logged.length, 1);
+  }
+  for (const code of [400, 404, 413, 599]) {
+    const res = fakeRes();
+    listener(async () => { throw Object.assign(new Error('said in full'), { code }); }, () => {})({}, res);
+    await new Promise(r => setImmediate(r));
+    assert.equal(res.status, code); assert.equal(res.text, '{"error":"said in full"}');
+  }
+});
+
+test('a failure after the answer has begun closes the connection: there is no second answer', async () => {
+  const logged = [], res = fakeRes(), boom = new Error('half a page');
+  listener(async (req, r) => { r.writeHead(200, {}); throw boom; }, e => logged.push(e))({}, res);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(logged, [boom]); assert.equal(res.status, 200); assert.equal(res.destroyed, true); assert.equal(res.writableEnded, false);
+});
+
+test('whatever goes wrong ends at the listener: a handler that fails at once, a failure that is nothing, a log that fails', async () => {
+  const atOnce = fakeRes(), nothing = fakeRes(), noLog = fakeRes(), logged = [];
+  listener(() => { throw new Error('not even a promise'); }, e => logged.push(e.message))({}, atOnce);
+  listener(async () => { throw undefined; }, e => logged.push(e))({}, nothing);
+  listener(async () => { throw new Error('boom'); }, () => { throw new Error('the log is broken too'); })({}, noLog);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual([atOnce.status, nothing.status, noLog.status], [500, 500, 500]); assert.deepEqual(logged, ['not even a promise', undefined]);
 });
 
 test('a handler that does not fail is left alone', async () => {

@@ -1,8 +1,8 @@
 'use strict';
 // The sandbox log: per user, a file with one line for every command that ran in their sandbox and for every time
 // a sandbox was stopped, so they can see afterwards what was done on the server in their name. Here: what is
-// written down, keeping the file from growing without end, reading it back, and the routes /sandbox/audit.
-// Not here: passing the requests on to the runner (sandbox.js).
+// written down, keeping the file from growing without end, reading it back, taking the commands out when the user
+// turns encryption on, and the routes /sandbox/audit. Not here: passing the requests on to the runner (sandbox.js).
 const fs = require('fs');
 const path = require('path');
 
@@ -26,12 +26,12 @@ const ENTRIES = {
 module.exports = function createAudit({ settingsOf, now, log }) {
   const auditFile = dir => path.join(dir, 'sandbox-log.jsonl');
   // With encryption on, the server keeps nothing readable of a chat, so the log leaves out the commands themselves.
-  const lockSeen = new Map();   // per folder: the answer of the last half minute, so not every command reads the settings
-  function locked(dir) {
-    const c = lockSeen.get(dir); if (c && now() - c.at < 30000) return c.lock;
-    const lock = !!settingsOf(dir).lock;
-    lockSeen.set(dir, { at: now(), lock }); return lock;
-  }
+  // The settings are read every time it matters. An answer that is kept for a while would still write commands
+  // down as text just after encryption was switched on, and reading them is little work next to running a command.
+  const locked = dir => !!settingsOf(dir).lock;
+  const linesOf = text => text.split('\n').filter(Boolean);
+  // The entry in a line; nothing for a line that cannot be read (cut off when the server stopped, say).
+  const entryOf = line => { try { const e = JSON.parse(line); return e && typeof e === 'object' ? e : null; } catch { return null; } };
   // Adds one line to the log of the user in dir. A log that cannot be written never stops the request itself.
   function record(dir, what, fwd, status, buf) {
     try {
@@ -47,12 +47,31 @@ module.exports = function createAudit({ settingsOf, now, log }) {
   }
   // The last 300 lines, the newest first.
   function read(dir) {
-    try { return fs.readFileSync(auditFile(dir), 'utf8').split('\n').filter(Boolean).slice(-300).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse(); } catch { return []; }
+    try { return linesOf(fs.readFileSync(auditFile(dir), 'utf8')).slice(-300).map(entryOf).filter(Boolean).reverse(); } catch { return []; }
   }
+  // Takes the commands out of what the log holds; everything else stays. For when encryption is on: what was written
+  // down before must not stay readable on the server. A line that cannot be read goes as a whole, because it may
+  // hold part of a command. A log without commands is left as it is.
+  function forgetCommands(dir) {
+    try {
+      const f = auditFile(dir); let text; try { text = fs.readFileSync(f, 'utf8'); } catch { return; }      // no log, nothing to take out
+      if (!text.includes('"cmd"')) return;
+      const kept = linesOf(text).map(entryOf).filter(Boolean).map(({ cmd, ...e }) => JSON.stringify(e) + '\n');
+      fs.writeFileSync(f + '.tmp', kept.join(''), { mode: 0o600 }); fs.renameSync(f + '.tmp', f);      // in one step: never half a log
+    } catch (err) { log('sandbox log', err.message); }
+  }
+  // Told of every save of the settings (see storage.js). Settings with a lock in them mean that encryption is on.
+  function settingsSaved(a, data) { if (data && data.lock) forgetCommands(a.dir); }
 
   const routes = [
-    ['GET', '/sandbox/audit', ({ account: a, reply }) => reply(200, { entries: read(a.dir), text: !locked(a.dir) })],
+    ['GET', '/sandbox/audit', ({ account: a, reply }) => {
+      const text = !locked(a.dir);
+      // With encryption on no command is shown, whatever the file holds: also a log from before the server took
+      // the commands out by itself is put right here.
+      if (!text) forgetCommands(a.dir);
+      return reply(200, { entries: text ? read(a.dir) : read(a.dir).map(({ cmd, ...e }) => e), text });
+    }],
     ['DELETE', '/sandbox/audit', ({ account: a, reply }) => { try { fs.unlinkSync(auditFile(a.dir)); } catch {} return reply(200, { ok: true }); }],
   ];
-  return { record, read, routes };
+  return { record, read, settingsSaved, routes };
 };

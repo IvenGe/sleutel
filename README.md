@@ -94,10 +94,20 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `GET /api/kb` | Knowledge base (project files) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
 | `GET/PUT /api/tasks`, `POST /api/tasks/:id/run` | Scheduled prompts (hourly/daily/weekdays/weekend, time-zone aware). They run on the server and append the answer to a chat. |
-| `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links |
+| `GET/DELETE /api/spend` | What scheduled tasks used: tokens per day, service and model, kept on the server because no page is open when they run. `days` is what the user's own keys paid, `siteDays` what `SITE_ANTHROPIC_KEY` paid. Usage & costs adds `days` to the page's own count and to the budget, and shows `siteDays` apart; its Reset clears this as well. |
+| `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links. Deleting a chat (`POST /api/batch`) takes back its links too, and a deleted chat cannot be shared (409). Links of chats deleted before this was so are taken back when the API starts. |
 | `GET /share/:id` | Public shared-chat page (needs a Cloudflare Access *Bypass* rule for `/share` and `/icons`) |
 | `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
 | `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |
+
+Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
+`ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
+are kept and pick up again at the next visit. The day of the last visit is kept in `meta.json`; for a folder from
+before that was kept, the newest of the settings, projects, knowledge files and sandbox log stands in for it. With encryption turned on in the app the server runs no task either,
+and writes nothing for one: it cannot read the user's keys, and question and answer would have to be kept readable.
+Such a task says `paused: encryption is on` and picks up when encryption is turned off. What a task should do stays
+readable on the server, so the app still lists the tasks then, to be paused or deleted. Chats of tasks that an older
+server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
@@ -212,7 +222,8 @@ running `install.sh` again does not make every environment install its packages 
 - Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
   `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
-  Activity log). With encryption turned on in the app, the log leaves out the commands themselves.
+  Activity log). With encryption turned on in the app, the log leaves out the commands themselves, and the
+  commands it kept before are taken out of it at that moment.
 
 What this does **not** do:
 

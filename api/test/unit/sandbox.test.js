@@ -67,6 +67,17 @@ test('run is refused without a usable chat id, above the limit, and with too lar
   assert.equal(sent.length, 0);
 });
 
+test('a chat id that is no text is no chat id: a number or a list never reaches the runner', async () => {
+  const { post, sent } = setup();
+  for (const session of [12345, ['chat-1'], { id: 'chat-1' }, true]) {
+    const r = await post('run', { session, command: 'ls' });
+    assert.equal(r.status, 400, JSON.stringify(session)); assert.deepEqual(r.body, { error: 'session' });
+  }
+  assert.equal(sent.length, 0);
+  await post('file', { session: 12345, box: 'box-1', path: 'a.txt' });
+  assert.equal(sent[0].body.session, undefined);
+});
+
 test('only commands count for the limit', async () => {
   const { post, limit, sent } = setup();
   limit.ok = false;

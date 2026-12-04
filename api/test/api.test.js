@@ -57,8 +57,9 @@ let over = false;      // set when everything is being stopped: nothing new is s
 async function cloudflare() {
   const pair = util.promisify(crypto.generateKeyPair);
   const keys = await Promise.all(['key-1', 'key-2'].map(async kid => { const k = await pair('rsa', { modulusLength: 2048 }); return { kid, privateKey: k.privateKey, publicKey: k.publicKey, jwk: { ...k.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } }; }));
-  const c = { keys, published: [keys[0]], asked: 0, down: false };
+  const c = { keys, published: [keys[0]], asked: 0, calls: 0, down: false };      // asked: how often the keys were given; calls: how often they were asked for
   const server = http.createServer((req, res) => {
+    c.calls++;
     if (req.url !== '/cdn-cgi/access/certs' || c.down) { res.writeHead(c.down ? 500 : 404); return res.end(); }
     c.asked++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ keys: [{ kid: 'key-0', kty: 'a-kind-of-the-future', use: 'sig' }, ...c.published.map(k => k.jwk)] }));
   });
@@ -139,6 +140,9 @@ async function internet() {
       '/cut': () => { res.writeHead(200, { ...plain, 'content-length': '1000' }); res.write('half', () => res.socket.destroy()); },
       '/gzip-cut': () => { res.writeHead(200, { ...plain, 'content-encoding': 'gzip' }); res.write(zlib.gzipSync('x'.repeat(100000)).subarray(0, 50), () => res.socket.destroy()); },
       '/gzip-bad': () => page(200, { ...plain, 'content-encoding': 'gzip' }, 'this is not gzip'),
+      '/gzip-short': () => page(200, { ...plain, 'content-encoding': 'gzip' }, zlib.gzipSync('x'.repeat(100000)).subarray(0, 50)),      // the answer ends as it should, the packed page in it does not
+      '/gzip-empty': () => page(200, { ...plain, 'content-encoding': 'gzip' }, ''),
+      '/drip': () => { res.writeHead(200, plain); const t = setInterval(() => res.write('.'), 500); res.on('close', () => clearInterval(t)); },      // a little now and then, without end
       '/never': () => {},      // no answer at all
     };
     (pages[u.pathname] || (() => page(404, plain, 'no such page')))();
@@ -154,10 +158,13 @@ async function inside() {
 }
 
 // Loaded into an API before the server: that process reads the time from a file, so a test can set its clock.
+// With SLEUTEL_TEST_ROUND (milliseconds) the scheduler of that API goes round that often instead of every half minute.
 const CLOCK = `'use strict';
 const fs = require('fs'), Real = Date, file = process.env.SLEUTEL_TEST_CLOCK;
 const now = () => { try { const t = +fs.readFileSync(file, 'utf8'); if (t) return t; } catch {} return Real.now(); };
 globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } };
+const round = +process.env.SLEUTEL_TEST_ROUND, every = setInterval;
+if (round) globalThis.setInterval = (fn, ms, ...more) => every(fn, ms === 30000 ? round : ms, ...more);
 `;
 // The clock of such an API stands still at what was set last. The file is replaced in one step, never half written.
 const clockIn = file => when => { const t = typeof when === 'number' ? when : Date.parse(when); fs.writeFileSync(file + '.new', String(t)); fs.renameSync(file + '.new', file); return t; };
@@ -219,6 +226,13 @@ async function call(app, method, route, body, { token, headers = {}, plain = fal
   }
 }
 const ok = async answer => { const r = await answer; assert.equal(r.status, 200, r.text); return r.json; };
+// One request line exactly as it is given, without the tidying a client does to an address. Gives the status of the
+// answer and its text as it came over the line; a server that says nothing gets status 0.
+const raw = (app, line) => new Promise((resolve, reject) => {
+  const sock = net.connect(app.port, '127.0.0.1', () => sock.write(`${line} HTTP/1.1\r\nHost: sleutel\r\nConnection: close\r\n\r\n`)); let got = '';
+  sock.setTimeout(10000, () => sock.destroy()); sock.on('data', d => { got += d; }); sock.on('error', reject);
+  sock.on('close', () => resolve({ status: +(/^HTTP\/1\.1 (\d{3})/.exec(got) || [0, 0])[1], text: got.slice(got.indexOf('\r\n\r\n') + 4) }));
+});
 // A person for one test: an address of their own, a token for it, and the requests of the page under /api.
 let people = 0;
 function who(app = main, email = app.dev ? app.email : `person-${++people}@example.com`) {
@@ -266,7 +280,7 @@ async function refused(token, detail) {
 }
 // Every route the page uses, and one that does not exist.
 const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['GET', '/kb'], ['GET', '/kb/doc-0001'], ['PUT', '/kb/doc-0001'], ['DELETE', '/kb/doc-0001'],
-  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
+  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
   ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'], ['GET', '/nothing'], ['POST', '/nothing']];
 
 test('with DEV_EMAIL set, every request is that person, token or not', async () => {
@@ -332,12 +346,57 @@ test('only tokens signed with RS256 are taken', async () => {
   await refused(sign({ email }, { head: { alg: 'RS512' } }), 'alg');
 });
 
-test('a new signing key of Cloudflare is taken without a restart', async () => {
-  const token = sign({ email: 'ann@example.com' }, { key: cf.keys[1] });
-  await refused(token, 'unknown key');
-  cf.published.push(cf.keys[1]);
-  assert.deepEqual(await ok(me(access, token)), { email: 'ann@example.com' });
-  assert.equal((await me(access, sign({ email: 'ann@example.com' }))).status, 200);      // the key from before still counts
+// An API that checks tokens and has a clock of its own, for what depends on minutes and hours going by. Gives the
+// API and the function that sets its clock; tokens for it are signed with far: true.
+async function apiWithClock(name, start, env = {}) {
+  const file = path.join(tmp, 'clock-' + name), set = clockIn(file); set(start);
+  return { app: await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SLEUTEL_TEST_CLOCK: file, ...env }, { args: ['--require', clockScript] }), set };
+}
+
+test('a new signing key of Cloudflare is taken without a restart, within a minute', async () => {
+  cf.published = [cf.keys[0]];
+  const { app, set } = await apiWithClock('new-key', '2026-05-01T09:00:00Z');
+  try {
+    const email = 'ann@example.com', before = sign({ email }, { far: true }), fresh = sign({ email }, { key: cf.keys[1], far: true }), unknown = async token => { const r = await me(app, token); assert.equal(r.status, 401, r.text); assert.equal(r.json.detail, 'unknown key'); };
+    assert.equal((await me(app, before)).status, 200);
+    await unknown(fresh);
+    cf.published.push(cf.keys[1]);      // Cloudflare publishes a new key well before it signs with it; here it comes at the worst moment
+    const calls = cf.calls;
+    await unknown(fresh); assert.equal(cf.calls, calls, 'the keys were fetched a moment ago: not again within the minute');
+    set('2026-05-01T09:01:00Z');
+    assert.deepEqual(await ok(me(app, fresh)), { email }); assert.equal(cf.calls, calls + 1);
+    assert.equal((await me(app, before)).status, 200);      // the key from before still counts
+  } finally { await app.stop(); cf.published = [...cf.keys]; }
+});
+
+test('when the keys of Cloudflare cannot be fetched again, the ones the server has stay in use', async () => {
+  const { app, set } = await apiWithClock('keys-down', '2026-05-02T09:00:00Z');
+  try {
+    const email = 'ann@example.com', token = sign({ email }, { far: true });
+    assert.equal((await me(app, token)).status, 200);
+    cf.down = true; set('2026-05-02T10:01:00Z');      // an hour later the keys are due again, and Cloudflare does not answer
+    const calls = cf.calls;
+    for (let i = 0; i < 3; i++) assert.deepEqual(await ok(me(app, token)), { email });      // nobody is signed out for that
+    assert.equal(cf.calls, calls + 1, 'one try, not one for every request');
+    set('2026-05-02T10:02:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.calls, calls + 2, 'a minute later it tries again');
+    cf.down = false; const given = cf.asked;
+    set('2026-05-02T10:03:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.asked, given + 1, 'and once Cloudflare answers, the keys are new again');
+    assert.match(app.log.join(''), /the keys of Cloudflare Access could not be fetched, the ones from before stay in use: certs 500/);
+  } finally { cf.down = false; await app.stop(); }
+});
+
+test('tokens that name a key nobody knows do not make the server fetch the keys again and again', async () => {
+  const { app, set } = await apiWithClock('made-up', '2026-05-03T09:00:00Z');
+  try {
+    const email = 'ann@example.com';
+    assert.equal((await me(app, sign({ email }, { far: true }))).status, 200);
+    const calls = cf.calls, invented = k => me(app, sign({ email }, { key: { ...cf.keys[0], kid: 'made-up-' + k }, far: true }));
+    for (let k = 0; k < 25; k++) assert.equal((await invented(k)).json.detail, 'unknown key');
+    assert.equal(cf.calls, calls);
+    set('2026-05-03T09:01:00Z');
+    for (let k = 0; k < 25; k++) assert.equal((await invented(k)).json.detail, 'unknown key');
+    assert.equal(cf.calls, calls + 1, 'at most one look a minute');
+  } finally { await app.stop(); }
 });
 
 test('the keys of Cloudflare are kept for an hour and then fetched again', async () => {
@@ -434,6 +493,18 @@ test('an address the API does not know gets a 404', async () => {
   assert.deepEqual(await ok(call(main, 'GET', '/me', undefined, { token: p.token })), { email: p.email });      // the routes also answer without /api in front
 });
 
+test('a request line that is no address at all gets a 400 from anyone, and the server stays up', async () => {
+  const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one' });      // an API of its own: before this was cured, it went down
+  try {
+    for (const line of ['GET //', 'GET //[/../share/x', 'POST //[', 'GET //x:99999/share/' + 'x'.repeat(20)]) {      // nginx passes such a path on the way it came
+      const r = await raw(app, line);
+      assert.equal(r.status, 400, line); assert.ok(r.text.includes('{"error":"Bad request"}'), r.text);
+    }
+    assert.equal((await raw(app, 'GET //share/' + 'x'.repeat(20))).status, 401);      // an address after all, of another host: not the public page
+    assert.equal((await call(app, 'GET', '/api/health')).status, 200); assert.equal(app.child.exitCode, null);
+  } finally { await app.stop(); }
+});
+
 test('a body that is not JSON is refused; no body at all counts as an empty one', async () => {
   const p = who();
   for (const body of ['{"put":', 'put=1', '{"put":[]}}']) { const r = await p.post('/batch', body); assert.equal(r.status, 400, body); assert.deepEqual(r.json, { error: 'bad json' }); }
@@ -442,26 +513,39 @@ test('a body that is not JSON is refused; no body at all counts as an empty one'
 });
 
 test('a body over MAX_BODY_MB is not taken in, one under it is', async () => {
-  const big = await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] }).then(r => r.status, () => 'cut off');
-  assert.ok(big === 'cut off' || big === 413, 'the answer was ' + big);
+  const big = await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] });
+  assert.equal(big.status, 413, big.text); assert.deepEqual(big.json, { error: 'too large' });
   await ok(call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-that-fits', text: 'x'.repeat(900 * 1024) }] }));
   assert.deepEqual(ids(await ok(call(dev, 'GET', '/api/sync'))).filter(id => /^chat-(too-big|that-fits)$/.test(id)), ['chat-that-fits']);
 });
 
-test('a body over MAX_BODY_MB gets an answer that says so', { todo: 'the connection is cut without the 413 the server means to send' }, async () => {
-  assert.equal((await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] })).status, 413);
+test('a body over MAX_BODY_MB gets an answer that says so, also when it comes in pieces over a connection that is used once', async () => {
+  // The way nginx passes an upload on: all of the body first, then it listens for the answer, on a connection of its own.
+  const piece = Buffer.alloc(64 * 1024, 'x'), pieces = 48, got = await new Promise((resolve, reject) => {
+    const sock = net.connect(dev.port, '127.0.0.1'); let text = '', lost = null;
+    sock.on('error', e => { lost = e.code; }); sock.on('data', d => { text += d; }); sock.on('close', () => resolve({ text, lost }));
+    sock.setTimeout(20000, () => { sock.destroy(); reject(new Error('no answer to a body that is too large')); });
+    sock.write(`POST /api/batch HTTP/1.1\r\nHost: sleutel\r\nConnection: close\r\nContent-Type: application/json\r\nX-Sleutel: 1\r\nContent-Length: ${piece.length * pieces}\r\n\r\n`);
+    let n = 0; const more = () => { if (n++ < pieces) sock.write(piece, () => setTimeout(more, 2)); }; more();
+  });
+  assert.match(got.text, /^HTTP\/1\.1 413 /, `the connection was lost (${got.lost}) or the answer was another: ${got.text.slice(0, 80)}`); assert.ok(got.text.includes('{"error":"too large"}'), got.text);
+  assert.equal((await call(dev, 'GET', '/api/health')).status, 200);
 });
 
-test('a body that is JSON but no object is refused with a 400', { todo: 'null gets "500 Server error"' }, async () => {
-  const p = who();
-  for (const [method, route] of [['PUT', '/settings'], ['POST', '/batch'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch']]) {
-    const r = await call(main, method, '/api' + route, 'null', { token: p.token });
-    assert.equal(r.status, 400, `${method} ${route} answers ${r.status} ${r.text}`);
+test('a body that is JSON but no object is refused with a 400', async () => {
+  const p = who(), n = runner.asked.length;
+  for (const [method, route] of [['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['PUT', '/kb/doc-0001'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch'], ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'],
+    ['POST', '/sandbox/stop'], ['POST', '/sandbox/status']]) {
+    for (const body of ['null', '[]', '[{"data":1}]', '"text"', '12', 'true']) {
+      const r = await call(main, method, '/api' + route, body, { token: p.token });
+      assert.equal(r.status, 400, `${method} ${route} with ${body} answers ${r.status} ${r.text}`); assert.deepEqual(r.json, { error: 'The body has to be a JSON object.' });
+    }
   }
+  assert.equal(runner.asked.length, n); assert.deepEqual({ ...await p.sync(), now: 0 }, { now: 0, chats: [], deleted: [] });      // nothing was passed on, nothing was stored
 });
 
-test('a caller that leaves in the middle of an upload does not stop the server', { todo: 'the API process exits: the error of the broken upload is used as an HTTP status' }, async () => {
-  const app = await api({ DEV_EMAIL: 'left@example.com' });      // an API of its own, because this one goes down
+test('a caller that leaves in the middle of an upload does not stop the server', async () => {
+  const app = await api({ DEV_EMAIL: 'left@example.com' });      // an API of its own: before this was cured, it went down
   try {
     const sock = net.connect(app.port, '127.0.0.1'); sock.on('error', () => {});
     const taken = new Promise(done => sock.on('data', d => { if (/100 continue/i.test(String(d))) done(); }));
@@ -474,13 +558,22 @@ test('a caller that leaves in the middle of an upload does not stop the server',
   } finally { await app.stop(); }
 });
 
-test('when the disk refuses a write, the caller gets a 500 and the server stays up', { todo: 'the API process exits: the error code of the disk is used as an HTTP status' }, async () => {
-  const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own, because this one goes down
+test('when the disk refuses a write, the caller gets a 500 and the server stays up', async () => {
+  const app = await api({ DEV_EMAIL: 'disk@example.com' }), p = who(app);      // an API of its own: before this was cured, it went down
   try {
     await ok(p.get('/me')); fs.mkdirSync(p.dir, { recursive: true });
     fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk
     assert.equal(await p.post('/batch', { put: [chat('chat-0001')] }).then(r => r.status, () => 'no answer'), 500);
     assert.equal(await call(app, 'GET', '/api/health').then(r => r.status, () => 'no answer'), 200);
+  } finally { await app.stop(); }
+});
+
+test('when the disk refuses to keep the day of a visit, the visit is answered all the same, and the failure is logged once', async () => {
+  const app = await api({ DEV_EMAIL: 'seen@example.com' }), p = who(app);      // an API of its own: its log is read
+  try {
+    fs.mkdirSync(path.join(p.dir, 'meta.json', 'in-the-way'), { recursive: true });      // a folder where the note should be: it stands in for a full or broken disk
+    for (const route of ['/me', '/sync?since=0', '/tasks', '/shares', '/me']) assert.equal((await p.get(route)).status, 200, route);
+    assert.equal(app.log.join('').split('\n').filter(l => /meta\.json/.test(l)).length, 1, app.log.join(''));
   } finally { await app.stop(); }
 });
 
@@ -672,10 +765,11 @@ test('an address inside the network is not read in IPv6 either', async () => {
     'http://[ff02::1]/', 'http://[::]/', 'http://[64:ff9b::7f00:1]/', 'http://[2001:db8::1]/', 'http://[100::1]/', 'https://[::1]/'], 502, INSIDE);
 });
 
-test('older ways to write an inside address in IPv6 are refused as well', { todo: 'site-local addresses (fec0::) and IPv4-compatible ones (::127.0.0.1) are not on the list: the API tries to connect' }, async () => {
+test('older ways to write an inside address in IPv6 are refused as well', async () => {
   const p = who();
   const answers = await Promise.all(['http://[::127.0.0.1]/', 'http://[fec0::1]/'].map(url => page(p, url, { signal: AbortSignal.timeout(3000) }).then(r => r.json.error, () => 'no answer in 3 seconds')));
   assert.deepEqual(answers, [INSIDE, INSIDE]);
+  await notRead(p, ['http://[2002:7f00:1::]/', 'http://[2002:a9fe:a9fe::1]/', 'http://[::10.1.2.3]/', 'http://[feff::1]/', 'http://[2001::1]/', 'http://[1::1]/', 'http://[0:0:0:0:0:ffff:7f00:1]/'], 502, INSIDE);      // a 6to4 tunnel to a private address, and what lies outside the public range
 });
 
 test('only http and https addresses are read, and none with a password in it', async () => {
@@ -700,6 +794,7 @@ test('a web page is read for the user: its text, its type and its address', { sk
   const p = who(online), n = web.seen.length;
   assert.deepEqual(await read(p, 'http://web.test/hello'), { url: 'http://web.test/hello', status: 200, type: 'text/html', cut: false, text: '<html><title>Hi</title><body>Hello é</body></html>' });
   assert.deepEqual(await read(p, 'http://203.0.113.7/json'), { url: 'http://203.0.113.7/json', status: 200, type: 'application/json', cut: false, text: '{"a":1}' });
+  assert.equal((await read(p, 'http://192.0.78.9/json')).text, '{"a":1}');      // of 192.0.x.x only 192.0.0.x and 192.0.2.x are set apart; this is where WordPress.com answers
   const { host, headers } = web.seen[n];
   assert.equal(host, 'web.test'); assert.match(headers['user-agent'], /Sleutel/); assert.equal(headers['accept-encoding'], 'gzip, deflate, br');
   for (const h of ['cookie', 'authorization', 'cf-access-jwt-assertion', 'x-sleutel', 'referer']) assert.equal(headers[h], undefined, 'nothing of the user goes along: ' + h);
@@ -770,17 +865,28 @@ test('a page that breaks off halfway, or is not what it says, gives an error and
   for (const route of ['cut', 'gzip-bad']) { const r = await page(p, 'http://web.test/' + route); assert.equal(r.status, 502, route + ' -> ' + r.text); assert.ok(r.json.error.length > 0); }
 });
 
-test('a compressed page that breaks off halfway gives an error too', { skip: NET, todo: 'the request for it is never answered' }, async () => {
+test('a compressed page that breaks off halfway gives an error too', { skip: NET }, async () => {
   const status = await page(who(online), 'http://web.test/gzip-cut', { signal: AbortSignal.timeout(2000) }).then(r => r.status, () => 'no answer in two seconds');
   assert.equal(status, 502);
 });
 
-test('a page that sends the API on to something that is no address at all gives an error', { skip: NET, todo: 'the API process exits: that address is read where no error is caught' }, async () => {
-  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own, because this one goes down
+test('a compressed page that stops short in an answer that ends as it should gives an error, and the server stays up', { skip: NET }, async () => {
+  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own: a failure here would take it down
   try {
-    for (const to of ['http://[', 'http://web.test:99999/']) {
-      const status = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/to?u=' + encodeURIComponent(to) }).then(r => r.status, () => 'no answer');
-      assert.ok(status === 400 || status === 502, `a redirect to ${to} gets ${status}`);
+    const r = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/gzip-short' });
+    assert.equal(r.status, 502, r.text); assert.deepEqual(r.json, { error: 'The page broke off before it was complete.' });
+    assert.deepEqual(await ok(call(app, 'POST', '/api/fetch', { url: 'http://web.test/gzip-empty' })), { url: 'http://web.test/gzip-empty', status: 200, type: 'text/plain', cut: false, text: '' });      // nothing at all is an empty page
+    await sleep(100);
+    assert.equal((await call(app, 'GET', '/api/health')).status, 200);
+  } finally { await app.stop(); }
+});
+
+test('a page that sends the API on to something that is no address at all gives an error', { skip: NET }, async () => {
+  const app = await api({ DEV_EMAIL: 'reader@example.com', ...viaWeb });      // an API of its own: a failure here would take it down
+  try {
+    for (const to of ['http://[', 'http://web.test:99999/', 'http://', 'http://web .test/']) {
+      const r = await call(app, 'POST', '/api/fetch', { url: 'http://web.test/to?u=' + encodeURIComponent(to) });
+      assert.equal(r.status, 400, `a redirect to ${to} -> ${r.text}`); assert.deepEqual(r.json, { error: 'That page sends you on to something that is not a web address.' });
     }
     assert.equal((await call(app, 'GET', '/api/health')).status, 200);
   } finally { await app.stop(); }
@@ -789,6 +895,12 @@ test('a page that sends the API on to something that is no address at all gives 
 test('a page that does not answer within 15 seconds is given up on', { skip: NET || SLOW }, async () => {
   const r = await page(who(online), 'http://web.test/never');
   assert.equal(r.status, 502); assert.deepEqual(r.json, { error: 'The page took too long to answer.' });
+});
+
+test('a page that keeps sending a little, without end, is given up on after 30 seconds', { skip: NET || SLOW }, async () => {
+  const t0 = Date.now(), r = await page(who(online), 'http://web.test/drip', { wait: 45000 });
+  assert.equal(r.status, 502); assert.deepEqual(r.json, { error: 'The page took too long to load.' });
+  assert.ok(Date.now() - t0 >= 29000 && Date.now() - t0 < 40000, `after ${Date.now() - t0} ms`);
 });
 
 /* ---------------- scheduled tasks: saving ---------------- */
@@ -888,20 +1000,29 @@ test('the next run stays where it is until the schedule of the task changes', as
   assert.equal(iso((await put({ time: '19:00', repeat: 'weekly', days: [5], tz: 'Asia/Tokyo' })).nextRun), '2026-06-12T10:00:00Z');      // switched on again: counted from now
 });
 
-test('an hourly task in a time zone that is half an hour off runs at its minute over there', { todo: 'the minute is counted in UTC: ":15" in India runs at :45 there' }, async () => {
+test('an hourly task in a time zone that is half an hour off runs at its minute over there', async () => {
   const p = who(timed); setClock('2026-03-27T10:15:30Z');      // 15:45 in India
   assert.equal(iso((await save(p, [task('task-half', { repeat: 'hourly', time: '08:15', tz: 'Asia/Kolkata' })]))[0].nextRun), '2026-03-27T10:45:00Z');
 });
 
-test('in the last hour before the clocks go forward, a task is still planned for the day after', { todo: 'that day has 23 hours and is skipped: a daily task loses a day, a weekly one a week' }, async () => {
+test('in the last hour before the clocks go forward, a task is still planned for the day after', async () => {
   const p = who(timed); setClock('2026-03-28T22:30:01Z');      // Saturday 23:30 in Brussels
   assert.equal(iso((await save(p, [task('task-eve', { time: '12:00' })]))[0].nextRun), '2026-03-29T10:00:00Z');
   assert.equal(iso((await save(p, [task('task-eve', { time: '23:45', repeat: 'weekly', days: [7] })]))[0].nextRun), '2026-03-29T21:45:00Z');
 });
 
-test('a time of day that does not exist is put right like other values that make no sense', { todo: '25:61 is kept, and runs at 02:01 the day after' }, async () => {
+test('a time of day that does not exist is put right like other values that make no sense', async () => {
   const p = who();
   for (const time of ['25:61', '24:00', '09:99']) assert.equal((await save(p, [task('task-time', { time })]))[0].time, '08:00', time);
+  for (const time of ['0:00', '23:59']) assert.equal((await save(p, [task('task-time', { time })]))[0].time, time);
+});
+
+test('days that are no days of the week are left out, each day counts once, and a task without a name is called "Task"', async () => {
+  const p = who(), fix = async over => (await save(p, [{ ...task('task-days'), ...over }]))[0];
+  assert.deepEqual((await fix({ repeat: 'weekly', days: [1.5, '3', 4, null, 4] })).days, [4]);
+  const none = await fix({ repeat: 'weekly', days: [1.5] });      // nothing is left: such a task runs every day, it used to run never
+  assert.deepEqual(none.days, []); assert.ok(none.nextRun > Date.now() && none.nextRun < Date.now() + 86400e3 + 5000);
+  assert.equal((await fix({ title: '' })).title, 'Task');
 });
 
 /* ---------------- scheduled tasks: Run now ---------------- */
@@ -1024,17 +1145,56 @@ test('an error of the model is kept as the result of the task and shown in its c
   assert.equal(answer.error, 'The scheduled task could not run: Overloaded for the test of ' + p.email); assert.equal(answer.content[0].text, ''); assert.equal(answer.usage, undefined);
   model.script(r => r.said === silent ? { error: { status: 500, message: '' } } : r.said === wordy ? { error: { status: 500, message: 'w'.repeat(1000) } } : null);
   try {
-    assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: HTTP 500');                 // an error that says nothing
+    assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: The anthropic service answered with error 500 and gave no reason.');      // an error that says nothing; it used to read "HTTP 500"
     assert.equal((await runNow(p, 'task-wordy')).lastResult, 'error: ' + 'w'.repeat(400));      // and one that says too much
   } finally { model.script(null); }
+});
+
+test('a model service that cannot be reached is told in plain words, in the task and in its chat', async () => {
+  const closed = await freePort();      // nothing listens there
+  const app = await api({ DEV_EMAIL: 'offline@example.com', SITE_ANTHROPIC_KEY: 'site-key-for-tests', BASE_ANTHROPIC: `http://127.0.0.1:${closed}/v1` });
+  try {
+    const p = who(app);
+    await save(p, [task('task-offline', { prompt: 'say: Nobody home.' })]);
+    assert.equal((await runNow(p, 'task-offline')).lastResult, 'error: The anthropic service could not be reached.');      // it used to say "fetch failed"
+    assert.equal((await chatOf(p, 'tasktask-offline')).messages[1].error, 'The scheduled task could not run: The anthropic service could not be reached.');
+    assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  } finally { await app.stop(); }
+});
+
+test('a model service that answers with something that is no answer ends the task as failed, in plain words', async () => {
+  // A service that sends back what the question tells it to: "answer: <body>" with a 200, "refuse: <body>" with a 500.
+  const odd = http.createServer((req, res) => {
+    const chunks = []; req.on('data', c => chunks.push(c));
+    req.on('end', () => { const said = JSON.parse(Buffer.concat(chunks)).messages[0].content, cut = said.indexOf(': '); res.writeHead(said.startsWith('refuse') ? 500 : 200, { 'content-type': 'application/json' }); res.end(said.slice(cut + 2)); });
+  });
+  const app = await api({ DEV_EMAIL: 'odd@example.com', SITE_ANTHROPIC_KEY: 'site-key-for-tests', BASE_ANTHROPIC: `http://127.0.0.1:${await listen(odd)}/v1` });
+  try {
+    const p = who(app), unreadable = 'error: The anthropic service gave an answer that could not be read.';
+    const cases = [['task-null', 'answer: null', unreadable],                                               // it used to say "Cannot read properties of null (reading 'content')"
+      ['task-page', 'answer: <html>Sign in to the gateway</html>', unreadable],                             // it used to be "ok", with an empty answer in the chat
+      ['task-shape', 'answer: {"content":"Just a text."}', unreadable],                                     // it used to say "(j.content || []).filter is not a function"
+      ['task-no', 'refuse: null', 'error: The anthropic service answered with error 500 and gave no reason.'],
+      ['task-why', 'refuse: {"error":"The model is not there."}', 'error: The model is not there.'],     // the reason as a text; it used to be lost
+      ['task-fine', 'answer: {"content":[{"type":"text","text":"All is well."}],"usage":{"input_tokens":2,"output_tokens":3}}', 'ok']];
+    await save(p, cases.map(([id, prompt]) => task(id, { prompt, web: false })));
+    for (const [id, , result] of cases) assert.equal((await runNow(p, id)).lastResult, result, id);
+    assert.equal((await chatOf(p, 'tasktask-page')).messages[1].error, 'The scheduled task could not run: The anthropic service gave an answer that could not be read.');
+    assert.equal((await chatOf(p, 'tasktask-fine')).messages[1].content[0].text, 'All is well.');
+  } finally { await app.stop(); }
 });
 
 test('with encryption on, the server cannot run a task: it says so and asks no model', async () => {
   const p = who(), prompt = 'say: Sealed. ' + p.email;
   await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } })); await save(p, [task('task-lock', { prompt })]);
-  assert.equal((await runNow(p, 'task-lock')).lastResult, 'error: Encryption is on, so the server cannot use your API key.');
+  assert.deepEqual(await ok(p.post('/tasks/task-lock/run')), { started: false, paused: 'encryption is on' });
+  const t = await taskOf(p, 'task-lock');
+  assert.deepEqual([t.lastResult, t.lastRun, t.chatId], ['paused: encryption is on', undefined, undefined]);
   assert.equal(sentTo(prompt).length, 0);
-  assert.equal((await chatOf(p, 'tasktask-lock')).messages[1].error, 'The scheduled task could not run: Encryption is on, so the server cannot use your API key.');
+  // and it writes no chat with the question in it, readable on the server: that is what it used to do, twice a run
+  assert.deepEqual((await p.sync()).chats, []); assert.equal(fs.existsSync(path.join(p.dir, 'chats')), false);
+  assert.deepEqual((await save(p, [task('task-lock', { prompt, enabled: false })])).map(x => [x.enabled, x.nextRun]), [[false, null]]);      // the list can still be changed: paused,
+  assert.deepEqual(await save(p, []), []);                                                                                                // or emptied
 });
 
 test('a task whose chat was sealed by the browser leaves that chat as it is', async () => {
@@ -1044,6 +1204,46 @@ test('a task whose chat was sealed by the browser leaves that chat as it is', as
   const t = await runNow(p, 'task-sealed');
   assert.equal(t.lastResult, 'error: The chat is encrypted.'); assert.equal(t.chatId, 'chat-sealed');
   assert.deepEqual((await p.sync()).chats, [{ rev: put.revs['chat-sealed'], data: sealed }]);
+  assert.equal(sentTo('say: For a sealed chat. ' + p.email).length, 0, 'the model was asked for an answer that could not be kept');
+});
+
+test('a task whose chat was stored without its list of messages adds its answer all the same', async () => {
+  const p = who(), prompt = 'say: For a bare chat. ' + p.email;
+  await ok(p.post('/batch', { put: [{ id: 'chat-bare', title: 'Bare' }] }));      // the API stores a chat as it is sent
+  await save(p, [task('task-bare', { prompt, chatId: 'chat-bare' })]);
+  assert.equal((await runNow(p, 'task-bare')).lastResult, 'ok');
+  const c = await chatOf(p, 'chat-bare');
+  assert.deepEqual([c.title, c.messages.length, c.messages[1].content[0].text], ['Bare', 2, 'For a bare chat. ' + p.email]);
+});
+
+test('a run whose answer cannot be written to the disk ends as failed, and does not say "running" for good', async () => {
+  const p = who(), prompt = 'say: Nowhere to go. ' + p.email;
+  await save(p, [task('task-disk', { prompt })]);
+  fs.writeFileSync(path.join(p.dir, 'chats'), 'a file where the folder of the chats should be');      // stands in for a full or broken disk
+  assert.equal((await runNow(p, 'task-disk')).lastResult, 'error: The answer could not be saved.');
+  fs.rmSync(path.join(p.dir, 'chats'));
+  assert.equal((await runNow(p, 'task-disk')).lastResult, 'ok');
+  assert.equal((await ok(call(main, 'GET', '/api/health'))).ok, true);
+});
+
+test('a task that was running when the server stopped does not say "running" for good', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), env = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SITE_ANTHROPIC_KEY: 'site-key-for-tests' };
+  let app = await api(env, { dir });
+  try {
+    const prompt = 'say: Cut short. restarted';
+    await save(who(app, 'restarted@example.com'), [task('task-cut', { prompt })]);
+    door.shut();
+    try {
+      assert.deepEqual(await ok(who(app, 'restarted@example.com').post('/tasks/task-cut/run')), { started: true });
+      await until(() => door.waiting.length === 1, 'the request of the task for the model');
+      assert.equal((await taskOf(who(app, 'restarted@example.com'), 'task-cut')).lastResult, 'running');
+      await app.stop();                                                                    // the server is stopped in the middle of the run (an update, a restart of the machine)
+    } finally { door.open(); }
+    app = await api(env, { dir });
+    const p = who(app, 'restarted@example.com');
+    assert.equal((await taskOf(p, 'task-cut')).lastResult, 'error: The server was restarted before the task ended.');
+    assert.equal((await runNow(p, 'task-cut')).lastResult, 'ok');
+  } finally { await app.stop(); }
 });
 
 test('every run adds to the same chat, and brings that chat back when it was deleted', async () => {
@@ -1088,6 +1288,34 @@ test('while a task runs it says so, and starting it again does not run it twice'
   assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktask-door')).messages.length, 4);
 });
 
+test('what a task used is counted on the server, per day, service and model, so the costs page can add it to what the browser counted', async () => {
+  const p = who(timed), other = who(timed), said = 'Counted. ' + p.email; setClock('2026-03-27T10:15:30Z');      // Friday in Brussels, already Saturday on Kiritimati
+  assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  await ok(p.put('/settings', { data: { keys: { anthropic: 'sk-of-my-own', openai: 'sk-of-my-own-too' } } }));      // this person pays with keys of their own
+  await save(p, [task('task-cost', { prompt: 'say: ' + said }), task('task-far', { prompt: 'say: ' + said, tz: 'Pacific/Kiritimati', provider: 'openai', model: 'gpt-6-sol', web: false })]);
+  await runNow(p, 'task-cost'); await runNow(p, 'task-cost'); await runNow(p, 'task-far');
+  const ledger = { siteDays: {}, days: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 20, out: 10, n: 2 } }, '2026-03-28': { 'openai::gpt-6-sol': { in: 10, out: 5, n: 1 } } } };
+  assert.deepEqual(await ok(p.get('/spend')), ledger);
+  assert.deepEqual((await chatOf(p, 'tasktask-cost')).messages.filter(m => m.role === 'assistant').map(m => m.usage), [{ in: 10, out: 5 }, { in: 10, out: 5 }]);      // the same tokens as on the answers
+  assert.equal(fs.statSync(path.join(p.dir, 'spend.json')).mode & 0o777, 0o600);
+  // nobody else sees it or clears it
+  assert.deepEqual(await ok(other.get('/spend')), { days: {}, siteDays: {} }); assert.deepEqual(await ok(other.del('/spend')), { ok: true });
+  assert.deepEqual(await ok(p.get('/spend')), ledger);
+  // "Reset" on the costs page: the count starts again
+  assert.deepEqual(await ok(p.del('/spend')), { ok: true }); assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
+  await runNow(p, 'task-cost');
+  assert.deepEqual((await ok(p.get('/spend'))).days, { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } });
+});
+
+test('what the key of the site paid for a task is counted apart, and a run that failed is not counted', async () => {
+  const p = who(), today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Brussels' }).format(new Date()), before = today();
+  await save(p, [task('task-site', { prompt: 'say: On the house. ' + p.email }), task('task-fail', { prompt: 'fail: 529 Overloaded for ' + p.email })]);
+  assert.equal((await runNow(p, 'task-site')).lastResult, 'ok'); assert.match((await runNow(p, 'task-fail')).lastResult, /^error: /);
+  const got = await ok(p.get('/spend')), days = Object.keys(got.siteDays);
+  assert.deepEqual(got, { days: {}, siteDays: { [days[0]]: { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } } });
+  assert.ok(days[0] === before || days[0] === today(), days[0]);      // the day on the calendar of the task's time zone
+});
+
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {
   const p = who(), id = 'task-' + 'x'.repeat(59);      // the longest id there is
   await save(p, [task(id, { enabled: false, prompt: 'say: By hand. ' + p.email })]);
@@ -1114,6 +1342,109 @@ test('the scheduler runs a task when its time has come, once', { skip: SLOW }, a
       ['tick-paused', false, undefined, null, undefined], ['tick-later', true, undefined, '2026-03-27T17:00:00Z', undefined]]);
     assert.deepEqual([sentTo(once).length, sentTo(daily).length], [1, 1]);
     assert.deepEqual((await p.sync()).chats.map(c => [c.data.id, c.data.messages.length]).sort(), [['tasktick-daily', 2], ['tasktick-once', 2]]);
+  } finally { await app.stop(); }
+});
+
+// An API of its own with the scheduler on, a clock that the test sets, and a round every 40 ms instead of every
+// half minute. dir: the data folder, so the API can be stopped and started again on the same data.
+function scheduled(name, start, dir = fs.mkdtempSync(path.join(tmp, 'data-'))) {
+  const file = path.join(tmp, 'clock-' + name), set = clockIn(file); set(start);
+  const env = { CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', SITE_ANTHROPIC_KEY: 'site-key-for-tests', NO_SCHEDULER: '', SLEUTEL_TEST_CLOCK: file, SLEUTEL_TEST_ROUND: '40' };
+  return { set, dir, start: (more = {}) => api({ ...env, ...more }, { args: ['--require', clockScript], dir }) };
+}
+const rounds = () => sleep(250);      // long enough for the scheduler of such an API to go round a few times
+
+test('the scheduler does no work for someone who could no longer sign in, or who has not come by for a month', async () => {
+  const s = scheduled('who-left', '2026-03-27T10:15:30Z'), say = name => `say: At noon, for ${name}.`, sent = name => sentTo(say(name)).length;
+  let app = await s.start({ NO_SCHEDULER: '1' });
+  try {
+    // three people each have a daily task for noon in Brussels; none of them saved a key, so the key of the site pays
+    for (const name of ['owner', 'former', 'away']) await save(who(app, name + '@example.com'), [task('tick-' + name, { time: '12:00', prompt: say(name) })]);
+    await app.stop();
+    app = await s.start({ ALLOWED_EMAILS: 'owner@example.com, away@example.com' });      // "former" left and was taken off the list
+    const owner = who(app, 'owner@example.com'), former = who(app, 'former@example.com'), away = who(app, 'away@example.com');
+    assert.equal((await former.get('/me')).status, 401);
+    s.set('2026-03-27T11:00:05Z');                                                         // noon
+    await until(() => sent('owner') === 1 && sent('away') === 1, 'the tasks of the people who are still there'); await rounds();
+    assert.equal(sent('former'), 0, 'the task of someone who can no longer sign in ran, on the key of the site');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(former.dir, 'tasks.json'), 'utf8')).tasks.map(t => [t.enabled, t.lastRun, t.lastResult]), [[true, undefined, undefined]]);      // her task is kept as it was
+
+    s.set('2026-04-15T12:00:00Z'); await ok(owner.get('/me'));                              // the owner comes by now and then, "away" never does
+    await until(() => sent('owner') === 2 && sent('away') === 2, 'the runs of 19 days later');
+    s.set('2026-04-28T12:00:00Z');                                                         // 32 days after "away" was seen last
+    await until(() => sent('owner') === 3, 'the task of the owner'); await rounds();
+    assert.equal(sent('away'), 2, 'the task of someone who has not come by for a month ran');
+    await ok(away.get('/me'));                                                             // back again: the task picks up, once
+    await until(() => sent('away') === 3, 'the task of who came back'); await rounds();
+    assert.equal(sent('away'), 3); assert.equal((await taskOf(away, 'tick-away')).lastResult, 'ok');
+
+    await app.stop();
+    app = await s.start();                                                                 // the list is taken away again: Cloudflare decides alone, and "former" may come in
+    await ok(who(app, 'former@example.com').get('/me'));
+    await until(() => sent('former') === 1, 'the task of who is let in again');
+  } finally { await app.stop(); }
+});
+
+test('for a folder from before the day of a visit was kept, the scheduler counts from the last trace of a visit, not from the upgrade', async () => {
+  const s = scheduled('from-before', '2026-03-27T10:15:30Z'), say = name => `say: At noon, for ${name}, from before.`, sent = name => sentTo(say(name)).length;
+  const folder = name => path.join(s.dir, 'users', ownerOf(name + '@example.com'));
+  // Two people of an installation from before: the note of who they are has no day of a last visit. Both have a task
+  // for noon that the key of the site pays for. One changed a setting last week, the other last changed anything in June.
+  for (const [name, last] of [['recent', '2026-03-20T09:00:00Z'], ['gone', '2025-06-01T12:00:00Z']]) {
+    const put = (f, v) => { fs.mkdirSync(folder(name), { recursive: true }); fs.writeFileSync(path.join(folder(name), f), JSON.stringify(v)); };
+    put('meta.json', { email: name + '@example.com', createdAt: '2025-01-10T09:00:00.000Z' });
+    put('settings.json', { rev: 1, data: { theme: 'dark' } }); fs.utimesSync(path.join(folder(name), 'settings.json'), new Date(last), new Date(last));
+    put('tasks.json', { tasks: [task('tick-' + name, { time: '12:00', prompt: say(name), nextRun: Date.parse('2026-03-27T11:00:00Z') })] });
+  }
+  const app = await s.start();
+  try {
+    s.set('2026-03-27T11:00:05Z');                                                         // noon in Brussels
+    await until(() => sent('recent') === 1, 'the task of who was there last week'); await rounds();
+    assert.equal(sent('gone'), 0, 'the task of someone who left in June ran, on the key of the site');
+    for (const name of ['recent', 'gone']) assert.equal(JSON.parse(fs.readFileSync(path.join(folder(name), 'meta.json'), 'utf8')).seenAt, undefined, 'the scheduler wrote a visit that did not take place');
+    await ok(who(app, 'gone@example.com').get('/me'));                                     // she comes back: her task picks up, once
+    await until(() => sent('gone') === 1, 'the task of who came back'); await rounds();
+    assert.equal(sent('gone'), 1);
+  } finally { await app.stop(); }
+});
+
+test('a task that is still running when its time comes is not written down as done; it runs when it is free', async () => {
+  const s = scheduled('still-busy', '2026-03-27T10:15:30Z'), app = await s.start();
+  try {
+    const p = who(app), prompt = 'say: One at a time. ' + p.email;
+    await save(p, [task('tick-busy', { time: '12:00', prompt })]);
+    door.shut();
+    let due;
+    try {
+      assert.deepEqual(await ok(p.post('/tasks/tick-busy/run')), { started: true });      // started by hand just before noon, and the model takes its time
+      await until(() => door.waiting.length === 1, 'the request of the task for the model');
+      due = s.set('2026-03-27T11:00:05Z'); await rounds();                              // noon in Brussels comes while it runs
+      const t = await taskOf(p, 'tick-busy');
+      assert.deepEqual([t.lastResult, t.lastRun, iso(t.nextRun)], ['running', undefined, '2026-03-27T11:00:00Z'], 'the scheduler wrote down a run that did not take place');
+      assert.equal(door.waiting.length, 1);
+    } finally { door.open(); }
+    const t = await until(async () => { const x = await taskOf(p, 'tick-busy'); return sentTo(prompt).length === 2 && x.lastResult === 'ok' && x.lastRun === due && x; }, 'the run of noon, after the one by hand');
+    assert.equal(iso(t.nextRun), '2026-03-28T11:00:00Z'); await rounds();
+    assert.equal(sentTo(prompt).length, 2); assert.equal((await chatOf(p, 'tasktick-busy')).messages.length, 4);
+    assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 20, out: 10, n: 2 } } } });      // both runs are counted: by hand and by the scheduler
+  } finally { await app.stop(); }
+});
+
+test('while encryption is on the scheduler runs no task and writes nothing readable; the task picks up when encryption is off again', async () => {
+  const s = scheduled('sealed', '2026-03-27T10:15:30Z'), app = await s.start();
+  try {
+    const p = who(app), prompt = 'say: Not while sealed. ' + p.email;
+    await save(p, [task('tick-sealed', { time: '12:00', prompt })]);
+    await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } }));
+    s.set('2026-03-27T11:00:05Z');                                                         // noon in Brussels
+    const t = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult && x; }, 'the scheduler to come by');
+    assert.deepEqual([t.lastResult, t.lastRun, iso(t.nextRun), t.chatId], ['paused: encryption is on', undefined, '2026-03-27T11:00:00Z', undefined]);
+    await rounds();
+    assert.equal(sentTo(prompt).length, 0); assert.deepEqual((await p.sync()).chats, []); assert.equal(fs.existsSync(path.join(p.dir, 'chats')), false);
+    await ok(p.put('/settings', { data: { theme: 'dark' } }));                              // encryption is switched off again
+    const done = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult === 'ok' && x; }, 'the task to pick up');
+    await rounds();
+    assert.deepEqual([sentTo(prompt).length, iso(done.nextRun), done.chatId], [1, '2026-03-28T11:00:00Z', 'tasktick-sealed']);
   } finally { await app.stop(); }
 });
 
@@ -1184,6 +1515,54 @@ test('a shared link that is taken back shows nothing anymore', async () => {
   const again = await p.del('/share/' + gone.id); assert.equal(again.status, 404); assert.deepEqual(again.json, { error: 'Not found' });
 });
 
+test('when a chat is deleted, its shared links stop working', async () => {
+  const p = who(), other = who(), secret = { id: 'chat-secret', title: 'Shared then deleted', messages: [{ role: 'user', text: 'the secret plan is to move in March' }] };
+  await ok(p.post('/batch', { put: [chat('chat-secret'), chat('chat-kept'), chat('chat-both')] })); await ok(other.post('/batch', { put: [chat('chat-secret')] }));
+  const one = await share(p, secret), two = await share(p, { ...secret, title: 'Shared twice' }), kept = await share(p, { id: 'chat-kept', title: 'Kept', messages: [{ role: 'user', text: 'stays' }] });
+  const loose = await share(p, { title: 'Of no chat', messages: [{ role: 'user', text: 'stays too' }] }), theirs = await share(other, secret);      // someone else has a chat with the same id
+  assert.ok((await call(main, 'GET', one.url)).text.includes('the secret plan is to move in March'));
+  await ok(p.post('/batch', { del: ['chat-secret', 'chat-never-shared'] }));      // "will be removed from all your devices"
+  for (const gone of [one, two]) { const r = await call(main, 'GET', gone.url); assert.equal(r.status, 404); assert.equal(r.text.includes('secret plan'), false); assert.match(r.text, /This shared chat does not exist \(anymore\)\./); }
+  for (const stays of [kept, loose, theirs]) assert.equal((await call(main, 'GET', stays.url)).status, 200);
+  assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => s.id), [kept.id, loose.id]); assert.deepEqual((await ok(other.get('/shares'))).shares.map(s => s.id), [theirs.id]);
+  assert.equal(fs.existsSync(path.join(main.dataDir, 'shares', one.id + '.json')), false);
+  const both = await share(p, { id: 'chat-both', title: 'Sent and deleted in one go', messages: [{ role: 'user', text: 'x' }] });
+  await ok(p.post('/batch', { put: [chat('chat-both', { title: 'Changed' })], del: ['chat-both'] }));
+  assert.equal((await call(main, 'GET', both.url)).status, 404);
+  await ok(p.post('/batch', { put: [chat('chat-kept', { title: 'Only changed' })] }));      // a chat that changes keeps its link
+  assert.equal((await call(main, 'GET', kept.url)).status, 200);
+});
+
+test('a chat that was deleted on one device cannot be shared from another device that has not heard of it yet', async () => {
+  const p = who(), late = { id: 'chat-late', title: 'Deleted on the phone', messages: [{ role: 'user', text: 'the secret of device one' }] };
+  await ok(p.post('/batch', { put: [chat('chat-late'), chat('chat-back')] })); await ok(p.post('/batch', { del: ['chat-late', 'chat-back'] }));
+  const r = await p.post('/share', { chat: late });
+  assert.equal(r.status, 409); assert.deepEqual(r.json, { error: 'This chat was deleted, so it cannot be shared.' });
+  assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
+  const copies = fs.readdirSync(path.join(main.dataDir, 'shares')).map(f => fs.readFileSync(path.join(main.dataDir, 'shares', f), 'utf8'));
+  assert.equal(copies.some(c => c.includes('the secret of device one')), false);
+  await ok(p.post('/batch', { put: [chat('chat-back')] }));      // sent again, so it is back: it can be shared
+  assert.equal((await call(main, 'GET', (await share(p, { ...late, id: 'chat-back' })).url)).status, 200);
+});
+
+test('links of chats deleted while a delete did not take its links along yet are taken back when the server starts; the others stay', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), email = 'links-of-old@example.com', user = path.join(dir, 'users', ownerOf(email));
+  const put = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+  const link = (id, chatId, text) => { put(path.join(dir, 'shares', id + '.json'), { at: 1700000000000, owner: ownerOf(email), chat: { title: 'Old', messages: [{ role: 'user', text, files: [], model: '' }] } }); return { id, title: 'Old', chatId, at: 1700000000000 }; };
+  put(path.join(user, 'meta.json'), { email, createdAt: '2025-01-01T00:00:00.000Z' });
+  put(path.join(user, 'index.json'), { chats: { 'chat-kept': 1700000000002 }, deleted: { 'chat-gone': 1700000000003 } });
+  put(path.join(user, 'chats', 'chat-kept.json'), { rev: 1700000000002, data: chat('chat-kept') });
+  const gone = link('goneLink_0123456789-', 'chat-gone', 'deleted long ago'), kept = [link('keptLink_0123456789-', 'chat-kept', 'still here'), link('looseLink_012345678-', '', 'of no chat')];
+  put(path.join(user, 'shares.json'), { list: [gone, ...kept] });
+  const app = await api({ DEV_EMAIL: email }, { dir });
+  const r = await call(app, 'GET', '/share/' + gone.id);
+  assert.equal(r.status, 404); assert.equal(r.text.includes('deleted long ago'), false); assert.equal(fs.existsSync(path.join(dir, 'shares', gone.id + '.json')), false);
+  for (const x of kept) assert.equal((await call(app, 'GET', '/share/' + x.id)).status, 200);
+  assert.deepEqual(await ok(who(app).get('/shares')), { shares: kept });
+  assert.match(app.log.join(''), /took back 1 shared link of chats that were deleted before/);
+  await app.stop();
+});
+
 test('a shared link that does not exist is a "not found" page, with the same careful headers', async () => {
   const p = who(), made = await share(p, { title: 'Here', messages: [{ role: 'user', text: 'one' }] });
   for (const url of ['/share/' + 'x'.repeat(20), '/share/short', '/share/' + 'x'.repeat(33), '/share/', '/share/..%2F..%2Fusers', made.url + '/x', made.url + '.json', '/share/' + made.id.slice(0, 19)]) {
@@ -1201,8 +1580,24 @@ test('a chat without messages cannot be shared', async () => {
   assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
 });
 
-test('a shared chat with a message that is no message is refused with a 400', { todo: 'answers "500 Server error"' }, async () => {
-  assert.equal((await who().post('/share', { chat: { messages: [null] } })).status, 400);
+test('a shared chat with a message that is no message is refused with a 400', async () => {
+  const p = who();
+  for (const messages of [[null], [{ role: 'user', text: 'fine' }, null], ['text'], [7]]) {
+    const r = await p.post('/share', { chat: { messages } });
+    assert.equal(r.status, 400, JSON.stringify(messages)); assert.deepEqual(r.json, { error: 'Every message of a shared chat has to be an object.' });
+  }
+  assert.deepEqual(await ok(p.get('/shares')), { shares: [] });
+});
+
+test('an id that is no text is no id: a number or a list is not stored as a chat, a task or the chat of a link, and is no chat for the sandbox', async () => {
+  const p = who(), n = asked(p).length;
+  const r = await ok(p.post('/batch', { put: [{ id: 12345, title: 'A number' }, { id: ['abcd'], title: 'A list' }, chat('good-chat')], del: [12345, ['good-chat']] }));
+  assert.deepEqual(Object.keys(r.revs), ['good-chat']); assert.deepEqual(ids(await p.sync()), ['good-chat']); assert.deepEqual(fs.readdirSync(path.join(p.dir, 'chats')), ['good-chat.json']);
+  assert.deepEqual((await save(p, [task(12345), task(['abcd']), task('task-good')])).map(t => t.id), ['task-good']);      // a task under a number could never be started: the address of "run now" is a text
+  await share(p, { id: 12345, messages: [{ role: 'user', text: 'x' }] });
+  assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => s.chatId), ['']);
+  const run = await sandbox(p, 'run', { session: 12345, command: 'ls' });
+  assert.equal(run.status, 400); assert.deepEqual(run.json, { error: 'session' }); assert.equal(asked(p).length, n);
 });
 
 /* ---------------- the sandbox computer ---------------- */
@@ -1348,16 +1743,41 @@ test('half a minute after encryption is switched on, the log no longer keeps com
   setClock(now + 30000);
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
-  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, 'echo before']); assert.equal(got.text, false);
+  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, undefined]); assert.equal(got.text, false);      // nor the one from before: see the next two tests
 });
 
-test('the log stops keeping commands at the moment encryption is switched on', { todo: 'the server looks at that setting once in 30 seconds: until then commands are still kept as text' }, async () => {
+test('the log stops keeping commands at the moment encryption is switched on', async () => {
   const p = who(); runner.answer = null;
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' }));
   await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } } }));
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
-  assert.deepEqual(got.entries.map(e => e.cmd), [undefined, 'echo before']); assert.equal(got.text, false);
+  assert.equal(got.entries[0].cmd, undefined); assert.equal(got.text, false);
+  assert.ok(!fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').includes('secret'));
+});
+
+test('when encryption is switched on, the commands the log kept before are taken out of it; the rest of each line stays', async () => {
+  const p = who(), file = path.join(p.dir, 'sandbox-log.jsonl'); runner.answer = null;
+  await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' })); await ok(sandbox(p, 'stop', { box: 'box-1' }));
+  assert.match(fs.readFileSync(file, 'utf8'), /echo before/);
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' } }));
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('echo before'), 'the command is still readable on the disk of the server');
+  const got = await ok(p.get('/sandbox/audit'));
+  assert.deepEqual(got.entries.map(({ t, ...e }) => e), [{ what: 'stop', box: 'box-1' }, { what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', exit: 0, ms: 5 }]); assert.equal(got.text, false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(p.dir).filter(f => f.startsWith('sandbox-log')), ['sandbox-log.jsonl']);
+  await ok(p.put('/settings', { data: { theme: 'dark' } }));      // encryption is switched off again: from here on commands are kept again
+  await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo after' }));
+  assert.deepEqual((await ok(p.get('/sandbox/audit'))).entries.map(e => e.cmd), ['echo after', undefined, undefined]);
+});
+
+test('a log with commands from before the server took them out shows none once encryption is on, and is put right', async () => {
+  const p = who(), file = path.join(p.dir, 'sandbox-log.jsonl');
+  await ok(p.get('/me'));                                                                              // the folder of this person
+  fs.writeFileSync(path.join(p.dir, 'settings.json'), JSON.stringify({ rev: 1700000000002, data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' } }));      // encryption was switched on while an older server ran
+  fs.writeFileSync(file, [{ t: 1, what: 'run', chat: 'chat-0001', cmd: 'cat old-secret.txt', exit: 0 }, { t: 2, what: 'stop', box: 'box-1' }].map(e => JSON.stringify(e)).join('\n') + '\n{"t":3,"what":"run","cmd":"echo cut o');
+  const got = await ok(p.get('/sandbox/audit'));
+  assert.deepEqual(got, { entries: [{ t: 2, what: 'stop', box: 'box-1' }, { t: 1, what: 'run', chat: 'chat-0001', exit: 0 }], text: false });
+  assert.ok(!/secret|echo/.test(fs.readFileSync(file, 'utf8')));
 });
 
 test('when the caller leaves during a command, the request to the runner is closed and the log says so', async () => {
@@ -1427,7 +1847,9 @@ test('the data folder of an installation that has been in use is read as it is',
   assert.deepEqual([entries.length, entries[0].cmd, entries[298].cmd], [299, 'echo 304', 'echo 5']);
   const r = await ok(p.post('/batch', { put: [chat('chat-new')] }));      // what is written now comes after everything that was there
   assert.ok(r.revs['chat-new'] > 1700000000007); assert.deepEqual(ids(await p.sync(1700000000007)), ['chat-new']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(p.dir, 'meta.json'), 'utf8')), { email: OLD.email, createdAt: '2023-11-14T22:13:20.000Z' });      // the account keeps the day it was made
+  // the note in the folder says who and since when, as before; the day of the last visit was not kept then and is added
+  const { seenAt, ...meta } = JSON.parse(fs.readFileSync(path.join(p.dir, 'meta.json'), 'utf8'));
+  assert.deepEqual(meta, { email: OLD.email, createdAt: '2023-11-14T22:13:20.000Z' }); assert.ok([-1, 0, 1].some(d => seenAt === new Date(Date.now() + d * 86400e3).toISOString().slice(0, 10)), seenAt);
 });
 
 test('everything of a person is kept in a folder of their own, in files that only the server can read', async () => {
@@ -1442,7 +1864,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
   for (const f of walk(p.dir)) assert.equal(fs.statSync(path.join(p.dir, f)).mode & 0o777, f.endsWith('/') ? 0o700 : 0o600, f);
   assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700); assert.equal(fs.statSync(shared).mode & 0o777, 0o600);
   assert.equal(path.basename(p.dir), crypto.createHash('sha256').update(p.email).digest('hex').slice(0, 32));      // the folder is named after the address, not by it
-  assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now());
+  assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now()); assert.match(file('meta.json').seenAt, /^\d{4}-\d\d-\d\d$/);
   assert.deepEqual(file('index.json'), { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } });
   assert.deepEqual(file('chats/chat-0001.json'), { rev: put.revs['chat-0001'], data: mine });
   assert.deepEqual(file('settings.json'), { rev: set.rev, data: { theme: 'dark' } }); assert.deepEqual(file('projects.json'), { rev: pro.rev, data: [{ id: 'proj-1' }] });

@@ -47,19 +47,39 @@ const FORMATS = {
 const SPEAKS = { anthropic: { plain: 'messages', web: 'messages' }, openai: { plain: 'chat', web: 'responses' } };
 const formatOf = (service, web) => FORMATS[(Object.hasOwn(SPEAKS, service) ? SPEAKS[service] : { plain: 'chat', web: 'chat' })[web ? 'web' : 'plain']];
 
+// Why a service said no, in its own words, when it gave any: { error: { message } } is what the services send, and
+// { error: 'text' } what some programs that speak for a model send. Nothing when there is no such text.
+function reasonOf(j) {
+  const e = j && j.error, said = e && typeof e === 'object' ? e.message : e;
+  return typeof said === 'string' ? said.trim() : '';
+}
+
 // fetch: what makes the request. bases: the address of every service that can be asked. siteKeys: the keys of the
-// site itself, per service, for users who saved none.
-function createModels({ fetch, bases, siteKeys, timeoutMs = 240000 }) {
-  // keys: the user's own keys, per service. Gives what the format's answer gives; fails with a message for the user.
+// site itself, per service, for users who saved none. log(...): where the server writes down what the user only
+// hears of in a sentence.
+function createModels({ fetch, bases, siteKeys, timeoutMs = 240000, log = () => {} }) {
+  // keys: the user's own keys, per service. Gives what the format's answer gives, with site: true when the key of
+  // the site paid for it and not a key of the user; fails with a message for the user.
   async function ask(keys, service, model, system, prompt, web) {
-    const key = (keys && keys[service]) || (Object.hasOwn(siteKeys, service) ? siteKeys[service] : ''); if (!key) throw new Error(`No ${service} API key saved in Sleutel.`);
+    const own = keys && keys[service], key = own || (Object.hasOwn(siteKeys, service) ? siteKeys[service] : ''); if (!key) throw new Error(`No ${service} API key saved in Sleutel.`);
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
       const base = bases[service]; if (!base) throw new Error('This service cannot run scheduled tasks.');
       const format = formatOf(service, web), q = format.request({ base, key, model, system, prompt, web });
-      const r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) });
-      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
-      return format.answer(j);
+      // What goes wrong on the way is said in words for the user: the network's own are "fetch failed" and "This operation was aborted".
+      let r; try { r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) }); }
+      catch { throw new Error(ctl.signal.aborted ? 'The model took too long to answer.' : `The ${service} service could not be reached.`); }
+      // What the service sent back, when that is a JSON object. Anything else says nothing: the page of a gateway, null, a text.
+      const got = await r.json().catch(() => null), j = got && typeof got === 'object' && !Array.isArray(got) ? got : null;
+      if (ctl.signal.aborted) throw new Error('The model took too long to answer.');      // cut off while the answer came in: half an answer is no answer
+      if (!r.ok) throw new Error(reasonOf(j) || `The ${service} service answered with error ${r.status} and gave no reason.`);
+      // An answer that cannot be read is a failure, not an empty answer: the task would say "done" with nothing to show
+      // for it. And whatever is wrong with it, the user never gets the words of this program ("Cannot read properties of null"):
+      // those go to the log, where whoever runs the server can find out why every task of a service fails.
+      let answer = null, why = 'it is no JSON object';
+      try { if (j) answer = format.answer(j); } catch (e) { why = e.message; }
+      if (!answer) { log(`the answer of the ${service} service could not be read:`, why); throw new Error(`The ${service} service gave an answer that could not be read.`); }
+      return own ? answer : { ...answer, site: true };
     } finally { clearTimeout(timer); }
   }
   return { ask, services: Object.keys(bases) };

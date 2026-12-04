@@ -110,6 +110,12 @@ test('ask: the key of the site is used when the user saved none, and only for th
   assert.equal(sent.length, 3);
 });
 
+test('ask: an answer that the key of the site paid for says so; one that the user paid for does not', async () => {
+  const { models } = setup({ content: [{ type: 'text', text: 'Hello' }], usage: { input_tokens: 3, output_tokens: 4 } });
+  assert.deepEqual(await models.ask({}, 'anthropic', 'm', '', 'Hi', false), { text: 'Hello', usage: { in: 3, out: 4 }, sources: [], site: true });
+  assert.deepEqual(await models.ask({ anthropic: 'my-own-key' }, 'anthropic', 'm', '', 'Hi', false), { text: 'Hello', usage: { in: 3, out: 4 }, sources: [] });
+});
+
 test('ask: without any key nothing is sent', async () => {
   const { sent, models } = setup({}, { siteKeys: { anthropic: undefined } });
   await assert.rejects(models.ask({}, 'anthropic', 'm', '', 'Hi', false), { message: 'No anthropic API key saved in Sleutel.' });
@@ -123,29 +129,59 @@ test('ask: a service without an address cannot be asked, whatever key there is',
   assert.equal(sent.length, 0);
 });
 
-test('ask: a service that says no gives its own message, or the status when it gave none', async () => {
+test('ask: a service that says no gives its own reason, or a sentence with the number of the error when it gave none', async () => {
   const no = (status, j) => () => ({ ok: false, status, json: async () => { if (j === undefined) throw new Error('not json'); return j; } });
-  await assert.rejects(setup(no(401, { error: { message: 'Invalid API key.' } })).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'Invalid API key.' });
-  await assert.rejects(setup(no(529, { error: {} })).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'HTTP 529' });
-  await assert.rejects(setup(no(502)).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'HTTP 502' });
+  const refused = (status, j) => assert.rejects(setup(no(status, j)).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), e => { said.push(e.message); return e.constructor === Error; }), said = [];
+  await refused(401, { error: { message: 'Invalid API key.' } });
+  await refused(404, { error: 'model "m" not found' });                 // the reason as a text: what programs that speak for a model send
+  await refused(529, { error: {} });
+  await refused(502);                                                   // no JSON at all: the page of a gateway
+  await refused(500, null);                                             // JSON that is no object
+  await refused(500, { error: { message: { code: 7 } } });              // a reason that is no text
+  await refused(503, ['busy']);
+  const none = n => `The openai service answered with error ${n} and gave no reason.`;
+  assert.deepEqual(said, ['Invalid API key.', 'model "m" not found', none(529), none(502), none(500), none(500), none(503)]);
 });
 
-test('ask: an answer that is not JSON counts as an empty answer', async () => {
-  const { models } = setup(() => ({ ok: true, status: 200, json: async () => { throw new Error('not json'); } }));
-  assert.deepEqual(await models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { text: '', usage: { in: 0, out: 0 }, sources: [] });
+test('ask: an answer that cannot be read is a failure in words for the user, not an empty answer and not the words of this program', async () => {
+  const unreadable = { message: 'The openai service gave an answer that could not be read.' };
+  const garbled = json => setup(() => ({ ok: true, status: 200, json })).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false);
+  await assert.rejects(garbled(async () => { throw new Error('not json'); }), unreadable);                                 // it used to count as an empty answer: "done", with nothing to show
+  for (const j of [null, 'Bad gateway', 5, ['a']]) await assert.rejects(garbled(async () => j), unreadable);              // null used to say "Cannot read properties of null (reading 'choices')"
+  await assert.rejects(garbled(async () => ({ choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }] })), unreadable);      // an object, with a part of the wrong kind
+  await assert.rejects(setup({ content: 'Just a text.' }).models.ask({ anthropic: 'k' }, 'anthropic', 'm', '', 'Hi', false), { message: 'The anthropic service gave an answer that could not be read.' });
+  await assert.rejects(setup({ output: 'Just a text.' }).models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', true), unreadable);
+  // an answer that is an object with nothing in it is what it was: a model that said nothing
+  assert.deepEqual(await garbled(async () => ({})), { text: '', usage: { in: 0, out: 0 }, sources: [] });
 });
 
-test('ask: a service that cannot be reached gives the failure of the network', async () => {
+test('ask: why an answer could not be read is written down in the log, for whoever runs the server; the user gets the sentence', async () => {
+  const logged = [], fetch = j => async () => ({ ok: true, status: 200, json: async () => j });
+  const ask = (j, service = 'openai') => createModels({ fetch: fetch(j), bases: BASES, siteKeys: {}, log: (...a) => logged.push(a.join(' ')) }).ask({ [service]: 'k' }, service, 'm', '', 'Hi', false);
+  await assert.rejects(ask({ choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }] }), { message: 'The openai service gave an answer that could not be read.' });
+  await assert.rejects(ask('Bad gateway', 'anthropic'), { message: 'The anthropic service gave an answer that could not be read.' });
+  assert.equal(logged.length, 2); assert.match(logged[0], /openai.*replace is not a function/); assert.match(logged[1], /anthropic.*no JSON object/);
+  await ask({ choices: [{ message: { content: 'Fine.' } }] }); assert.equal(logged.length, 2);      // an answer that can be read is no failure
+});
+
+test('ask: a service that cannot be reached says so in words for the user, not in those of the network', async () => {
   const { models } = setup(() => { throw new TypeError('fetch failed'); });
-  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'fetch failed' });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The openai service could not be reached.' });
 });
 
-test('ask: a service that takes too long is cut off', async () => {
+test('ask: a service that takes too long is cut off, and says so in words for the user', async () => {
   const sent = [];
   const fetch = (url, options) => new Promise((resolve, reject) => { sent.push(url); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
   const models = createModels({ fetch, bases: BASES, siteKeys: {}, timeoutMs: 20 });
-  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'This operation was aborted' });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The model took too long to answer.' });
   assert.equal(sent.length, 1);
+});
+
+test('ask: an answer that is cut off while it comes in is a failure, not an empty answer', async () => {
+  // The service answered in time, and the time was up while the answer itself was still being read.
+  const fetch = async (url, options) => ({ ok: true, status: 200, json: () => new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted')))) });
+  const models = createModels({ fetch, bases: BASES, siteKeys: {}, timeoutMs: 20 });
+  await assert.rejects(models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false), { message: 'The model took too long to answer.' });
 });
 
 test('the services a task may use are the ones that have an address', () => {

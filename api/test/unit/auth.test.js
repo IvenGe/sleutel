@@ -21,15 +21,22 @@ function token(clock, claims = {}, { keys = team, head = {} } = {}) {
   return `${h}.${p}.${crypto.sign('RSA-SHA256', Buffer.from(h + '.' + p), keys.privateKey).toString('base64url')}`;
 }
 // A Cloudflare that gives the keys in `keys` (a list that the test may change) and counts how often it is asked.
+// down: a function that answers in its place (it gets what fetch got). hold(): no answer until what it gives is called.
 function cloudflare(keys = [jwk(team, 'key-1')]) {
-  const cf = { keys, asked: [], down: null };
-  cf.fetch = async url => { cf.asked.push(url); if (cf.down) return cf.down(); return { ok: true, status: 200, json: async () => ({ keys: cf.keys }) }; };
+  const cf = { keys, asked: [], options: [], down: null, held: null };
+  cf.fetch = async (url, options) => {
+    cf.asked.push(url); cf.options.push(options);
+    if (cf.held) await cf.held;
+    if (cf.down) return cf.down(url, options);
+    return { ok: true, status: 200, json: async () => ({ keys: cf.keys }) };
+  };
+  cf.hold = () => { let go; cf.held = new Promise(r => (go = r)); return () => { cf.held = null; go(); }; };
   return cf;
 }
-function setup({ allowed = [], devEmail = '', keys } = {}) {
-  const clock = fakeClock(), cf = cloudflare(keys);
-  const auth = createAuth({ team: TEAM, auds: [AUD, 'another-aud'], allowed, devEmail, fetch: cf.fetch, now: clock.now });
-  return { clock, cf, auth, who: t => auth.whoIs(t === undefined ? {} : { 'cf-access-jwt-assertion': t }) };
+function setup({ allowed = [], devEmail = '', keys, askMs } = {}) {
+  const clock = fakeClock(), cf = cloudflare(keys), logged = [];
+  const auth = createAuth({ team: TEAM, auds: [AUD, 'another-aud'], allowed, devEmail, fetch: cf.fetch, now: clock.now, log: (...a) => logged.push(a.join(' ')), ...(askMs ? { askMs } : {}) });
+  return { clock, cf, auth, logged, who: t => auth.whoIs(t === undefined ? {} : { 'cf-access-jwt-assertion': t }) };
 }
 const refused = (promise, why) => assert.rejects(promise, e => { assert.equal(e.message, why); return true; });
 
@@ -108,11 +115,35 @@ test('the keys are asked for once and kept for an hour', async () => {
 test('a token signed with a key that is not known yet makes it ask for the keys once more', async () => {
   const { clock, cf, who } = setup(), next = pair();
   await who(token(clock));
+  clock.tick(60e3);
   cf.keys = [jwk(team, 'key-1'), jwk(next, 'key-2')];              // the team got a new key
   assert.equal(await who(token(clock, {}, { keys: next, head: { kid: 'key-2' } })), 'ann@example.com');
   assert.equal(cf.asked.length, 2);
-  await refused(who(token(clock, {}, { head: { kid: 'key-9' } })), 'unknown key');
-  assert.equal(cf.asked.length, 3);                                // known problem, kept: every unknown key asks again
+  assert.equal(await who(token(clock)), 'ann@example.com');        // the key from before still counts
+});
+
+test('tokens that name keys nobody knows make it ask Cloudflare at most once a minute', async () => {
+  const { clock, cf, who } = setup();
+  await who(token(clock)); assert.equal(cf.asked.length, 1);
+  for (let k = 0; k < 25; k++) await refused(who(token(clock, {}, { head: { kid: 'made-up-' + k } })), 'unknown key');
+  assert.equal(cf.asked.length, 1);                                // the keys were fetched a moment ago: a made-up name changes nothing
+  clock.tick(60e3);
+  for (let k = 0; k < 25; k++) await refused(who(token(clock, {}, { head: { kid: 'made-up-' + k } })), 'unknown key');
+  assert.equal(cf.asked.length, 2);                                // one look, not twenty-five
+  clock.tick(59e3); await refused(who(token(clock, {}, { head: { kid: 'key-9' } })), 'unknown key'); assert.equal(cf.asked.length, 2);
+  clock.tick(1000); await refused(who(token(clock, {}, { head: { kid: 'key-9' } })), 'unknown key'); assert.equal(cf.asked.length, 3);
+  assert.equal(await who(token(clock)), 'ann@example.com');        // and the people with a real token never noticed
+});
+
+test('requests that come in while the keys are being fetched wait for that one request', async () => {
+  const { clock, cf, who } = setup(), next = pair();
+  await who(token(clock)); clock.tick(60e3);
+  cf.keys = [jwk(team, 'key-1'), jwk(next, 'key-2')];
+  const go = cf.hold(), fresh = () => who(token(clock, {}, { keys: next, head: { kid: 'key-2' } }));
+  const waiting = [fresh(), fresh(), fresh(), who(token(clock))];
+  await new Promise(r => setImmediate(r)); go();
+  assert.deepEqual(await Promise.all(waiting), Array(4).fill('ann@example.com'));      // nobody was turned away because the new key was still on its way
+  assert.equal(cf.asked.length, 2);
 });
 
 test('a key that cannot be read is skipped, the others still count', async () => {
@@ -120,14 +151,64 @@ test('a key that cannot be read is skipped, the others still count', async () =>
   assert.equal(await who(token(clock)), 'ann@example.com');
 });
 
-test('when Cloudflare cannot be asked for its keys, nobody comes in', async () => {
-  const { clock, cf, who } = setup();
+test('when Cloudflare cannot be asked for its keys and the server never had them, nobody comes in', async () => {
+  const { clock, cf, who, logged } = setup();
   cf.down = () => ({ ok: false, status: 500, json: async () => ({}) });
   await refused(who(token(clock)), 'certs 500');
   cf.down = () => { throw new Error('fetch failed'); };
   await refused(who(token(clock)), 'fetch failed');
+  cf.down = () => ({ ok: true, status: 200, json: async () => ({ keys: [] }) });
+  await refused(who(token(clock)), 'certs without a usable key');
   cf.down = null;
-  assert.equal(await who(token(clock)), 'ann@example.com');
+  assert.equal(await who(token(clock)), 'ann@example.com');        // it is asked again at the next request: no minute of waiting when there is nothing to go on with
+  assert.equal(cf.asked.length, 4); assert.deepEqual(logged, []);
+});
+
+test('when Cloudflare cannot be asked for its keys, the keys the server still has stay in use, and it asks again a minute later', async () => {
+  const { clock, cf, who, logged } = setup();
+  await who(token(clock));
+  clock.tick(3660e3);                                              // over an hour later: time to fetch the keys again
+  for (const down of [() => ({ ok: false, status: 503, json: async () => ({}) }), () => { throw new Error('fetch failed'); }, () => ({ ok: true, status: 200, json: async () => ({ keys: [] }) }), () => ({ ok: true, status: 200, json: async () => { throw new Error('no JSON'); } })]) {
+    cf.down = down; const n = cf.asked.length;
+    assert.equal(await who(token(clock)), 'ann@example.com');      // nobody is signed out because one download failed
+    assert.equal(cf.asked.length, n + 1);
+    clock.tick(59e3); assert.equal(await who(token(clock)), 'ann@example.com'); assert.equal(cf.asked.length, n + 1);      // not at every request
+    clock.tick(1000);
+  }
+  assert.deepEqual(logged, ['certs 503', 'fetch failed', 'certs without a usable key', 'no JSON'].map(why => 'the keys of Cloudflare Access could not be fetched, the ones from before stay in use: ' + why));
+  const next = pair(); cf.down = null; cf.keys = [jwk(next, 'key-2')];          // Cloudflare is back, with another key
+  assert.equal(await who(token(clock, {}, { keys: next, head: { kid: 'key-2' } })), 'ann@example.com');
+  await refused(who(token(clock)), 'unknown key');                 // the old key is gone from the list of the team, so it no longer counts
+});
+
+test('Cloudflare gets a few seconds to answer; a request for the keys that hangs does not keep everybody waiting', async () => {
+  const { clock, cf, who } = setup({ askMs: 20 });
+  const hang = (url, options) => new Promise((_, no) => options.signal.addEventListener('abort', () => no(options.signal.reason)));
+  const awake = setInterval(() => {}, 5);      // the timer of such a limit does not keep a process going by itself; a server that listens does
+  try {
+    cf.down = hang;
+    await assert.rejects(who(token(clock)), e => e.name === 'TimeoutError');      // never had the keys: nobody comes in, but the request ends
+    cf.down = null; await who(token(clock)); clock.tick(3660e3); cf.down = hang;
+    assert.equal(await who(token(clock)), 'ann@example.com');        // with keys in memory the wait ends and they stay in use
+    assert.ok(cf.options.every(o => o.signal instanceof AbortSignal));
+  } finally { clearInterval(awake); }
+});
+
+test('a clock that was set back does not stop the server from asking for the keys', async () => {
+  const { clock, cf, who } = setup(), next = pair();
+  await who(token(clock));
+  clock.set(clock.now() - 86400e3);
+  cf.keys = [jwk(team, 'key-1'), jwk(next, 'key-2')];
+  assert.equal(await who(token(clock, {}, { keys: next, head: { kid: 'key-2' } })), 'ann@example.com');
+  assert.equal(cf.asked.length, 2);
+});
+
+test('mayEnter says whether an address could still come in: on the list when there is one, and only the test address with DEV_EMAIL', () => {
+  assert.equal(setup().auth.mayEnter('anyone@example.com'), true);                // no list: Cloudflare decides alone
+  const listed = setup({ allowed: ['ann@example.com'] }).auth;
+  assert.equal(listed.mayEnter('ann@example.com'), true); assert.equal(listed.mayEnter('former@example.com'), false);
+  const dev = setup({ devEmail: 'dev@example.com', allowed: ['ann@example.com'] }).auth;
+  assert.equal(dev.mayEnter('dev@example.com'), true); assert.equal(dev.mayEnter('ann@example.com'), false);
 });
 
 test('with DEV_EMAIL everyone is that address and nothing is checked', async () => {

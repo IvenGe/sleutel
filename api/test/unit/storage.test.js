@@ -23,6 +23,16 @@ test('PUT /settings and /projects keep the record whole under a new revision num
   assert.deepEqual(files.disk.get('/users/ann/settings.json'), { rev: 103, data: null });
 });
 
+test('PUT /settings tells of every save of the settings, once they are written; PUT /projects does not', async () => {
+  const told = [], clock = fakeClock(1000), files = fakeFiles(); let rev = 100;
+  const storage = createStorage({ files, nextRev: () => ++rev, lastRev: () => rev, now: clock.now, settingsSaved: (a, data) => told.push([a.dir, data, files.disk.get('/users/ann/settings.json').rev]) });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' }, sealed: 'v1:rest' } } });
+  await call(storage, 'PUT', '/projects', { account: fakeAccount(files), body: { data: [] } });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: null } });
+  await call(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { other: 1 } });      // refused: nothing was saved
+  assert.deepEqual(told, [['/users/ann', { lock: { salt: 'x' }, sealed: 'v1:rest' }, 101], ['/users/ann', null, 103]]);
+});
+
 test('PUT without data is refused and changes nothing', async () => {
   const { files, storage, account } = setup();
   const r = await call(storage, 'PUT', '/settings', { account: account(), body: { other: 1 } });
@@ -48,6 +58,15 @@ test('POST /batch saves chats that changed and remembers the ones that were thro
   assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-2': 102, 'chat-1': 105 }, deleted: { 'never-seen': 104 } });
 });
 
+test('POST /batch tells of every chat that is deleted, for what has to go with it', async () => {
+  const told = [], clock = fakeClock(1000), files = fakeFiles(); let rev = 100;
+  const storage = createStorage({ files, nextRev: () => ++rev, lastRev: () => rev, now: clock.now, chatDeleted: (a, id) => told.push([a.dir, id]) });
+  await call(storage, 'POST', '/batch', { account: fakeAccount(files), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }, { id: 'chat-3' }], del: ['chat-2'] } });
+  assert.deepEqual(told, [['/users/ann', 'chat-2']]);                    // a chat that is stored or changed is not deleted
+  await call(storage, 'POST', '/batch', { account: fakeAccount(files), body: { del: ['chat-1', 'never-seen', null, 'a/b', 12345] } });
+  assert.deepEqual(told, [['/users/ann', 'chat-2'], ['/users/ann', 'chat-1'], ['/users/ann', 'never-seen']]);      // only what can be the id of a chat
+});
+
 test('POST /batch: put and del in one request, puts first', async () => {
   const { files, storage, account } = setup();
   const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }], del: ['chat-1'] } });
@@ -60,6 +79,14 @@ test('POST /batch skips what has no usable id and still answers', async () => {
   const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [null, {}, { id: 'abc' }, { id: '../../etc/passwd' }, { id: 'x'.repeat(65) }, { id: 'good-id' }], del: [null, '', 'a/b', '..'] } });
   assert.deepEqual(r.body, { revs: { 'good-id': 101 }, now: 101 });
   assert.deepEqual([...files.disk.keys()].sort(), ['/users/ann/chats/good-id.json', '/users/ann/index.json']);
+});
+
+test('POST /batch: an id that is no text is no id, also when it would read as one', async () => {
+  const { files, storage, account } = setup();
+  const r = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 12345 }, { id: ['abcd'] }, { id: { toString: 'x' } }, { id: true }, 'text', 7, { id: 'good-id' }], del: [12345, ['good-id'], {}, true] } });
+  assert.deepEqual(r.body, { revs: { 'good-id': 101 }, now: 101 });
+  assert.deepEqual([...files.disk.keys()].sort(), ['/users/ann/chats/good-id.json', '/users/ann/index.json']);
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'good-id': 101 }, deleted: {} });
 });
 
 test('POST /batch with nothing in it saves the index as it is', async () => {

@@ -1,7 +1,8 @@
-// Costs: what the replies have cost, per model and per day.
+// Costs: what the replies have cost, per model and per day, and what the scheduled tasks cost on the server.
 import { el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
@@ -28,22 +29,59 @@ function priceOf(prov, model) {
 }
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const costOf = (k, r) => { const c = k.indexOf('::'), [pi, po] = priceOf(k.slice(0, c), k.slice(c + 2)); return r.in / 1e6 * pi + r.out / 1e6 * po; };
-const daySpend = d => Object.entries(S.spend.days[d] || {}).reduce((n, [k, r]) => n + costOf(k, r), 0);
-const monthSpend = (m = dayKey().slice(0, 7)) => Object.keys(S.spend.days).filter(d => d.startsWith(m)).reduce((n, d) => n + daySpend(d), 0);
+// What scheduled tasks spent, as the server counted it: no page is open while they run. days were paid with a key
+// of the user and count like the page's own, in the totals and against the budget; siteDays were paid with the key
+// of the site, so they are shown apart and stay out of both. Kept apart from S.spend, which the devices add to.
+let server = { days: {}, siteDays: {} };
+const DAY = /^\d{4}-\d\d-\d\d$/, count = v => (Number.isFinite(v) && v > 0 ? v : 0);
+// The days of the ledger as the server sent them, without what makes no sense to add up.
+function cleanDays(days) {
+  const out = {};
+  for (const [d, rows] of Object.entries(days && typeof days === 'object' ? days : {})) {
+    if (!DAY.test(d) || !rows || typeof rows !== 'object') continue;
+    for (const [k, r] of Object.entries(rows)) if (k.includes('::') && r && typeof r === 'object') (out[d] || (out[d] = {}))[k] = { in: count(r.in), out: count(r.out), n: count(r.n) };
+  }
+  return out;
+}
+const spendOn = (days, d) => Object.entries(days[d] || {}).reduce((n, [k, r]) => n + costOf(k, r), 0);
+const monthOf = (days, m) => Object.keys(days).filter(d => d.startsWith(m)).reduce((n, d) => n + spendOn(days, d), 0);
+const daySpend = d => spendOn(S.spend.days, d) + spendOn(server.days, d);
+const monthSpend = (m = dayKey().slice(0, 7)) => monthOf(S.spend.days, m) + monthOf(server.days, m);
 const money = v => '$' + (v < 0.995 ? v.toFixed(v < 0.1 ? 3 : 2) : v < 100 ? v.toFixed(2) : Math.round(v));
+// Warns once a day while this month's costs are over the budget. Gives whether it warned.
+function checkBudget() {
+  const d = dayKey();
+  if (!(S.spend.budget > 0) || S.spend.warned === d || monthSpend() <= S.spend.budget) return false;
+  S.spend.warned = d; toast(`You passed your monthly budget of ${money(S.spend.budget)} (now ${money(monthSpend())}).`); return true;
+}
 export function addSpend(prov, model, u) {
   if (!u || (!u.in && !u.out) || !prov) return;
   const d = dayKey(), k = `${prov}::${model || '?'}`, day = S.spend.days[d] || (S.spend.days[d] = {}), r = day[k] || (day[k] = { in: 0, out: 0, n: 0 });
   r.in += u.in || 0; r.out += u.out || 0; r.n++;
   const keys = Object.keys(S.spend.days).sort(); if (keys.length > 400) keys.slice(0, keys.length - 400).forEach(x => delete S.spend.days[x]);
-  if (S.spend.budget > 0 && S.spend.warned !== d && monthSpend() > S.spend.budget) { S.spend.warned = d; toast(`You passed your monthly budget of ${money(S.spend.budget)} (now ${money(monthSpend())}).`); }
+  checkBudget();
   saveSettings();
 }
+// Fetches the server's count, and warns when it takes this month over the budget. Gives whether it got the count.
+// This happens when the page starts, every ten minutes while it is in view, and when the costs are opened.
+async function loadServerSpend() {
+  if (!SYNC.on()) return false;
+  try { const j = await SYNC.api('GET', '/spend'); server = { days: cleanDays(j && j.days), siteDays: cleanDays(j && j.siteDays) }; } catch { return false; }
+  if (checkBudget()) saveSettings();
+  return true;
+}
+setTimeout(loadServerSpend, 4500);
+setInterval(() => { if (document.visibilityState === 'visible') loadServerSpend(); }, 10 * 60e3);
 export function openCosts() { openSettingsTab('usage'); }
 export const costsCommand = { name: 'costs', note: 'show what you spent', run: () => openCosts() };
 // What this feature has in Settings: a box filled by fillCosts.
 export const costsSettings = { box: 'setUsage', fill: fillCosts };
+// Shows the costs with what is known at once, and again when the server's count has come in.
 export function fillCosts(body) {
+  paintCosts(body);
+  loadServerSpend().then(got => { if (got && body.isConnected) paintCosts(body); });
+}
+function paintCosts(body) {
   body.textContent = ''; {
     const now = new Date(), m = dayKey().slice(0, 7), month = monthSpend(m), today = daySpend(dayKey());
     const prevM = dayKey(new Date(now.getFullYear(), now.getMonth() - 1, 15).getTime()).slice(0, 7);
@@ -55,12 +93,16 @@ export function fillCosts(body) {
     const days = Array.from({ length: 30 }, (_, k) => dayKey(Date.now() - (29 - k) * 86400e3)), vals = days.map(daySpend), top = Math.max(...vals, 0.0001);
     const h = el('p', 'pn-note'); h.textContent = 'Last 30 days'; body.appendChild(h);
     const bars = el('div', 'bars'); days.forEach((d, k) => { const i = el('i'); i.style.height = (vals[k] / top * 100).toFixed(1) + '%'; i.title = `${d}: ${money(vals[k])}`; bars.appendChild(i); }); body.appendChild(bars);
-    const rows = {}; Object.keys(S.spend.days).filter(d => d.startsWith(m)).forEach(d => Object.entries(S.spend.days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += r.in; x.out += r.out; x.n += r.n; }));
+    const rows = {}; [S.spend.days, server.days].forEach(days => Object.keys(days).filter(d => d.startsWith(m)).forEach(d => Object.entries(days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += r.in; x.out += r.out; x.n += r.n; })));
     const tb = el('table', 'pn-table'); tb.innerHTML = '<tr><th>Model, this month</th><th>Requests</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr>';
     Object.entries(rows).sort((a, b) => costOf(b[0], b[1]) - costOf(a[0], a[1])).forEach(([k, r]) => { const c = k.indexOf('::'), tr = el('tr'); [modelName(k.slice(0, c), k.slice(c + 2)) + (k.startsWith('local::') ? ' (local)' : ''), r.n, r.in.toLocaleString(), r.out.toLocaleString(), money(costOf(k, r))].forEach(v => { const td = el('td'); td.textContent = v; tr.appendChild(td); }); tb.appendChild(tr); });
     if (!Object.keys(rows).length) { const tr = el('tr'), td = el('td'); td.colSpan = 5; td.textContent = 'Nothing used yet this month.'; tr.appendChild(td); tb.appendChild(tr); }
     body.appendChild(tb);
-    const note = el('p', 'pn-note'); note.style.marginTop = '10px'; note.textContent = 'Counted on your devices from the tokens each service reports, with the prices below. These are estimates: your invoice from each service is what counts. Web searches, images and speech are not included.'; body.appendChild(note);
+    const tasks = monthOf(server.days, m), site = Object.keys(server.siteDays).filter(d => d.startsWith(m)).flatMap(d => Object.entries(server.siteDays[d]));
+    const runs = site.reduce((n, [, r]) => n + r.n, 0), siteCost = site.reduce((n, [k, r]) => n + costOf(k, r), 0);
+    const note = el('p', 'pn-note'); note.style.marginTop = '10px'; note.textContent = 'Counted on your devices, and on the server for scheduled tasks, from the tokens each service reports, with the prices below. These are estimates: your invoice from each service is what counts. Web searches, images and speech are not included.'
+      + (tasks > 0 ? ` Scheduled tasks cost ${money(tasks)} of this month.` : ''); body.appendChild(note);
+    if (runs) { const p = el('p', 'pn-note'); p.textContent = `Scheduled tasks also asked a model ${runs} time${runs === 1 ? '' : 's'} this month with the API key of this Sleutel server, about ${money(siteCost)}. Whoever runs the server pays for that, so it is not in your costs or your budget.`; body.appendChild(p); }
     const foot = el('div', 'pn-foot');
     foot.append(pbtn(S.spend.budget ? `Budget: ${money(S.spend.budget)}` : 'Set a monthly budget', () => openEditor({ title: 'Monthly budget', saveLabel: 'Save', values: { budget: S.spend.budget ? String(S.spend.budget) : '' },
         fields: [{ id: 'budget', label: 'Budget per month in dollars', placeholder: '20', help: 'You get a warning when you pass it. Leave empty for no budget.' }],
@@ -68,7 +110,12 @@ export function fillCosts(body) {
       pbtn('Prices', () => openEditor({ title: 'Prices per million tokens', saveLabel: 'Save prices', values: { prices: S.prices || PRICE_DEFAULT },
         fields: [{ id: 'prices', label: 'One line per model name: name = input / output', type: 'textarea', help: 'Check the current prices on the pricing page of each service. The first matching line wins, so put specific names first.' }],
         onSave: v => { S.prices = v.prices.trim() || ''; if (S.prices === PRICE_DEFAULT) delete S.prices; saveSettings(); setTimeout(openCosts); } })),
-      pbtn('Reset', async () => { if (await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset')) { S.spend = { days: {}, budget: S.spend.budget }; saveSettings(); openCosts(); } }, 'btn btn-danger'));
+      pbtn('Reset', async () => {
+        if (!(await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset'))) return;
+        // The server's count of the scheduled tasks goes first: if it stayed, the costs would come back at the next look.
+        if (SYNC.on()) { try { await SYNC.api('DELETE', '/spend', {}); } catch { toast('The cost overview could not be reset, because the server could not be reached. Try again.'); return; } }
+        server = { days: {}, siteDays: {} }; S.spend = { days: {}, budget: S.spend.budget }; saveSettings(); openCosts();
+      }, 'btn btn-danger'));
     body.appendChild(foot);
   }
 }

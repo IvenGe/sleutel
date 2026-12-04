@@ -12,10 +12,12 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 }
 
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
+// times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 function fakeFiles(disk = new Map()) {
-  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map();
   return {
-    disk,
+    disk, times,
+    modified: f => times.get(f) || 0,
     readJson: (f, d) => (disk.has(f) ? copy(disk.get(f)) : d),
     writeJson: (f, v) => { disk.set(f, copy(v)); },
     exists: f => disk.has(f),
@@ -31,12 +33,17 @@ function fakeAccount(files, dir = '/users/ann') {
 }
 
 // An answer to a request that only remembers what was written to it. res.emit('close') plays a caller who left.
+// Like the real one it refuses a status that is no status, and knows whether the answer has begun or was cut off.
 function fakeRes() {
   const res = new EventEmitter();
   return Object.assign(res, {
-    status: null, headers: null, text: null, writableEnded: false,
-    writeHead(status, headers) { res.status = status; res.headers = headers; },
+    status: null, headers: null, text: null, writableEnded: false, headersSent: false, destroyed: false,
+    writeHead(status, headers) {
+      if (!Number.isInteger(status) || status < 100 || status > 999) throw Object.assign(new RangeError('Invalid status code: ' + status), { code: 'ERR_HTTP_INVALID_STATUS_CODE' });
+      res.status = status; res.headers = headers; res.headersSent = true;
+    },
     end(b) { res.text = b === undefined ? '' : String(b); res.writableEnded = true; },
+    destroy() { res.destroyed = true; },
   });
 }
 

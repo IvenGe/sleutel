@@ -24,6 +24,7 @@ const createKb = require('./lib/kb');
 const { privateIp, createSafeLookup } = require('./lib/addresses');
 const createPageReader = require('./lib/fetchpage');
 const createModels = require('./lib/models');
+const createSpend = require('./lib/spend');
 const createTasks = require('./lib/tasks');
 const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
@@ -40,22 +41,28 @@ const log = (...a) => console.error(...a);
 
 const files = createFiles({ now, pid: process.pid });
 const revisions = createRevisions({ now });
-const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now });
-const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now });
-const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now });
+const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
+const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log });
+const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log });
+const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
+// A deleted chat takes its public links with it, and settings with encryption on take the commands out of the sandbox log.
+const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: shares.dropChat, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
-const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys });
-const tasks = createTasks({ files, userDirs: accounts.dirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log });
-const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now });
-const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
+const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
+const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log, spent: spend.add });
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, kb, pages, tasks, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
 
+// Links of chats that were deleted while a delete did not take its links along yet (older servers) are taken back
+// at the start, before anyone can open them: who deleted a chat meant it to be gone, also for those with a link.
+const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
+if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
 if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
 http.createServer(listener(handle, log)).listen(config.port, () => console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`));

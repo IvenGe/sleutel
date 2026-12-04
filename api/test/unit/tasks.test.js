@@ -9,16 +9,18 @@ const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
 const ANN = '/users/ann', NOON = Date.UTC(2026, 0, 15, 12, 0, 0);      // a Thursday, 13:00 in Brussels
 const settled = () => new Promise(r => setImmediate(r));                // lets what runs in the background finish
 // answer: what the model service gives ({ text, usage, sources }), an Error, or a function of what was asked.
+// s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail.
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
-  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null };
+  const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
   let rev = 100;
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => dirs, accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a) });
+  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a),
+    spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
   // hold(): the model service does not answer until the function this gives is called.
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
-  return { clock, files, asked, logged, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
+  return { clock, files, asked, logged, spends, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
 }
 const task = (more = {}) => ({ id: 'task-1', title: 'Morning news', prompt: 'What happened?', time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', provider: 'anthropic', model: 'claude-x', web: true, enabled: true, ...more });
 
@@ -53,11 +55,55 @@ test('without settings the model gets no keys, only the note about the task, in 
 });
 
 test('memory that is switched off or empty is left out', async () => {
-  for (const memory of [{ on: false, items: [{ text: 'x' }] }, { on: true, items: [] }, { on: true }]) {
+  for (const memory of [{ on: false, items: [{ text: 'x' }] }, { on: true, items: [] }, { on: true }, { on: true, items: [null, {}, { text: 5 }, { text: '' }, 'text'] }, { on: true, items: 'none' }]) {
     const { tasks, asked } = setup({ settings: { memory } });
-    await tasks.runTask(ANN, task());
+    assert.equal((await tasks.runTask(ANN, task())).ok, true, JSON.stringify(memory));
     assert.ok(!asked[0][3].includes('What you remember'), JSON.stringify(memory));
   }
+});
+
+test('what is no note in the memory of the user is passed over, and the task runs with the notes that are', async () => {
+  const { tasks, asked } = setup({ settings: { memory: { on: true, items: [null, { text: 'Likes tea' }, {}, { text: 7 }] } } });
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);      // it used to fail with "Cannot read properties of null", written into the chat
+  assert.equal(asked[0][3].split('\n\n')[0], '# What you remember about the user\n- Likes tea');
+});
+
+test('what an answer cost is passed on for the count of costs: the day in the time zone of the task, the service, the model and the tokens', async () => {
+  const { tasks, spends, clock } = setup();
+  await tasks.runTask(ANN, task());
+  assert.deepEqual(spends, [[ANN, { day: '2026-01-15', provider: 'anthropic', model: 'claude-x', usage: { in: 3, out: 4 }, site: false }]]);
+  clock.set(Date.UTC(2026, 0, 15, 23, 30));                                // half past midnight in Brussels: the 16th there, and still the 15th in New York
+  await tasks.runTask(ANN, task({ id: 'task-2' })); await tasks.runTask(ANN, task({ id: 'task-3', tz: 'America/New_York', provider: 'openai', model: 'gpt-x' }));
+  assert.deepEqual(spends.slice(1).map(([, e]) => [e.day, e.provider, e.model]), [['2026-01-16', 'anthropic', 'claude-x'], ['2026-01-15', 'openai', 'gpt-x']]);
+});
+
+test('an answer that the key of the site paid for is passed on as such', async () => {
+  const { tasks, spends } = setup({ answer: { text: 'Paid by the site.', usage: { in: 1, out: 2 }, site: true } });
+  await tasks.runTask(ANN, task());
+  assert.equal(spends[0][1].site, true);
+});
+
+test('nothing is passed on when the model was not asked, failed, or counted no tokens', async () => {
+  const failed = setup({ answer: new Error('HTTP 529') }); await failed.tasks.runTask(ANN, task());
+  const silent = setup({ answer: { text: 'No count.' } }); await silent.tasks.runTask(ANN, task());
+  const sealed = setup({ settings: { lock: { salt: 'x' } } }); await sealed.tasks.runTask(ANN, task());
+  const busy = setup(), go = busy.hold(), first = busy.tasks.runTask(ANN, task()); await busy.tasks.runTask(ANN, task()); go(); await first;
+  assert.deepEqual([failed.spends.length, silent.spends.length, sealed.spends.length, busy.spends.length], [0, 0, 0, 1]);
+});
+
+test('what an answer cost is passed on also when the answer itself cannot be kept: it was spent', async () => {
+  const late = setup();
+  late.s.answer = () => { late.s.settings[ANN] = { lock: { salt: 'x' } }; return { text: 'Too late to keep.', usage: { in: 9, out: 9 } }; };      // encryption came on meanwhile
+  assert.deepEqual(await late.tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(late.spends.length, 1); assert.deepEqual(late.spends[0][1].usage, { in: 9, out: 9 });
+});
+
+test('a count of costs that fails is reported and does not stop the run', async () => {
+  const { tasks, files, logged, s } = setup();
+  s.spent = () => { throw new Error('ENOSPC: no space left on device'); };
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 2);
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task spend');
 });
 
 test('sources are kept when there are some', async () => {
@@ -102,13 +148,49 @@ test('a chat keeps at most its last 400 messages', async () => {
   assert.equal(m.length, 400); assert.equal(m[0].n, 2); assert.equal(m[399].role, 'assistant');
 });
 
-test('with encryption on the model is not asked, and the chat says why', async () => {
-  const { tasks, files, asked } = setup({ settings: { lock: { salt: 'x' }, keys: { anthropic: 'sealed' } } });
-  const r = await tasks.runTask(ANN, task());
-  assert.deepEqual(r, { chatId: 'tasktask-1', ok: false, error: 'Encryption is on, so the server cannot use your API key.' });
-  assert.equal(asked.length, 0);
-  const last = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages[1];
-  assert.equal(last.error, 'The scheduled task could not run: Encryption is on, so the server cannot use your API key.'); assert.deepEqual(last.content, [{ type: 'text', text: '' }]);
+test('with encryption on nothing runs and nothing is written: the model is not asked and no chat is made', async () => {
+  const { tasks, files, asked } = setup({ settings: { lock: { salt: 'x' }, sealed: 'v1:keys and all the rest' } });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(asked.length, 0); assert.equal(files.disk.size, 0);      // no chat with the question in it, readable on the server
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });      // and the task is not held for running
+});
+
+test('encryption that is switched on while the model is busy: the answer is not written down', async () => {
+  const { tasks, files, asked, s } = setup();
+  s.answer = () => { s.settings[ANN] = { lock: { salt: 'x' } }; return { text: 'Too late to keep.' }; };
+  assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });
+  assert.equal(asked.length, 1); assert.equal(files.disk.size, 0);
+});
+
+test('the round starts no task while encryption is on: the task says why, once, and runs when encryption is off again', async () => {
+  const { tasks, store, stored, files, asked, s, clock } = setup({ settings: { lock: { salt: 'x' } } });
+  store([task({ nextRun: NOON - 1000, lastResult: 'ok', lastRun: 5 }), task({ id: 'task-2', nextRun: NOON + 86400e3 }), task({ id: 'task-3', repeat: 'once', nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0); assert.deepEqual([...files.disk.keys()], [ANN + '/tasks.json']);      // no chat, no index
+  assert.deepEqual(stored().map(t => [t.lastResult, t.lastRun, t.nextRun, t.enabled]), [['paused: encryption is on', 5, NOON - 1000, true], [undefined, undefined, NOON + 86400e3, true], ['paused: encryption is on', undefined, NOON, true]]);
+  const first = files.disk.get(ANN + '/tasks.json');
+  clock.tick(30000); await tasks.tick(); await settled();
+  assert.equal(files.disk.get(ANN + '/tasks.json'), first);                                           // said once: not written again at every round
+  s.settings[ANN] = {}; clock.tick(30000); await tasks.tick(); await settled();                        // encryption is off again
+  assert.equal(asked.length, 2);
+  assert.deepEqual(stored().map(t => [t.lastResult, t.lastRun, t.enabled]), [['ok', NOON + 60000, true], [undefined, undefined, true], ['ok', NOON + 60000, false]]);
+});
+
+test('POST /tasks/:id/run with encryption on starts nothing and says why', async () => {
+  const { tasks, store, stored, files, account, asked } = setup({ settings: { lock: { salt: 'x' } } });
+  store([task({ lastRun: 5 })]);
+  const r = await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { started: false, paused: 'encryption is on' });
+  assert.equal(asked.length, 0); assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun], ['paused: encryption is on', 5]); assert.deepEqual([...files.disk.keys()], [ANN + '/tasks.json']);
+});
+
+test('a run by hand that was under way when encryption was switched on ends as paused, not as a run', async () => {
+  const { tasks, store, stored, files, account, hold, s } = setup(), go = hold();
+  store([task()]);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  s.settings[ANN] = { lock: { salt: 'x' } };
+  go(); await settled();
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].chatId], ['paused: encryption is on', undefined, undefined]); assert.equal(files.disk.has(ANN + '/chats/tasktask-1.json'), false);
 });
 
 test('a model that fails leaves its message in the chat, cut to 400 characters', async () => {
@@ -120,19 +202,40 @@ test('a model that fails leaves its message in the chat, cut to 400 characters',
   assert.equal((await long.tasks.runTask(ANN, task())).error.length, 400);
 });
 
-test('a time zone that does not exist counts as a failure of the run, not of the server', async () => {
-  const { tasks, asked } = setup();
-  const r = await tasks.runTask(ANN, task({ tz: 'Mars/Olympus' }));
-  assert.equal(r.ok, false); assert.match(r.error, /time zone/i); assert.equal(asked.length, 0);
+test('a task that was stored with a time zone that does not exist runs on the clock of Brussels, as it is planned', async () => {
+  for (const tz of ['Mars/Olympus', '', 12, undefined]) {
+    const { tasks, asked } = setup();
+    const r = await tasks.runTask(ANN, task({ tz }));
+    assert.equal(r.ok, true, String(tz)); assert.match(asked[0][3], /that runs automatically at Thursday,? 15 January 2026 at 13:00\./);
+  }
 });
 
-test('known problem, kept as it is: an encrypted chat is only noticed after the model was asked', async () => {
+test('an encrypted chat is noticed before the model is asked, and stays as it is', async () => {
   const { tasks, files, asked } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', enc: 'sealed' } });
   assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The chat is encrypted.' });
-  assert.equal(asked.length, 1);
+  assert.equal(asked.length, 0);                                                                                              // nobody paid for an answer that could not be kept
   assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), { rev: 5, data: { id: 'tasktask-1', enc: 'sealed' } });      // nothing was written
   assert.equal(files.disk.has(ANN + '/index.json'), false);
+  assert.equal((await tasks.runTask(ANN, task({ id: 'task-2' }))).ok, true);                                                  // the task itself is not held for running
+});
+
+test('a chat that was encrypted while the model was busy is left as it is too', async () => {
+  const { tasks, files, asked, s } = setup(), sealed = { rev: 9, data: { id: 'tasktask-1', enc: 'sealed' } };
+  s.answer = () => { files.disk.set(ANN + '/chats/tasktask-1.json', sealed); return { text: 'Too late.' }; };
+  assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The chat is encrypted.' });
+  assert.equal(asked.length, 1); assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), sealed); assert.equal(files.disk.has(ANN + '/index.json'), false);
+});
+
+test('a chat that was stored without its list of messages gets one, and the rest of it is kept', async () => {
+  const { tasks, files } = setup();
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', title: 'Kept', messages: 'none' } });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined });
+  const chat = files.disk.get(ANN + '/chats/tasktask-1.json').data;
+  assert.equal(chat.title, 'Kept'); assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant']);
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 6, data: 'not a chat at all' });      // what is no chat makes place for a new one
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 2);
 });
 
 test('a task that is still running does not start a second time', async () => {
@@ -201,29 +304,86 @@ test('the round goes over the tasks of every user', async () => {
   assert.deepEqual(stored('/users/bob').map(t => t.lastResult), ['ok', 'ok']); assert.equal(stored()[0].lastResult, 'ok');
 });
 
-test('known problem, kept as it is: the round writes "ok" for a task that was still busy', async () => {
-  const { tasks, store, stored, account, hold } = setup(), go = hold();
+test('the round passes over a task that is still busy and writes nothing about it; the task runs at the first round after', async () => {
+  const { tasks, store, stored, files, account, hold, asked, clock } = setup(), go = hold();
   store([task({ nextRun: NOON })]);
   await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });      // started by hand, the model is still busy
+  const before = files.disk.get(ANN + '/tasks.json');
   await tasks.tick(); await settled();
-  assert.equal(stored()[0].lastResult, 'ok');
+  assert.equal(files.disk.get(ANN + '/tasks.json'), before);                   // the very same record: no "ok" and no time of a run that did not happen
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].nextRun, asked.length], ['running', undefined, NOON, 1]);
   go(); await settled();
+  assert.deepEqual([stored()[0].lastResult, stored()[0].lastRun, stored()[0].nextRun], ['ok', NOON, NOON]);      // the run by hand has ended
+  clock.tick(30000); await tasks.tick(); await settled();                      // and the run that was due takes place now
+  assert.deepEqual([asked.length, stored()[0].lastResult, stored()[0].lastRun], [2, 'ok', NOON + 30000]); assert.equal(new Date(stored()[0].nextRun).toISOString(), '2026-01-16T07:00:00.000Z');
+  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 4);
 });
 
-test('known problem, kept as it is: a task without a possible day is written again at every round and never runs', async () => {
-  const { tasks, store, stored, files, asked } = setup();
+test('a task that was stored with days that are no days of the week runs every day, and is not written again at every round', async () => {
+  const { tasks, store, stored, files, asked, clock } = setup();
   store([task({ repeat: 'weekly', days: [1.5] })]);
   await tasks.tick(); const first = files.disk.get(ANN + '/tasks.json');
+  assert.equal(new Date(stored()[0].nextRun).toISOString(), '2026-01-16T07:00:00.000Z');
   await tasks.tick();
-  assert.notEqual(files.disk.get(ANN + '/tasks.json'), first); assert.equal(stored()[0].nextRun, null); assert.equal(asked.length, 0);
+  assert.equal(files.disk.get(ANN + '/tasks.json'), first); assert.equal(asked.length, 0);
+  clock.set(Date.UTC(2026, 0, 16, 7, 0, 10)); await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored()[0].lastResult, 'ok');
 });
 
-test('a failure after the model answered is reported in the log of the server', async () => {
-  const { tasks, store, files, logged } = setup();
-  store([task({ nextRun: NOON })]);
-  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1' } });      // a chat without a list of messages
+// Makes every write of a file whose name holds `part` fail, the way a full disk does.
+const refuse = (files, part) => { const write = files.writeJson; files.writeJson = (f, v) => { if (f.includes(part)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); write(f, v); }; return () => { files.writeJson = write; }; };
+
+test('a run that breaks off after the model answered is logged and written down as failed', async () => {
+  const { tasks, store, stored, files, logged } = setup();
+  store([task({ nextRun: NOON })]); refuse(files, '/chats/');
   await tasks.tick(); await settled();
-  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task'); assert.ok(logged[0][1] instanceof TypeError);
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task'); assert.equal(logged[0][1].code, 'ENOSPC');
+  assert.equal(stored()[0].lastResult, 'error: The answer could not be saved.'); assert.equal(stored()[0].lastRun, NOON);
+});
+
+test('POST /tasks/:id/run: a run that breaks off after the model answered does not stay "running" for good', async () => {
+  const { tasks, store, stored, files, logged, account } = setup();
+  store([task()]); const again = refuse(files, '/chats/');
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  assert.equal(stored()[0].lastResult, 'running');
+  await settled();
+  assert.equal(stored()[0].lastResult, 'error: The answer could not be saved.'); assert.equal(stored()[0].lastRun, NOON); assert.equal(logged.length, 1);
+  again();                                                                     // the disk takes writes again: the next run is an ordinary one
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.equal(stored()[0].lastResult, 'ok');
+});
+
+test('a list of tasks that cannot be written for one user does not stop the round for the people after them', async () => {
+  const { tasks, store, stored, files, dirs, asked, logged } = setup();
+  dirs.push('/users/bob');
+  store([task({ nextRun: NOON })]); store([task({ id: 'task-b', nextRun: NOON })], '/users/bob');
+  refuse(files, ANN + '/tasks.json');
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored('/users/bob')[0].lastResult, 'ok');      // the task of Ann did not start: its start could not be written down
+  assert.equal(stored()[0].lastRun, undefined); assert.equal(logged.length, 1); assert.equal(logged[0][0], 'tasks');
+});
+
+test('a round whose list of folders cannot be made is logged and ends quietly; the round after runs as usual', async () => {
+  const { tasks, store, stored, s, asked, logged } = setup();
+  store([task({ nextRun: NOON })]);
+  s.folders = () => { throw Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' }); };
+  await tasks.tick(); await settled();                                         // the timer of the server only logs a round that fails, every half minute
+  assert.equal(asked.length, 0); assert.equal(logged.length, 1); assert.equal(logged[0][0], 'tasks'); assert.equal(logged[0][1].code, 'EACCES');
+  s.folders = null; await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.equal(stored()[0].lastResult, 'ok');
+});
+
+test('GET /tasks: a task that says "running" while nothing runs it says that the server was restarted', async () => {
+  const { tasks, store, stored, account, hold } = setup();
+  store([task({ lastResult: 'running' }), task({ id: 'task-2', lastResult: 'ok' })]);          // what a server that stopped in the middle of a run left behind
+  const list = (await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks;
+  assert.deepEqual(list.map(t => t.lastResult), ['error: The server was restarted before the task ended.', 'ok']);
+  assert.equal(stored()[0].lastResult, 'running');                                             // only what is shown: nothing is written for a question
+  const go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });                      // while it does run, it says so
+  assert.equal((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].lastResult, 'running');
+  go(); await settled();
+  assert.equal((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].lastResult, 'ok');
 });
 
 test('GET /tasks gives the list and the time of the server', async () => {
@@ -247,10 +407,14 @@ test('PUT /tasks fills in what is missing or makes no sense', async () => {
   const { tasks, account } = setup();
   const put = async t => (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [{ id: 'task-1', ...t }] } })).body.tasks[0];
   const plain = await put({});
-  assert.deepEqual([plain.title, plain.prompt, plain.time, plain.repeat, plain.days, plain.tz, plain.provider, plain.model, plain.web, plain.enabled], ['Taak', '', '08:00', 'daily', [], 'Europe/Brussels', 'anthropic', '', true, true]);
+  assert.deepEqual([plain.title, plain.prompt, plain.time, plain.repeat, plain.days, plain.tz, plain.provider, plain.model, plain.web, plain.enabled], ['Task', '', '08:00', 'daily', [], 'Europe/Brussels', 'anthropic', '', true, true]);
   const odd = await put({ title: 't'.repeat(200), prompt: 'p'.repeat(30000), time: '8 o\'clock', repeat: 'yearly', days: [0, 1, 8, 7, 'x', 3.5], tz: 'Mars/Olympus', provider: 'mistral', model: 'm'.repeat(300), web: 0, enabled: 0 });
   assert.equal(odd.title.length, 80); assert.equal(odd.prompt.length, 20000); assert.equal(odd.model.length, 120);
-  assert.deepEqual([odd.time, odd.repeat, odd.days, odd.tz, odd.provider, odd.web, odd.enabled], ['08:00', 'daily', [1, 7, 3.5], 'Europe/Brussels', 'anthropic', true, true]);
+  assert.deepEqual([odd.time, odd.repeat, odd.days, odd.tz, odd.provider, odd.web, odd.enabled], ['08:00', 'daily', [1, 7], 'Europe/Brussels', 'anthropic', true, true]);      // half a day is no day
+  for (const time of ['25:61', '24:00', '09:99', '9:5', ' 09:00', 900, ['09:00']]) assert.equal((await put({ time })).time, '08:00', JSON.stringify(time));      // no time of day
+  for (const time of ['0:00', '00:00', '9:05', '23:59']) assert.equal((await put({ time })).time, time);
+  assert.deepEqual((await put({ days: ['3', 2.5, null, 4] })).days, [4]);
+  assert.deepEqual((await put({ days: [5, 5, 1, 5] })).days, [5, 1]);
   assert.equal((await put({ tz: 'x'.repeat(60) })).tz, 'Europe/Brussels');
   assert.equal((await put({ tz: 12 })).tz, 'Europe/Brussels');
   assert.deepEqual((await put({ days: [1, 2, 3, 4, 5, 6, 7, 1, 2] })).days, [1, 2, 3, 4, 5, 6, 7]);
@@ -271,6 +435,13 @@ test('PUT /tasks drops tasks without a usable id and everything after the 30th',
   assert.deepEqual(r.body.tasks.map(t => t.id), ['good-one']); assert.equal(stored().length, 1);
   assert.deepEqual((await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: 'no list' } })).body, { tasks: [] });
   assert.deepEqual((await call(tasks, 'PUT', '/tasks', { account: account(), body: {} })).body, { tasks: [] });
+});
+
+test('PUT /tasks: an id that is no text is no id, so every task that is kept can be started by its name', async () => {
+  const { tasks, account, stored } = setup();
+  const r = await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [{ id: 12345 }, { id: ['abcd'] }, { id: true }, 'text', 7, { id: 'good-one', chatId: 67890 }, { id: 'with-chat', chatId: ['chat-1'] }] } });
+  assert.deepEqual(r.body.tasks.map(t => [t.id, t.chatId]), [['good-one', undefined], ['with-chat', undefined]]); assert.equal(stored().length, 2);
+  assert.equal((await call(tasks, 'POST', '/tasks/good-one/run', { account: account() })).status, 200);
 });
 
 test('PUT /tasks: what the server knows about a task is not taken from the browser', async () => {
@@ -321,8 +492,18 @@ test('POST /tasks/:id/run for a task that is not there is "Not found"', async ()
 
 test('a list of tasks that cannot be read counts as empty', async () => {
   const { tasks, files, account } = setup();
-  files.disk.set(ANN + '/tasks.json', { tasks: null });
-  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, []);
-  files.disk.set(ANN + '/tasks.json', {});
-  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, []);
+  for (const kept of [{ tasks: null }, {}, null, 'text', { tasks: 'text' }, { tasks: { id: 'task-1' } }]) {
+    files.disk.set(ANN + '/tasks.json', kept);
+    assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, [], JSON.stringify(kept));
+  }
+});
+
+test('what is no task in a stored list is passed over: by the list, by the round and by Run now', async () => {
+  const { tasks, files, account, asked, logged } = setup();
+  files.disk.set(ANN + '/tasks.json', { tasks: [null, 'text', 7, task({ nextRun: NOON })] });
+  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks.map(t => t.id), ['task-1']);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 1); assert.deepEqual(logged, []);
+  assert.equal((await call(tasks, 'POST', '/tasks/task-1/run', { account: account() })).status, 200); await settled();
+  assert.equal(asked.length, 2);
 });
