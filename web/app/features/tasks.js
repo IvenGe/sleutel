@@ -81,7 +81,7 @@ export async function fillTasks(box) {
   box.textContent = ''; const p0 = el('p', 'pn-note'); p0.textContent = blocked || 'Loading…'; box.appendChild(p0);
   if (blocked && !locked) return;
   try { taskList = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (!locked) p0.textContent = 'The server could not be reached.'; return; }
-  if (locked) { lockedTasks(box); return; }
+  if (locked) { box.textContent = ''; box.appendChild(p0); lockedTasks(box); return; }      // drawn anew, as below: two fills at once give one list
   box.textContent = '';
   (body => {
     const p = el('p', 'pn-note'); p.textContent = 'Sleutel does these on the server at the set time, also when your devices are off. Each result is added to the chat of the task.'; body.appendChild(p);
