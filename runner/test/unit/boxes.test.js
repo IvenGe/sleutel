@@ -19,7 +19,7 @@ const PREPARE = 'umask 022; mkdir -p /workspace/data /workspace/out /home/sandbo
 // The part with everything it works with: the real tables and the real watch on workspaces, on a Docker and a
 // sandbox shell that are fakes. boots: the sandboxes whose scripts were started.
 function setup({ MAX_PER_USER = 3, total = 9600 } = {}) {
-  const clock = fakeClock(), docker = fakeDocker({ clock }), exec = fakeExec().answer('du -sxm', { stdout: '10\n' }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), boots = [];
+  const clock = fakeClock(), docker = fakeDocker({ clock }), exec = fakeExec().answer('du -sxm', { stdout: '10\t/workspace\n0\t/home/sandbox\n0\t/var/tmp\n' }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), boots = [];
   const { list, volumes } = createInventory({ docker });
   const nets = createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress });
   const disk = createDisk({ docker, exec, volumes, freeMb: () => 50000, busy, ...notes, MAX_USER_DISK: 30720, MAX_STORED: 8, MIN_FREE: 5120, clock, sleep: fakeSleep(clock), log: fakeLog() });

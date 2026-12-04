@@ -5,7 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const createExec = require('../../lib/exec');
 
-const BOX = 'sbx-0123456789abcdef0123', BASE = ['HOME=/home/sandbox', 'LANG=C.UTF-8', 'PYTHONUNBUFFERED=1', 'PIP_USER=1', 'MPLBACKEND=Agg'];
+const BOX = 'sbx-0123456789abcdef0123', PATH = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+const BASE = ['HOME=/home/sandbox', 'LANG=C.UTF-8', 'PYTHONUNBUFFERED=1', 'PIP_USER=1', 'MPLBACKEND=Agg', PATH];
 // calls: what the Docker client was asked to run: [the container, the program, how].
 function setup() {
   const calls = [], answer = { stdout: Buffer.from('out'), stderr: Buffer.alloc(0), cut: false, late: false, exit: 0 };
@@ -21,7 +22,16 @@ test('a program runs as the sandbox user, in /workspace, with the basic variable
 test('extra variables come after the basic ones; one with the name of a basic variable takes its place', async () => {
   const r = setup();
   await r.exec(BOX, ['env'], { env: ['SLEUTEL_ENV=work', 'LANG=nl_NL.UTF-8', 'EMPTY=', 'A=b=c'] });
-  assert.deepEqual(r.calls[0][1].Env, ['HOME=/home/sandbox', 'LANG=nl_NL.UTF-8', 'PYTHONUNBUFFERED=1', 'PIP_USER=1', 'MPLBACKEND=Agg', 'SLEUTEL_ENV=work', 'EMPTY=', 'A=b=c']);
+  assert.deepEqual(r.calls[0][1].Env, ['HOME=/home/sandbox', 'LANG=nl_NL.UTF-8', 'PYTHONUNBUFFERED=1', 'PIP_USER=1', 'MPLBACKEND=Agg', 'SLEUTEL_ENV=work', 'EMPTY=', 'A=b=c', PATH]);
+});
+
+// The image puts the user's own folders (~/.local/bin) first on its PATH: a program of the user called du or sh
+// there would run in place of the runner's, and tell it what the user likes.
+test('programs are looked up in the folders of the system only, whatever PATH the extra variables name', async () => {
+  const r = setup();
+  await r.exec(BOX, ['du', '-sxm', '/workspace'], { env: ['PATH=/home/sandbox/.local/bin:/usr/bin'] });
+  assert.deepEqual(r.calls[0][1].Env.filter(e => e.startsWith('PATH=')), [PATH]);
+  assert.ok(!PATH.includes('/home/') && !PATH.includes('/workspace') && !PATH.includes('/tmp'), 'no folder the user can write to');
 });
 
 test('the user, the cap on output, what goes in and how long it may take can be said per program', async () => {

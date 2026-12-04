@@ -38,8 +38,10 @@ const dockerError = (status, text = 'refused') => Object.assign(new Error(`docke
 // A Docker that only exists in memory, called like the real client: docker(method, path, body, raw).
 // It writes down every request and answers from the containers, volumes and images it was told about; a request
 // changes those the way Docker would. A request it knows nothing about is an error, so that a test notices.
-//   docker.box(name, { labels, running, created, startedAt, image, exit, stats, logs })   a container that is there
-//   docker.volume(name, labels, { createdAt })                                            a volume of a workspace that is there
+//   docker.box(name, { labels, running, created, startedAt, image, exit, stats, logs, mounts })   a container that is there;
+//       mounts: its volumes, as Docker tells them ({ Type: 'volume', Name, Destination })
+//   docker.volume(name, labels, { createdAt, size })          a volume of a workspace that is there; size: what Docker
+//       says it holds, in bytes (GET /system/df), or none when it cannot tell
 //   docker.tmpVolume(name, { createdAt, dangling })     a volume for temporary files, as Docker makes one with a sandbox
 //   docker.image(id, { tags, labels, created, ...what Docker tells about it })            an image that is there
 //   docker.answer(method, path, what, times)   what to answer to one kind of request, before anything else is
@@ -67,13 +69,14 @@ function fakeDocker({ clock = () => 0 } = {}) {
     if (m === 'POST' && p === '/containers/create') {
       if (containers.has(q.name)) throw dockerError(409, `the container name "/${q.name}" is already in use`);
       const im = findImage(body.Image);
-      containers.set(q.name, { Id: 'id-of-' + q.name, name: q.name, Labels: body.Labels || {}, running: false, StartedAt: '', Created: Math.floor(clock() / 1000), ImageID: im ? im.Id : body.Image, ExitCode: 0, config: body });
+      const mounts = ((body.HostConfig || {}).Mounts || []).map(mt => ({ Type: mt.Type, Name: mt.Source || 'anonymous-' + (++n), Destination: mt.Target }));
+      containers.set(q.name, { Id: 'id-of-' + q.name, name: q.name, Labels: body.Labels || {}, running: false, StartedAt: '', Created: Math.floor(clock() / 1000), ImageID: im ? im.Id : body.Image, ExitCode: 0, config: body, mounts });
       return { Id: 'id-of-' + q.name };
     }
     if ((x = /^\/containers\/([^/]+)(\/[a-z]+)?$/.exec(p))) {
       const c = containers.get(x[1]) || [...containers.values()].find(o => o.Id === x[1]), what = x[2] || '';
       if (!c) throw dockerError(404, `No such container: ${x[1]}`);
-      if (m === 'GET' && what === '/json') return { Id: c.Id, Name: '/' + c.name, Config: { Labels: c.Labels }, State: { Running: c.running, StartedAt: c.StartedAt, ExitCode: c.ExitCode } };
+      if (m === 'GET' && what === '/json') return { Id: c.Id, Name: '/' + c.name, Config: { Labels: c.Labels }, State: { Running: c.running, StartedAt: c.StartedAt, ExitCode: c.ExitCode }, Mounts: c.mounts || [] };
       if (m === 'GET' && what === '/stats') return c.stats || {};
       if (m === 'GET' && what === '/logs') return c.logs ? frame(c.logs) : Buffer.alloc(0);
       if (m === 'POST' && (what === '/start' || what === '/restart')) { c.running = true; c.StartedAt = stamp(); return {}; }
@@ -83,15 +86,16 @@ function fakeDocker({ clock = () => 0 } = {}) {
     }
     if (m === 'GET' && p === '/volumes') {
       const f = q.filters ? JSON.parse(q.filters) : {};
-      return { Volumes: [...volumes.values()].filter(v => labelsMatch(v.Labels, f.label) && (!f.dangling || v.dangling)).map(({ dangling, ...v }) => v) };
+      return { Volumes: [...volumes.values()].filter(v => labelsMatch(v.Labels, f.label) && (!f.dangling || v.dangling)).map(({ dangling, size, ...v }) => v) };
     }
+    if (m === 'GET' && p === '/system/df') return { Volumes: [...volumes.values()].map(v => ({ Name: v.Name, Labels: v.Labels, UsageData: { Size: v.size == null ? -1 : v.size, RefCount: 1 } })) };
     if (m === 'POST' && p === '/volumes/create') {
       if (!volumes.has(body.Name)) volumes.set(body.Name, { Name: body.Name, Labels: body.Labels || {}, CreatedAt: stamp() });
       return volumes.get(body.Name);
     }
     if ((x = /^\/volumes\/([^/]+)$/.exec(p))) {
       const v = volumes.get(x[1]); if (!v) throw dockerError(404, `No such volume: ${x[1]}`);
-      if (m === 'GET') return v;
+      if (m === 'GET') { const { dangling, size, ...rest } = v; return rest; }
       if (m === 'DELETE') { volumes.delete(x[1]); return {}; }
     }
     if (m === 'GET' && p === '/images/json') {
@@ -128,12 +132,12 @@ function fakeDocker({ clock = () => 0 } = {}) {
     asked: () => docker.calls.map(c => `${c.method} ${c.path}`),
     forget: () => { docker.calls.length = 0; },
     answer: (method, p, what, times = Infinity) => { told.unshift({ method, path: p, what, times }); return docker; },
-    box(name, { labels = {}, running = true, created = 0, startedAt, image = 'sha256:base', exit = 0, stats, logs } = {}) {
-      const c = { Id: 'id-of-' + name, name, Labels: { 'sleutel.sandbox': '1', ...labels }, running, StartedAt: startedAt || stamp(), Created: created, ImageID: image, ExitCode: exit, stats, logs };
+    box(name, { labels = {}, running = true, created = 0, startedAt, image = 'sha256:base', exit = 0, stats, logs, mounts } = {}) {
+      const c = { Id: 'id-of-' + name, name, Labels: { 'sleutel.sandbox': '1', ...labels }, running, StartedAt: startedAt || stamp(), Created: created, ImageID: image, ExitCode: exit, stats, logs, mounts };
       containers.set(name, c); return c;
     },
-    volume(name, labels = {}, { createdAt } = {}) {
-      const v = { Name: name, Labels: { 'sleutel.sandbox': '1', ...labels }, CreatedAt: createdAt || stamp() };
+    volume(name, labels = {}, { createdAt, size } = {}) {
+      const v = { Name: name, Labels: { 'sleutel.sandbox': '1', ...labels }, CreatedAt: createdAt || stamp(), ...(size == null ? {} : { size }) };
       volumes.set(name, v); return v;
     },
     tmpVolume(name, { createdAt, dangling = true } = {}) {

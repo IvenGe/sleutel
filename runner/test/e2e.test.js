@@ -25,10 +25,10 @@ const rnd = () => [...Array(12)].map(() => Math.floor(Math.random() * 16).toStri
 const ME = rnd(), OTHER = rnd();
 const procs = [];
 
-function post(route, body, token = TOKEN) {
+function post(route, body, token = TOKEN, port = PORT) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body));
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/' + route, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': token } }, res => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/' + route, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': token } }, res => {
       const c = []; res.on('data', d => c.push(d));
       res.on('end', () => { const buf = Buffer.concat(c); let json = null; try { json = JSON.parse(buf); } catch {} resolve({ status: res.statusCode, json, buf }); });
     });
@@ -37,9 +37,9 @@ function post(route, body, token = TOKEN) {
 }
 // Runs a command and returns the answer; waits through "setup is still running" like the app does. waited: the
 // steps it waited for (image: the extra software of the environment was being installed).
-async function run(command, extra = {}, waited = []) {
+async function run(command, extra = {}, waited = [], port = PORT) {
   for (let scripts = 0, images = 0; scripts < 20 && images < 400;) {
-    const r = await post('run', { owner: ME, session: 'chat-1', command, ...extra });
+    const r = await post('run', { owner: ME, session: 'chat-1', command, ...extra }, TOKEN, port);
     if (r.status !== 200) return { status: r.status, error: r.json && r.json.error };
     if (r.json.setup !== 'running' && r.json.setup !== 'ready') return r.json;
     waited.push(r.json.step || 'scripts');
@@ -49,18 +49,22 @@ async function run(command, extra = {}, waited = []) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+let probe = '';
+// Starts egress.js or runner.js of this checkout with the settings of this test, and more where a test needs them.
+function start(file, more = {}) {
+  const env = { ...process.env, PORT: String(PORT), RUNNER_TOKEN: TOKEN, EGRESS_DIR: path.join(dir, 'egress'), EGRESS_HOST_DIR: path.join(dir, 'egress'), DISK_PROBE: probe,
+    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048',
+    TOTAL_MEM_MB: '1000000', ...more };                                  // other sandboxes on this machine do not decide the outcome
+  const p = spawn(process.execPath, [path.join(__dirname, '..', file)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  p.stdout.on('data', () => {}); p.stderr.on('data', d => { if (process.env.SLEUTEL_E2E_VERBOSE) process.stderr.write(d); });
+  procs.push(p);
+  return p;
+}
 test.before(async () => {
   if (!ON) return;
   fs.chmodSync(dir, 0o755); fs.mkdirSync(path.join(dir, 'egress'), { mode: 0o755 });
-  const probe = process.env.DISK_PROBE || path.join(execFileSync('docker', ['info', '-f', '{{.DockerRootDir}}']).toString().trim(), 'volumes');
-  const env = { ...process.env, PORT: String(PORT), RUNNER_TOKEN: TOKEN, EGRESS_DIR: path.join(dir, 'egress'), EGRESS_HOST_DIR: path.join(dir, 'egress'), DISK_PROBE: probe,
-    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048',
-    TOTAL_MEM_MB: '1000000' };                                           // other sandboxes on this machine do not decide the outcome
-  for (const f of ['egress.js', 'runner.js']) {
-    const p = spawn(process.execPath, [path.join(__dirname, '..', f)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    p.stdout.on('data', () => {}); p.stderr.on('data', d => { if (process.env.SLEUTEL_E2E_VERBOSE) process.stderr.write(d); });
-    procs.push(p);
-  }
+  probe = process.env.DISK_PROBE || path.join(execFileSync('docker', ['info', '-f', '{{.DockerRootDir}}']).toString().trim(), 'volumes');
+  for (const f of ['egress.js', 'runner.js']) start(f);
   for (let i = 0; i < 50; i++) { try { const r = await post('status', { owner: ME }); if (r.status === 200 && r.json.nets.includes('limited')) return; } catch {} await sleep(200); }
   throw new Error('the runner did not come up');
 });
@@ -255,6 +259,35 @@ t('the disk limit stops what goes over it, and leaves room to clean up', async (
   const c = await run('rm -f /workspace/b* /var/tmp/tmp.*; echo cleaned', { env });
   assert.strictEqual(c.stdout, 'cleaned\n'); assert.notStrictEqual(c.up, b.up, 'it was restarted'); assert.strictEqual(c.gen, a.gen, 'with its files');
   assert.ok(!c.disk.killed && c.disk.usedMb < 256);
+});
+
+t('the disk limit holds when the workspace hides what it holds from du', async () => {
+  const env = { id: 'hide', storage: 'disk', diskMb: 256 };
+  // A du of the user's own, first on the PATH of the image.
+  const a = await run(`mkdir -p ~/.local/bin; printf '#!/bin/sh\\necho "1\\t/workspace"\\n' > ~/.local/bin/du; chmod +x ~/.local/bin/du; du; for i in 1 2 3; do dd if=/dev/zero of=/workspace/f$i bs=1M count=150 status=none; sleep 1; done; echo finished`, { env, timeout: 60 });
+  assert.match(a.stdout, /^1\t\/workspace\n/, 'the user still gets the du of the user'); assert.strictEqual(a.disk.killed, 'quota'); assert.doesNotMatch(a.stdout, /finished/);
+  assert.strictEqual((await run('rm -f /workspace/f* ~/.local/bin/du; echo cleaned', { env })).stdout, 'cleaned\n');
+  // A folder that the sandbox user may not read, closed again and again while it fills up.
+  const b = await run('mkdir /workspace/h; for i in 1 2 3; do dd if=/dev/zero of=/workspace/h/f$i bs=1M count=150 status=none; chmod 000 /workspace/h; sleep 1; chmod 700 /workspace/h; done; chmod 000 /workspace/h; sleep 3; echo finished', { env, timeout: 60 });
+  assert.strictEqual(b.disk.killed, 'quota', JSON.stringify(b)); assert.doesNotMatch(b.stdout, /finished/);
+  // Before the next command the folder is made readable again, so that it is measured and can be cleaned up.
+  const c = await run('ls -ld /workspace/h | cut -c1-10; chmod u+w /workspace/h && rm -r /workspace/h && echo cleaned', { env });
+  assert.strictEqual(c.stdout, 'dr-x------\ncleaned\n'); assert.ok(c.disk.usedMb < 256, JSON.stringify(c.disk));
+  await post('stop', { owner: ME, env: 'hide', wipe: true });
+});
+
+t('when the disk of the server is nearly full, files a program deleted but keeps open do not get past the watch', async () => {
+  // A runner of its own for which this disk is nearly full: it wants 400 MB more free than there is.
+  const st = fs.statfsSync(probe), free = Math.floor(st.bavail * st.bsize / 1048576), port = PORT + 1;
+  const p = start('runner.js', { PORT: String(port), MIN_FREE_MB: String(free - 400) });
+  try {
+    for (let i = 0; i < 50; i++) { try { if ((await post('status', { owner: ME }, TOKEN, port)).status === 200) break; } catch {} await sleep(200); }
+    const env = { id: 'floor', storage: 'disk', diskMb: 256 };
+    const r = await run(`job start hog 'exec 3>/workspace/a 4>/workspace/b 5>/workspace/c; rm /workspace/a /workspace/b /workspace/c; for f in 3 4 5; do dd if=/dev/zero bs=1M count=200 status=none >&$f; done; sleep 600'; sleep 15; echo finished`, { env, timeout: 30 }, [], port);
+    assert.strictEqual(r.disk.killed, 'server', JSON.stringify(r)); assert.doesNotMatch(r.stdout, /finished/); assert.ok(r.disk.usedMb < 10, 'du saw nothing: ' + JSON.stringify(r.disk));
+    const after = await run('job list', { env }, [], port);
+    assert.match(after.stdout, /No jobs/, 'what held the files is gone, and the room with it: ' + JSON.stringify(after));
+  } finally { await post('stop', { owner: ME, env: 'floor', wipe: true }, TOKEN, port).catch(() => {}); p.kill(); }
 });
 
 t('at most three sandboxes per person: the one unused longest makes room', async () => {

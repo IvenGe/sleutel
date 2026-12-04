@@ -198,7 +198,11 @@ running `install.sh` again does not make every environment install its packages 
   network of their own; the `sleutel-sandbox-fw` systemd unit adds iptables rules that keep that network away from
   private ranges and the VPS itself. The egress proxy is on the same firewalled network.
 - A workspace on disk is watched: a sandbox that goes over its limit, or keeps writing when the server's disk has
-  less than `MIN_FREE_MB` left, is stopped. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
+  less than `MIN_FREE_MB` left, is stopped. The runner measures with the image's own `du` (the runner's programs
+  are looked up in the system's folders only, so a program of the user cannot stand in for them), makes folders the
+  user closed readable again before a command, and asks Docker about what `du` still cannot read. Below
+  `MIN_FREE_MB` the free space of the disk decides, not `du`: a sandbox is stopped once the disk lost more than
+  64 MB below that mark while it was at work. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
   together.
 - A sandbox that ran out of processes (a fork bomb) is cleaned out instead of left unusable.
 - A command stops when the one who asked for it leaves (Stop in the app, a closed page), with what it started in
@@ -219,7 +223,8 @@ What this does **not** do:
 - The limited network is an allowlist of hosts, not of what is sent to them. A sandbox that may reach GitHub or a
   package registry can also upload there. Use "no network" for work that must stay inside.
 - The disk limit is soft: what is written within a second or so can still get through before the sandbox is
-  stopped.
+  stopped. Files that a program deleted but keeps open count for nothing until the server's disk is down to
+  `MIN_FREE_MB`; then every sandbox with a workspace on disk that is at work while the disk shrinks is stopped.
 - The model's commands are isolated by the Linux kernel that the VPS shares with its containers, not by a virtual
   machine.
 - Extra packages come from Debian, PyPI and npm as they are: Sleutel checks their names, not what is in them. A
