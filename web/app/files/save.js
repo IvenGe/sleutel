@@ -9,6 +9,7 @@ import { canDocx, mdToDocx } from './docx.js';
 import { mdToPdf } from './pdf.js';
 import { mdToPptx } from './pptx.js';
 import { toXlsx } from './xlsx.js';
+import { closeFence } from './fences.js';
 import { mdToHtml } from '../ui/markdown.js';
 
 /* ---- Markdown -> standalone web page ---- */
@@ -45,7 +46,7 @@ export function chatToMarkdown(c) {
     const text = m.role === 'user' ? plainText(m) : answerOf(m);
     out.push(`## ${who}`, '');
     if (names.length) out.push(names.map(n => `_Attached: ${n}_`).join('\n'), '');
-    if (text) out.push(text, '');
+    if (text) out.push(closeFence(text), '');      // a reply that stopped inside a code block would make code of the rest
   });
   return out.join('\n');
 }
