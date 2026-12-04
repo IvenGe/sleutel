@@ -682,6 +682,27 @@ test('a command that had to wait for another one in its sandbox is asked for aga
   } finally { await page.unroute('**/api/sandbox/run'); }
 });
 
+// When /workspace/data cannot take them (a file of that name is in the way, the workspace is full), the command runs
+// all the same and the server says that the files are not in.
+test('files the server could not put in the sandbox go along again with the next command', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'in-the-way.txt', mimeType: 'text/plain', buffer: Buffer.from('later\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  const note = 'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder. Move that file away; the files come along again with the next command.';
+  let first = true;
+  await page.route('**/api/sandbox/run', async route => {
+    if (!first) return route.continue();
+    first = false;
+    const real = await route.fetch();
+    return route.fulfill({ response: real, json: { ...(await real.json()), filesIn: false, notes: [note] } });
+  });
+  try {
+    await ask('run: echo first');
+    assert.deepEqual([runs().pop().body.files.map(f => f.name), results().map(main)], [['in-the-way.txt'], ['Note: ' + note + '\n' + ok('first\n')]]);
+    await ask('run: cat /workspace/data/in-the-way.txt');
+    assert.deepEqual([runs().pop().body.files.map(f => f.name), results().map(main)], [['in-the-way.txt'], [ok('later\n')]], 'it goes along once more');
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
 test('a second device of the same person sees the steps of a reply and gets its files', { skip }, async () => {
   // The page saves a chat on the server a moment after its reply has ended; the other device is opened after that.
   const saved = page.waitForRequest(r => /\/api\/batch$/.test(r.url()) && (r.postData() || '').includes('for-another-device.txt ('), { timeout: 20000 });
@@ -941,6 +962,7 @@ test('the hint follows the environment: a limited network, a start folder, a sta
 const bare = (exit, more) => ({ exit, stdout: '', stderr: '', ...more }), plain = exit => `exit code: ${exit}\n--- stdout ---\n\n--- stderr ---\n`;
 const TROUBLE = [
   ['a program that was killed', bare(137), 'exit code 137', '', 'Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.\n' + plain(137)],
+  ['a folder of the user that a file is in the way of', bare(0, { notes: ['Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.'] }), 'exit code 0', 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.', 'Note: Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.\n' + plain(0)],
   ['hosts that the network list refused', bare(6, { blocked: ['example.org:443', 'example.org:443', 'npm.example:8080'] }), 'exit code 6', 'Refused by the network list: example.org, npm.example:8080',
     'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).\n' + plain(6)],
   ['a sandbox that ran out of processes', bare(0, { swept: true }), 'exit code 0', 'The sandbox was out of processes and was cleaned out', 'Note: the sandbox had run out of processes, so everything that was running in it was stopped.\n' + plain(0)],

@@ -293,6 +293,25 @@ t('a shared environment is one sandbox for all chats, with a workspace that stay
   assert.notStrictEqual(d.gen, a.gen, 'a new workspace');
 });
 
+// A command may put a file where the folders for files in and out were (rmdir out; make > out). The workspace used to
+// be unusable from the next start of its container on: every command answered 'The sandbox could not be prepared.'
+t('a workspace in which a file stands in the way of data or out still starts, and the answers say what is wrong', async () => {
+  const env = { id: 'inway', scope: 'shared', diskMb: 256 }, files = [{ name: 'f.txt', b64: Buffer.from('in\n').toString('base64') }];
+  const DATA = 'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder. Move that file away; the files come along again with the next command.';
+  const OUT = 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.';
+  const a = await run('rmdir /workspace/out /workspace/data && echo log > /workspace/out && echo x > /workspace/data && echo done', { env });
+  assert.deepStrictEqual([a.stdout, a.notes], ['done\n', [OUT]]);
+  await post('stop', { owner: ME, box: a.box });                          // the container goes, the workspace stays
+  const b = await run('cat /workspace/out', { env, files });
+  assert.deepStrictEqual([b.stdout, b.filesIn, b.notes], ['log\n', false, [DATA, OUT]], JSON.stringify(b));
+  assert.notStrictEqual(b.up, a.up, 'in a new container');
+  // The files were tried before this command ran; with the next one they come along again (the app does that).
+  assert.strictEqual((await run('rm /workspace/out /workspace/data && mkdir /workspace/out && echo cleared', { env, files })).stdout, 'cleared\n');
+  const c = await run('cat /workspace/data/f.txt && cp /workspace/data/f.txt /workspace/out/', { env, files });
+  assert.deepStrictEqual([c.stdout, c.filesIn, c.notes, c.files], ['in\n', undefined, undefined, [{ path: 'f.txt', size: 3 }]], 'a folder data that is gone is made again: ' + JSON.stringify(c));
+  await post('stop', { owner: ME, env: 'inway', wipe: true });
+});
+
 t('the disk limit stops what goes over it, and leaves room to clean up', async () => {
   const env = { id: 'quota', storage: 'disk', diskMb: 256 };
   // Temporary files are on disk too, in a real folder with a short name, and count towards the limit.

@@ -49,8 +49,12 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const about = { box: name, env: spec.id, gen, up }, w = disks.get(name);
     // The client left files out because it sent them before, but to a workspace that is gone by now: ask for them.
     if (+b.has > 0 && b.gen !== gen) return { ...about, resend: true };
-    if (b.files && b.files.length) await putFiles(name, b.files);
-    b.files = null; if (ctl && ctl.filesIn) ctl.filesIn();               // they are in the sandbox: their memory is free
+    // Files that cannot be put in (/workspace/data is not a folder, the workspace is full) do not stop the command: it
+    // may be the one that clears the way. Every answer to this request says so, and filesIn: false tells the page
+    // that they are not in the sandbox, so it sends them again with the next command.
+    const missed = b.files && b.files.length ? await putFiles(name, b.files) : '';
+    if (missed) Object.assign(about, { filesIn: false, notes: [missed] });
+    b.files = null; if (ctl && ctl.filesIn) ctl.filesIn();               // done with them: their memory is free
     const t = commandSec(b);
     // Scripts first. Waiting for them and running the command must fit in one request together; if not, the
     // command is left for the next request, so that every request ends in time.
@@ -82,9 +86,11 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     }
     lastUse.set(name, clock());
     const disk = w ? await diskReport(w) : null, killed = !!(w && w.killed);
-    const blocked = nets.get(spec.net).refused(name, t0);
+    const blocked = nets.get(spec.net).refused(name, t0), out = killed ? { files: [] } : await outFiles(name).catch(() => ({ files: [] }));
+    // notes: sentences for the user and the model about what went otherwise than asked, apart from the command itself.
+    const notes = [...(about.notes || []), ...(out.note ? [out.note] : [])];
     return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && (r.exit === 124 || r.late), cut: r.cut, ms: clock() - t0,
-      files: killed ? [] : await outFiles(name).catch(() => []), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
+      files: out.files, ...(notes.length ? { notes } : {}), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
   }
   return run;
 };

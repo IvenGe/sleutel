@@ -23,12 +23,37 @@ function receiver() {
   return { got, download };
 }
 const STAT = '[ -f "$1" ] && exec stat -L -c %s -- "$1"';
+const PUT = 'umask 022; mkdir -p /workspace/data 2>/dev/null; [ -d /workspace/data ] || exit 3; cat > "/workspace/data/$1"';
+const OUT = 'if [ -e /workspace/out ] && [ ! -d /workspace/out ]; then exit 3; fi; cd /workspace/out 2>/dev/null && find . -maxdepth 3 -type f -size -50M -printf "%s\\t%P\\n" | head -50';
 const refused = (promise, code, text) => assert.rejects(promise, e => { assert.equal(e.code, code, e.message); assert.equal(e.message, text); return true; });
 
 test('a file that comes along with a command is written to /workspace/data, by a program that gets its name as a word of its own', async () => {
   const r = setup();
-  await r.putFiles(BOX, [{ name: 'sales.csv', b64: b64('a;b\n1;2\n') }]);
-  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[BOX, ['sh', '-c', 'umask 022; cat > "/workspace/data/$1"', '_', 'sales.csv'], { stdin: Buffer.from('a;b\n1;2\n') }]]);
+  assert.equal(await r.putFiles(BOX, [{ name: 'sales.csv', b64: b64('a;b\n1;2\n') }]), '', 'nothing to say: it is in');
+  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[BOX, ['sh', '-c', PUT, '_', 'sales.csv'], { stdin: Buffer.from('a;b\n1;2\n'), limit: 4096 }]]);
+});
+
+test('a name of only dots is no name: it would be the folder itself or the one above it', async () => {
+  const r = setup();
+  await r.putFiles(BOX, ['.', '..', '...', '.env', '..hidden'].map(name => ({ name, b64: b64('x') })));
+  assert.deepEqual(r.exec.calls.map(c => c.cmd[4]), ['file', 'file', 'file', '.env', '..hidden']);
+});
+
+// The command still runs (it may be the one that clears the way); run.js puts what putFiles says in its answer.
+test('a file that cannot be written is told, with what went wrong, and the files after it are not tried', async () => {
+  const r = setup();
+  r.exec.answer('cat >', c => c.cmd[4] === 'b.txt' ? { exit: 2, stderr: 'sh: 1: cannot create /workspace/data/b.txt: No space left on device\n' } : {});
+  assert.equal(await r.putFiles(BOX, ['a.txt', 'b.txt', 'c.txt'].map(name => ({ name, b64: b64('x') }))),
+    'The file b.txt that came along with this command could not be written to /workspace/data (cannot create /workspace/data/b.txt: No space left on device), and the files after it were not tried. They come along again with the next command.');
+  assert.deepEqual(r.exec.calls.map(c => c.cmd[4]), ['a.txt', 'b.txt']);
+});
+
+test('when a file of the name data stands in the way of the folder, no file goes in and the answer says why', async () => {
+  const r = setup();
+  r.exec.answer('cat >', { exit: 3 });
+  assert.equal(await r.putFiles(BOX, ['a.txt', 'b.txt'].map(name => ({ name, b64: b64('x') }))),
+    'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder. Move that file away; the files come along again with the next command.');
+  assert.equal(r.exec.calls.length, 1);
 });
 
 test('the name of a file is only its last part, without anything a shell or a path could trip over', async () => {
@@ -59,10 +84,16 @@ test('when a file cannot be written, the files after it are not tried and the co
 test('the files a command left in /workspace/out are listed with their size, at most fifty of them', async () => {
   const r = setup();
   r.exec.answer('find .', { stdout: '2048\tplot.png\n12\tsub/dir/a b.txt\n5\todd\tname.txt\n\n' });
-  assert.deepEqual(await r.outFiles(BOX), [{ path: 'plot.png', size: 2048 }, { path: 'sub/dir/a b.txt', size: 12 }, { path: 'odd\tname.txt', size: 5 }]);
-  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[BOX, ['sh', '-c', 'cd /workspace/out 2>/dev/null && find . -maxdepth 3 -type f -size -50M -printf "%s\\t%P\\n" | head -50'], { limit: 65536 }]]);
+  assert.deepEqual(await r.outFiles(BOX), { files: [{ path: 'plot.png', size: 2048 }, { path: 'sub/dir/a b.txt', size: 12 }, { path: 'odd\tname.txt', size: 5 }] });
+  assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [[BOX, ['sh', '-c', OUT], { limit: 65536 }]]);
   r.exec.answer('find .', { stdout: '', exit: 1 });                      // there is no such folder
-  assert.deepEqual(await r.outFiles(BOX), []);
+  assert.deepEqual(await r.outFiles(BOX), { files: [] });
+});
+
+test('when a file of the name out stands in the way of the folder, nothing is listed and the answer says why', async () => {
+  const r = setup();
+  r.exec.answer('find .', { exit: 3 });
+  assert.deepEqual(await r.outFiles(BOX), { files: [], note: 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.' });
 });
 
 test('one file is fetched from /workspace/out of a sandbox of the user: its size first, then its bytes as they are read', async () => {

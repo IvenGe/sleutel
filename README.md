@@ -108,6 +108,11 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 With "Computer" turned on in a chat, the model gets a `run_command` tool. Its commands run on the VPS in a
 sandbox container. What that sandbox is, is set by the **environment** of the chat.
 
+Files attached to the chat go along with the next command into `/workspace/data`, and files a command leaves in
+`/workspace/out` can be downloaded under the reply. Those two folders belong to the commands: when one put a file
+called `data` or `out` in their place, the sandbox starts all the same and the answer says what is in the way
+(the attached files then go along again with the next command).
+
 ### Environments
 
 Environments are made in *Settings › Automation* and picked per chat (the + menu › *Computer*, or `/computer`). A

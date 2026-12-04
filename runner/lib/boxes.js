@@ -113,9 +113,11 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     }
   }
   // Runs once for every start of a sandbox's container (also after this runner restarted: every step can be repeated).
+  // Only the folders of the runner must be made. data and out are the user's: a command may have put a file of that
+  // name in their way, and the sandbox has to start all the same, so that the user can see to it (files.js says so).
   async function prepare(name, spec) {
     const net = nets.get(spec.net);
-    const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out ${KEEP} ${TMP}${net.door}`], { limit: 256 });
+    const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out 2>/dev/null; mkdir -p ${KEEP} ${TMP}${net.door}`], { limit: 256 });
     if (r.exit !== 0) {
       await removeBox(name, { scope: 'shared' });
       throw net.doorError(r.exit) || fail(500, 'The sandbox could not be prepared.');

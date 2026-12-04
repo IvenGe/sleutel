@@ -15,7 +15,7 @@ const { hash } = require('../../lib/util');
 const { fakeClock, fakeSleep, fakeLog, fakeDocker, fakeExec, fakeEgress, dockerError, aSpec } = require('./fakes');
 
 const ANN = 'aaaaaaaa1111', BOB = 'bbbbbbbb2222';
-const PREPARE = 'umask 022; mkdir -p /workspace/data /workspace/out /home/sandbox/.sleutel /tmp/.sleutel';
+const PREPARE = 'umask 022; mkdir -p /workspace/data /workspace/out 2>/dev/null; mkdir -p /home/sandbox/.sleutel /tmp/.sleutel';
 // The part with everything it works with: the real tables and the real watch on workspaces, on a Docker and a
 // sandbox shell that are fakes. boots: the sandboxes whose scripts were started.
 function setup({ MAX_PER_USER = 3, total = 9600 } = {}) {

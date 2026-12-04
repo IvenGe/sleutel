@@ -101,7 +101,8 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
       // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
-      if (r.step !== 'image' && r.step !== 'queue') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
+      // filesIn false: the files could not be put in /workspace/data, so they go along again with the next command.
+      if (r.step !== 'image' && r.step !== 'queue') { if (r.filesIn !== false) send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
       // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
       st.wait = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? 'Another command is still running in this sandbox. This one runs when it is done.'
@@ -136,9 +137,11 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
   if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).`);
+  const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
+  said.forEach(n => notes.push('Note: ' + n));
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : ''].filter(Boolean).join(' · ') });
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
