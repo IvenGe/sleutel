@@ -30,8 +30,9 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
   }
   // Keeps a user within the number of sandboxes and the server within its memory, by removing that user's sandboxes
   // that have been unused longest. A workspace of a shared environment survives this; only its processes stop.
-  async function makeRoom(owner, spec) {
-    const all = await list(), lim = await memLimits();
+  // name: the sandbox that needs the room; it is not counted itself (it is new, stopped, or about to be made again).
+  async function makeRoom(owner, spec, name) {
+    const all = (await list()).filter(c => nameOf(c) !== name), lim = await memLimits();
     const age = c => lastUse.get(nameOf(c)) || c.Created * 1000;
     const mine = all.filter(c => c.Labels['sleutel.owner'] === owner).sort((a, b) => age(a) - age(b));
     const drop = async c => { await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'] }); mine.splice(mine.indexOf(c), 1); all.splice(all.indexOf(c), 1); };
@@ -57,27 +58,19 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
       return ensureOnce(name, owner, spec);
     }
   }
+  // Sandboxes are made, made again and started again one at a time on this server: the room for one is counted from
+  // the containers Docker lists, so one that is being made must be there before the next is counted. Without that,
+  // the first commands of several chats at once all found room, past MAX_PER_USER and TOTAL_MEM_MB.
+  let line = Promise.resolve();
+  const oneAtATime = fn => { const p = line.catch(() => {}).then(fn); line = p; return p; };
   async function ensureOnce(name, owner, spec) {
     const net = nets.get(spec.net), store = stores.get(spec.storage);
     let info = await docker('GET', `/containers/${name}/json`).catch(gone);
-    // Something that needs a new container changed (image, network, limits): make it again. A workspace on disk stays.
-    if (info && info.Config.Labels['sleutel.spec'] !== spec.hash) { await removeBox(name, { scope: 'shared' }); info = null; }
-    if (info && !info.State.Running) { try { await docker('POST', `/containers/${name}/start`); info = await docker('GET', `/containers/${name}/json`); } catch { await removeBox(name, { scope: 'shared' }); info = null; } }
-    if (!info) {
-      making.add(name);
-      let kept = true;                                                     // never remove a workspace that was there before
-      try {
-        await makeRoom(owner, spec);
-        net.use(name, spec);
-        kept = await store.make(name, owner, spec);
-        await docker('POST', `/containers/create?name=${name}`, boxConfig(name, owner, spec));
-        await docker('POST', `/containers/${name}/start`);
-        info = await docker('GET', `/containers/${name}/json`);
-      } catch (e) {
-        await removeBox(name, { scope: kept ? 'shared' : spec.scope }).catch(() => {});
-        throw e;
-      } finally { making.delete(name); }
-    } else net.use(name, spec);                                          // what its network needs may have changed
+    if (info && info.State.Running && info.Config.Labels['sleutel.spec'] === spec.hash) net.use(name, spec);   // what its network needs may have changed
+    else {
+      making.add(name);                                                 // its workspace on disk is not left over while it waits
+      try { info = await oneAtATime(() => bringUp(name, owner, spec, info)); } finally { making.delete(name); }
+    }
     lastUse.set(name, clock()); idleMin.set(name, spec.idleMin);
     await store.arm(name, owner, spec);
     let st = started.get(name);
@@ -89,6 +82,30 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
       started.set(name, st = { at: info.State.StartedAt, since: Date.parse(info.State.StartedAt) || clock(), booted: false, gen, up });
     }
     return { name, gen: st.gen, up: st.up };
+  }
+  // Makes the sandbox, makes it again (something that needs a new container changed: image, network, limits) or
+  // starts it again. info: what Docker said about its container. The room comes first: without it the old container
+  // keeps running, with its files.
+  async function bringUp(name, owner, spec, info) {
+    const net = nets.get(spec.net), store = stores.get(spec.storage);
+    await makeRoom(owner, spec, name);
+    if (info && info.Config.Labels['sleutel.spec'] !== spec.hash) { await removeBox(name, { scope: 'shared' }); info = null; }   // a workspace on disk stays
+    if (info) {
+      net.use(name, spec);                                              // the list of hosts may have changed while it was stopped
+      try { await docker('POST', `/containers/${name}/start`); return await docker('GET', `/containers/${name}/json`); }
+      catch { await removeBox(name, { scope: 'shared' }); }
+    }
+    let kept = true;                                                    // never remove a workspace that was there before
+    try {
+      net.use(name, spec);
+      kept = await store.make(name, owner, spec);
+      await docker('POST', `/containers/create?name=${name}`, boxConfig(name, owner, spec));
+      await docker('POST', `/containers/${name}/start`);
+      return await docker('GET', `/containers/${name}/json`);
+    } catch (e) {
+      await removeBox(name, { scope: kept ? 'shared' : spec.scope }).catch(() => {});
+      throw e;
+    }
   }
   // Runs once for every start of a sandbox's container (also after this runner restarted: every step can be repeated).
   async function prepare(name, spec) {

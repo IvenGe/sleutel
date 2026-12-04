@@ -190,8 +190,10 @@ running `install.sh` again does not make every environment install its packages 
 
 - Every sandbox runs as non-root uid 1000 with all capabilities dropped, `no-new-privileges`, a read-only system
   and no setuid programs. Memory, CPU, the number of processes and the size of a file are limited.
-- A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. A sandbox is
-  removed after its idle time, unless a background job is still running in it.
+- A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. Sandboxes are
+  made and started one at a time, so commands that come at the same moment cannot pass these limits together, and
+  without an answer from Docker about the server's memory no sandbox is made. A sandbox is removed after its idle
+  time, unless a background job is still running in it.
 - **No network** sandboxes have no network interface. **Limited** ones have none either: they get a unix socket to
   `sleutel_egress`, which lets a connection through only when the host is on the list of that sandbox and resolves
   to a public address. What it refuses is shown in the chat and told to the model. **Open** sandboxes are on a

@@ -308,6 +308,15 @@ t('at most three sandboxes per person: the one unused longest makes room', async
   assert.strictEqual((await run('cat /workspace/f', { session: 'chat-a' })).stdout, 'hi\n', 'a was kept');
 });
 
+t('the first commands of eight chats at the same moment make no more than three sandboxes', async () => {
+  await post('stop', { owner: ME, wipe: true });
+  const answers = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(i => post('run', { owner: ME, session: `chat-at-once-${i}`, command: 'echo hi' })));
+  const have = (await post('status', { owner: ME })).json.sandboxes;
+  assert.ok(have.length <= 3, JSON.stringify(have));
+  for (const a of answers) assert.ok(a.status === 200 || (a.status === 429 && /All 3 of your sandboxes are running a command/.test(a.json.error)), JSON.stringify(a.json));
+  await post('stop', { owner: ME, wipe: true });
+});
+
 // The runner looks once a minute; in this run a sandbox counts as unused after 12 seconds.
 t('sandboxes that are not used are removed', { slow: true, timeout: 240000 }, async () => {
   await run('job start work sleep 100', { session: 'chat-busy' });
