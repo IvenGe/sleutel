@@ -180,6 +180,28 @@ test('every event that is told is listened to, and every event that is listened 
   assert.deepStrictEqual(untold, [], 'listened to, but nothing tells that name (is it spelt the same where it is told?):\n  ' + untold.join('\n  '));
 });
 
+// A setting that a module adds to S while it loads gets its place among the keys of S in the order the modules load in,
+// and that order changes with every import. The order of the keys counts: sync compares the settings as text to see
+// whether they changed here, so another order makes every device send its settings once more, over what was changed on
+// another device. So core/settings.js gives each of them its place, in the order they always had. A statement at the
+// start of a line is one its module runs while it loads; one that assigns S.<name> adds that setting.
+test('the settings that modules add while they load have a fixed place in core/settings.js', () => {
+  const line = linesOf('core/settings.js').find(l => /^for \(const k of \[[^\]]*\]\) if \(!\(k in S\)\) S\[k\] = undefined;$/.test(l));
+  assert.ok(line, 'core/settings.js no longer gives the settings of the features their place with the line this test knows');
+  const placed = [...line.matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.deepStrictEqual(placed.slice(0, 6), ['voice', 'spend', 'sandbox', 'prompts', 'mask', 'council'],
+    'the first six keep the order they had before the front end was split into modules; a setting added later goes at the end');
+  const added = [];
+  for (const f of files) if (f !== 'core/settings.js') linesOf(f).forEach((l, i) => {
+    if (!/^\S/.test(l) || /^(\/\/|\/\*|(export\s+)?(default\s+)?(async\s+)?function\b)/.test(l)) return;
+    for (const m of l.split('=>')[0].matchAll(/\bS\.([A-Za-z_$][\w$]*)\s*(?:\?\?|\|\||&&)?=(?!=)/g)) added.push(`${m[1]} (${f}:${i + 1})`);
+  });
+  assert.ok(added.length > 0, 'this test no longer finds the settings that modules add while they load');
+  const loose = added.filter(a => !placed.includes(a.split(' ')[0]));
+  assert.deepStrictEqual(loose, [], 'these settings are added while their module loads, so their place among the keys changes with the imports.\n' +
+    'Add their names at the end of the list in core/settings.js:\n  ' + loose.join('\n  '));
+});
+
 test('the page preloads every module, and nothing that is not there', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const pre = [...html.matchAll(/<link rel="modulepreload" href="\/app\/([^"]+)">/g)].map(m => m[1]).sort();
