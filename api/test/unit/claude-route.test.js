@@ -39,11 +39,12 @@ async function anthropic(answer = (req, res) => req.on('end', () => { res.writeH
 const whole = req => new Promise(r => (req.readableEnded ? r() : req.on('end', r)));
 
 // The API with only this part in it. key: the key of the site (default KEY; given as undefined, there is none).
-// s.who: who is signed in (empty: nobody). s.logs: what the API wrote in its log.
+// modules: what makes the calls to Anthropic (default node's http and https). s.who: who is signed in (empty:
+// nobody). s.logs: what the API wrote in its log.
 async function site(options = {}) {
-  const { upstream, maxBody = 1000, allowed = () => true, connectMs, silentMs } = options, key = 'key' in options ? options.key : KEY;
+  const { upstream, maxBody = 1000, allowed = () => true, connectMs, silentMs, modules = { http, https } } = options, key = 'key' in options ? options.key : KEY;
   const s = { who: 'ann@example.com', logs: [] }, router = createRouter(), log = (...a) => s.logs.push(a.map(String).join(' '));
-  for (const route of createClaudeRoute({ key, upstream, maxBody, allowed, log, connectMs, silentMs }).routes) router.add(...route);
+  for (const route of createClaudeRoute({ ...modules, key, upstream, maxBody, allowed, log, connectMs, silentMs }).routes) router.add(...route);
   const handle = createApp({ whoIs: async () => { if (!s.who) throw new Error('no token'); return s.who; }, openAccount: email => ({ dir: '/users/' + email }),
     readBody: createBodyReader(maxBody), findRoute: router.find, publicPages: [] });
   const server = http.createServer(listener(handle, log));
@@ -80,14 +81,11 @@ const own = headers => Object.fromEntries(Object.entries(headers).filter(([k]) =
 
 test('the address of Anthropic is its own, unless another is given', LIMIT, async () => {
   assert.equal(createClaudeRoute.UPSTREAM, 'https://api.anthropic.com/v1');
-  // The real service is never called: the request is caught on its way out.
-  const asked = [], real = https.request;
-  https.request = (url, options) => { asked.push(String(url)); const r = new EventEmitter(); Object.assign(r, { setTimeout() {}, end() { setImmediate(() => r.emit('error', Object.assign(new Error('caught'), { code: 'ECONNREFUSED' }))); }, destroy() {} }); return r; };
-  try {
-    const s = await site({});
-    const r = await ask(s, 'GET', '/api/anthropic/v1/models?limit=100');
-    assert.equal(r.status, 502);
-  } finally { https.request = real; }
+  // The real service is never called: the part is handed a stand-in for https that writes the call down and fails it.
+  const asked = [], caught = { request(url) { asked.push(String(url)); const r = new EventEmitter(); Object.assign(r, { setTimeout() {}, end() { setImmediate(() => r.emit('error', Object.assign(new Error('caught'), { code: 'ECONNREFUSED' }))); }, destroy() {} }); return r; } };
+  const s = await site({ modules: { http, https: caught } });
+  const r = await ask(s, 'GET', '/api/anthropic/v1/models?limit=100');
+  assert.equal(r.status, 502);
   assert.deepEqual(asked, ['https://api.anthropic.com/v1/models?limit=100']);
 });
 

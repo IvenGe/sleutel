@@ -17,6 +17,8 @@ module.exports = function readConfig(env) {
     bases: { anthropic: env.BASE_ANTHROPIC || 'https://api.anthropic.com/v1', openai: env.BASE_OPENAI || 'https://api.openai.com/v1', deepseek: env.BASE_DEEPSEEK || 'https://api.deepseek.com' },
     // Keys of the site itself: a scheduled task uses one when the user saved no key for that service.
     siteKeys: { anthropic: env.SITE_ANTHROPIC_KEY },
+    // Messages to Claude a minute per person with the key of the site (lib/claude-route.js); at least one.
+    anthropicPerMinute: Math.max(1, parseInt(env.SITE_ANTHROPIC_PER_MINUTE, 10) || 60),
     scheduler: !env.NO_SCHEDULER,
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');

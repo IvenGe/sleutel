@@ -5,8 +5,6 @@
 // list of models and a message), three headers of the caller, a body no larger than the API takes, and of the
 // answer its status, three headers and the body as it comes. Without a key, everything here is "not included".
 // Not here: who may sign in (auth.js) and the guard against other websites (app.js); a call gets here after both.
-const http = require('http');
-const https = require('https');
 
 const UPSTREAM = 'https://api.anthropic.com/v1';
 // The caller's headers that go on. Its cookies, the token of Cloudflare Access and a key of its own stay here.
@@ -23,11 +21,12 @@ function failed(res, status, type, message, headers = {}) {
   res.end(JSON.stringify({ type: 'error', error: { type, message } }));
 }
 
-// key: the key of the site (none: Claude is not included). upstream: where Anthropic's API is. maxBody: the most a
-// body may hold. allowed(email): may this person make one more call now? log: where failures are told; it never
-// gets a body or the key. connectMs: how long making the connection may take; silentMs: how long the connection
-// may then be silent (a long answer that is not streamed is silent until it is whole).
-function createClaudeRoute({ key, upstream = UPSTREAM, maxBody, allowed, log = () => {}, connectMs = 15000, silentMs = 300000 }) {
+// http, https: what makes the call to Anthropic (node's modules). key: the key of the site (none: Claude is not
+// included). upstream: where Anthropic's API is. maxBody: the most a body may hold. allowed(email): may this person
+// make one more call now? log: where failures are told; it never gets a body or the key. connectMs: how long making
+// the connection may take; silentMs: how long the connection may then be silent (a long answer that is not streamed
+// is silent until it is whole).
+function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, allowed, log = () => {}, connectMs = 15000, silentMs = 300000 }) {
   if (!key) return { routes: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, /^\/anthropic(?:\/.*)?$/, ({ reply }) => reply(404, { error: 'not included' })]) };
   const cap = Number.isFinite(maxBody) && maxBody > 0 ? maxBody : 100 * 1024 * 1024, base = String(upstream).replace(/\/+$/, '');
 

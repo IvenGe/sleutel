@@ -59,8 +59,8 @@ for (const part of [auth, storage, kb, pages, tasks, shares, audit, sandbox]) fo
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE calls a minute (default 60).
-const claude = createClaudeRoute({ key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
-  allowed: createLimiter({ max: Math.max(1, parseInt(process.env.SITE_ANTHROPIC_PER_MINUTE, 10) || 60), now }) });
+const claude = createClaudeRoute({ http, https, key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
+  allowed: createLimiter({ max: config.anthropicPerMinute, now }) });
 for (const route of claude.routes) router.add(...route);
 
 if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
