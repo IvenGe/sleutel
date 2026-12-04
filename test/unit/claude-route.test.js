@@ -121,11 +121,12 @@ test('while it is open, the page keeps the road it used before and claims nothin
 });
 
 test('the hand-made road says no and the API\'s road cannot be reached: meanwhile the API\'s road is the one a call takes', LIMIT, async () => {
-  const { r } = await route({ [HAND]: A.page, [API]: [A.status(502), A.notIncluded] });
+  const { r, asked } = await route({ [HAND]: A.page, [API]: [A.status(502), A.notIncluded] });
   assert.equal(await r.find(), 'asking');
   assert.equal(r.road('').base, API);
   assert.equal(await r.find(), 'none');
   assert.equal(r.road(''), null);
+  assert.deepEqual(asked(), [HAND, API, API].map(b => b + '/models?limit=100'), 'a road that said no is not asked again');
 });
 
 test('a road that says nothing within its time is left open, and the next road is still asked', LIMIT, async () => {
