@@ -48,6 +48,7 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `GET /api/sync`, `POST /api/batch` | Fetch and upload chats |
 | `PUT /api/settings`, `PUT /api/projects` | Store settings / projects |
 | `GET /api/kb` | Knowledge base (project files) |
+| `POST /api/anthropic/v1/messages`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
 | `GET/PUT /api/tasks`, `POST /api/tasks/:id/run` | Scheduled prompts (hourly/daily/weekdays/weekend, time-zone aware). They run on the server and append the answer to a chat. |
 | `GET /api/shares`, `POST /api/share`, `DELETE /api/share/:id` | Public read-only share links |
@@ -58,6 +59,8 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth).
+`SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
+`SITE_ANTHROPIC_PER_MINUTE` calls a minute per person (default 60): see [Claude included](#claude-included).
 
 ## The sandbox computer
 
@@ -259,8 +262,42 @@ What was added by hand on the server stays:
   it an empty value in that file (`NAME=`). When there is no `sleutel_api` container to ask, the settings come from
   the copy the last run kept in its backup (`api.env`), and the script says so.
 - An existing nginx vhost is left alone, so a `location /anthropic/` block that proxies to `api.anthropic.com` with
-  a site-wide `x-api-key` ("Anthropic included") stays. `--nginx` writes the vhost of this repository over it; the
-  old one is in the backup.
+  a site-wide `x-api-key` stays, and the page keeps using it (see [Claude included](#claude-included)). `--nginx`
+  writes the vhost of this repository over it; the old one is in the backup.
+
+### Claude included
+
+The people who use the site can use Claude without a key of their own, with a key of the site. To switch that on,
+add the line `SITE_ANTHROPIC_KEY=sk-ant-...` to `/etc/sleutel/api.env` (make the file readable for root only:
+`chmod 600 /etc/sleutel/api.env`) and run `bash install.sh`. Nothing has to be added to the vhost: the API passes
+the page's calls to Claude on itself, under `/api/`, which every vhost of `install.sh` already sends to it.
+
+What that means:
+
+- Everyone who can sign in (everyone Cloudflare Access lets in, or only the addresses in `ALLOWED_EMAILS` when that
+  is set) uses that key, and what they ask Claude is paid from the account of the key. Claude works in the page
+  without a key, and Settings says that a key is included for everyone on the site. Scheduled tasks of people
+  without a key of their own use it too.
+- The key stays on the server. The API passes on two calls only, the list of models and a message
+  (`/api/anthropic/v1/models` and `/api/anthropic/v1/messages`), and of what the browser sends only the body and
+  three headers (`content-type`, `anthropic-version`, `anthropic-beta`): cookies and the token of Cloudflare Access
+  stay on the server. An answer is passed on as it comes. Per person at most `SITE_ANTHROPIC_PER_MINUTE` calls a
+  minute go through (default 60).
+- Somebody who saves a key of their own in Settings uses that key, and their calls go from the browser straight to
+  `api.anthropic.com`, not through the site.
+
+To switch it off, give the key an empty value in that file (`SITE_ANTHROPIC_KEY=`) and run the installer again
+(and take a hand-made `/anthropic/` block out of the vhost, when it has one).
+Without the key, Anthropic is a service like the others in the page: Claude needs a key of one's own, and
+nothing says that one is included.
+
+The page finds out what the site offers every time it loads: it asks a hand-made `/anthropic/` route first, then
+the API's own road. A server with a hand-made `location /anthropic/` block therefore keeps working as before, and
+that block wins when both are there. With `SITE_ANTHROPIC_KEY` set the block is not needed any more; taking it out
+(or writing the vhost again with `--nginx`) lets the API's road do the work, which passes on less of what the
+browser sends (a hand-made block passes on its cookies, the token of Cloudflare Access among them, unless it
+clears them) and limits the calls per person. At the end of every run the installer says how Claude is included,
+or that it is not.
 
 ### The page
 

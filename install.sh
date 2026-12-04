@@ -138,6 +138,15 @@ check_api() {
     echo "!! sleutel_api runs with DEV_EMAIL: it takes everyone who reaches it for that user, without a login. That is for"
     echo "   testing on your own computer. To take it away, put the line DEV_EMAIL= in $ETC/api.env and run this script again."
   fi
+  # Whether everyone who can sign in may use Claude without a key of their own (README: "Claude included"). The page
+  # tries a hand-made /anthropic/ route of the vhost first, and the API's own road (SITE_ANTHROPIC_KEY) after it.
+  if grep -qE '^[[:space:]]*location[[:space:]]+/anthropic/' "$CONF/sleutel.conf" 2>/dev/null; then
+    echo "  Claude: included through the hand-made /anthropic/ route of the vhost (the page uses it before SITE_ANTHROPIC_KEY)"
+  elif [ -n "$(docker exec sleutel_api printenv SITE_ANTHROPIC_KEY 2>/dev/null || true)" ]; then
+    echo "  Claude: included for everyone who can sign in, with the key of the site (SITE_ANTHROPIC_KEY)"
+  else
+    echo "  Claude: not included; everyone needs an Anthropic key of their own (to include it, see \"Claude included\" in the README)"
+  fi
 }
 
 # The sandbox, the way the app uses it: through sleutel_api's connection to the runner, as a user of its own.
