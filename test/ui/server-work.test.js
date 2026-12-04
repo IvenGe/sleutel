@@ -92,3 +92,40 @@ test('a chat that another device deleted: sharing it says so, and stopping its l
   assert.deepEqual((await api('GET', '/shares')).shares, []);
   await seen('the deleted chats to leave the sidebar', () => !document.querySelector('.chat-more[aria-label="Options for Peonies"], .chat-more[aria-label="Options for Tulips"]'));
 });
+
+/* ================= what scheduled tasks cost ================= */
+
+test('what scheduled tasks cost on the server is in Usage & costs and counts for the budget; what the key of the site paid is shown apart', async () => {
+  await ui.sl(() => { window.__sl.S.spend.budget = 10; window.__sl.saveSettings(); });
+  await api('PUT', '/tasks', { tasks: [{ id: 'task-costly', title: 'Costly', prompt: 'say: costly', time: '08:00', repeat: 'daily', tz: await zone(), provider: 'anthropic', model: 'claude-sonnet-5', web: false, enabled: false }] });
+  const run = async () => { await api('POST', '/tasks/task-costly/run', {}); await until(async () => (await api('GET', '/tasks')).tasks[0].lastResult === 'ok', 'a run of the task'); };
+  const usage = () => ui.page.evaluate(() => ({ big: Object.fromEntries([...document.querySelectorAll('#setUsage .pn-big > div')].map(d => [d.querySelector('span').textContent, d.querySelector('b').textContent])),
+    table: [...document.querySelectorAll('#setUsage .pn-table tr')].slice(1).map(r => [...r.querySelectorAll('td')].map(td => td.textContent)), notes: [...document.querySelectorAll('#setUsage .pn-note')].map(p => p.textContent) }));
+  const SITE = 'Scheduled tasks also asked a model 1 time this month with the API key of this Sleutel server, about $18.00. Whoever runs the server pays for that, so it is not in your costs or your budget.';
+
+  await run();      // the user saved no key of their own: the key of the site pays
+  await ui.sl(() => window.__sl.openCosts());
+  await seen('the costs with what the server counted', s => document.getElementById('setUsage').innerText.includes(s), SITE);
+  let u = await usage();
+  assert.equal(u.big['this month'], '$0.000'); assert.deepEqual(u.table, [['Nothing used yet this month.']]); assert.ok(u.notes.includes(SITE));
+  assert.equal(await ui.sl(() => window.__sl.S.spend.warned), undefined);      // over the budget of $10, but not with money of the user
+
+  await ui.page.keyboard.press('Escape');
+  await ui.sl(() => { window.__sl.S.keys.anthropic = 'sk-own-key'; window.__sl.saveSettings(); }); await push();
+  await until(async () => { const s = await api('GET', '/sync?since=0'); return s.settings.data.keys && s.settings.data.keys.anthropic === 'sk-own-key'; }, 'the key of the user on the server');
+  for (let k = 0; k < 3; k++) await run();      // on the key of the user now: $18 each
+  await ui.reload();      // a page that starts asks the server what the tasks cost, and warns
+  await toast(/^You passed your monthly budget of \$10\.00 \(now \$54\.00\)\.$/);
+  await ui.sl(() => window.__sl.openCosts());
+  await seen('the costs of the tasks', () => document.querySelectorAll('#setUsage .pn-table td').length === 5);
+  u = await usage();
+  assert.equal(u.big['this month'], '$54.00'); assert.deepEqual(u.table.map(r => r.slice(1)), [['3', '3,000,000', '3,000,000', '$54.00']]);
+  assert.ok(u.notes.some(n => n.endsWith('Scheduled tasks cost $54.00 of this month.')), u.notes.join('\n')); assert.ok(u.notes.includes(SITE));
+  assert.ok(u.notes.includes('$54.00 of your $10.00 monthly budget'));
+
+  // Reset clears the count of the server as well: otherwise the costs would be back at the next look.
+  await ui.page.click('#setUsage .pn-foot button:has-text("Reset")'); await question(); await ui.page.click('#cfYes');
+  await until(async () => { const s = await api('GET', '/spend'); return !Object.keys(s.days).length && !Object.keys(s.siteDays).length; }, 'the count of the server to be cleared');
+  await seen('empty costs', s => { const t = document.getElementById('setUsage').innerText; return t.includes('Nothing used yet this month.') && !t.includes(s); }, SITE);
+  await ui.page.keyboard.press('Escape');
+});
