@@ -9,7 +9,7 @@ import { WANTS_FILE } from './system.js';
 export const routerModel = () => { const l = modelList('local'); return (l.find(m => m.id === S.saveLocal) || l[0] || { id: '' }).id; };
 export const describe = (p, id) => { const t = tierOf(id); return `${t === 1 ? 'small, cheap and fast' : t === 2 ? 'mid-sized, medium price' : 'large, strongest, most expensive'}${toolsOk(p) ? ', can search the web' : ', no web search'}`; };
 function routerPrompt(options) {
-  const lines = options.map((o, i) => `${i + 1}. "${o.key}" — ${o.prov === 'local' ? 'runs on the user\'s own computer: free and private, but no internet, limited reasoning, knowledge may be out of date' : `${PROVIDERS[o.prov].name} cloud model, ${describe(o.prov, o.model)}`}`);
+  const lines = options.map((o, i) => `${i + 1}. "${o.key}" — ${PROVIDERS[o.prov].onDevice ? 'runs on the user\'s own computer: free and private, but no internet, limited reasoning, knowledge may be out of date' : `${PROVIDERS[o.prov].name} cloud model, ${describe(o.prov, o.model)}`}`);
   return `You are the router of a chat app. The user allows only these models, listed from cheapest to most expensive:
 ${lines.join('\n')}
 
@@ -26,7 +26,7 @@ const BRIEF_PROMPT = `You shorten a chat conversation so that another AI model c
 Keep every fact, decision, name, number, requirement, preference and open question. Keep short code, commands and exact wording the user may refer to literally; describe long code or documents briefly (what they are, what they do, what was changed). Drop greetings, repetition and wording that adds nothing. Do not answer the user. Do not add anything new.
 Write in the language of the conversation, as plain notes, at most about 250 words.`;
 export function allowedOptions() {
-  if (!Array.isArray(S.allowed)) S.allowed = modelList(S.provider === 'local' ? PIDS.find(ready) || 'anthropic' : S.provider).map(m => keyOfModel(S.provider === 'local' ? PIDS.find(ready) || 'anthropic' : S.provider, m.id));
+  if (!Array.isArray(S.allowed)) S.allowed = modelList(PROVIDERS[S.provider].onDevice ? PIDS.find(ready) || 'anthropic' : S.provider).map(m => keyOfModel(PROVIDERS[S.provider].onDevice ? PIDS.find(ready) || 'anthropic' : S.provider, m.id));
   const opts = [];
   if (ready('local') && routerModel()) opts.push({ key: routerModel(), prov: 'local', model: routerModel(), tier: 0, cost: -1 });
   S.allowed.forEach(k => { const cut = k.indexOf('::'), p = k.slice(0, cut), id = k.slice(cut + 2); if (PIDS.includes(p) && ready(p) && allModels(p).some(m => m.id === id) && !opts.some(o => o.key === id)) opts.push({ key: id, prov: p, model: id, tier: tierOf(id), cost: COST[p] == null ? 9 : COST[p] }); });
@@ -41,9 +41,9 @@ export async function routeQuestion(history, signal, options) {
   let d = null; const m = text.match(/\{[\s\S]*?\}/); if (m) { try { d = JSON.parse(m[0]); } catch {} }
   const word = String((d && (d.model || d.route)) || text).toLowerCase();
   let pick = options.find(o => o.key.toLowerCase() === word.trim()) || options.filter(o => word.includes(o.key.toLowerCase())).sort((x, y) => y.key.length - x.key.length)[0];
-  if (!pick && /\blocal\b/i.test(word) && options[0].prov === 'local') pick = options[0];
+  if (!pick && /\blocal\b/i.test(word) && PROVIDERS[options[0].prov].onDevice) pick = options[0];
   if (!pick) pick = options[options.length - 1];                                       // anything unclear goes to the strongest allowed model
-  return { pick, web: pick.prov !== 'local' && !!(d ? d.web : /web|internet|search/i.test(text)), reason: String((d && d.reason) || '').slice(0, 120) };
+  return { pick, web: !PROVIDERS[pick.prov].onDevice && !!(d ? d.web : /web|internet|search/i.test(text)), reason: String((d && d.reason) || '').slice(0, 120) };
 }
 const roughTokens = t => Math.ceil(t.length / 4);
 const REFERS_BACK = /\b(that|this|it|those|above|previous|last|again|dat|dit|deze|die|daar\w*|hier\w*|ervan|erin|bovenstaande|vorige|laatste|opnieuw|het)\b/i;

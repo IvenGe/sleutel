@@ -1,7 +1,7 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, firstChoice, parseArgs, same, showCommand, wholeAnswer } from './shared.js';
+import { dataUrl, firstChoice, parseArgs, readAnswer, same } from './shared.js';
 
 const messagesOf = (list, provider) => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim()))).map(m => {
   if (m.role === 'assistant') return { role: 'assistant', content: answerOf(m) };
@@ -37,7 +37,7 @@ function start(ctx) {
       const ch = ev.choices && ev.choices[0]; if (!ch) return;
       const d = ch.delta || {}, rc = d.reasoning_content || d.reasoning;
       if (Array.isArray(d.tool_calls)) d.tool_calls.forEach(tc => {
-        const k = tc.index || 0, c = wanted[k] || (wanted[k] = { id: '', name: '', args: '', st: reply.step(commandStep()) });
+        const k = tc.index || 0, c = wanted[k] || (wanted[k] = { id: '', name: '', args: '', st: reply.call() });
         if (tc.id) c.id = tc.id;
         if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c.args += tc.function.arguments; }
         reply.repaint();
@@ -49,7 +49,7 @@ function start(ctx) {
     // A stream may end without a finish reason after tool calls, and at a service that is known to leave it out.
     complete: () => !!stop || !!provider.quietEnd || wanted.length > 0,
     calls: () => wanted.filter(Boolean).map(c => {
-      const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask);
+      const input = parseArgs(c.args); reply.show(c.st, input);
       return { id: c.id, name: c.name, input, st: c.st };
     }),
     answer(calls, results, text) {
@@ -71,11 +71,7 @@ function ask(q) {
     // A quick call has always gone out without "stream": false, and with what the provider says makes it quick.
     body: { model: q.model, ...(q.quick ? {} : { stream: false }), ...(q.temperature != null ? { temperature: q.temperature } : {}),
       ...(q.limit ? { max_tokens: q.limit } : {}), messages: [{ role: 'system', content: q.system }, ...asked], ...(q.quick ? q.provider.quick : {}) },
-    read(j) {
-      if (!q.strict) return wholeAnswer(j, q.quick);
-      const u = j.usage || {};
-      return { text: firstChoice(j), usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0 } };
-    },
+    read(j) { const u = j.usage || {}; return readAnswer({ in: u.prompt_tokens || 0, out: u.completion_tokens || 0 }, () => firstChoice(j)); },
   };
 }
 

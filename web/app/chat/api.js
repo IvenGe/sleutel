@@ -2,22 +2,25 @@
 // service means in plain words.
 import { PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, S } from '../core/settings.js';
-import { splitThink } from '../core/message.js';
-import { formatFor } from './formats/index.js';
+import { formatFor, wholeAnswer } from './formats/index.js';
 
 export const headers = (p, key) => PROVIDERS[p].headers(key);
 // One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
-// thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,
-// temperature, quick, strict), and signal to give up. An answer that is an error is thrown, as apiError makes it; with
-// quiet, at once and with its status only, without reading it (for a caller that only needs to know that it failed).
-export async function ask(p, q) {
-  const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
-  const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
-  if (!res.ok) throw q.quiet ? Object.assign(new Error(`Request failed (${res.status})`), { status: res.status, provider: p }) : await apiError(res, p);
-  const got = call.read(await res.json());
-  // A text that is no string (a server may send it in parts) goes on as it came: the caller fails on it as it always
-  // has, after it took the tokens.
-  return { text: typeof got.text === 'string' ? splitThink(got.text).text : got.text, usage: got.usage };
+// thinking some models write into it. question: what the format writes the question from (see chat/formats/index.js:
+// model, system, text or messages with mask, room, limit, temperature, quick), and
+//   strict   the answer counts only in the shape of the format it was asked in (the helpers that ask the local model
+//            have always read it so); without it, the answer is read as the page has always read one (wholeAnswer)
+//   quiet    an answer that is an error is thrown at once, with its status only, without reading it (for a caller
+//            that only needs to know that it failed)
+//   signal   to give up
+// An answer that is an error is thrown, as apiError makes it. An answer whose text cannot be read is thrown too, with
+// the tokens it cost (error.usage).
+export async function ask(p, { strict, quiet, signal, ...question }) {
+  const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...question, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
+  const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal });
+  if (!res.ok) throw quiet ? Object.assign(new Error(`Request failed (${res.status})`), { status: res.status, provider: p }) : await apiError(res, p);
+  const answer = await res.json();
+  return strict ? call.read(answer) : wholeAnswer(answer, question.quick);
 }
 export async function apiError(res, p) {
   let detail = '';

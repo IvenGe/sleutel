@@ -9,7 +9,8 @@
 //   noPdf(name)    it cannot read a PDF: the text the model gets in its place
 //   quietEnd       its streams do not always say why they stopped, so a stream that just ends is a whole reply
 //   reasoningBack  it wants the thinking of a round handed back together with the results of the tools
-//   quick          what makes a short one-off call quick here (the name of a chat is asked that way)
+//   quick          the fields, in its format, that make a short one-off call quick here (the name of a chat is asked
+//                  that way); every format adds them to such a call
 
 const JSON_BODY = { 'content-type': 'application/json' };
 const bearer = key => key ? { ...JSON_BODY, 'authorization': 'Bearer ' + key } : { ...JSON_BODY };   // a local server often wants no key at all

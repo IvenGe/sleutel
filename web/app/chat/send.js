@@ -167,12 +167,15 @@ export async function runAssistant(chat, opts = {}) {
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
     const tools = sbx ? [RUN_TOOL] : [];
+    // The one tool the page runs is the sandbox's: a call of it is shown as the command, with the private values the
+    // mask took out put back.
     const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
+      call: () => step({ t: 'cmd', command: '' }), show: (st, input) => { st.command = unmaskText(chat, String(input.command || '')); },
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
     const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
     const wire = format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
-      mask: part => maskMessages(chat, prov, part), unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+      mask: part => maskMessages(chat, prov, part), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     const tries = wire.variants(effort), okKey = `${format.id}:${model}:${effort}`;
     let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1);

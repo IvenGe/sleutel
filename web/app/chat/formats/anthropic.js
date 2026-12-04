@@ -1,7 +1,7 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, pretty, same, showCommand, wholeAnswer } from './shared.js';
+import { pretty, readAnswer, same } from './shared.js';
 
 const messagesOf = list => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
   .map(m => ({ role: m.role, content: m.content.map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: b.type, source: b.source }).filter(b => b.type !== 'text' || b.text.trim()) }))
@@ -48,7 +48,7 @@ function start(ctx) {
         if (b.type === 'thinking') b._step = reply.step({ t: 'think', text: b.thinking || '' });
         else if (b.type === 'server_tool_use') b._step = byId[b.id] = reply.step(b.name === 'web_search' ? { t: 'search', query: '', results: [] } : { t: 'tool', server: '', name: b.name, input: '' });
         else if (b.type === 'mcp_tool_use') b._step = byId[b.id] = reply.step({ t: 'tool', server: b.server_name || '', name: b.name, input: '' });
-        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.step(commandStep());
+        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.call();
         else if (b.type === 'web_search_tool_result') { const st = byId[b.tool_use_id]; if (st) { if (Array.isArray(b.content)) st.results = b.content.filter(r => r.type === 'web_search_result').map(r => ({ title: r.title || r.url, url: r.url })); else st.error = (b.content && b.content.error_code) || 'error'; st.done = true; } reply.repaint(); }
         else if (b.type === 'mcp_tool_result') { const st = byId[b.tool_use_id]; if (st) { st.output = (Array.isArray(b.content) ? b.content.map(c => c.text || '').join('\n') : String(b.content || '')).slice(0, 4000); st.error = b.is_error ? 'error' : ''; st.done = true; } reply.repaint(); }
         else if (b.type === 'text' && b.text) reply.text(b.text);
@@ -64,10 +64,11 @@ function start(ctx) {
       else if (ev.type === 'content_block_stop') {
         const b = blocks[ev.index]; if (!b) return;
         if (b._json) { try { b.input = JSON.parse(b._json); } catch {} }
-        if (b._step && b._step.t === 'search') b._step.query = (b.input && b.input.query) || '';
+        // The step of a tool the page runs is the page's own: it is told the input, and shows it as it likes.
+        if (b.type === 'tool_use') { if (!b.input) b.input = {}; reply.show(b._step, b.input); }
+        else if (b._step && b._step.t === 'search') b._step.query = (b.input && b.input.query) || '';
         else if (b._step && b._step.t === 'tool') b._step.input = pretty(b.input);
-        else if (b._step && b._step.t === 'cmd') { if (!b.input) b.input = {}; showCommand(b._step, b.input, ctx.unmask); }
-        if (b._step && b._step.t === 'think') b._step.done = true;
+        else if (b._step && b._step.t === 'think') b._step.done = true;
         reply.repaint();
       }
       else if (ev.type === 'message_delta') {
@@ -94,12 +95,12 @@ function ask(q) {
   const asked = q.text != null ? [{ role: 'user', content: q.text }] : (q.mask || same)(messagesOf(q.messages));
   return {
     url: q.base + '/messages', headers: q.headers,
-    body: { model: q.model, max_tokens: q.limit || q.room, ...(q.temperature != null ? { temperature: q.temperature } : {}), system: q.system, messages: asked },
+    body: { model: q.model, max_tokens: q.limit || q.room, ...(q.temperature != null ? { temperature: q.temperature } : {}), system: q.system, messages: asked,
+      ...(q.quick ? q.provider.quick : {}) },
     read(j) {
-      if (!q.strict) return wholeAnswer(j, q.quick);
       const u = j.usage || {};
-      return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''),
-        usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };
+      return readAnswer({ in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 },
+        () => (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''));
     },
   };
 }

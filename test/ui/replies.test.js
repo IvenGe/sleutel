@@ -46,6 +46,7 @@ const titled = async scene => {
 const spent = async () => ({ spend: await ui.sl(() => Object.values(window.__sl.S.spend.days).reduce((all, day) => ({ ...all, ...day }), {})) });
 const attach = async files => { await page.setInputFiles('#file', files); await page.waitForFunction(n => document.querySelectorAll('#chips .chip').length === n, files.length); };
 const AGENTS = { council: { on: true, rounds: 1, mix: false }, spend: { days: {}, budget: 0 } };
+const MASKED = { mask: { on: true, detect: false, words: ['Jan Peeters'] } };      // the name is masked without asking a local model
 const run = (n, command) => [A.start(), A.block(0, { type: 'tool_use', id: `toolu_${n}`, name: 'run_command', input: {} }, A.json(JSON.stringify({ command }))), A.end('tool_use', 1)];
 
 // A scene: the settings, what the user says (one message unless told otherwise) and the answers, one per request.
@@ -169,6 +170,23 @@ const SCENES = [
     digest: ({ asked, ran, replies }) => ({ requests: asked.length, last: asked[asked.length - 1].slice(-2), ran: ran.map(r => r.command), replies: replies.map(m => ({ ...m, steps: m.steps.slice(-3), stepCount: m.steps.length })) }) },
   { name: 'local: errors of a local server, in its own words', model: LOCAL, say: ['One.', 'Two.', 'Three.'], answers: [
     { status: 500, json: { error: { message: 'The model crashed.' } } }, { status: 404, json: { error: { message: 'No such model.' } } }, { status: 400, json: {} }] },
+  // A command with a private value in it is shown, and run, with the value put back; so is a call of a tool that does
+  // not exist, and one that is not run.
+  { name: 'anthropic: the privacy mask: commands with a private value, one of a tool that does not exist, one that is not run', model: ANTHROPIC, set: { ...COMPUTER, ...MASKED },
+    say: ['Ask Jan Peeters.'], answers: [
+      [A.start(), A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo ⟦NAME-1⟧"}')),
+        A.block(1, { type: 'tool_use', id: 'toolu_2', name: 'other_tool', input: {} }, A.json('{"command":"cat ⟦NAME-1⟧"}')), A.end('tool_use', 4)],
+      [A.start(), A.block(0, { type: 'text', text: '' }, A.text('Done for ⟦NAME-1⟧.')),
+        A.block(1, { type: 'tool_use', id: 'toolu_3', name: 'run_command', input: {} }, A.json('{"command":"echo ⟦NAME-1⟧ never"}')), A.end('end_turn', 2)]] },
+  { name: 'deepseek: the privacy mask: commands with a private value, one of a tool that does not exist', model: DEEPSEEK, set: { ...COMPUTER, ...MASKED }, say: ['Ask Jan Peeters.'], answers: [
+    [C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"command":"echo ⟦NAME-1⟧"}'), C.call(1, 'call_2', 'other_tool', '{"command":"cat ⟦NAME-1⟧"}')] }), C.d({}, 'tool_calls')],
+    [C.d({ content: 'Done for ⟦NAME-1⟧.' }), C.d({}, 'stop')]] },
+  { name: 'openai responses: the privacy mask: commands with a private value, one of a tool that does not exist and was not announced', model: OPENAI,
+    set: { ...COMPUTER, ...MASKED, webSearch: true }, say: ['Ask Jan Peeters.'], answers: [
+      [R.added({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '' }),
+        R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo ⟦NAME-1⟧"}' }),
+        R.done({ type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'other_tool', arguments: '{"command":"cat ⟦NAME-1⟧"}' }), R.completed(15, 5)],
+      [R.text('Done for ⟦NAME-1⟧.'), R.completed(25, 2)]] },
 
   /* ---- single questions with one whole answer ---- */
   { name: 'local: the name of a chat, with thinking written into it, in quotes and on two lines', model: LOCAL, set: { autoTitle: true }, also: titled, answers: [
@@ -185,6 +203,13 @@ const SCENES = [
     ...Array.from({ length: 3 }, () => whole({ choices: [{ message: { content: '<think>Hm.</think>An answer in choices.' } }], usage: { prompt_tokens: 5, completion_tokens: 3 } })), A.said('Final.')] },
   { name: 'anthropic: three agents answer with their text in parts: their tokens count, then they are passed over', model: ANTHROPIC, set: AGENTS, also: spent, answers: [
     ...Array.from({ length: 3 }, () => whole({ choices: [{ message: { content: [{ type: 'text', text: 'In parts.' }] } }], usage: { prompt_tokens: 5, completion_tokens: 3 } })), A.said('Final.')] },
+  // Text that is no list of blocks: a plain string, a list with a hole in it, one block on its own.
+  { name: 'anthropic: three agents answer with a text that is no list of blocks: their tokens count, then they are passed over', model: ANTHROPIC, set: AGENTS, also: spent, answers: [
+    whole({ content: 'Plain words.', usage: { input_tokens: 12, output_tokens: 6 } }), whole({ content: [null, { type: 'text', text: 'x' }], usage: { input_tokens: 5, output_tokens: 3 } }),
+    whole({ content: { type: 'text', text: 'One block.' }, usage: { input_tokens: 2, cache_read_input_tokens: 1, output_tokens: 1 } }), A.said('Final.')] },
+  { name: 'deepseek: three agents answer with a text that is no list of blocks: their tokens count, then they are passed over', model: DEEPSEEK, set: AGENTS, also: spent, answers: [
+    whole({ content: 'Plain words.', usage: { prompt_tokens: 12, completion_tokens: 6 } }), whole({ content: [null, { type: 'text', text: 'x' }], usage: { prompt_tokens: 5, completion_tokens: 3 } }),
+    whole({ content: { type: 'text', text: 'One block.' }, usage: { input_tokens: 2, output_tokens: 1 } }), [C.d({ content: 'Final.' }), C.d({}, 'stop'), C.usage(30, 3)]] },
   { name: 'anthropic: the privacy mask: the local server refuses to look for names, in the message and in a file', model: ANTHROPIC, set: { mask: { on: true, detect: true, words: [] } },
     before: async () => { await ui.use(...LOCAL); await ui.use(...ANTHROPIC); await attach([{ name: 'team.txt', mimeType: 'text/plain', buffer: Buffer.from('Contact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n') }]); },
     say: ['Piet Janssens called.'], answers: [{ status: 500, json: { error: { message: 'The local model fell over.' } } }, { status: 503, json: { error: { message: 'Still down.' } } }, A.said('Noted.')] },

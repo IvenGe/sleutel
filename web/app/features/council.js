@@ -50,8 +50,11 @@ export async function askOnce(chat, sendChat, prov, model, system, signal, maxTo
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
   const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;
-  const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => maskMessages(chat, prov, part), room: maxTokens, signal });
-  try { addSpend(prov, model, usage); } catch {}
+  const spend = usage => { try { addSpend(prov, model, usage); } catch {} };
+  // An answer that cannot be read was paid for all the same: its tokens count before the failure goes on.
+  const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => maskMessages(chat, prov, part), room: maxTokens, signal })
+    .catch(e => { if (e.usage) spend(e.usage); throw e; });
+  spend(usage);
   return text.trim();
 }
 export async function runCouncil(chat, sendChat, step, queue, signal) {

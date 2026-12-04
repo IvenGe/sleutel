@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, parseArgs, pretty, same, showCommand } from './shared.js';
+import { dataUrl, parseArgs, pretty, readAnswer, same } from './shared.js';
 
 const inputOf = list => list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
   ? { role: 'assistant', content: [{ type: 'output_text', text: answerOf(m) }] }
@@ -43,7 +43,7 @@ function start(ctx) {
         if (it.type === 'mcp_call') { st.input = pretty(it.arguments); st.output = String(it.output || '').slice(0, 4000); st.error = it.error ? 'error' : ''; }
         st.done = true; reply.repaint();
       }
-      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.step(commandStep()); reply.repaint(); }
+      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.call(); reply.repaint(); }
       else if (t === 'response.output_item.done' && ev.item && ev.item.type === 'function_call') wanted.push({ call_id: ev.item.call_id, name: ev.item.name, arguments: ev.item.arguments || '{}', st: byId[ev.item.id] });
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
@@ -54,10 +54,11 @@ function start(ctx) {
       else if (t === 'error') throw new Error(ev.message || ev.error?.message || 'The reply was interrupted.');
     },
     complete: () => true,                            // a stream that just ends is taken for a whole reply here
-    // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
+    // A call that the stream never announced gets its step only here, and that step is not told the input: it is shown
+    // once the page runs the call, as it always was.
     calls: () => wanted.map(f => {
       const input = parseArgs(f.arguments);
-      if (f.st) showCommand(f.st, input, ctx.unmask); else f.st = reply.step(commandStep());
+      if (f.st) reply.show(f.st, input); else f.st = reply.call();
       return { id: f.call_id, name: f.name, input, st: f.st };
     }),
     answer(calls, results, text) {
@@ -73,17 +74,17 @@ function start(ctx) {
 }
 
 // Nothing in the page asks a single question in this format yet: a question to OpenAI needs no tools of the service,
-// so it goes out in chat completions (see formatFor). It is here so that the three formats keep the same members. It
-// reads only the shape of its own answers.
+// so it goes out in chat completions (see formatFor). It is here so that the three formats keep the same members.
 function ask(q) {
   const asked = q.text != null ? [{ role: 'user', content: [{ type: 'input_text', text: q.text }] }] : (q.mask || same)(inputOf(q.messages));
   return {
     url: q.base + '/responses', headers: q.headers,
     body: { model: q.model, store: false, input: asked, instructions: q.system,
-      ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_output_tokens: q.limit } : {}) },
+      ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_output_tokens: q.limit } : {}), ...(q.quick ? q.provider.quick : {}) },
     read(j) {
-      const u = j.usage || {}, parts = (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []);
-      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0 } };
+      const u = j.usage || {};
+      return readAnswer({ in: u.input_tokens || 0, out: u.output_tokens || 0 },
+        () => (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []).filter(c => c.type === 'output_text').map(c => c.text || '').join(''));
     },
   };
 }

@@ -13,7 +13,7 @@
 //   base, headers        its address, and the headers with the key
 //   model                the model that answers
 //   messages             the conversation as the page keeps it: [{ role, content: [blocks] }], already shortened
-//   mask(part)           replaces private values in a part of a request; unmask(text) puts them back in a text
+//   mask(part)           replaces private values in a part of a request
 //   system               the instructions; '' for none
 //   searches             how many web searches the reply may do; 0 for no web search
 //   connectors           [{ name, url, token }]: tool servers the service calls itself
@@ -21,8 +21,11 @@
 //   maxTokens            the room for an answer, for a service that wants to be told
 //   reply                where the wire reports what it reads:
 //     text(t)              more text of the answer
-//     step(st) -> st       a new step: { t: 'think', text } | { t: 'search', query, results } | { t: 'tool', server, name, input }
-//                          | { t: 'cmd', command }; the wire fills it in further as the stream goes on
+//     step(st) -> st       a new step: { t: 'think', text } | { t: 'search', query, results } | { t: 'tool', server, name, input };
+//                          the wire fills it in further as the stream goes on
+//     call() -> st         the model begins to call a tool the page runs: the step that shows it (the page makes it; the
+//                          wire hands it back with the call)
+//     show(st, input)      the input of that call is known (it may be told again, unchanged)
 //     repaint()            a step changed
 //     source(c)            a page the answer cites: { url, title }
 //     usage(in, out)       the tokens of the reply so far
@@ -48,16 +51,16 @@
 //   limit                a cap on the answer that every service is told
 //   temperature          sent when given
 //   quick                a few words, fast: what the provider knows to make such a call quick goes along
-//   strict               the answer counts only in the shape of this format (the helpers that ask the local model have
-//                        always read it so)
-// A call:  { url, headers, body, read(json) -> { text, usage: { in, out } } }. read takes an answer the way the page has
-//   always taken one, whichever format asked: the first choice of chat completions, or else the text blocks of
-//   Anthropic, with the tokens under the names of either (see wholeAnswer in shared.js). The Responses format, which
-//   nothing in the page asks a single question in yet, reads only its own shape.
+// A call:  { url, headers, body, read(json) -> { text, usage: { in, out } } }. read takes an answer in the shape of
+//   this format, the text without the thinking some models write into it. An answer whose text cannot be read is
+//   thrown, with the tokens it cost (error.usage: see readAnswer in shared.js).
+// wholeAnswer(json, quick) reads an answer the way the page has always read the answer of an agent or the name of a
+//   chat, in the shape of either format (see shared.js); the helpers that ask the local model use read.
 import { anthropic } from './anthropic.js';
 import { responses } from './responses.js';
 import { completions } from './completions.js';
 
+export { wholeAnswer } from './shared.js';
 export const FORMATS = { anthropic, responses, chat: completions };
 
 // The format a provider is spoken to in. A service that runs web search and connectors itself may want another
