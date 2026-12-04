@@ -1,10 +1,9 @@
-// Which font draws which character of a PDF. pdfmake draws a piece of text in one font and puts an empty box where
-// that font has no character, and the font it brings (Roboto) has no arrows, check marks, emoji or Chinese. So the
-// text is cut into runs, each in a font that has its characters, and those fonts are fetched only when a text needs
-// them. Here: what a font file has, which font a character goes to, and the cutting; pdf.js fetches and makes.
+// Which font of a PDF draws which character. pdfmake's own font (Roboto) has no arrows, check marks, emoji or Chinese,
+// and pdfmake draws a box for a character its font lacks, so the text is cut into runs, each in a font that has them.
+// Here: what a font file has, which font a character goes to, and the cutting; pdf.js fetches the fonts and makes the file.
 
 const CDN = 'https://cdn.jsdelivr.net/npm/';
-// The fonts besides Roboto, by the name the document gives them.
+// The fonts besides Roboto, by the name the document gives them. Each is fetched only when a text needs it.
 export const FONT_FILES = {
   mono: CDN + 'dejavu-fonts-ttf@2.37.3/ttf/DejaVuSansMono.ttf',      // code
   symbols: CDN + 'dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf',       // arrows, check marks, boxes, lines, maths; Hebrew, Arabic, Armenian, Georgian
