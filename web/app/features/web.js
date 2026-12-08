@@ -21,3 +21,6 @@ export const webPill = () => {
   if (S.research) return { text: 'Research', off: !!why, title: why, remove() { S.research = false; saveSettings(); renderModes(); } };
   if (S.webSearch) return { text: 'Web search', off: !!why, title: why, remove() { S.webSearch = false; saveSettings(); renderModes(); } };
 };
+// Its part of Settings (Tools › Web: Web search, Research, Read links). What it shows comes later; until then its
+// section is left out.
+export const webToolsSettings = { box: 'setWeb' };

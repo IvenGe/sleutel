@@ -85,3 +85,7 @@ export function openPromptsMenu() {
   subMenu([...S.prompts.map(p => ({ label: '/' + p.name, sub: p.text.replace(/\s+/g, ' ').slice(0, 60), icon: I.pen, run: () => editPrompt(p) })), { label: 'New prompt', icon: I.plus, run: () => editPrompt(null) }],
     { note: 'Type / at the start of the message box to use a prompt. Built in: /new, /private, /plan, /agents, /canvas, /diagram, /image, /slides, /costs, /memory, /compare, /files, /tasks, /share, /prompts, /branch, /shortcuts. Tip: the / button under your own messages saves them as a prompt.' });
 }
+// Its parts of Settings (Prompts & commands › Your prompts, and › Commands). What they show comes later; until then
+// their sections are left out.
+export const promptsSettings = { box: 'setPrompts' };
+export const commandsSettings = { box: 'setCommands' };

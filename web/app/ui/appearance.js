@@ -43,3 +43,6 @@ export function fillAppearance(body) {
     if (!isStandalone()) { const h = el('div', 'set-sub'); h.textContent = 'Install as an app'; const t = el('p', 'pn-note'); t.textContent = 'Put Sleutel on your home screen or in your computer\'s app list. It opens in its own window and also without a connection.'; body.append(h, t, pbtn('Install Sleutel', installApp, 'btn')); }
   }
 }
+// Its part of Settings (Appearance › Accessibility: motion, contrast, popups). What it shows comes later; until then
+// its section is left out.
+export const accessibilitySettings = { box: 'setAccess' };

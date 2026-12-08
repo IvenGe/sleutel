@@ -27,3 +27,5 @@ export function openSkillsMenu() {
     ...(S.skills.length ? [{ label: 'Edit a skill', icon: I.pen, right: ' ', run: () => subMenu(S.skills.map(k => ({ label: k.name, icon: I.pen, run: () => editSkill(k) }))) }] : []),
   ], { note: 'A skill is a set of instructions you can switch on when you need it.' });
 }
+// Its part of Settings (Tools › Skills). What it shows comes later; until then its section is left out.
+export const skillsSettings = { box: 'setSkills' };

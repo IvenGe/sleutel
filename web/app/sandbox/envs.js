@@ -1,9 +1,8 @@
 // Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
-import { $ } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { refreshTab, setTab } from '../ui/settings-pages.js';
+import { refreshPart } from '../ui/settings-pages.js';
 import { renderModes } from '../ui/modes.js';
 
 // Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
@@ -96,4 +95,4 @@ export function freeEnvName(name) {
   return out;
 }
 // After the list of environments changed: keep it, and show it where it is on screen.
-export function envsChanged() { saveSettings(); renderModes(); if ($('settings').open && setTab === 'auto') refreshTab(); }
+export function envsChanged() { saveSettings(); renderModes(); refreshPart('setSandbox'); }       // the box of sandbox/settings.js

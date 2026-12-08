@@ -645,7 +645,7 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
 
 test('the instructions of a project go to the model with every message, after the general instructions', async () => {
   await project('Greenhouse', 'Always answer as a gardener.');
-  await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-personal');
   await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave');      // Done saves what was typed and closes
   await ui.page.waitForFunction(() => window.__sl.S.system === 'Answer briefly.' && !document.getElementById('settings').open);
   try {
@@ -813,7 +813,7 @@ test('a private chat is not told what Sleutel remembers, and nothing in it is re
 test('a private chat is not in the file of exported chats', async () => {
   await chat('Onlooker');
   await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Undertone'); await titled('Undertone');
-  await ui.page.click('#openSettings'); await ui.page.click('#tab-privacy');
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-data');
   const got = ui.page.waitForEvent('download'); got.catch(() => {});
   await ui.page.click('#exportBtn'); await toast(/^Chats exported$/);
   const file = JSON.parse(fs.readFileSync(await (await got).path(), 'utf8'));

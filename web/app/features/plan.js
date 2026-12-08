@@ -132,3 +132,5 @@ export function openPlanMenu() {
     { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, checked: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
   ], { note: 'Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about 11 requests. Small requests are simply answered.' });
 }
+// Its part of Settings (Modes › Work plan). What it shows comes later; until then its section is left out.
+export const planSettings = { box: 'setPlan' };

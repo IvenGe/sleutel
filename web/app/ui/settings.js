@@ -5,7 +5,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { ACCT } from '../core/storage.js';
 import { PIDS, PROVIDERS } from '../core/providers.js';
 import { app } from '../core/app.js';
-import { hasAnyKey, S } from '../core/settings.js';
+import { S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -13,7 +13,7 @@ import { confirmDialog, toast } from './toast.js';
 import { paintUser, setSide } from './theme.js';
 import { ensureModel, fetchModels, refreshModels } from '../chat/models.js';
 import { explain } from '../chat/api.js';
-import { setTab, showTab } from './settings-pages.js';
+import { showHome, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
 import { showModal } from './dialog.js';
 import { bindField, clearUnsaved, discardUnsaved, flushFields, isUnsaved, markUnsaved, noteKept, paintFields, resetFoot, unsavedIds, unsavedNames } from './settings-save.js';
@@ -67,8 +67,8 @@ export function openSettings() {
   paintStaticFields(); resetFoot();
   paintAcctHelp(); SYNC.pull();
   showModal($('settings'));
-  showTab(app.setTabNext || (hasAnyKey() ? 'general' : 'models')); app.setTabNext = null;
-  if (!hasAnyKey() && setTab === 'models') $('key-anthropic').focus(); else $('setClose').focus();
+  const page = app.setTabNext; app.setTabNext = null;                                // the page a way into Settings asked for
+  return page ? showTab(page) : showHome();
 }
 // The fields show what the settings hold: the keys and the local model, except what was typed there and not saved, and
 // the fields bound to one setting each, except the one with the focus.

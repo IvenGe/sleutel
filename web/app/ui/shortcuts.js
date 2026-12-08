@@ -60,3 +60,6 @@ function onKey(e) {
   else if (e.key === 'Escape' && e.target === $('input') && app.streaming && !listOpen() && !dlg && !menuEl) { e.preventDefault(); app.streaming.controller.abort(); }
 }
 export function wireShortcuts(isListOpen = listOpen) { listOpen = isListOpen; document.addEventListener('keydown', onKey); }
+// Its part of Settings (Prompts & commands › Keyboard shortcuts). What it shows comes later; until then its section
+// is left out.
+export const shortcutsSettings = { box: 'setKeys' };

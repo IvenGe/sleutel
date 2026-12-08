@@ -18,3 +18,6 @@ export async function installApp() {
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 setTimeout(() => { try { const qp = new URLSearchParams(location.search); if (qp.has('private') || qp.has('new')) { newChat(); if (qp.has('private')) { app.privateNext = true; renderAll(); } history.replaceState(null, '', location.pathname); } } catch {} }, 0);
+// Its part of Settings (General › This app: installing Sleutel as an app). What it shows comes later; until then its
+// section is left out.
+export const installSettings = { box: 'setInstall' };

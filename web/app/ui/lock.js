@@ -70,3 +70,6 @@ export function showUnlock() {
   $('ulWipe').onclick = (SYNC.on() || ACCT) ? async () => { if (!(await confirmDialog('Forget this device?', 'This browser forgets its encrypted copy and signs you out. Your encrypted chats stay on your Sleutel server: sign in and unlock with your passphrase to get them back.', 'Forget and sign out'))) return; SYNC.forgetDevice(); } : async () => { if (!(await confirmDialog('Forget everything?', 'The encrypted chats, projects and keys on this device will be deleted. Without the passphrase there is no other way in.', 'Delete everything'))) return; localStorage.removeItem(LS_VAULT); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll(); };
   d.showModal(); inp.focus();
 }
+// Its part of Settings (Security › Locking: locking when idle, set per device). What it shows comes later; until then
+// its section is left out.
+export const idleSettings = { box: 'setIdle' };

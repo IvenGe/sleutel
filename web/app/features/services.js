@@ -1,9 +1,11 @@
 // AI services besides the three that have a key field, on the Models & keys page of Settings (what it knows before it
 // asks anything is in features/findable.js):
 //   Found on this computer  cards of services that are added with one key (Gemini with a free key from Google AI
-//                           Studio, Kimi K3.1 Pro through OpenRouter), the model servers that Detect finds running on
-//                           this computer, and the agent programs ("harnesses") on the sandbox computer
+//                           Studio, Kimi K3.1 Pro through OpenRouter), and the model servers that Detect finds running
+//                           on this computer
 //   Add an AI by its address  any service that speaks the OpenAI format, with a key if it asks for one
+// The agent programs ("harnesses") of the sandbox computer are shown on the Computer page (sandbox/agents.js), with
+// what is found here.
 // What is added or removed here is saved at once. Keys go where the other keys go (S.keys), so with encryption on they
 // are sealed with them; the added services are kept in S.services (core/providers.js puts them among the providers).
 import { I } from '../core/icons.js';
@@ -19,8 +21,7 @@ import { clearUnsaved } from '../ui/settings-save.js';
 import { ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
 import { sbxCall } from '../sandbox/api.js';
-import { envById, envName, envSpec, sbxEnvs } from '../sandbox/envs.js';
-import { openTerminal } from '../sandbox/terminal.js';
+import { envById, envSpec, sbxEnvs } from '../sandbox/envs.js';
 import { CARDS, HARNESS_PROBE, harnessesFrom, harnessesIn, LOCAL_SERVERS, modelIdsOf } from './findable.js';
 
 /* ---------------- detecting ---------------- */
@@ -40,14 +41,15 @@ async function probe(server) {
   }
 }
 
-// What Detect found: kept while the page is open.
-const found = { servers: [], harnesses: [], asked: false, busy: false, note: '' };
-let tab = 'providers', catalog = null;
+// What Detect found: the model servers on this computer (Models & keys) and the agent programs on the sandbox computer
+// (Computer), kept while the page is open.
+export const found = { servers: [], harnesses: [], asked: false, busy: false, note: '' };
+let catalog = null;
 
 async function detectServers() { return (await Promise.all(LOCAL_SERVERS.map(probe))).filter(Boolean); }
 // The agent programs of the sandbox computer in the default environment, asked of the server. Only when the computer
 // is on: Detect starts no sandbox for someone who does not use one.
-async function detectHarnesses() {
+export async function detectHarnesses() {
   if (!SYNC.on() || !(S.sandbox && S.sandbox.on)) return { list: [], note: '' };
   const e = envById(S.sandbox.env || '');
   try {
@@ -57,18 +59,18 @@ async function detectHarnesses() {
     return { list: harnessesFrom(r.stdout).map(x => ({ ...x, env: e })), note: '' };
   } catch (err) { return { list: [], note: `The sandbox computer could not be asked: ${err.message || 'no answer'}.` }; }
 }
-async function detect() {
+// Detect on Models & keys: the model servers on this computer.
+export async function detect() {
   if (found.busy) return;
-  found.busy = true; found.note = 'Looking on this computer and on the sandbox computer…'; repaint();
-  const [servers, h] = await Promise.all([detectServers(), detectHarnesses()]);
-  Object.assign(found, { servers, harnesses: h.list, asked: true, busy: false });
-  const ok = servers.filter(s => s.state === 'ok').length, shut = servers.length - ok, nh = allHarnesses().length;
-  found.note = [`Found ${ok ? ok + ' model server' + (ok > 1 ? 's' : '') : 'no model server'} on this computer${shut ? ` (and ${shut} that does not let this page connect)` : ''}` +
-    `${SYNC.on() && S.sandbox && S.sandbox.on ? `, and ${nh ? nh + ' agent program' + (nh > 1 ? 's' : '') : 'no agent program'} on the sandbox computer` : ''}.`, h.note].filter(Boolean).join(' ');
+  found.busy = true; found.note = 'Looking on this computer…'; repaint();
+  const servers = await detectServers();
+  Object.assign(found, { servers, asked: true, busy: false });
+  const ok = servers.filter(s => s.state === 'ok').length, shut = servers.length - ok;
+  found.note = `Found ${ok ? ok + ' model server' + (ok > 1 ? 's' : '') : 'no model server'} on this computer${shut ? ` (and ${shut} that does not let this page connect)` : ''}.`;
   repaint();
 }
 // The harnesses that are known: the ones Detect saw, then the ones environments bring that it did not see.
-function allHarnesses() {
+export function allHarnesses() {
   const seen = found.harnesses.slice();
   harnessesIn(sbxEnvs()).forEach(x => { if (!seen.some(y => y.harness === x.harness && (y.env || null) === x.env)) seen.push(x); });
   return seen;
@@ -184,7 +186,7 @@ function card(c) {
     let input = null;
     if (!S.keys[c.service]) {
       input = el('input', 'input'); input.type = 'password'; input.placeholder = keyPlace(); input.autocomplete = 'off'; input.spellcheck = false;
-      input.dataset.keep = c.id; input.setAttribute('aria-label', `${c.title}: API key`);
+      input.id = 'key-' + c.service; input.dataset.keep = c.id; input.setAttribute('aria-label', `${c.title}: API key`);
       input.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addCard(c, input, st); } });
       row.appendChild(input);
     }
@@ -224,38 +226,15 @@ function serverCard(s) {
   box.append(top, text);
   return box;
 }
-function harnessCard({ harness: h, env, at }) {
-  const box = el('div', 'svc-card'), top = el('div', 'svc-top'), title = el('span', 'svc-title'), text = el('p', 'svc-text');
-  box.dataset.harness = h.cmd; title.textContent = h.name; top.append(title, pbtn('Open terminal', () => openTerminal(env || null, null), 'btn btn-small'));
-  text.textContent = `${at ? `${at}, ` : ''}on the sandbox computer, environment “${envName(env)}”.${h.example ? ` Try ${h.example} in the terminal; it needs its own key in the variables of the environment.` : ''}`;
-  box.append(top, text);
-  return box;
-}
-function noHarness() {
-  const p = el('p', 'svc-text');
-  p.textContent = !SYNC.on() ? 'Agent programs such as Claude Code, Codex or Gemini CLI run on the sandbox computer of your Sleutel server. Open Sleutel through its own web address to use it.'
-    : !(S.sandbox && S.sandbox.on) ? 'Agent programs such as Claude Code, Codex or Gemini CLI run on the sandbox computer. Turn the computer on (+ › Computer), then choose Detect.'
-    : found.asked ? 'No agent program found. Add one to an environment as an npm package, for example @anthropic-ai/claude-code, @openai/codex or @google/gemini-cli, then choose Detect.'
-    : 'Choose Detect to look for agent programs such as Claude Code, Codex or Gemini CLI on the sandbox computer.';
-  return p;
-}
 export function fillServices(box) {
   const kept = {}; box.querySelectorAll('input[data-keep]').forEach(i => { if (i.value) kept[i.dataset.keep] = i.value; });     // what is being typed survives a repaint
   box.textContent = '';
-  const providers = [...CARDS.map(card), ...found.servers.map(serverCard)], harnesses = allHarnesses();
   const head = el('div', 'set-sub'); head.textContent = 'Found on this computer';
-  const bar = el('div', 'svc-bar'), seg = el('div', 'seg'); seg.setAttribute('role', 'tablist');
-  [['providers', `Providers (${providers.length})`], ['harnesses', `Harnesses (${harnesses.length})`]].forEach(([id, label]) => {
-    const b = el('button', 'seg-btn' + (tab === id ? ' is-on' : '')); b.type = 'button'; b.textContent = label; b.dataset.tab = id;
-    b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', tab === id);
-    b.addEventListener('click', () => { tab = id; repaint(); }); seg.appendChild(b);
-  });
-  const go = pbtn(found.busy ? 'Detecting…' : 'Detect', detect, 'btn btn-small'); go.id = 'svcDetect'; go.disabled = found.busy;
-  bar.append(seg, go);
+  const bar = el('div', 'svc-bar'), go = pbtn(found.busy ? 'Detecting…' : 'Detect', detect, 'btn btn-small'); go.id = 'svcDetect'; go.disabled = found.busy;
+  bar.appendChild(go);
   const note = el('p', 'key-status'); note.id = 'svcFound'; note.setAttribute('role', 'status'); note.textContent = found.note;
-  const cards = el('div', 'svc-cards'); cards.setAttribute('role', 'tabpanel');
-  if (tab === 'providers') cards.append(...providers); else if (harnesses.length) cards.append(...harnesses.map(harnessCard)); else cards.appendChild(noHarness());
-  const help = el('p', 'help'); help.textContent = 'Detect looks for model servers on this computer (your browser may ask whether this page may do that) and for agent programs on the sandbox computer.';
+  const cards = el('div', 'svc-cards'); cards.append(...CARDS.map(card), ...found.servers.map(serverCard));
+  const help = el('p', 'help'); help.textContent = 'Detect looks for model servers on this computer (your browser may ask whether this page may do that).';
   box.append(head, bar, note, cards, help, ownPart());
   box.querySelectorAll('input[data-keep]').forEach(i => { if (kept[i.dataset.keep]) i.value = kept[i.dataset.keep]; });
 }
@@ -266,6 +245,7 @@ function ownPart() {
   const field = (keep, label, type, placeholder, cls) => { const i = el('input', 'input' + (cls ? ' ' + cls : '')); i.type = type; i.placeholder = placeholder; i.autocomplete = 'off'; i.spellcheck = false; i.dataset.keep = keep; i.setAttribute('aria-label', label); return i; };
   const name = field('own-name', 'Name of the service', 'text', 'Name, for example My server'), address = field('own-address', 'Address of the service', 'url', 'https://api.example.com/v1'),
     key = field('own-key', 'API key of the service', 'password', 'API key, if it asks for one', 'svc-key');
+  address.id = 'svcOwnAddress';
   const add = pbtn('Add', async () => { add.disabled = true; try { if (await addOwn(name.value, address.value, key.value.trim(), st)) { name.value = address.value = key.value = ''; } } finally { add.disabled = false; } }, 'btn');
   add.id = 'svcOwnAdd';
   [name, address, key].forEach(i => i.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); add.click(); } }));
@@ -280,5 +260,10 @@ function ownPart() {
   return wrap;
 }
 const repaint = () => { const b = $('setServices'); if (b && b.isConnected) fillServices(b); };
-// Its part of Settings: a box that is filled every time its page is shown.
-export const servicesSettings = { box: 'setServices', cls: 'field', fill: fillServices };
+// Its parts of Settings (Models & keys). The box of the services to add is filled every time its page is shown; holds
+// names the fields it draws, so that a way to the key of Gemini or OpenRouter, or to the address of an AI to add, finds
+// the page. The list of the services in use (Your AI services) and the model servers found on this computer come later;
+// until then their boxes are empty.
+export const servicesSettings = { box: 'setServices', cls: 'field', holds: [/^key-/, 'svcOwnAddress'], fill: fillServices };
+export const serviceListSettings = { box: 'setMine' };
+export const foundSettings = { box: 'setFound', holds: ['fLocal', 'fLocalKey', 'check-local'] };

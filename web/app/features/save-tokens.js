@@ -50,3 +50,5 @@ function openAllowedMenu() {
   PIDS.filter(ready).forEach(p => { items.push({ heading: PROVIDERS[p].name }); modelList(p).forEach(m => { const k = keyOfModel(p, m.id); items.push({ label: m.name, sub: describe(p, m.id), checked: S.allowed.includes(k), keep: true, run: () => { S.allowed = S.allowed.includes(k) ? S.allowed.filter(x => x !== k) : [...S.allowed, k]; saveSettings(); closeMenu(); openAllowedMenu(); } }); }); });
   subMenu(items, { note: 'Your local model reads each question and picks the cheapest of these that will still answer it well, or answers itself. Your local model is always allowed.' }, openSaveMenu);
 }
+// Its part of Settings (Modes › Save tokens). What it shows comes later; until then its section is left out.
+export const saveTokensSettings = { box: 'setSaveTokens' };

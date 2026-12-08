@@ -137,9 +137,10 @@ svg{display:block;flex:none}
 .cv-foot textarea{flex:1;min-height:40px;max-height:30vh;resize:none;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);padding:9px 11px;font:inherit;font-size:14.5px;outline:0}
 .cv-note{font-size:12px;color:var(--faint);padding:0 12px 8px}
 /* ---------- settings: the dialog, the rail of pages (a list of pages on a phone), the pages and their parts ---------- */
-#settings{width:min(880px,calc(100vw - 32px))}
-#settings .dlg{height:min(820px,calc(100dvh - 40px));display:flex;flex-direction:column}
-#settings .dlg-head{gap:6px}
+#settings{width:min(880px,calc(100vw - 32px));max-height:none}
+#settings .dlg{height:min(820px,calc(100dvh - 40px));max-height:none;display:flex;flex-direction:column}
+#settings .dlg-head{gap:6px;padding-top:12px;padding-bottom:4px}
+#settings .dlg-foot{padding:10px 24px 12px}
 #settings .dlg-head h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .set-wrap{flex:1;min-height:0;display:flex}
 .set-tabs{flex:0 0 212px;display:flex;flex-direction:column;gap:1px;padding:8px 10px 16px 12px;border-right:1px solid var(--line);overflow-y:auto}
@@ -161,6 +162,7 @@ svg{display:block;flex:none}
 .set-sec.is-scrolled > h3{box-shadow:0 1px 0 var(--line)}
 .set-sec > .set-intro{margin:2px 0 20px;font-size:13.5px;color:var(--muted)}
 .set-section{margin:0 0 28px;scroll-margin-top:56px}
+.set-plain{margin:0 0 28px} .set-plain > .set-box > .set-section:last-child{margin-bottom:0}
 .set-section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 0 8px;border-bottom:1px solid var(--line)}
 .set-section-title{margin:0;font:600 15px/1.35 var(--sans)}
 .set-count{font-weight:400;color:var(--muted)}
@@ -1063,6 +1065,15 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 <link rel="modulepreload" href="/app/main.js">
 <link rel="modulepreload" href="/app/ui/settings-save.js">
 <link rel="modulepreload" href="/app/ui/dialog.js">
+<link rel="modulepreload" href="/app/features/glance.js">
+<link rel="modulepreload" href="/app/features/notify.js">
+<link rel="modulepreload" href="/app/features/storage-page.js">
+<link rel="modulepreload" href="/app/features/archived.js">
+<link rel="modulepreload" href="/app/features/vault.js">
+<link rel="modulepreload" href="/app/features/vault-import.js">
+<link rel="modulepreload" href="/app/features/vault-formats.js">
+<link rel="modulepreload" href="/app/sandbox/agents.js">
+<link rel="modulepreload" href="/app/sandbox/secrets.js">
 <script type="module" src="/app/main.js"></script>
 </body>
 </html>

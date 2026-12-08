@@ -40,22 +40,22 @@ import { filesEntry } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
 import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
 import { projectEntry, projectPill } from './features/projects.js';
-import { skillPills, skillsEntry } from './features/skills.js';
-import { connectorPills, connectorsEntry } from './features/connectors.js';
-import { saveTokensEntry, saveTokensPill } from './features/save-tokens.js';
+import { skillPills, skillsEntry, skillsSettings } from './features/skills.js';
+import { connectorPills, connectorsEntry, connectorsSettings } from './features/connectors.js';
+import { saveTokensEntry, saveTokensPill, saveTokensSettings } from './features/save-tokens.js';
 import { screenshotEntry } from './features/screenshot.js';
-import { maskEntry, maskPill } from './features/mask.js';
-import { agentsCommand, councilEntry, councilPill } from './features/council.js';
-import { paintPlan, planCommand, planEntry, planPill, wirePlanButton } from './features/plan.js';
-import { createEntry, diagramCommand, imageCommand, slidesCommand } from './features/visuals.js';
+import { maskEntry, maskPill, maskSettings } from './features/mask.js';
+import { agentsCommand, councilEntry, councilPill, councilSettings } from './features/council.js';
+import { paintPlan, planCommand, planEntry, planPill, planSettings, wirePlanButton } from './features/plan.js';
+import { createEntry, diagramCommand, imageCommand, picturesSettings, slidesCommand } from './features/visuals.js';
 import { voiceSettings, wireMic } from './features/voice.js';
-import { promptsCommand, promptsEntry, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
+import { commandsSettings, promptsCommand, promptsEntry, promptsSettings, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
 import { canvasCommand, paintCanvas } from './features/canvas.js';
 import { memoryCommand, memorySettings } from './features/memory.js';
 import { filesCommand, projectFilesEntry } from './features/kb.js';
 import { readLinksEntry } from './features/links.js';
-import { researchEntry, toolsNote, webPill, webSearchEntry } from './features/web.js';
-import { compareCommand, compareEntry, comparePill } from './features/compare.js';
+import { researchEntry, toolsNote, webPill, webSearchEntry, webToolsSettings } from './features/web.js';
+import { compareCommand, compareEntry, comparePill, compareSettings } from './features/compare.js';
 import './features/python.js';
 import { costsCommand, costsSettings } from './features/costs.js';
 import { tasksCommand, tasksSettings } from './features/tasks.js';
@@ -67,19 +67,27 @@ import './sandbox/tool.js';
 import { computerCommand, computerEntry, computerPill } from './sandbox/menu.js';
 import './sandbox/editor.js';
 import { terminalCommand } from './sandbox/terminal.js';
-import { environmentsCommand, sandboxSettings } from './sandbox/settings.js';
-import { servicesSettings } from './features/services.js';
-import { appearanceSettings } from './ui/appearance.js';
-import './ui/install.js';
+import { computerToolSettings, environmentsCommand, sandboxSettings } from './sandbox/settings.js';
+import { agentsSettings } from './sandbox/agents.js';
+import { secretsSettings } from './sandbox/secrets.js';
+import { foundSettings, serviceListSettings, servicesSettings } from './features/services.js';
+import { glanceSettings } from './features/glance.js';
+import { notifySettings } from './features/notify.js';
+import { archivedSettings } from './features/archived.js';
+import { storageSettings } from './features/storage-page.js';
+import { passwordsSettings, vaultSettings } from './features/vault.js';
+import { vaultMoveSettings } from './features/vault-import.js';
+import { accessibilitySettings, appearanceSettings } from './ui/appearance.js';
+import { installSettings } from './ui/install.js';
 import { setSettingsPages } from './ui/settings-pages.js';
 import './ui/editor.js';
 import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
-import { showUnlock } from './ui/lock.js';
+import { idleSettings, showUnlock } from './ui/lock.js';
 import './ui/backup.js';
 import { buildKeyBlocks, paintClaudeKey, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
-import { shortcutsCommand, wireShortcuts } from './ui/shortcuts.js';
+import { shortcutsCommand, shortcutsSettings, wireShortcuts } from './ui/shortcuts.js';
 import { input, wirePage } from './ui/events.js';
 import './testhook.js';
 
@@ -112,16 +120,65 @@ setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comp
 // The / commands, in the order of the list that opens in the message box.
 setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, privateCommand, planCommand, agentsCommand, canvasCommand, diagramCommand, imageCommand, slidesCommand, costsCommand,
   memoryCommand, compareCommand, filesCommand, tasksCommand, shareCommand, computerCommand, environmentsCommand, terminalCommand]);
-// The pages of Settings, in the order of their tabs, and what stands on each. Every change is saved as it is made.
+// The pages of Settings, in the rail under the headings of their groups, and what stands on each, section by section
+// (ui/settings-pages.js says how a page is given). Every change is saved as it is made.
+const APP = 'App', AI = 'AI', AUTO = 'Automation', DATA = 'Data & privacy';
 setSettingsPages([
-  { id: 'general', label: 'General', icon: I.gear, intro: 'Your name, instructions for every chat, replies and voice.', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem', { row: 'fMax' }, 'fFiles', voiceSettings] },
-  { id: 'models', label: 'Models & keys', icon: I.key(16, 1.8), intro: 'The AI services you use and the model on your own computer.', parts: ['keyBlocks', 'fLocal', servicesSettings] },
-  { id: 'look', label: 'Appearance', icon: I.palette, intro: 'Theme, colour, text size and width.', parts: [appearanceSettings] },
-  { id: 'memory', label: 'Memory', icon: I.brain, intro: 'What Sleutel remembers about you across chats.', parts: [memorySettings] },
-  { id: 'usage', label: 'Usage & costs', icon: I.coin, intro: 'What your use of the AI services costs.', parts: [costsSettings] },
-  { id: 'auto', label: 'Automation', icon: I.clock, intro: 'The sandbox computer and its environments, scheduled tasks and shared links.', parts: [sandboxSettings, tasksSettings, sharesSettings] },
-  { id: 'privacy', label: 'Privacy & data', icon: I.shield, intro: 'Encryption, backups and deleting your chats.', parts: ['lockRow', 'exportBtn'] },
-  { id: 'account', label: 'Account', icon: I.globe, intro: 'Your account and sync between devices.', when: () => SYNC.on(), parts: ['acctField'] },
+  { id: 'general', group: APP, label: 'General', icon: I.gear, desc: 'At a glance, replies, install',
+    intro: 'What is set up at a glance, how replies are made, and this app.',
+    sections: [{ heading: 'At a glance', parts: [glanceSettings] }, { heading: 'Replies', parts: ['fMax', 'fFiles'] }, { heading: 'This app', parts: [installSettings] }] },
+  { id: 'personal', group: APP, label: 'Personalization', icon: I.brain, desc: 'Your name, instructions, memory',
+    intro: 'What Sleutel knows about you: your name, your instructions and what it remembers.',
+    sections: [{ heading: 'About you', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem'] }, { heading: 'Memory', parts: [memorySettings] }] },
+  { id: 'look', group: APP, label: 'Appearance', icon: I.palette, desc: 'Theme, colour, text size, motion',
+    intro: 'Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.',
+    sections: [{ heading: 'Look', parts: [appearanceSettings] }, { heading: 'Accessibility', parts: [accessibilitySettings] }] },
+  { id: 'voice', group: APP, label: 'Voice', icon: I.speaker, desc: 'Reading aloud, speech to text',
+    intro: 'Reading replies aloud, and speaking instead of typing.',
+    sections: [{ heading: null, parts: [voiceSettings] }] },
+  { id: 'notify', group: APP, label: 'Notifications', icon: I.bell, desc: 'Replies, approvals, task results',
+    intro: 'Messages from Sleutel while it is open in another tab or window. Set per device.',
+    sections: [{ heading: null, parts: [notifySettings] }] },
+  { id: 'prompts', group: APP, label: 'Prompts & commands', icon: I.slashIco, desc: 'Your prompts, commands, shortcuts', index: true,
+    intro: 'Your own / prompts, the built-in commands, and the keyboard shortcuts.',
+    sections: [{ heading: 'Your prompts', parts: [promptsSettings] }, { heading: 'Commands', parts: [commandsSettings] }, { heading: 'Keyboard shortcuts', parts: [shortcutsSettings] }] },
+  { id: 'models', group: AI, label: 'Models & keys', icon: I.key(16, 1.8), desc: 'AI services, keys, local model', index: true,
+    intro: 'The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
+    sections: [{ heading: 'Your AI services', parts: [serviceListSettings] }, { heading: 'Add a service', parts: ['keyBlocks', servicesSettings] },
+      { heading: 'On this computer', desc: 'Sleutel has one local model; add other servers by their address.', parts: ['fLocal', foundSettings] }] },
+  { id: 'tools', group: AI, label: 'Tools', icon: I.plug, desc: 'Web, skills, connectors, pictures',
+    intro: 'What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.',
+    sections: [{ heading: 'Web', parts: [webToolsSettings] }, { heading: 'Skills', parts: [skillsSettings] }, { heading: 'Connectors', parts: [connectorsSettings] },
+      { heading: 'Pictures', parts: [picturesSettings] }, { heading: 'Computer', parts: [computerToolSettings] }] },
+  { id: 'modes', group: AI, label: 'Modes', icon: I.agents, desc: 'Work plan, multi-agent, compare, save tokens, mask', index: true,
+    intro: 'Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.',
+    sections: [{ heading: 'Work plan', parts: [planSettings] }, { heading: 'Multi-agent', parts: [councilSettings] }, { heading: 'Compare models', parts: [compareSettings] },
+      { heading: 'Save tokens', parts: [saveTokensSettings] }, { heading: 'Privacy mask', parts: [maskSettings] }] },
+  { id: 'usage', group: AI, label: 'Usage & costs', icon: I.coin, desc: 'What your use costs',
+    intro: 'What your use of the AI services costs, by estimate.',
+    sections: [{ heading: null, parts: [costsSettings] }] },
+  { id: 'computer', group: AUTO, label: 'Computer', icon: I.terminal, desc: 'Sandbox, environments, agent programs', index: true,
+    intro: 'The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.',
+    sections: [{ heading: null, parts: [sandboxSettings] }, { heading: 'Agent programs', parts: [agentsSettings] }] },
+  { id: 'tasks', group: AUTO, label: 'Scheduled tasks', icon: I.clock, desc: 'Prompts that run at a set time',
+    intro: 'What Sleutel does on the server at a set time, also when your devices are off.',
+    sections: [{ heading: 'Tasks', parts: [tasksSettings] }] },
+  { id: 'security', group: DATA, label: 'Security', icon: I.shield, desc: 'Encryption and locking',
+    intro: 'Encryption with your passphrase, and locking Sleutel.',
+    sections: [{ heading: 'Encryption', parts: ['lockRow'] }, { heading: 'Locking', parts: [idleSettings] }] },
+  { id: 'vault', group: DATA, label: 'Passwords & keys', icon: I.lock, desc: 'Keys, sandbox secrets, saved passwords', index: true,
+    intro: 'Every key and password Sleutel keeps, in one place. Never sent to an AI service.',
+    sections: [{ heading: null, parts: [vaultSettings] }, { heading: 'Sandbox secrets', parts: [secretsSettings] }, { heading: null, parts: [passwordsSettings] },
+      { heading: 'Move to and from other password managers', parts: [vaultMoveSettings] }] },
+  { id: 'data', group: DATA, label: 'Data controls', icon: I.archive, desc: 'Shared links, archive, export, delete',
+    intro: 'Shared links, archived chats, backups and deleting your chats.',
+    sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] }, { heading: 'Your chats', parts: ['exportBtn'] }] },
+  { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser',
+    intro: 'How much this browser keeps for Sleutel, and what takes the space.',
+    sections: [{ heading: null, parts: [storageSettings] }] },
+  { id: 'account', group: DATA, label: 'Account', icon: I.globe, desc: 'E-mail, sync, sign out', when: () => SYNC.on(),
+    intro: 'Your account and sync between devices.',
+    sections: [{ heading: 'Account', parts: ['acctField'] }] },
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);

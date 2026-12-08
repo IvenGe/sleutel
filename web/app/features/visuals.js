@@ -235,3 +235,6 @@ async function openImageModelMenu() {
   openMenu($('attach'), [{ label: 'Back', icon: I.back, run: openCreateMenu }, ...(S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } }))],
     { note: 'The best model is picked automatically when you add a key.' });
 }
+// Its part of Settings (Tools › Pictures: the image model). What it shows comes later; until then its section is left
+// out.
+export const picturesSettings = { box: 'setPictures' };

@@ -123,3 +123,5 @@ function editAgent(a) {
       { id: 'role', label: 'How this agent thinks', type: 'textarea', placeholder: 'For example: Look at every answer from the point of view of security and privacy.', help: 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.' }],
     onSave: v => { if (!v.name) return 'Give the agent a name.'; if (!v.role) return 'Describe how this agent should think.'; if (a) Object.assign(a, v); else S.council.agents.push({ id: uid(), model: '', ...v }); saveSettings(); renderModes(); toast('Agent saved'); } });
 }
+// Its part of Settings (Modes › Multi-agent). What it shows comes later; until then its section is left out.
+export const councilSettings = { box: 'setCouncil' };
