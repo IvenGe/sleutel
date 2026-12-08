@@ -4,7 +4,8 @@ import { writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local
 import { SYNC } from './sync.js';
 
 export const saveProjects = () => { writeProjectsLocal(); SYNC.schedule(); };
-export function saveSettings() { writeSettingsLocal(); SYNC.schedule(); }
+// Says whether this browser kept the settings (false: its storage is full); a sync to the server is planned either way.
+export function saveSettings() { const kept = writeSettingsLocal(); SYNC.schedule(); return kept; }
 export function saveChats() {
   const kept = writeChatsLocal();
   // Storage is full. With sync on there is nothing to tell: the full chat stays on the server.

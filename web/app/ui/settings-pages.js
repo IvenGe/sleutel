@@ -91,6 +91,8 @@ export function openSettingsTab(t) { if ($('settings').open) showTab(t); else { 
 export function pageWith(id) { const sec = $(id) && $(id).closest('#settings .set-sec'); return sec ? sec.dataset.tab : undefined; }
 // Opens Settings on the page that holds this part.
 export function openSettingsAt(id) { const page = pageWith(id); if (page) openSettingsTab(page); }
+// Shows what the settings hold now on the page that is open: after Undo, and when another device's settings arrived.
+export function repaintOpenPage() { if ($('settings').open) refreshTab(); }
 // Fills the page again if Settings is open on the page that holds this part: what a feature calls after a change that its
 // part shows (an environment saved, a task run).
 export function refreshPart(id) { if ($('settings').open && pageWith(id) === setTab) refreshTab(); }

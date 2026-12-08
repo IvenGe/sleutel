@@ -6,7 +6,15 @@ import { S } from './settings.js';
 import { withoutSecrets } from './secrets.js';
 import { forgetKey, removeVault, saveVault } from './vault.js';
 
-export function writeSettingsLocal() { try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? withoutSecrets(S) : S)); if (S.lock) saveVault(); } catch {} }
+// Says whether the browser kept them: false when it refused the write (its storage is full). Without encryption the
+// passwords of the vault are never written in the open, whoever put them in the settings.
+export function writeSettingsLocal() {
+  let open = S;
+  if (!S.lock && 'passwords' in S) { open = { ...S }; delete open.passwords; }
+  try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? withoutSecrets(S) : open)); } catch { return false; }
+  if (S.lock) saveVault();
+  return true;
+}
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
 // A chat with a line of text in place of each attached image or document, marked as shortened (_slim).
 const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
