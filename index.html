@@ -838,6 +838,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         <input type="file" id="file" multiple hidden>
       </div>
       <p class="key-hint" id="keyHint">Add an API key or connect a local model to start chatting. <button class="link-btn" id="keyHintBtn">Add API key</button></p>
+      <p class="start-hint" id="startHint" hidden></p>
       <p class="fineprint">Replies can contain mistakes. Check anything important.</p>
     </div>
   </main>
@@ -846,21 +847,23 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 <dialog id="settings" aria-labelledby="setTitle">
   <div class="dlg">
-    <div class="dlg-head"><h2 id="setTitle">Settings</h2><button class="icon-btn" id="setClose" aria-label="Close settings"></button></div>
-    <div class="dlg-body">
-      <div class="field" id="acctField" hidden>
+    <div class="dlg-head"><button type="button" class="icon-btn set-back" id="setBack" aria-label="All settings" hidden></button><h2 id="setTitle">Settings</h2><button class="icon-btn" id="setClose" aria-label="Close settings"></button></div>
+    <div class="set-wrap">
+    <nav id="setTabs" class="set-tabs" aria-label="Settings pages"></nav>
+    <div class="set-body" id="setBody">
+      <div class="field" id="acctField" data-part="acctField" hidden>
         <span class="label">Account</span>
         <div class="acct-row"><span class="acct-mail" id="acctMail"></span><span class="sync-state" id="syncState"></span></div>
         <p class="help">Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Sign in with the same e-mail address on another device and everything is there.</p>
         <div class="btn-row"><button class="btn" id="syncNow" type="button">Sync now</button><button class="btn" id="signOut" type="button">Sign out</button></div>
       </div>
-      <div class="field">
+      <div class="field" data-part="keyBlocks">
         <span class="label">API keys</span>
         <div id="keyBlocks"></div>
         <button class="btn" id="keyShow" type="button">Show keys</button>
         <p class="help" id="keysHelp">Add a key for each service you want to use. Keys are kept in this browser on this device and each one is sent only to its own service. Anyone who can use this browser profile can read them.</p>
       </div>
-      <div class="field">
+      <div class="field" data-part="fLocal">
         <label for="fLocal">Local model on your own computer</label>
         <div class="key-row"><input class="input" id="fLocal" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-local">Check connection</button></div>
         <div class="preset-row">
@@ -873,36 +876,30 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         <input class="input" id="fLocalKey" type="password" placeholder="API key, only if your server asks for one" autocomplete="off" spellcheck="false" style="margin-top:8px">
         <p class="help">Works with any server that speaks the OpenAI format. Your messages go only to that address. The server must allow this page to connect: start Ollama with <code>OLLAMA_ORIGINS=*</code>, or turn on “Enable CORS” in LM Studio's server settings.</p>
       </div>
-      <div class="two">
-        <div class="field"><label for="fName">Your name</label><input class="input" id="fName" type="text" autocomplete="off" placeholder="Used in the greeting"></div>
-        <div class="field"><label for="fTheme">Appearance</label>
-          <select id="fTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Match system</option></select>
-</div>
-      </div>
-      <div class="field">
+      <div class="field" data-part="fName"><label for="fName">Your name</label><input class="input" id="fName" type="text" autocomplete="off" placeholder="Used in the greeting"></div>
+      <div class="field" data-part="fSystem">
         <label for="fSystem">Instructions for every chat</label>
         <textarea id="fSystem" placeholder="For example: Answer in Dutch. Keep replies short."></textarea>
         <p class="help">Sent as the system prompt with each message.</p>
       </div>
-      <div class="two">
+      <div class="two" data-part="fMax">
         <div class="field"><label for="fMax">Longest Claude reply, in tokens</label><input class="input" id="fMax" type="number" min="256" max="64000" step="256">
           <p class="help">Claude models need a limit. Room for thinking is added on top, depending on the effort you pick. Other models use their own limit.</p></div>
         <div class="field"><span class="label">Chat names</span>
           <label class="checkline" style="font-weight:400"><input type="checkbox" id="fTitles"> Name chats automatically</label>
           <p class="help">Uses one small extra request per new chat.</p></div>
       </div>
-      <div class="field">
+      <div class="field" data-part="fFiles">
         <span class="label">Files in replies</span>
         <label class="checkline"><input type="checkbox" id="fFiles"> Ask models to name the files they write</label>
         <p class="help">Code and documents in a reply get a Download button. With this on, files get their real name, like app.py, and models write Word, PDF, PowerPoint and Excel files when you ask for one instead of saying they can't.</p>
       </div>
-      <hr class="rule">
-      <div class="field">
+      <div class="field" data-part="lockRow">
         <span class="label">Encryption</span>
         <div class="btn-row" id="lockRow"></div>
         <p class="help" id="lockHelp"></p>
       </div>
-      <div class="field">
+      <div class="field" data-part="exportBtn">
         <span class="label">Your chats</span>
         <div class="btn-row">
           <button class="btn" id="exportBtn" type="button">Export chats</button>
@@ -913,7 +910,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         <p class="help" id="chatsHelp">Chats are stored only in this browser. Export them to keep a backup or move to another device.</p>
       </div>
     </div>
-    <div class="dlg-foot"><span id="setFootNote"></span><button class="btn" id="setCancel" type="button">Cancel</button><button class="btn btn-primary" id="setSave" type="button">Save changes</button></div>
+    </div>
+    <div class="dlg-foot"><span id="setFootNote" role="status">Changes are saved as you make them.</span><span id="setFootActs"><button type="button" class="btn-link" id="setUndo" hidden>Undo</button><button type="button" class="btn btn-small" id="setDiscard" hidden>Discard</button><button type="button" class="btn btn-small" id="setSaveKey" hidden>Save key</button><button type="button" class="btn btn-small" id="setStorageBtn" hidden>Storage</button></span><button type="button" class="btn btn-primary" id="setSave">Done</button></div>
   </div>
 </dialog>
 

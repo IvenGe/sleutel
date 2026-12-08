@@ -1,5 +1,5 @@
 // Appearance: accent colour, text size and the like.
-import { $, el } from '../core/dom.js';
+import { el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { pbtn } from './panel.js';
@@ -33,7 +33,7 @@ export function fillAppearance(body) {
       w.append(lab, row); body.appendChild(w);
     };
     const look = (key, def) => [L[key] || def, v => { if (v === def) delete L[key]; else L[key] = v; }];
-    group('Theme', S.theme, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']], v => { S.theme = v; if ($('fTheme')) $('fTheme').value = v; });
+    group('Theme', S.theme, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']], v => { S.theme = v; });
     group('Accent colour', ...(([c, s]) => [c, Object.entries(ACCENTS).map(([k, x]) => [k, k[0].toUpperCase() + k.slice(1), x[document.documentElement.dataset.theme === 'light' ? 1 : 0]]), s])(look('accent', 'gold')));
     group('Font of replies', ...(([c, s]) => [c, [['serif', 'Serif'], ['sans', 'Sans-serif']], s])(look('font', 'serif')));
     group('Text size', ...(([c, s]) => [c, [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large'], ['xl', 'Extra large']], s])(look('size', 'normal')));

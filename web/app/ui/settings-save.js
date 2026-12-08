@@ -35,6 +35,8 @@ function undoLast() {
 }
 // Undo is offered no longer: its time is up, or another device's settings arrived.
 export function dropUndo() { last = null; clearTimeout(footTimer); paintFoot(); }
+// A save that does not go through saveSetting (a key, an address, which have no Undo): a refused write is named all the same.
+export function noteKept(kept) { if (kept === false) { full = true; paintFoot(); } }
 // A fresh foot when Settings opens; a key that was typed and not saved stays marked.
 export function resetFoot() { last = null; full = false; clearTimeout(footTimer); paintDots(); paintFoot(); }
 
@@ -73,14 +75,15 @@ export function paintFields() { bound.forEach(b => { if (b.el !== document.activ
 export function flushFields() { bound.forEach(b => { if (b.timer) b.commit(true); }); }
 
 // A key or an address that was typed and is not saved yet: a dot on its page in the rail, and the foot says so, with
-// Discard (discard() puts back the saved value) and Save key (save() checks and saves it).
+// Discard (discard() puts back the saved value) and Save key (save() keeps what was typed).
 export function markUnsaved(id, label, acts = {}) { unsaved.set(id, { label, ...acts }); paintDots(); paintFoot(); }
 export function clearUnsaved(id) { if (!unsaved.delete(id)) return; paintDots(); paintFoot(); }
 export const isUnsaved = id => unsaved.has(id);
+export const unsavedIds = () => [...unsaved.keys()];
 // The names of what is typed and not saved, for the question when Settings is closed: 'OpenAI key and Gemini key'.
 export function unsavedNames() { const n = [...unsaved.values()].map(u => u.label); return n.length < 3 ? n.join(' and ') : n.slice(0, -1).join(', ') + ' and ' + n.at(-1); }
 export function discardUnsaved() { [...unsaved.values()].forEach(u => u.discard && u.discard()); unsaved.clear(); paintDots(); paintFoot(); }
-function saveUnsaved() { [...unsaved.values()].forEach(u => u.save && u.save()); }
+function saveUnsaved() { [...unsaved.keys()].forEach(id => { const u = unsaved.get(id); if (u && u.save) u.save(); }); }   // one save can keep two fields
 function paintDots() {
   document.querySelectorAll('#setTabs .has-unsaved').forEach(t => t.classList.remove('has-unsaved'));
   unsaved.forEach((u, id) => { const sec = $(id) && $(id).closest('.set-sec'), tab = sec && $('tab-' + sec.dataset.tab); if (tab) tab.classList.add('has-unsaved'); });
@@ -93,7 +96,7 @@ function paintFoot() {
   const small = isSmall(); let text = SAID, acts = [];
   if (full) { text = small ? 'Not saved: storage full' : 'Not saved: browser storage is full.'; acts = ['setStorageBtn']; }
   else if (last) { text = offline() ? (small ? 'Saved on this device' : 'Saved on this device. It syncs when your server can be reached.') : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
-  else if (unsaved.size) { text = small ? (unsaved.size > 1 ? 'Unsaved keys' : 'Unsaved key') : 'Unsaved: ' + unsavedNames(); acts = ['setDiscard', 'setSaveKey']; }
+  else if (unsaved.size) { const n = unsavedNames(); text = small ? (unsaved.size > 1 ? 'Unsaved keys' : 'Unsaved key') : 'Unsaved: ' + n[0].toUpperCase() + n.slice(1); acts = ['setDiscard', 'setSaveKey']; }
   note.textContent = text;
   const run = { setUndo: undoLast, setDiscard: discardUnsaved, setSaveKey: saveUnsaved, setStorageBtn: () => openSettingsAt('setStorage') };
   Object.entries(run).forEach(([id, fn]) => { const b = $(id); if (b) { b.hidden = !acts.includes(id); b.onclick = fn; } });

@@ -289,7 +289,9 @@ test('a chat keeps the start of its first message when the model has no name for
 
 test('with "Name chats automatically" off, a chat keeps the start of its first message and the model is not asked', async () => {
   await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
-  await ui.page.uncheck('#fTitles'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  await ui.page.uncheck('#fTitles');                                // saved the moment it changes; Done only closes
+  await ui.page.waitForFunction(() => window.__sl.S.autoTitle === false);
+  await ui.page.click('#setSave'); await ui.page.waitForFunction(() => !document.getElementById('settings').open);
   try {
     const first = 'say: Answer for Nobody, because names are switched off now';
     await say(first); await ended(); await ask('say: Once more');
@@ -644,7 +646,8 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
 test('the instructions of a project go to the model with every message, after the general instructions', async () => {
   await project('Greenhouse', 'Always answer as a gardener.');
   await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
-  await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave');      // Done saves what was typed and closes
+  await ui.page.waitForFunction(() => window.__sl.S.system === 'Answer briefly.' && !document.getElementById('settings').open);
   try {
     await link('Greenhouse').click(); await chat('Tomatoes');
     const inside = told(asked().pop());

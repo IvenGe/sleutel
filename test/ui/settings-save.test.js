@@ -10,13 +10,12 @@ let app, ui, page;
 before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
-// The settings as this browser stores them.
-const stored = () => page.evaluate(() => { const k = Object.keys(localStorage).find(n => n.endsWith('settings.v1')); return k ? JSON.parse(localStorage.getItem(k)) : null; });
-
 test('when browser storage is full the settings are not kept and saving says so; without encryption passwords are never stored', async () => {
   // In one go, so that no sync with the server comes in between.
   const r = await page.evaluate(() => {
-    const sl = window.__sl, S = sl.S, set = Storage.prototype.setItem, key = Object.keys(localStorage).find(n => n.endsWith('settings.v1'));
+    // The settings of the signed-in account, as core/storage.js names them.
+    const sl = window.__sl, S = sl.S, set = Storage.prototype.setItem, acct = localStorage.getItem('sleutel.account');
+    const key = acct ? `sleutel.u.${acct}.settings.v1` : 'sleutel.settings.v1';
     const name = () => JSON.parse(localStorage.getItem(key)).name, was = S.name, out = {};
     Storage.prototype.setItem = function (k, v) { if (/settings\.v1$/.test(k)) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); };
     try { S.name = 'Ada while full'; out.full = sl.saveSettings(); out.oldNameStays = name() === was; } finally { Storage.prototype.setItem = set; }

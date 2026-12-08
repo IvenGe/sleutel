@@ -14,7 +14,8 @@ import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { refreshPart } from '../ui/settings-pages.js';
+import { refreshPart, repaintOpenPage } from '../ui/settings-pages.js';
+import { clearUnsaved } from '../ui/settings-save.js';
 import { ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
 import { sbxCall } from '../sandbox/api.js';
@@ -163,8 +164,8 @@ async function removeOwn(id) {
 // It answered without a key, so the key of the server that was the local model before is not sent to it.
 function useServer(s) {
   S.localUrl = s.base; S.localKey = ''; S.models.local = s.models.map(id => ({ id, name: id }));
-  if ($('fLocal')) { $('fLocal').value = s.base; $('fLocalKey').value = ''; }      // the fields on the same page say the same, so Save changes keeps it
-  changed(`${s.name} is your local model now`);
+  clearUnsaved('fLocal'); clearUnsaved('fLocalKey');                    // what was typed there gives way to the server that was picked
+  changed(`${s.name} is your local model now`); repaintOpenPage();       // the address field shows it, from the settings
 }
 
 /* ---------------- the page ---------------- */

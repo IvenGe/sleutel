@@ -112,17 +112,16 @@ setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comp
 // The / commands, in the order of the list that opens in the message box.
 setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, privateCommand, planCommand, agentsCommand, canvasCommand, diagramCommand, imageCommand, slidesCommand, costsCommand,
   memoryCommand, compareCommand, filesCommand, tasksCommand, shareCommand, computerCommand, environmentsCommand, terminalCommand]);
-// The pages of Settings, in the order of their tabs, and what stands on each. What is changed on a live page is saved right away.
+// The pages of Settings, in the order of their tabs, and what stands on each. Every change is saved as it is made.
 setSettingsPages([
   { id: 'general', label: 'General', icon: I.gear, intro: 'Your name, instructions for every chat, replies and voice.', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem', { row: 'fMax' }, 'fFiles', voiceSettings] },
   { id: 'models', label: 'Models & keys', icon: I.key(16, 1.8), intro: 'The AI services you use and the model on your own computer.', parts: ['keyBlocks', 'fLocal', servicesSettings] },
-  // The old list of themes stays on its page, out of sight: saving the dialog still reads it.
-  { id: 'look', label: 'Appearance', icon: I.palette, intro: 'Theme, colour, text size and width.', live: true, parts: [appearanceSettings, { field: 'fTheme', hidden: true }] },
-  { id: 'memory', label: 'Memory', icon: I.brain, intro: 'What Sleutel remembers about you across chats.', live: true, parts: [memorySettings] },
-  { id: 'usage', label: 'Usage & costs', icon: I.coin, intro: 'What your use of the AI services costs.', live: true, parts: [costsSettings] },
-  { id: 'auto', label: 'Automation', icon: I.clock, intro: 'The sandbox computer and its environments, scheduled tasks and shared links.', live: true, parts: [sandboxSettings, tasksSettings, sharesSettings] },
-  { id: 'privacy', label: 'Privacy & data', icon: I.shield, intro: 'Encryption, backups and deleting your chats.', live: true, parts: ['lockRow', 'exportBtn'] },
-  { id: 'account', label: 'Account', icon: I.globe, intro: 'Your account and sync between devices.', live: true, when: () => SYNC.on(), parts: ['acctField'] },
+  { id: 'look', label: 'Appearance', icon: I.palette, intro: 'Theme, colour, text size and width.', parts: [appearanceSettings] },
+  { id: 'memory', label: 'Memory', icon: I.brain, intro: 'What Sleutel remembers about you across chats.', parts: [memorySettings] },
+  { id: 'usage', label: 'Usage & costs', icon: I.coin, intro: 'What your use of the AI services costs.', parts: [costsSettings] },
+  { id: 'auto', label: 'Automation', icon: I.clock, intro: 'The sandbox computer and its environments, scheduled tasks and shared links.', parts: [sandboxSettings, tasksSettings, sharesSettings] },
+  { id: 'privacy', label: 'Privacy & data', icon: I.shield, intro: 'Encryption, backups and deleting your chats.', parts: ['lockRow', 'exportBtn'] },
+  { id: 'account', label: 'Account', icon: I.globe, intro: 'Your account and sync between devices.', when: () => SYNC.on(), parts: ['acctField'] },
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);

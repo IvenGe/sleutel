@@ -63,8 +63,9 @@ test('Gemini: a key Google refuses says so; a good key adds its chat models, new
   assert.deepEqual(got.models.map(m => m.id), ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview']);
   assert.equal(got.models[1].name, 'Gemini 3.8 Flash');
 
-  // Save changes of the form does not touch a key that has no field in it.
+  // Done closes Settings and does not touch a key that has no field in it.
   await page.click('#setSave');
+  await page.waitForFunction(() => !document.querySelector('#settings').open);
   assert.equal(await S(() => window.__sl.S.keys.gemini), 'AIza-test-key');
 
   // The older generation of a family and the preview wait behind "Show older and dated models".
