@@ -14,21 +14,35 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 const stored = () => page.evaluate(() => { const k = Object.keys(localStorage).find(n => n.endsWith('settings.v1')); return k ? JSON.parse(localStorage.getItem(k)) : null; });
 
 test('when browser storage is full the settings are not kept and saving says so; without encryption passwords are never stored', async () => {
-  const kept = await page.evaluate(() => {
-    const sl = window.__sl, set = Storage.prototype.setItem;
+  // In one go, so that no sync with the server comes in between.
+  const r = await page.evaluate(() => {
+    const sl = window.__sl, S = sl.S, set = Storage.prototype.setItem, key = Object.keys(localStorage).find(n => n.endsWith('settings.v1'));
+    const name = () => JSON.parse(localStorage.getItem(key)).name, was = S.name, out = {};
     Storage.prototype.setItem = function (k, v) { if (/settings\.v1$/.test(k)) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); };
-    try { sl.S.name = 'Ada while full'; return sl.saveSettings(); } finally { Storage.prototype.setItem = set; }
+    try { S.name = 'Ada while full'; out.full = sl.saveSettings(); out.oldNameStays = name() === was; } finally { Storage.prototype.setItem = set; }
+    out.room = sl.saveSettings(); out.roomName = name();
+    // The vault of a later package keeps its passwords in the settings; without encryption they never reach storage.
+    S.passwords = [{ id: 'p1', name: 'Made-up site', password: 'not-a-real-one' }]; sl.saveSettings();
+    out.storedPasswords = 'passwords' in JSON.parse(localStorage.getItem(key)); out.heldPasswords = S.passwords.length;
+    delete S.passwords; S.name = was; sl.saveSettings();
+    return out;
   });
-  assert.equal(kept, false);
-  assert.notEqual((await stored()).name, 'Ada while full');
-  assert.equal(await page.evaluate(() => window.__sl.saveSettings()), true);
-  assert.equal((await stored()).name, 'Ada while full');
-  // The vault of a later package keeps its passwords in the settings; without encryption they never reach storage.
-  await page.evaluate(() => { const S = window.__sl.S; S.passwords = [{ id: 'p1', name: 'Made-up site', password: 'not-a-real-one' }]; window.__sl.saveSettings(); });
-  const s = await stored();
-  assert.equal('passwords' in s, false); assert.equal(s.name, 'Ada while full');
-  assert.equal(await page.evaluate(() => window.__sl.S.passwords.length), 1);      // what the page holds is left alone
-  await page.evaluate(() => { const S = window.__sl.S; delete S.passwords; S.name = ''; window.__sl.saveSettings(); });
+  assert.deepEqual(r, { full: false, oldNameStays: true, room: true, roomName: 'Ada while full', storedPasswords: false, heldPasswords: 1 });
+});
+
+// The element that has the focus, by its id or, without one, its name.
+const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
+
+test('closing Settings gives the focus back to what opened it, or to the message box when that is gone', async () => {
+  await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
+  await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'openSettings');
+  // Opened from a line of the + menu, which is gone once Settings is open: the message box gets the focus.
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await page.locator('.menu button', { hasText: 'Settings' }).click(); await page.waitForSelector('#settings[open]');
+  await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+  assert.equal(await focused(), 'input');
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[01] )/.test(e)), []); });

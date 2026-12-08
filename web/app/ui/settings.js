@@ -14,6 +14,7 @@ import { ensureModel, fetchModels, refreshModels } from '../chat/models.js';
 import { explain } from '../chat/api.js';
 import { setTab, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
+import { showModal } from './dialog.js';
 
 // The services with a key field of their own here. The others are set up from their card (features/services.js), and
 // this form leaves their keys alone.
@@ -60,7 +61,7 @@ export function openSettings() {
   $('fLocal').value = S.localUrl; $('fLocalKey').value = S.localKey; $('fLocalKey').type = 'password'; $('status-local').textContent = ''; $('status-local').className = 'key-status';
   $('fName').value = S.name; $('fTheme').value = S.theme; $('fSystem').value = S.system; $('fMax').value = S.maxTokens; $('fTitles').checked = S.autoTitle; $('fFiles').checked = S.fileHint;
   paintAcctHelp(); SYNC.pull();
-  $('settings').showModal();
+  showModal($('settings'));
   showTab(app.setTabNext || (hasAnyKey() ? 'general' : 'models')); app.setTabNext = null;
   if (!hasAnyKey() && setTab === 'models') $('key-anthropic').focus(); else $('setClose').focus();
 }
