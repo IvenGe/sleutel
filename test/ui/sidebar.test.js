@@ -884,8 +884,9 @@ test('a result that came in on the server is marked as new, on every device, unt
 test('the menu of a chat: its entries, the keyboard, and how it closes', async () => {
   await chat('Walnuts');
   const r = row('Walnuts'), more = r.locator('.chat-more'), m = ui.page.locator('.menu');
-  assert.ok(await more.isHidden());                                 // the ⋯ shows when the chat is pointed at
-  await r.hover(); await more.click();
+  const seen = () => more.evaluate(b => getComputedStyle(b).opacity);
+  assert.equal(await seen(), '0');                                  // the ⋯ shows when the chat is pointed at
+  await r.hover(); assert.equal(await seen(), '1'); await more.click();
   assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 9);
   assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
   assert.match(await r.getAttribute('class'), /\bis-menu\b/);
