@@ -85,11 +85,17 @@ const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state:
 
 /* ---- the line above the steps ---- */
 function headEl(steps, live, ui) {
-  const head = el('summary', 'steps-head'); const hl = el('span', 'step-label'); hl.textContent = live ? liveLabel(steps) : summary(steps);
+  const head = el('summary', 'steps-head'), hl = el('span', 'step-label'), words = live ? liveLabel(steps) : summary(steps); hl.textContent = words;
   // The clock has a span of its own, so that only its figures keep their width as it counts, not the commas of the words.
-  if (live) { if (!ui.t0) ui.t0 = Date.now(); const t = el('span', 'is-timed'); t.dataset.t0 = ui.t0; t.dataset.base = ''; t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t); }
+  // It is for the eyes: read out, it would be a new number every second.
+  if (live) {
+    if (!ui.t0) ui.t0 = Date.now();
+    const t = el('span', 'is-timed'); t.dataset.t0 = ui.t0; t.dataset.base = ''; t.setAttribute('aria-hidden', 'true');
+    t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t);
+  }
   if (live) head.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); head.appendChild(hl); head.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
-  if (steps.some(st => kindOf(st).stop)) head.classList.add('is-discussion');
+  // A discussion's line is named by its words alone: not by its clock, nor by the Stop in it, which is a button of its own.
+  if (steps.some(st => kindOf(st).stop)) { head.classList.add('is-discussion'); head.setAttribute('aria-label', words); }
   if (live && steps.some(st => !st.done && kindOf(st).stop)) head.appendChild(stopEl(ui));
   return head;
 }
@@ -163,7 +169,16 @@ export function stepsEl(m, live) {
     if (shown.head) { const h = el('div', 'step-round'); h.textContent = shown.head; box.appendChild(h); }
     box.appendChild(stepEl(st, shown, isLive));
   });
+  if (steps.some(st => kindOf(st).stop)) news(m, steps, live);
   return box;
+}
+// What a screen reader is told of a discussion: the words of the line above its steps, without the clock, each time
+// they change, and once it is done what it came to. In #replyNews, a status line outside the thread (index.html), as
+// the thread is drawn anew with every word of a reply. Only a discussion that was in the making in this page is told.
+function news(m, steps, live) {
+  const u = uiOf(m), line = $('replyNews'), words = live ? liveLabel(steps) : u.news ? summary(steps) : '';
+  if (!line || !words || words === u.news) return;
+  u.news = live ? words : ''; line.textContent = words;
 }
 
 /* ---- what the user opened, and the clock of a reply in the making ---- */

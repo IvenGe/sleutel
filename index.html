@@ -1087,6 +1087,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 </dialog>
 
 <div class="toast" id="toast" role="status"></div>
+<!-- What a screen reader is told of a discussion between agents as it goes on (ui/steps.js): a line of its own, outside
+     the thread, which is drawn anew with every word of a reply. -->
+<p class="sr" id="replyNews" role="status"></p>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/4.3.0/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js"></script>

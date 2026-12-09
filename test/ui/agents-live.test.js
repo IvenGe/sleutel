@@ -44,6 +44,17 @@ const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r
 const states = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => (r.querySelector('.step-state') || {}).textContent || ''));
 const rounds = () => answer().locator('.step-round').allTextContents();
 const head = () => answer().locator('.steps-head .step-label').textContent();
+// What a screen reader gets for an element of the last answer (a CSS selector within it): its role and its name, from
+// the accessibility tree of the browser.
+async function heard(within, p = ui.page) {
+  const cdp = await p.context().newCDPSession(p);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
+    const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '.msg-assistant ' + within });
+    const [n] = (await cdp.send('Accessibility.getPartialAXTree', { nodeId: nodeIds[nodeIds.length - 1], fetchRelatives: false })).nodes;
+    return { role: n.role ? n.role.value : '', name: n.name ? n.name.value : '' };
+  } finally { await cdp.detach().catch(() => {}); }
+}
 async function confirm(yes) {
   await ui.page.locator('#confirm[open]').waitFor();
   const asked = [await ui.page.locator('#cfTitle').innerText(), await ui.page.locator('#cfText').innerText(), await ui.page.locator('#cfYes').innerText()];
@@ -248,6 +259,58 @@ test('while a command of the final answer waits for an OK, the row of the final 
   await answer().locator('.steps-head .step-stop').click();
   await ui.reply(/You stopped this reply/);
   assert.deepEqual((await states()).slice(-2), ['Stopped', '']);
+});
+
+test('a screen reader is told who is answering, each round and how the discussion ended, in a status line outside the thread', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  // The line is not in the thread, which is drawn anew with every word of a reply; each text it is given is recorded.
+  assert.deepEqual(await ui.sl(() => { const l = document.getElementById('replyNews'); return l && [l.getAttribute('role'), document.getElementById('thread').contains(l)]; }), ['status', false]);
+  await ui.sl(() => {
+    window.told = [];
+    new MutationObserver(rs => rs.forEach(r => r.addedNodes.forEach(n => window.told.push(n.textContent)))).observe(document.getElementById('replyNews'), { childList: true });
+  });
+  const told = () => ui.page.evaluate(() => window.told.slice());
+  const critic = await hold(agentIn('Critic', 1)), others = await hold(agentIn('Analyst|Pragmatist', 1)), critic2 = await hold(agentIn('Critic', 2));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => critic.count() === 1 && others.count() === 2, 'the three agents of round 1');
+  // the clock of the line above the steps is for the eyes only: it counts every second
+  assert.equal(await answer().locator('.steps-head .is-timed').getAttribute('aria-hidden'), 'true');
+  const news = (text, what) => until(async () => (await told()).includes(text), what);
+  await others.release();
+  await news('Round 1 of 2 · Critic is still answering…', 'the news that the Critic is the last one of round 1');
+  await critic.release();
+  await news('Round 2 of 2 · Critic is still answering…', 'the news that the Critic is the last one of round 2');
+  await critic2.release();
+  await until(() => final.count() === 1, 'the final answer');
+  await final.release();
+  await ui.reply(/The final answer\./);
+  await until(async () => (await told()).pop() === '3 agents discussed in 2 rounds', 'the news of the end');
+  const all = await told(), at = t => all.indexOf(t);
+  assert.equal(all[0], 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…');
+  assert.ok(at('Round 1 of 2 · Critic is still answering…') < at('Round 2 of 2 · Critic is still answering…'), JSON.stringify(all));
+  assert.deepEqual(all.slice(-2), ['Writing the final answer with Claude Sonnet 5…', '3 agents discussed in 2 rounds']);
+  assert.deepEqual(all.filter((t, i) => t === all[i - 1]), [], 'each news is told once');
+  assert.deepEqual(all.filter(t => /\d:\d\d|Stop/.test(t)), [], 'neither the clock nor Stop');
+  // the thread drawn again later tells nothing more
+  await ui.sl(() => window.__sl.renderAll());
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal((await told()).length, all.length);
+});
+
+test('the line above a discussion is named by its words alone, and Stop in it stays a button of its own', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  const gate = await hold(agentIn('Analyst|Critic|Pragmatist', 1));
+  await ui.say('Should we move the office?');
+  await until(() => gate.count() === 3, 'the three agents of round 1');
+  assert.match(await head(), /^Round 1 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
+  assert.equal((await heard('summary.steps-head')).name, 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…', 'without the clock, and without Stop');
+  assert.deepEqual(await heard('.steps-head .step-stop'), { role: 'button', name: 'Stop' });
+  await gate.release();
+  await ui.reply(/The final answer\./);
+  assert.equal((await heard('summary.steps-head')).name, '3 agents discussed in 2 rounds');
 });
 
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {
