@@ -135,6 +135,7 @@ test('OpenRouter: it checks the key itself; Kimi K3.1 Pro comes with its name an
   await other.fill('deepseek/deepseek-v4-pro'); await mine('openrouter').getByRole('button', { name: 'Add model' }).click();
   await page.waitForFunction(() => document.querySelectorAll('#setMine [data-svc="openrouter"] .svc-chip').length === 2);
   assert.deepEqual(await mine('openrouter').locator('.svc-chip').allInnerTexts(), ['Kimi K3.1 Pro', 'DeepSeek V4 Pro']);
+  await page.waitForFunction(s => /added to your menu/.test(document.querySelector(s).textContent), status);      // once the row drawn anew is on the page
   assert.equal(await words(status), 'DeepSeek V4 Pro added to your menu.');
   assert.equal(await other.inputValue(), '');
   assert.match(await mine('openrouter').innerText(), /^OpenRouter\s+Key saved · 2 models in your menu/);
@@ -195,6 +196,7 @@ test('Add an AI by its address: one on this computer is asked about first; what 
   await page.click('#svcOwnAdd');
   await page.locator('#setMine [data-own]').waitFor();
   assert.match(await page.locator('#setMine [data-own]').innerText(), /^Example AI\s+https:\/\/ai\.example\.test\/v1 · 1 model · with a key/);
+  await page.waitForFunction(() => /added/.test(document.querySelector('#svcOwnStatus').textContent));      // once the form drawn anew is on the page
   assert.equal(await words('#svcOwnStatus'), 'Example AI added: 1 model.');
   assert.deepEqual([await address.inputValue(), await named.inputValue(), await key.inputValue()], ['', '', ''], 'the form is empty for the next one');
   assert.deepEqual(seen.pop(), { path: '/v1/models', auth: 'Bearer sk-own-test' });
@@ -239,6 +241,7 @@ test('Add an AI by its address: one on this computer is asked about first; what 
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
   await page.fill('#svcEdit', 'sk-own-new'); await page.press('#svcEdit', 'Enter');
   await page.waitForFunction(() => !document.getElementById('svcEdit'));
+  await page.waitForFunction(() => /^Saved/.test(document.querySelector('#setMine [data-own] > .key-status').textContent));      // once its row drawn anew is on the page
   assert.equal(await words('#setMine [data-own] > .key-status'), 'Saved. 1 model available.');
   assert.equal(await S(i => window.__sl.S.keys[i], id), 'sk-own-new');
   assert.deepEqual(seen.pop(), { path: '/v1/models', auth: 'Bearer sk-own-new' });
@@ -605,6 +608,61 @@ test('Save anyway, pressed with the keyboard, leaves the focus on the Check butt
     assert.equal(await focus(), 'check-local');
   } finally {
     await S(async () => { const s = window.__sl.S; delete s.keys.gemini; delete s.models.gemini; (await import('/app/ui/settings.js')).turnOffLocal(); window.__sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
+test('what Save key in the foot, an added AI, Replace key, Change address, Add model and a removed key come to is read out too: its line was on the page before it', async () => {
+  const added = async route => {
+    const req = route.request(), u = new URL(req.url());
+    const res = await page.context().request.fetch(app.url + 'local' + u.pathname, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+  };
+  await page.route('https://ai.example.test/**', added);
+  // Waits until the line says what the door came to, and says whether a screen reader read it out.
+  const said = async (door, sel, start) => {
+    await page.waitForFunction(([sel, start]) => { const l = document.querySelector(sel); return !!l && !document.getElementById('svcEdit') && l.textContent.startsWith(start); }, [sel, start]);
+    const h = await heard(sel);
+    assert.ok(readOut(h), `${door}: the line came saying ${JSON.stringify(h.came)}, ${h.after} frames before ${JSON.stringify(h.now)}`);
+    return h.now;
+  };
+  try {
+    await S(() => { window.__sl.S.keys.openrouter = 'sk-or-test'; window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+    await openModels();
+    await watchLines();
+    // A Gemini key saved with Save key in the foot, without a check: its row is drawn anew, with Check key in place of Add
+    await field('Gemini API key').fill('AIza-test-key');
+    await page.focus('#setSaveKey'); await page.keyboard.press('Enter');
+    assert.equal(await said('Save key', '#status-gemini', 'Key saved'), 'Key saved without a check.');
+    // Another AI added by its address: the form is drawn anew, empty for the next one
+    await field('Address of the service').fill('ai.example.test'); await field('Name of the service').fill('Example AI');
+    await field('API key of the service').fill('sk-own-test');
+    await page.click('#svcOwnAdd');
+    assert.equal(await said('Add', '#svcOwnStatus', 'Example AI added'), 'Example AI added: 1 model.');
+    // Replace key and Change address of that AI: its row is drawn anew without the field
+    const row = '#setMine [data-own] > .key-status';
+    for (const [line, value] of [['Replace key', 'sk-own-new'], ['Change address', 'https://ai.example.test/v1/']]) {
+      await fromMenu('Example AI', line);
+      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
+      await page.fill('#svcEdit', value); await page.press('#svcEdit', 'Enter');
+      assert.equal(await said(line, row, 'Saved'), 'Saved. 1 model available.');
+    }
+    // Add model in the row of OpenRouter
+    await field('Another model of OpenRouter').fill('deepseek/deepseek-v4-pro');
+    await mine('openrouter').getByRole('button', { name: 'Add model' }).click();
+    assert.equal(await said('Add model', '#setMine [data-svc="openrouter"] > .key-status', 'DeepSeek'), 'DeepSeek V4 Pro added to your menu.');
+    // The Gemini key emptied and checked: it is removed, after a question
+    await field('Gemini API key').fill('');
+    await card('gemini').getByRole('button', { name: 'Check key', exact: true }).click();
+    assert.deepEqual(await question(), ['Remove the Gemini key?', 'Its key is removed from Sleutel. Your chats stay as they are.']);
+    await page.click('#cfYes');
+    assert.equal(await said('Remove', '#status-gemini', 'Key removed'), 'Key removed.');
+    // The added AI goes the way it came, so that no later list of models asks for it at an address no longer answered
+    await fromMenu('Example AI', 'Remove'); await question(); await page.click('#cfYes');
+    await page.waitForFunction(() => !document.querySelector('#setMine [data-own]'));
+  } finally {
+    await S(() => { const s = window.__sl.S; for (const p of ['gemini', 'openrouter']) { delete s.keys[p]; delete s.models[p]; } window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+    await page.unroute('https://ai.example.test/**', added);
     await closeSettings();
   }
 });

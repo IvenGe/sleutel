@@ -253,8 +253,9 @@ async function addRouterModel(id) {
   S.models.openrouter = [...routerMine(), m];
   saveSettings(); ensureModel();
   forget('router-model');
-  note('openrouter', 'ok', `${m.name} added to your menu.`);
-  repaintModels('svcRouterModel');
+  // As after Check: the row is drawn anew while its line still says Looking it up, and then says what came of it.
+  const done = `${m.name} added to your menu.`;
+  repaintModels('svcRouterModel').then(() => afterPaint(() => { if ((notes.get('openrouter') || [])[0] === 'busy') note('openrouter', 'ok', done); }));
 }
 function dropRouterModel(id) {
   S.models.openrouter = routerMine().filter(m => m.id !== id);
@@ -364,10 +365,10 @@ async function addOwn(asked) {
   S.models[id] = list;
   placeServices(); saveSettings(); ensureModel();
   forget('own-address', 'own-name', 'own-key');                        // the form is empty for the next one
-  const P = PROVIDERS[id];
-  ownSay('ok', `${P.name} added: ${count(list.length)}.`);
-  toast(`${P.name} added: ${count(list.length)}. Pick one with the model button below the message box.`);
-  repaintModels('svcOwnAddress');
+  const done = `${PROVIDERS[id].name} added: ${count(list.length)}.`;
+  toast(`${done} Pick one with the model button below the message box.`);
+  // As after Check: the form is drawn anew while its line still says Connecting, and then that line says what came of it.
+  repaintModels('svcOwnAddress').then(() => afterPaint(() => { if (ownNote && ownNote[0] === 'busy') ownSay('ok', done); }));
 }
 // Use as local model: the address goes to the local model, where it is checked and saved (ui/settings.js); the form is
 // emptied once it is.
@@ -415,7 +416,7 @@ function editRow(p) {
   const { row } = settingRow({ name: what === 'address' ? `New address of ${P.name}` : `New API key of ${P.name}`, control: [field, { label: 'Cancel', run: () => endEdit(p) }], stacked: true, sub: true });
   return row;
 }
-function endEdit(p) { endEditing(); forget('own-edit'); repaintModels(`mine-${p}-more`); }
+function endEdit(p) { endEditing(); forget('own-edit'); return repaintModels(`mine-${p}-more`); }
 // Whether the row of a service is on the page Settings shows; where it is not, a toast says what its line says.
 const rowShown = p => { const r = document.querySelector(`#setMine [data-svc="${p}"]`); return !!r && $('settings').open && r.getClientRects().length > 0; };
 async function saveEdit(p) {
@@ -438,9 +439,10 @@ async function saveEdit(p) {
   if (what === 'address') { S.services = (S.services || []).map(s => s.id === p ? { ...s, base } : s); placeServices(); }
   else if (key) S.keys[p] = key; else delete S.keys[p];
   S.models[p] = list; saveSettings(); ensureModel();
-  note(p, 'ok', `Saved. ${count(list.length)} available.`);
   if (!rowShown(p)) toast(`${named} is saved.`);
-  if (open) endEdit(p); else repaintModels();
+  // As after Check: the row is drawn anew while its line still says Connecting, and then says what came of it.
+  const done = `Saved. ${count(list.length)} available.`;
+  (open ? endEdit(p) : repaintModels()).then(() => afterPaint(() => { if ((notes.get(p) || [])[0] === 'busy') note(p, 'ok', done); }));
 }
 // The rows are drawn anew. The fold at the end is made once and stays where it is, open or closed, and with the focus
 // when it has it.

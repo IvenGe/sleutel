@@ -283,6 +283,7 @@ test('a typed key that is not saved: a dot on its page, Discard and Save key in 
   // Save key keeps it without a check.
   await page.fill('#key-openai', 'sk-test-openai'); await page.click('#setSaveKey');
   assert.equal((await stored()).keys.openai, 'sk-test-openai');
+  await page.waitForFunction(() => /^Key saved/.test(document.getElementById('status-openai').textContent));      // once the rows drawn anew are on the page
   assert.equal(await page.textContent('#status-openai'), 'Key saved without a check.');
   assert.deepEqual(await state(), { dot: false, value: 'sk-test-openai' });
   // X with a typed key, then Discard: Settings closes and the typed key is gone.

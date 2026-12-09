@@ -381,24 +381,27 @@ async function removeKey(p) {
     own ? 'Your own key is removed from Sleutel; Claude stays included on this site. Your chats stay as they are.' : 'Its key is removed from Sleutel. Your chats stay as they are.', 'Remove'))) return;
   forgetKey(p);
 }
-// Takes a key away, with the models it gave (the list of Claude stays while this site includes it). instead: where the
-// focus goes when the control that had it is gone (see repaintModels).
+// Takes a key away, with the models it gave (the list of Claude stays while this site includes it), and says so once the
+// row of the key is drawn anew. instead: where the focus goes when the control that had it is gone (see repaintModels).
 export function forgetKey(p, instead) {
   nextCheck('key-' + p); delete S.keys[p]; if (p !== 'anthropic') delete S.models[p];
   noteKept(saveSettings()); clearUnsaved('key-' + p); paintBadge(p);
   shownKeys.delete('key-' + p);                                       // Show key showed that key; the next one is hidden again
   const f = $('key-' + p); if (f) { f.value = ''; f.type = keyType(f.id); }
-  say('status-' + p, '', 'Key removed.');
   paintUser(); ensureModel(); refreshModels();
-  repaintModels(instead);
+  repaintModels(instead).then(onceDrawn(p, () => say('status-' + p, '', 'Key removed.')));
 }
 // A key that is typed is not saved yet: its page gets a dot and the foot says so, until it is checked, saved with Save key
 // in the foot (without a check; an emptied field asks before the key is removed) or discarded. The field may have been
-// drawn anew since (Gemini and OpenRouter), so it is looked up each time.
+// drawn anew since (Gemini and OpenRouter), so it is looked up each time; as after a check, what Save key comes to is
+// said once its row is drawn anew.
 function typedKey(p) {
   const id = 'key-' + p, f = () => $(id), saved = () => S.keys[p] || '';
   if (!f() || f().value.trim() === saved()) { clearUnsaved(id); return; }
   markUnsaved(id, `${PROVIDERS[p].name} key`, {
     discard: () => { nextCheck(id); if (f()) f().value = saved(); say('status-' + p, '', ''); },
-    save: () => { const key = f() ? f().value.trim() : ''; if (!key) { removeKey(p); return; } keepKey(p, key); say('status-' + p, '', 'Key saved without a check.'); } });
+    save: () => {
+      const key = f() ? f().value.trim() : ''; if (!key) { removeKey(p); return; }
+      keepKey(p, key).then(onceDrawn(p, () => say('status-' + p, '', 'Key saved without a check.')));
+    } });
 }
