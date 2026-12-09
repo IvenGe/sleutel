@@ -3,7 +3,8 @@
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
 // middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app. No field keeps the passphrase.
+// check saves nothing into the locked app. No field keeps the passphrase, and a page that opens locked keeps the chosen
+// model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -247,6 +248,22 @@ test('no field of the page keeps the passphrase: not once it was chosen, typed t
   assert.deepEqual(await fieldsWith(a, other), [], 'discarded');
   await a.page.evaluate(() => document.getElementById('settings').close());
   assert.equal((await serverRecord()).data.lock.salt, await a.sl(() => window.__sl.S.lock.salt), 'the lock is the one of the account');
+});
+
+test('a device that opens locked keeps the chat model chosen on a service with a key: while locked, once unlocked and on the server', async () => {
+  // DeepSeek, with a key: it is sealed in the vault with the other keys, so the page opens without it.
+  await a.use('deepseek', 'deepseek-v4-pro');
+  await inStep(a);
+  const choice = () => a.sl(() => `${window.__sl.S.provider} ${window.__sl.S.model}`);
+  await a.page.reload();
+  await a.page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 20000 });
+  await sleep(1500);                                        // what the page checks as it opens has had the time
+  const locked = await choice();
+  await unlock(a.page);
+  await inStep(a);
+  const { provider, model } = (await serverRecord()).data;
+  assert.deepEqual({ locked, unlocked: await choice(), server: `${provider} ${model}` },
+    { locked: 'deepseek deepseek-v4-pro', unlocked: 'deepseek deepseek-v4-pro', server: 'deepseek deepseek-v4-pro' });
 });
 
 test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {

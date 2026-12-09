@@ -4,6 +4,7 @@ import { ALL, PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
 import { apiError, headers } from './api.js';
 
 export const allModels = p => (S.models[p] && S.models[p].length ? S.models[p] : PROVIDERS[p].fallback);
@@ -23,9 +24,11 @@ export function hiddenIds(p) {
 export const modelList = p => { if (S.allModels) return allModels(p); const h = hiddenIds(p); return allModels(p).filter(m => !h.has(m.id) || (p === S.provider && m.id === S.model)); };
 export const modelName = (p, id) => ((PROVIDERS[p] ? allModels(p) : []).find(m => m.id === id) || {}).name || id || '';
 // Makes the choice valid: a provider that can be used, and a model that provider has. Says so when it has checked,
-// also when the choice stays as it was.
+// also when the choice stays as it was. Locked, the keys are sealed: a service is not given up for another one because
+// its key is not there now. The choice is checked once the app is unlocked (ui/lock.js).
 export function ensureModel() {
   if (!PROVIDERS[S.provider]) S.provider = 'anthropic';
+  if (SYNC.paused()) { emit('model-checked'); return; }
   if (!ready(S.provider)) { const p = ALL.find(ready); if (p) { S.provider = p; S.model = ''; } }
   const list = modelList(S.provider);
   const P = PROVIDERS[S.provider], dflt = P.dflt && list.find(m => P.dflt.test(m.id));
