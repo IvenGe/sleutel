@@ -13,7 +13,7 @@ import { confirmDialog, toast } from './toast.js';
 import { paintUser, setSide } from './theme.js';
 import { ensureModel, fetchModels, refreshModels } from '../chat/models.js';
 import { explain } from '../chat/api.js';
-import { showHome, showTab } from './settings-pages.js';
+import { openSettingsAt, showHome, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
 import { showModal } from './dialog.js';
 import { bindField, clearUnsaved, discardUnsaved, flushFields, isUnsaved, markUnsaved, noteKept, paintFields, resetFoot, unsavedIds, unsavedNames } from './settings-save.js';
@@ -69,6 +69,14 @@ export function openSettings() {
   showModal($('settings'));
   const page = app.setTabNext; app.setTabNext = null;                                // the page a way into Settings asked for
   return page ? showTab(page) : showHome();
+}
+// The way into Settings at one of its parts, also from here: chat/send.js reaches Settings only through this module.
+export { openSettingsAt };
+// Opens Settings where a service gets what it needs to be used: the address of the local model, the key field of a
+// service, or the row of an added AI, where its key is kept (the form to add one, when it is gone). Says when it is there.
+export function openKeyFor(p) {
+  const P = PROVIDERS[p];
+  return openSettingsAt(p === 'local' ? 'fLocal' : P ? 'key-' + p : 'svcOwnAddress');
 }
 // The fields show what the settings hold: the keys and the local model, except what was typed there and not saved, and
 // the fields bound to one setting each, except the one with the focus.

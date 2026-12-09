@@ -15,7 +15,7 @@ import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 
 if (!S.council || typeof S.council !== 'object') S.council = { on: false, rounds: 2 };
 const COUNCIL_ROLES = [
@@ -87,7 +87,7 @@ export function openCouncilMenu() {
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, run: () => { S.council.rounds = r % 3 + 1; saveSettings(); openCouncilMenu(); } },
     { label: 'Mix AI services', sub: mixSub, icon: I.globe, checked: !!S.council.mix, run: () => { S.council.mix = !S.council.mix; saveSettings(); renderModes(); openCouncilMenu(); } },
     ...(S.council.mix ? mixOrder().map(p => ({ label: svcName(p), sub: !ready(p) ? 'Add an API key in Settings to use it' : mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}` : 'Not used in the discussion',
-      checked: ready(p) && mixChosen(p), run: () => { if (ready(p)) openMixService(p); else { closeMenu(); openSettings(); $('key-' + p).focus(); } } })) : []),
+      checked: ready(p) && mixChosen(p), run: () => { if (ready(p)) openMixService(p); else { closeMenu(); openKeyFor(p); } } })) : []),
     { heading: 'Agents' },
     ...S.council.agents.map((a, i) => { const m = agentModel(a, i, current()); return { label: a.name, sub: `${a.model ? '' : mixOn() && svcs.length > 1 ? 'Mixed: ' : 'Chat model: '}${modelName(m.prov, m.model)}${m.prov !== 'local' ? ` (${svcName(m.prov)})` : ''}`, icon: I.pen, run: () => openAgentMenu(a) }; }),
     ...(n < 5 ? [{ label: 'Add an agent', icon: I.plus, run: () => editAgent(null) }] : []),

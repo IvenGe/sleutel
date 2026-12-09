@@ -31,13 +31,13 @@ import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
 import { RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 
 export async function submit() {
   if (app.streaming) { app.streaming.controller.abort(); return; }
   const input = $('input'), text = input.value.trim();
   if (!text && !app.pendingFiles.length) return;
-  if (!ready(S.provider)) { openSettings(); return; }
+  if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast('No model found on your local server. Load one there, then check the connection in Settings.'); return; }
   let chat = current();
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }

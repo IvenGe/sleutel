@@ -1,6 +1,5 @@
 // Save tokens: the menu where it is switched on and the models are chosen. The routing itself is in chat/router.js.
 import { I } from '../core/icons.js';
-import { $ } from '../core/dom.js';
 import { keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
@@ -10,7 +9,7 @@ import { modelList, modelName } from '../chat/models.js';
 import { allowedOptions, describe, routerModel } from '../chat/router.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 import { retry } from '../chat/send.js';
 
 // For the row under a reply (a list that main.js gives to ui/message.js). The local model answered because the
@@ -20,7 +19,7 @@ export const askCloud = ({ chat, m, isLast }) => isLast && m.routed === 'local' 
     title: 'Not good enough? Send this question to the cloud model', run: () => retry(chat, { forceFrontier: true }) });
 export function openSaveMenu() {
   if (!ready('local') || !modelList('local').length) {
-    subMenu([{ label: 'Connect a local model first', icon: I.key(16, 1.8), run: () => { openSettings(); $('fLocal').focus(); } }],
+    subMenu([{ label: 'Connect a local model first', icon: I.key(16, 1.8), run: () => openKeyFor('local') }],
       { note: 'Save tokens needs a model on your own computer, for example through LM Studio or Ollama. It reads each question first and only passes on what it cannot handle.' });
     return;
   }

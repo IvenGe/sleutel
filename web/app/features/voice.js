@@ -9,7 +9,7 @@ import { apiError, explain } from '../chat/api.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
-import { openSettingsTab } from '../ui/settings-pages.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 
 if (!S.voice || typeof S.voice !== 'object') S.voice = { autoRead: false, lang: '', rate: 1, engine: 'auto' };
 const LANGS = [['', 'Automatic'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['nl-BE', 'Dutch (Belgium)'], ['nl-NL', 'Dutch (Netherlands)'], ['fr-BE', 'French (Belgium)'], ['fr-FR', 'French (France)'], ['de-DE', 'German'], ['es-ES', 'Spanish']];
@@ -68,7 +68,7 @@ export function toggleDictation() {
   }).catch(() => toast('Allow the microphone for this site to speak.'));
 }
 export function wireMic() { $('mic').addEventListener('click', toggleDictation); }
-function openVoiceMenu() { openSettingsTab('general'); setTimeout(() => { const v = $('setVoice'); if (v) v.scrollIntoView({ block: 'center' }); }, 50); }
+function openVoiceMenu() { openSettingsAt(voiceSettings.box); }
 // What this feature has on the General page of Settings: a box of its own, filled by fillVoice.
 export const voiceSettings = { box: 'setVoice', cls: 'field', fill: fillVoice };
 export function fillVoice(box) {

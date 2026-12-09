@@ -5,7 +5,7 @@ import { saveSettings } from '../core/save.js';
 import { pbtn } from './panel.js';
 import { applyTheme } from './theme.js';
 import { installApp, isStandalone } from './install.js';
-import { openSettingsTab, refreshTab } from './settings-pages.js';
+import { openSettingsAt, refreshTab } from './settings-pages.js';
 
 const ACCENTS = { gold: ['#d2a95a', '#8a6316'], blue: ['#7aa7f7', '#2c5fc4'], green: ['#62c08f', '#1d7a4b'], purple: ['#b394f2', '#6a43c4'], coral: ['#ee8e6f', '#b9502f'], gray: ['#bdb9b0', '#55524c'] };
 const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
@@ -21,7 +21,7 @@ export function applyLook() {
   st.textContent = css;
 }
 applyLook();
-export function openAppearance() { openSettingsTab('look'); }
+export function openAppearance() { openSettingsAt(appearanceSettings.box); }
 // What stands on the Appearance page of Settings: a box filled by fillAppearance.
 export const appearanceSettings = { box: 'setLook', fill: fillAppearance };
 export function fillAppearance(body) {

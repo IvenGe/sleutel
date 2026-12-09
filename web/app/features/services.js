@@ -253,7 +253,8 @@ function ownPart() {
   PIDS.filter(p => PROVIDERS[p].own).forEach(p => {
     const P = PROVIDERS[p], row = el('div', 'svc-own-row'), t = el('span', 'svc-own-name'), sub = el('span', 'svc-own-sub'), n = (S.models[p] || []).length;
     t.textContent = P.name; sub.textContent = `${P.base} · ${n} model${n === 1 ? '' : 's'}${S.keys[p] ? ' · with a key' : ''}`;
-    row.dataset.own = p; row.append(t, sub, pbtn('Remove', () => removeOwn(p), 'btn btn-small'));
+    row.dataset.own = p; row.id = 'key-' + p;       // where its key is kept: a way to its key (ui/settings.js openKeyFor) comes here
+    row.append(t, sub, pbtn('Remove', () => removeOwn(p), 'btn btn-small'));
     list.appendChild(row);
   });
   wrap.append(head, help, form, st, list);

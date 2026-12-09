@@ -20,7 +20,8 @@ import { pickEnv, toggleSandbox } from './sandbox/menu.js';
 import { editEnv, envFromRepo, envImport, repoEnv } from './sandbox/editor.js';
 import { openTerminal } from './sandbox/terminal.js';
 import { openAppearance } from './ui/appearance.js';
-import { openSettingsTab, showTab } from './ui/settings-pages.js';
+import { openSettingsAt, openSettingsTab, pageWith, refreshPart, showTab } from './ui/settings-pages.js';
+import { openKeyFor } from './ui/settings.js';
 import { renderModes } from './ui/modes.js';
 import { claude } from './core/claude-route.js';
 
@@ -28,6 +29,6 @@ import { claude } from './core/claude-route.js';
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { openTasks, openCosts, openShares, addSpend, get shares() { return shares; } }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { openAppearance, searchChats, get chats() { return app.chats; }, saveChats, renderAll }); } catch {}
-try { if (window.__sl) Object.assign(window.__sl, { openSettingsTab, showTab }); } catch {}
+try { if (window.__sl) Object.defineProperty(Object.assign(window.__sl, { openSettingsTab, showTab, openSettingsAt, openKeyFor, pageWith, refreshPart }), 'app', { get: () => app }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { claude }); } catch {}

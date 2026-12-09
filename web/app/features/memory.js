@@ -4,7 +4,7 @@ import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { openSettingsTab, refreshTab } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshTab } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 
 export const MEMORY_HINT = `Memory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:
@@ -43,7 +43,7 @@ function editMemory(x) {
     onDelete: x ? () => { S.memory.items = S.memory.items.filter(y => y !== x); saveSettings(); toast('Forgotten'); } : null,
     onSave: v => { if (!v.text) return 'Write something to remember.'; if (x) { x.text = v.text; x.at = Date.now(); } else S.memory.items.push({ id: uid(), text: v.text, at: Date.now() }); saveSettings(); toast('Saved to memory'); } });
 }
-export function openMemoryMenu() { openSettingsTab('memory'); }
+export function openMemoryMenu() { openSettingsAt(memorySettings.box); }
 export const memoryCommand = { name: 'memory', note: 'what Sleutel remembers about you', run: () => openMemoryMenu() };
 // What this feature has in Settings: a box filled by fillMemory.
 export const memorySettings = { box: 'setMemory', fill: fillMemory };

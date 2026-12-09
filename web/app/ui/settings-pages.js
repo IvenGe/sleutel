@@ -4,7 +4,6 @@
 import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
-import { hasAnyKey } from '../core/settings.js';
 import { openSettings, paintStaticFields } from './settings.js';
 import { dropUndo } from './settings-save.js';
 
@@ -176,12 +175,11 @@ function showList(back) {
   rows.forEach(b => { b.classList.remove('is-on'); b.removeAttribute('aria-current'); b.tabIndex = b === row ? 0 : -1; });
   if (row) row.focus();
 }
-// Where Settings opens when no page is asked for: on a phone the list of pages, on a computer General (Models & keys,
-// at the Anthropic key, while no service is ready yet). The focus goes to the button of the page in the rail.
+// Where Settings opens when no page is asked for: on a phone the list of pages, on a computer General with the focus on
+// its button in the rail.
 export function showHome() {
-  if (isSmall() && hasAnyKey()) { showList(false); return Promise.resolve(); }
-  const done = showTab(hasAnyKey() ? 'general' : 'models');
-  if (!hasAnyKey() && visible($('key-anthropic'))) $('key-anthropic').focus(); else focusPage();
+  if (isSmall()) { showList(false); return Promise.resolve(); }
+  const done = showTab(pages[0].id); focusPage();
   return done;
 }
 // The focus on the page that is shown: its button in the rail on a computer, the way back to the list on a phone.
