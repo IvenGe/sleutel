@@ -11,7 +11,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { systemText } from '../chat/system.js';
-import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from './mask.js';
+import { lookForNames, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText, unreadForNames } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -94,49 +94,34 @@ function seatsOf(agents, sendChat, reply) {
   return agents.map((a, i) => { const s = agentModel(a, i, sendChat); return here && !PROVIDERS[s.prov].onDevice ? { prov: reply.provider, model: reply.model } : s; });
 }
 // Under the privacy mask the local model looks for names before anything leaves this computer. chat/send.js does that
-// for the latest message when the model that writes the reply is on a service. When that model runs on this computer
-// nothing was looked at, also not in the earlier turns that stayed here, and an agent on a service would send the
-// names of the whole conversation as they are. Then the discussion looks, once, before its first request: in every
-// message of the user it has not read in this session, and in the files of the latest one.
-const looked = new WeakSet();
+// when the model that writes the reply is on a service. When that model runs on this computer nothing was looked at,
+// and an agent on a service would send the names of the whole conversation as they are. Then the discussion looks,
+// once, before its first request: in every message it has not read yet, also of the earlier turns that stayed here
+// (features/mask.js lookForNames), and in the files.
 async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   if (maskOn(chat, reply ? reply.provider : S.provider) || !seats.some(s => maskOn(chat, s.prov)) || !S.mask.detect || !ready('local')) return;
-  const mine = sendChat.messages.filter(m => m.role === 'user'), unread = mine.filter(m => !looked.has(m));
-  const st = step({ t: 'route', label: 'Masking private values', reason: unread.length ? 'your local model looks for names' : '' });
+  const read = [...new Set([...chat.messages, ...sendChat.messages])];
+  const st = step({ t: 'route', label: 'Masking private values', reason: unreadForNames(read).length ? 'your local model looks for names' : '' });
   const before = maskCount(chat), say = t => { st.reason = t; queue(); };
   let slow = '';
-  try {
-    const limit = limitSignal(signal, 45000);
-    for (const part of namesParts(unread)) {
-      const found = part.text.trim() ? await detectNames(chat, part.text, limit) : [];
-      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
-      part.done.forEach(m => looked.add(m));
-    }
-  } catch (e) { if (e.name === 'AbortError') throw e; slow = 'your local model was too slow, so only the built-in patterns were used'; }
+  try { slow = await lookForNames(chat, read, signal); } catch (e) { if (e.name === 'AbortError') throw e; }
   try {
     await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
     slow = (await scanAttachments(chat, signal, say)) || slow;
   } catch (e) { if (e.name === 'AbortError') throw e; }
-  mine.forEach(m => maskText(chat, plainText(m)));
+  sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); });
   const now = maskCount(chat);
   st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
   st.reason = [now > before ? `${now - before} new` : '', slow].filter(Boolean).join(', '); st.done = true; queue();
 }
-// What the local model reads for names, in parts as long as it reads at once (features/mask.js: 6000 characters): short
-// messages together, a long one in pieces. done: the messages that are read in full once that part is.
-function namesParts(msgs, size = 6000) {
-  const parts = []; let part = { text: '', done: [] };
-  for (const m of msgs) {
-    const text = plainText(m);
-    for (let i = 0; i < text.length; i += size) {
-      const piece = text.slice(i, i + size);
-      if (part.text && part.text.length + 2 + piece.length > size) { parts.push(part); part = { text: '', done: [] }; }
-      part.text += (part.text ? '\n\n' : '') + piece;
-    }
-    part.done.push(m);
-  }
-  if (part.done.length) parts.push(part);
-  return parts;
+// What an agent on this computer said goes on to the agents of the next round and to the final answer. When one of those
+// is on a service under the mask, the local model reads it for names first, as it reads a reply written on this computer.
+async function hideSaid(chat, heard, seats, reply, more, signal) {
+  const onward = (more && seats.some(s => maskOn(chat, s.prov))) || maskOn(chat, reply ? reply.provider : S.provider);
+  if (!onward || !S.mask.detect || !ready('local')) return;
+  const here = heard.map((x, i) => x && PROVIDERS[seats[i].prov] && PROVIDERS[seats[i].prov].onDevice
+    ? { role: 'assistant', provider: seats[i].prov, content: [{ type: 'text', text: x.text }] } : null).filter(Boolean);
+  try { await lookForNames(chat, here, signal); } catch (e) { if (e.name === 'AbortError') throw e; }
 }
 // Why an agent could not answer, without the advice to choose Retry: the discussion went on without it.
 const whyNot = (e, prov) => explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim().slice(0, 300);
@@ -166,6 +151,7 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
       // read is then the same however fast each service was.
       heard.forEach(x => { if (x) said.push(x); });
       if (!said.some(x => x.round === r)) break;
+      await hideSaid(chat, heard, seats, reply, r < rounds, signal);
     }
   } catch (e) {
     if (e.name === 'AbortError') mine.forEach(st => { if (!st.done) st.stopped = true; });       // stopped: the agents still at work did not answer

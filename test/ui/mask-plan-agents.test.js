@@ -412,7 +412,7 @@ test('under the mask a work plan is asked for with placeholders and shown with t
   assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
 });
 
-test('with a work plan too, the names the local model finds are hidden from the cloud', { todo: 'the local model never reads the message itself, only the text of each step: its names leave as they are' }, async () => {
+test('with a work plan too, the names the local model finds are hidden from the cloud', async () => {
   await fresh({ local: true, set: { mask: { on: true }, planMode: true } });
   app.model.script(r => kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : kind(r) === 'plan' ? { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' } : r.stream ? { text: 'Done.' } : null);
   await ui.say('Write two mails for Sofie Janssens.');
@@ -1453,19 +1453,18 @@ test('under the mask, a name from an earlier message that stayed on your compute
   await ui.reply(/The final answer\./);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
   assert.equal(sent('agent').filter(r => r.provider === 'anthropic').length, 1);
-  // both messages are read for names, in one request to the local model
-  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nWhat should I bring her?']);
+  // both messages and the reply written on this computer are read for names, in one request to the local model
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nThe final answer.\n\nWhat should I bring her?']);
   assert.equal((await steps())[0], 'Masked 1 private value | 1 new');
-  // a message read once is not read again: the next discussion reads only the new one
+  // a message read once is not read again: the next discussion reads only the reply since then and the new message
   app.model.requests.length = 0;
   await ui.say('And what about Jan Peeters?');
   await ui.reply(/The final answer\./);
-  assert.deepEqual(sent('names').map(r => r.said), ['And what about Jan Peeters?']);
+  assert.deepEqual(sent('names').map(r => r.said), ['The final answer.\n\nAnd what about Jan Peeters?']);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|Peeters/), []);
 });
 
-test('under the mask, a name from an earlier message that stayed on your computer is hidden when the chat moves to a service',
-  { todo: 'chat/send.js looks for names in the latest message only, so the earlier one leaves as it is' }, async () => {
+test('under the mask, a name from an earlier message that stayed on your computer is hidden when the chat moves to a service', async () => {
   await fresh({ local: true, set: { mask: { on: true }, council: { on: false } } });
   await ui.use('local', 'local-test-model');
   app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(['Sofie Janssens'].filter(n => r.said.includes(n))) } : panelists(r));
@@ -1477,6 +1476,89 @@ test('under the mask, a name from an earlier message that stayed on your compute
   await ui.reply(/The final answer\./);
   assert.deepEqual(sent('chat').map(r => r.provider), ['anthropic']);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
+  // the earlier message, the reply written on this computer and the new message are read, in one request
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nThe final answer.\n\nWhat should I bring her?']);
+  assert.equal((await steps())[0], 'Masked 1 private value | 1 new');
+});
+
+// The local model finds a full name, and a first name that stands by itself.
+const someNames = s => [...(s.includes('Sofie Janssens') ? ['Sofie Janssens'] : []), ...(/Sofie(?! Janssens)/.test(s) ? ['Sofie'] : [])];
+
+test('under the mask, a name in a reply written on your computer is hidden when the chat moves to a service', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false } } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(someNames(r.said)) } : r.stream ? { text: r.provider === 'local' ? 'Then bring Sofie a plant.' : 'Or a cake.' } : null);
+  await ui.say('Sofie Janssens is my neighbour.');
+  await ui.reply(/bring Sofie a plant/);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  app.model.requests.length = 0;
+  await ui.say('What else?');
+  await ui.reply(/Or a cake\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
+  assert.match(raw(sent('chat')[0]), /Then bring ⟦NAME-2⟧ a plant\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nThen bring Sofie a plant.\n\nWhat else?']);
+});
+
+test('under the mask, the names in a file of a turn that stayed on your computer are hidden when the chat moves to a service', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false } } });
+  await ui.use('local', 'local-test-model');
+  const NAMES = ['Sofie Janssens', 'Tom Maes'];
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(NAMES.filter(n => r.said.includes(n))) } : r.stream ? { text: 'Noted.' } : null);
+  await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes.\n'));
+  await ui.say('Keep these minutes.');
+  await ui.reply(/Noted\./);
+  assert.deepEqual(sent('names'), [], 'nothing left this computer, so nothing was looked for');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  app.model.requests.length = 0;
+  await ui.say('Who was there?');
+  await ui.reply(/Noted\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|Maes/), []);
+  // the messages are read first, then the words of the earlier file that could be names
+  const names = sent('names');
+  assert.deepEqual(names.map(r => r.said.split('\n')[0]), ['Keep these minutes.', 'Candidate words and phrases found in a document, one per line:']);
+  assert.match(names[1].said, /\bSofie Janssens\n[\s\S]*\bTom Maes\b/);
+});
+
+test('under the mask, a message read for names is not read again after the page is loaded again', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(someNames(r.said)) } : null);
+  await ui.say('say: Sofie Janssens lives next door.');
+  await ui.reply(/lives next door/);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Sofie Janssens lives next door.']);
+  await ui.reload();
+  await ui.page.locator('#chatList .chat-item', { hasText: 'Sofie Janssens lives next door.' }).click();
+  app.model.requests.length = 0;
+  await ui.say('say: What should I bring her?');
+  await ui.reply(/bring her/);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: What should I bring her?']);
+  assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens/), []);
+});
+
+test('under the mask, a message the local model could not read for names is read the next time', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  let down = true;
+  app.model.script(r => kind(r) !== 'names' ? null : down ? { error: { status: 500, message: 'The model is still loading.' } } : { text: JSON.stringify(someNames(r.said)) });
+  await ui.say('say: Sofie Janssens moved in.');
+  await ui.reply(/moved in/);
+  assert.equal(sent('names').length, 1);
+  down = false;
+  app.model.requests.length = 0;
+  await ui.say('say: What should I bring her?');
+  await ui.reply(/bring her/);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Sofie Janssens moved in.\n\nsay: What should I bring her?']);
+  assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens/), []);
+});
+
+test('under the mask, what an agent on your computer said is read for names before agents on a service hear it', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: true, rounds: 2 } } });
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[0].model = 'local::local-test-model'; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(someNames(r.said)) } : agentOf(r) === 'Analyst' ? { text: 'Bring Sofie some flowers.' } : panelists(r));
+  await ui.say('Sofie Janssens is my neighbour. What should I bring her?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').filter(r => r.provider === 'local').map(agentOf), ['Analyst', 'Analyst']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
+  // the message is read before the discussion, and what the Analyst said after each round, as the final answer hears it too
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour. What should I bring her?', 'Bring Sofie some flowers.', 'Bring Sofie some flowers.']);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

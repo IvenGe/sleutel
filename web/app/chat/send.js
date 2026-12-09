@@ -20,7 +20,7 @@ import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
-import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from '../features/mask.js';
+import { lookForNames, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText, unreadForNames } from '../features/mask.js';
 import { runCouncil } from '../features/council.js';
 import { makePlan, planNote } from '../features/plan.js';
 import { speak } from '../features/voice.js';
@@ -135,15 +135,18 @@ export async function runAssistant(chat, opts = {}) {
     if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Claude and OpenAI models. This reply is written without them.');
     // Privacy mask: find names with the local model, then replace private values before anything leaves this device.
     if (maskOn(chat, prov)) {
-      const last = history[history.length - 1], lastText = last ? plainText(last) : '';
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
-      if (S.mask.detect && ready('local') && lastText) { st.reason = 'your local model looks for names'; queue(); try { const found = await detectNames(chat, lastText, limitSignal(controller.signal, 45000)); if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; } catch (e) { if (e.name === 'AbortError') throw e; } }
-      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
       const say = t => { st.reason = t; queue(); };
+      // The local model reads every message it has not read yet, also of the earlier turns that stayed on this computer,
+      // and what is sent in their place when the conversation was shortened (features/mask.js lookForNames).
+      const read = [...new Set([...chat.messages, ...sendChat.messages])];
+      let slowNote = '';
+      if (S.mask.detect && ready('local') && unreadForNames(read).length) { say('your local model looks for names'); try { slowNote = await lookForNames(chat, read, controller.signal); } catch (e) { if (e.name === 'AbortError') throw e; } }
+      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
       sendChat = await maskFiles(chat, sendChat, say);
-      let slowNote = ''; try { slowNote = await scanAttachments(chat, controller.signal, say); } catch (e) { if (e.name === 'AbortError') throw e; }
-      const before = maskCount(chat); maskText(chat, lastText);
-      sendChat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }));
+      try { slowNote = (await scanAttachments(chat, controller.signal, say)) || slowNote; } catch (e) { if (e.name === 'AbortError') throw e; }
+      const before = maskCount(chat);
+      sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }); });
       const now = maskCount(chat);
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
       st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';

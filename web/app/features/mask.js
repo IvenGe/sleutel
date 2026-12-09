@@ -1,6 +1,8 @@
 // The privacy mask: private values are replaced before a message leaves this device, and put back in the reply.
 import { I } from '../core/icons.js';
+import { PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
+import { plainText } from '../core/chats.js';
 import { unb64 } from '../core/vault.js';
 import { saveSettings } from '../core/save.js';
 import { ask } from '../chat/api.js';
@@ -72,25 +74,71 @@ export async function maskFiles(chat, sendChat, progress) {
 // Finding names in a long attachment: collect the capitalised words and phrases on this device, then ask the local model
 // once which of them are names of people or organisations. Much faster than letting it read every page.
 const CAND_RE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}&'.-]*(?:[ \t]+(?:(?:van|de|der|den|von|du|la|le|di|da|ten|ter|op)[ \t]+)*\p{Lu}[\p{L}\p{N}&'.-]*){0,3}/gu;
+// Every file of the user is checked once (b.scanned), also one attached in an earlier turn that stayed on this computer:
+// the files of the latest message first, then the earlier ones. When the local model fails on a file, the files left
+// are checked the next time and the built-in patterns do the work now.
 export async function scanAttachments(chat, signal, progress) {
   if (!S.mask.detect || !ready('local')) return '';
-  const last = chat.messages.filter(m => m.role === 'user').pop(); if (!last) return '';
-  let note = '';
-  for (const b of last.content) {
-    const t = b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
-    if (!t || b.scanned) continue;
-    const seen = new Set();
-    for (const m of t.matchAll(CAND_RE)) { const w = m[0].replace(/[.'-]+$/, ''); if (w.length > 2 && w.length < 60) seen.add(w); }
-    const cands = [...seen].slice(0, 400);
-    if (!cands.length) { b.scanned = true; continue; }
-    progress && progress(`your local model checks ${cands.length} possible names in ${b.fileName || 'the file'}`);
-    try {
-      const found = await detectNames(chat, `Candidate words and phrases found in a document, one per line:\n${cands.join('\n')}`, limitSignal(signal, 60000), t);   // a name counts when it really occurs in the file
-      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
-      b.scanned = true;
-    } catch (e) { if (signal.aborted) throw e; note = 'your local model was too slow, so only the built-in patterns were used'; }
+  for (const msg of chat.messages.filter(m => m.role === 'user').reverse()) {
+    for (const b of msg.content || []) {
+      const t = b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
+      if (!t || b.scanned) continue;
+      const seen = new Set();
+      for (const m of t.matchAll(CAND_RE)) { const w = m[0].replace(/[.'-]+$/, ''); if (w.length > 2 && w.length < 60) seen.add(w); }
+      const cands = [...seen].slice(0, 400);
+      if (!cands.length) { b.scanned = true; continue; }
+      progress && progress(`your local model checks ${cands.length} possible names in ${b.fileName || 'the file'}`);
+      try {
+        const found = await detectNames(chat, `Candidate words and phrases found in a document, one per line:\n${cands.join('\n')}`, limitSignal(signal, 60000), t);   // a name counts when it really occurs in the file
+        if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
+        b.scanned = true;
+      } catch (e) { if (signal.aborted) throw e; return SLOW; }
+    }
   }
-  return note;
+  return '';
+}
+const SLOW = 'your local model was too slow, so only the built-in patterns were used';
+/* ---- names in the conversation ---- */
+// Under the mask the local model reads the conversation for names before any of it leaves this computer: every message
+// of the user and every reply written on this computer, not only the latest message, so that a name from a turn that
+// stayed here is hidden as well once the chat moves to a service. A reply of a service under the mask holds only names
+// it got as placeholders. A message keeps a mark of the text that was read (namesRead, a short hash), so it is read
+// again only when that text changes, also after the page is loaded again.
+const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
+const writtenHere = m => m.role === 'assistant' && !!(PROVIDERS[m.provider] || {}).onDevice;
+export const unreadForNames = msgs => msgs.filter(m => m && !m.pending && (m.role === 'user' || writtenHere(m)) && (m.content || []).length && plainText(m).trim() && m.namesRead !== textMark(plainText(m)));
+// What the local model reads for names, in parts as long as it reads at once (namesFrom: 6000 characters): short
+// messages together, a long one in pieces. done: the messages that are read in full once that part is.
+function namesParts(msgs, size = 6000) {
+  const parts = []; let part = { text: '', done: [] };
+  for (const m of msgs) {
+    const text = plainText(m);
+    for (let i = 0; i < text.length; i += size) {
+      const piece = text.slice(i, i + size);
+      if (part.text && part.text.length + 2 + piece.length > size) { parts.push(part); part = { text: '', done: [] }; }
+      part.text += (part.text ? '\n\n' : '') + piece;
+    }
+    part.done.push(m);
+  }
+  if (part.done.length) parts.push(part);
+  return parts;
+}
+// Reads the messages of msgs not read yet, within one limit for all of them. Gives a note when the local model was too
+// slow (what it did not get to is read the next time), else ''. When the local model cannot be asked or says no, the
+// messages stay unread and the built-in patterns do the work.
+export async function lookForNames(chat, msgs, signal, ms = 45000) {
+  const unread = unreadForNames(msgs);
+  if (!unread.length || !S.mask.detect || !ready('local')) return '';
+  try {
+    const limit = limitSignal(signal, ms);
+    for (const part of namesParts(unread)) {
+      const found = await namesFrom(chat, part.text, limit);
+      if (!found) break;
+      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
+      part.done.forEach(m => { m.namesRead = textMark(plainText(m)); });
+    }
+  } catch (e) { if (e.name === 'AbortError' || signal.aborted) throw e; return SLOW; }
+  return '';
 }
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
 export function maskText(chat, text) {
@@ -112,12 +160,14 @@ export function maskMessages(chat, prov, msgs) {                                
   const walk = v => typeof v === 'string' ? maskText(chat, v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'data' || k === 'image_url' || k === 'file_data' || k === 'source' ? x : walk(x)])) : v;
   return walk(msgs);
 }
-export async function detectNames(chat, text, signal, allowed) {                            // ask the local model which names and organisations appear
-  const model = routerModel(); if (!model || !text.trim()) return [];
+export const detectNames = async (chat, text, signal, allowed) => (await namesFrom(chat, text, signal, allowed)) || [];
+async function namesFrom(chat, text, signal, allowed) {                            // ask the local model which names and organisations appear
+  const model = routerModel(); if (!model) return null;
+  if (!text.trim()) return [];
   const system = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';
   let t;
   try { t = (await ask('local', { model, system, text: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: 400, temperature: 0, signal })).text; }
-  catch (e) { if (e.status) return []; throw e; }                    // the local server said no: no names, but no failure either
+  catch (e) { if (e.status) return null; throw e; }                    // the local server said no: no names, but no failure either
   const m = t.match(/\[[\s\S]*?\]/);
   try { return (JSON.parse(m ? m[0] : '[]') || []).filter(x => typeof x === 'string' && x.trim().length > 1 && x.length < 60 && (allowed ? allowed.includes(x) : text.includes(x))); } catch { return []; }
 }

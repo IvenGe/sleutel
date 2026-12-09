@@ -9,7 +9,7 @@ import { toast } from '../ui/toast.js';
 import { runAssistant } from '../chat/send.js';
 import { toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
-import { unmaskText } from './mask.js';
+import { lookForNames, maskOn, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -30,6 +30,8 @@ export async function makePlan(chat) {
   chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; renderAll(); toBottom();
   let plan = null;
   try {
+    // Under the mask the local model reads the conversation for names before the plan is asked for on a service.
+    if (maskOn(chat, S.provider)) { try { await lookForNames(chat, chat.messages, controller.signal); } catch (e) { if (e.name === 'AbortError') throw e; } }
     const raw = await askOnce(chat, chat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
     const m = raw.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
     const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo' })).filter(s => s.title).slice(0, 30);
