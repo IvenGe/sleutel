@@ -9,11 +9,17 @@ import { formatFor } from './formats/index.js';
 // The headers of a call to p with key. A call to Claude through this site also carries what that road asks for.
 export const headers = (p, key) => p === 'anthropic' ? { ...PROVIDERS[p].headers(key), ...(claude.road(key) || { headers: {} }).headers } : PROVIDERS[p].headers(key);
 // A call to Claude without a key of one's own waits until this page knows whether the site offers Claude
-// (core/claude-route.js); when it does not, the call ends here with what the person can do.
+// (core/claude-route.js); when it does not, the call ends here with what the person can do. A call to a service that
+// was turned off or removed while the question waited (an agent's next round, the final answer after a discussion)
+// ends here too: its address is gone, which for the local model means this site, and its key was meant for it alone.
 export async function settle(p) {
-  if (p !== 'anthropic') return;
-  if (!S.keys.anthropic) await claude.find();
-  if (!ready(p)) throw new Error('Claude needs an Anthropic key on this site. Add one in Settings, or pick a model of another service below the message box.');
+  if (p === 'anthropic' && !S.keys.anthropic) await claude.find();
+  if (ready(p)) return;
+  if (p === 'anthropic') {
+    throw new Error('Claude needs an Anthropic key on this site. Add one in Settings, or pick a model of another service below the message box.');
+  }
+  const P = PROVIDERS[p];
+  throw Object.assign(new Error(`${!P ? 'This AI service' : P.onDevice ? 'Your local model' : P.name} is no longer set up in Settings.`), { provider: p });
 }
 // One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
 // thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,

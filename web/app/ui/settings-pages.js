@@ -112,22 +112,63 @@ function sectionNode(s) {
 }
 
 // Fills the boxes of the page that is shown, and says when all of them are done. A feature calls this (or refreshPart,
-// which names its part instead of a page) after a change that its part of the page shows. skipFocused leaves alone a
-// box with the focus in it, so that what is being typed there stays.
+// which names its part instead of a page) after a change that its part of the page shows. skipFocused: true leaves alone
+// a box with the focus in it (the settings came back as they were); 'news' (another device's settings arrived) fills
+// that box too, as what it shows may be gone, and gives the focus back to its control. A box whose control would not be
+// found again (a field being typed in, a control without an id of its own) is filled once the focus moves to one that
+// is, or leaves the box.
 export function refreshTab(skipFocused) {
   const page = pageOf(setTab); if (!page) return Promise.resolve();
-  const runs = [];
+  const runs = [], had = document.activeElement;
   page.sections.forEach(s => s.parts.forEach(p => {
-    const box = p.fill && $(p.box);
-    if (!box || (skipFocused === true && box.contains(document.activeElement))) return;
+    const box = p.fill && $(p.box), here = !!box && box.contains(had), news = here && skipFocused === 'news', back = news ? backOf(had) : '';
+    if (news && !back) { fillWhenLeft(box); return; }
+    if (!box || (here && skipFocused === true)) return;
     filling.set(box, (filling.get(box) || 0) + 1);
     const run = { page: page.id };
     run.done = new Promise(done => done(p.fill(box))).catch(e => { console.error(e); })      // a fill that fails leaves the others alone
       .finally(() => { const n = filling.get(box) - 1; if (n) filling.set(box, n); else filling.delete(box); running.delete(run); });
+    if (back) run.done.then(() => giveBack(box, back));
     running.add(run); runs.push(run.done);
   }));
   paintSections(page); paintIndex(page);
   return Promise.all(runs).then(() => { if (setTab === page.id) { paintSections(page); paintIndex(page); } });
+}
+// A field that is typed in: what is typed there stays until the focus leaves it.
+const NOT_TYPED = /^(checkbox|radio|button|submit|reset|range|color|file)$/i;
+const typing = a => !!a && (a.tagName === 'TEXTAREA' || a.isContentEditable || (a.tagName === 'INPUT' && !NOT_TYPED.test(a.type)));
+// The id by which the focus finds its control again once a fill has drawn the box anew: the control's own, or that of
+// its group of choices, whose chosen one then gets it. A field being typed in has none, so that what is typed stays. Nor
+// has a control without an id, or with one that settingRow (ui/controls.js) made up, as the next fill makes up another:
+// the focus would go to another control, which the next key pressed would change.
+const MADE_UP = /^row-/;
+function backOf(a) {
+  if (!a || typing(a) || !a.matches(FOCUSABLE)) return '';
+  const n = a.closest('[role=radiogroup][id]') || a;
+  return n.id && !MADE_UP.test(n.id) ? n.id : '';
+}
+// A box left alone while the focus is in it is filled once the focus moves to a control that a fill finds again, or
+// leaves the box: a tick after it moved, so that a move to another window is no move.
+const waiting = new WeakSet();
+function fillWhenLeft(box) {
+  if (waiting.has(box)) return;
+  waiting.add(box);
+  const moved = () => setTimeout(() => {
+    const a = document.activeElement, inside = box.contains(a);
+    if (!waiting.has(box) || (inside && !backOf(a))) return;
+    waiting.delete(box); box.removeEventListener('focusout', moved);
+    if (dlg().open && box.isConnected) refreshTab(inside ? 'news' : true);
+  }, 0);
+  box.addEventListener('focusout', moved);
+}
+// The focus that was in a box that news filled anew goes back to the control with the same id (or the chosen one of a
+// group of choices) unless it went elsewhere already; when that control is gone, to the first control of the box.
+function giveBack(box, id) {
+  const now = document.activeElement;
+  if (now && now !== document.body && now.isConnected) return;
+  const at = $(id), first = n => n && (n.matches(FOCUSABLE) ? n : n.querySelector('[tabindex="0"]') || [...n.querySelectorAll(FOCUSABLE)].find(visible));
+  const to = [at && box.contains(at) ? first(at) : null, first(box)].find(visible);
+  if (to) to.focus({ preventScroll: true }); else focusPage();
 }
 // Resolves once no box of the page is being filled, also by a fill that started while it waited (the page filled again
 // after a sync, say): a control that a door focuses before then would be drawn anew, and the focus lost.
@@ -322,6 +363,10 @@ function flash(n) {
 export function refreshPart(id) { return dlg().open && pageWith(id) === setTab ? refreshTab() : Promise.resolve(); }
 // Shows what the settings hold now on the page that is open: after Undo, after a change made elsewhere, and when another
 // device's settings arrived, which also ends the offer to undo. same: the settings came back from the server as they
-// were here (this device's own, on the pull after its push), and the offer to undo stays. The field with the focus and
-// typed keys are left alone.
-export function repaintOpenPage(same = false) { if (same !== true) dropUndo(); if (!dlg().open) return; paintStaticFields(); refreshTab(true); }
+// were here (this device's own, on the pull after its push), and the offer to undo stays: the box with the focus is then
+// left alone. The field that is typed in and typed keys are left alone in every case (refreshTab).
+export function repaintOpenPage(same = false) {
+  if (same !== true) dropUndo();
+  if (!dlg().open) return;
+  paintStaticFields(); refreshTab(same === true || 'news');
+}

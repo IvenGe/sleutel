@@ -91,6 +91,42 @@ test('Agent programs: what an environment brings and what Look for agent program
   }
 });
 
+test('Agent programs lists a program once after the settings came back from the server, under the name its environment has now, and drops it with it', async () => {
+  const found = list => S(async list => { const f = (await import('/app/features/services.js')).found, had = f.harnesses; f.harnesses = list; return had; }, list);
+  const had = await found([]);
+  await S(() => { const s = window.__sl.S.sandbox; s.on = true;
+    s.envs = [...(s.envs || []), { id: 'nodetools', name: 'Node tools', image: 'base', npm: ['@anthropic-ai/claude-code@2'] }];
+    s.env = 'nodetools'; window.__sl.saveSettings(); });
+  // The sandbox computer finds Claude Code in that environment, which brings it.
+  await page.route('**/api/sandbox/run', route => route.fulfill({ status: 200, contentType: 'application/json',
+    body: JSON.stringify({ stdout: 'claude /usr/local/bin/claude\n', stderr: '', exit: 0 }) }));
+  const rows = () => page.$$eval('#setAgents [data-harness]', rs => rs.map(r => r.innerText.trim().replace(/\s*\n\s*/g, ' | ')));
+  const again = () => S(() => window.__sl.refreshPart('setAgents'));
+  const ONE = 'Claude Code | in environment “Node tools” · try: claude -p "Say hello" in the terminal · found at /usr/local/bin/claude | Open terminal';
+  try {
+    await S(() => window.__sl.openSettingsTab('computer')); await page.waitForSelector('#setAgents [data-harness]');
+    await page.click('#agentsDetect');
+    await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
+    assert.deepEqual(await rows(), [ONE]);
+    // The settings go to the server and come back, as they do a few seconds after any change: new objects, one program.
+    assert.equal(await S(async () => { const at = () => window.__sl.S.sandbox.envs.find(e => e.id === 'nodetools'), was = at();
+      await window.__sl.sync.push(); await window.__sl.sync.pull(); return at() === was; }), false, 'the environment came back as a new object');
+    await again();
+    assert.deepEqual([await rows(), await page.textContent('#ss-setAgents')], [[ONE], 'Agent programs (1)']);
+    // Renamed, as on another device: the row says its name now. Deleted: its program goes with it.
+    await S(() => { const s = window.__sl.S.sandbox; s.envs = s.envs.map(e => e.id === 'nodetools' ? { ...e, name: 'Node tools 2' } : e); window.__sl.saveSettings(); });
+    await again();
+    assert.deepEqual(await rows(), [ONE.replace('Node tools', 'Node tools 2')]);
+    await S(() => { const s = window.__sl.S.sandbox; s.envs = s.envs.filter(e => e.id !== 'nodetools'); s.env = ''; window.__sl.saveSettings(); });
+    await again();
+    assert.deepEqual(await rows(), []);
+  } finally {
+    await page.unroute('**/api/sandbox/run');
+    await S(() => { const s = window.__sl.S.sandbox; s.on = false; s.env = ''; s.envs = s.envs.filter(e => e.id !== 'nodetools'); window.__sl.saveSettings(); });
+    await found(had); await closeSettings();
+  }
+});
+
 test('Agent programs says what to do next as soon as the computer is switched on or off above it, and the switch keeps the focus', async () => {
   const computerIs = on => S(on => { const sl = window.__sl; sl.S.sandbox.on = on; sl.saveSettings(); sl.renderModes(); }, on);
   const empty = () => page.locator('#setAgents .list-empty').innerText();

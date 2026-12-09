@@ -8,7 +8,7 @@ import { ready, S } from '../core/settings.js';
 import { current, plainText } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { modelList, modelName } from '../chat/models.js';
+import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { systemText } from '../chat/system.js';
 import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from './mask.js';
@@ -52,9 +52,11 @@ function choose(p, on) {
   const now = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : mixOrder().filter(x => x !== 'local');
   S.council.svcs = on ? [...new Set([...now, p])] : now.filter(x => x !== p);
 }
+// The model chosen for a service of the mix while its list still has it; '' for the best default, which it then gets.
+const pickOf = p => { const x = (S.council.svcModel || {})[p]; return x && modelList(p).some(m => m.id === x) ? x : ''; };
 export function bestModel(p) {
-  const pick = S.council.svcModel && S.council.svcModel[p];
-  if (pick && modelList(p).some(m => m.id === pick)) return pick;                        // the model you chose for this service
+  const pick = pickOf(p);
+  if (pick) return pick;                                                                    // the model you chose for this service
   return p === S.provider ? S.model : ((modelList(p).find(m => PROVIDERS[p].prefer.test(m.id)) || modelList(p)[0]) || { id: '' }).id;
 }
 function setSvcModel(p, id) {
@@ -62,9 +64,24 @@ function setSvcModel(p, id) {
   if (id) all[p] = id; else delete all[p];
   S.council.svcModel = all;
 }
+// The model chosen for an agent, { p, id }, while it can be used: its service is set up and still has it (also when the
+// menus hide it as an older one). Else null, and the agent answers as one without a model of its own, as the chat model
+// is repaired when its model goes (chat/models.js ensureModel). The choice is kept, and holds again once it is back.
+function ownSeat(a) {
+  const cut = a && a.model ? a.model.indexOf('::') : -1; if (cut < 1) return null;
+  const p = a.model.slice(0, cut), id = a.model.slice(cut + 2);
+  return ALL.includes(p) && ready(p) && allModels(p).some(m => m.id === id) ? { p, id } : null;
+}
+// The models of service p that an agent's select and menu offer: those of the model menu, and the agent's own model
+// where that menu hides it as an older one, so that the model the agent answers on is always among them.
+function modelsFor(a, p) {
+  const l = modelList(p), own = ownSeat(a);
+  return own && own.p === p && !l.some(m => m.id === own.id) ? [...l, { id: own.id, name: modelName(p, own.id) }] : l;
+}
 // Where an agent answers: on the model chosen for it, else on its turn in the mix, else on the chat model. how says which.
 function agentModel(a, i = 0, chat = null) {
-  if (a.model) { const cut = a.model.indexOf('::'), p = a.model.slice(0, cut), id = a.model.slice(cut + 2); if (ALL.includes(p) && ready(p) && canRead(p, chat)) return { prov: p, model: id, how: 'own' }; }
+  const own = ownSeat(a);
+  if (own && canRead(own.p, chat)) return { prov: own.p, model: own.id, how: 'own' };
   if (mixOn()) { const l = mixServices(chat); if (l.length) { const p = l[i % l.length]; return { prov: p, model: bestModel(p), how: 'mix' }; } }
   return { prov: S.provider, model: S.model, how: 'chat' };
 }
@@ -74,12 +91,15 @@ const placeOf = p => PROVIDERS[p] && PROVIDERS[p].onDevice ? ON_DEVICE : svcName
 const free = p => PROVIDERS[p] && PROVIDERS[p].onDevice ? ', free' : '';
 // An agent's colour. An svg, like the icon of any other menu line, so that the first span of a line stays its label.
 const dotOf = i => `<svg class="agent-dot" data-i="${i + 1}" aria-hidden="true"></svg>`;
-export async function askOnce(chat, sendChat, prov, model, system, signal, maxTokens = 3000) {
+// One question to a model, for an agent (and for compare, canvas and plan). tally: the count of a discussion, which the line
+// under its reply shows (runCouncil).
+export async function askOnce(chat, sendChat, prov, model, system, signal, maxTokens = 3000, tally = null) {
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
   const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;
   const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => maskMessages(chat, prov, part), room: maxTokens, signal });
   try { addSpend(prov, model, usage); } catch {}
+  if (tally) { tally.n++; tally.in += (usage && usage.in) || 0; tally.out += (usage && usage.out) || 0; }
   return text.trim();
 }
 
@@ -138,27 +158,43 @@ function namesParts(msgs, size = 6000) {
   if (part.done.length) parts.push(part);
   return parts;
 }
-// Why an agent could not answer, without the advice to choose Retry: the discussion went on without it.
-const whyNot = (e, prov) => explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim().slice(0, 300);
+// Why an agent could not answer, without the advice to choose Retry: the discussion went on without it. A model that its
+// service does not have is chosen anew where it was chosen, in + › Multi-agent: the agent's own, or the one of its
+// service in the mix. Only the chat model is picked below the message box.
+function whyNot(e, prov, a, how) {
+  let why = explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
+  const at = how === 'own' ? a.name : how === 'mix' ? svcName(prov) : '';
+  if (at && e.status === 404) {
+    why = why.replace(/\s*Pick another model below the message box\./, '');
+    why = `${why}${/[.!?]$/.test(why) ? '' : '.'} Choose another model for ${at} in + › Multi-agent.`;
+  }
+  return why.slice(0, 300);
+}
 export async function runCouncil(chat, sendChat, step, queue, signal) {
   const agents = S.council.agents.slice(0, MAX_AGENTS), rounds = roundsNow(), panel = agents.map(a => a.name).join(', ');
   const reply = replyOf(chat), seats = seatsOf(agents, sendChat, reply), mine = [];
+  // Each agent's model and where it runs are named as the discussion starts, so that a service removed during it keeps
+  // its name in the steps.
+  const named = seats.map(s => ({ name: modelName(s.prov, s.model), place: placeOf(s.prov) }));
+  // What the discussion asks, for the line under its reply (ui/message-parts.js usageNote): how many requests, their
+  // tokens, and whether an agent sends the conversation to a service that is not on this computer.
+  const tally = reply ? (reply.agents = { n: 0, in: 0, out: 0, away: seats.some(s => !PROVIDERS[s.prov].onDevice) }) : null;
   await hideNames(chat, sendChat, reply, seats, step, queue, signal);
   const base = systemText(chat, false, ''), said = [];
   try {
     for (let r = 1; r <= rounds; r++) {
       const prev = said.filter(x => x.round === r - 1), heard = [];      // heard[i]: what agent i said in this round
       await Promise.all(agents.map(async (a, i) => {
-        const { prov, model } = seats[i], name = modelName(prov, model), place = placeOf(prov);
+        const { prov, model, how } = seats[i], { name, place } = named[i];
         const st = step({ t: 'agent', who: a.name, idx: i + 1, round: r, rounds, model: name, place, label: `${a.name}, round ${r}`, reason: `${name} · ${place}`, text: '' });
         mine.push(st);
         const sys = [base, `You are "${a.name}", one of ${agents.length} AI agents (${panel}) on a panel that discusses the user's latest message before one final answer is written for the user. ${a.role}`,
           r === 1 || !prev.length ? "Give your own answer to the user's latest message. Be concise: at most about 250 words."
             : `This is round ${r} of ${rounds}. What the panel said in the previous round:\n\n${prev.map(x => `### ${x.name}\n${x.text}`).join('\n\n')}\n\nReact to the others: say where you agree or disagree and why, correct mistakes (your own too), then give your improved answer. Be concise: at most about 250 words.`].filter(Boolean).join('\n\n');
         try {
-          const t = await askOnce(chat, sendChat, prov, model, sys, signal);
+          const t = await askOnce(chat, sendChat, prov, model, sys, signal, 3000, tally);
           if (t) { heard[i] = { round: r, name: a.name, text: t }; st.text = unmaskText(chat, t); } else st.failed = 'It gave an empty answer.';
-        } catch (e) { if (e.name === 'AbortError') throw e; st.failed = whyNot(e, prov); }
+        } catch (e) { if (e.name === 'AbortError') throw e; st.failed = whyNot(e, prov, a, how); }
         if (st.failed) st.reason = `${name} could not answer: ${st.failed}`.slice(0, 180);      // what a version of the app from before st.failed shows
         st.done = true; queue();
       }));
@@ -226,9 +262,11 @@ function mixLine(svcs) {
     : 'Needs two services: add a key, connect a local model or add an AI by its address';
 }
 const connectLocal = () => ({ label: 'Connect a local model', sub: 'Free, and nothing leaves this computer', icon: I.key(16, 1.8), dialog: true, run: () => openKeyFor('local') });
-// A service in the mix: what it does in the discussion, and its menu; without a key, the way to its key.
+// A service in the mix: what it does in the discussion, and its menu; without a key, the way to its key. One that is
+// chosen but has no model to offer takes no part (mixServices): its line says so and leads to its connection.
 function serviceLine(p) {
   if (!ready(p)) return p === 'local' ? connectLocal() : { label: svcName(p), sub: 'Add a key to use it', dialog: true, run: () => openKeyFor(p) };
+  if (mixChosen(p) && !modelList(p).length) return { label: svcName(p), sub: 'No models found. Check the connection', dialog: true, run: () => openKeyFor(p) };
   return { label: svcName(p), sub: mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}${free(p)}` : 'Not used in the discussion', menu: true, run: () => openMixService(p) };
 }
 // at: the label of the line that gets the focus when the menu comes back: the line whose list a choice was made in, or
@@ -268,7 +306,7 @@ function openRoundsMenu() {
 }
 // A service in the mix: whether it takes part, and with which model.
 function openMixService(p) {
-  const name = svcName(p), on = mixChosen(p), picked = (S.council.svcModel || {})[p] || '';
+  const name = svcName(p), on = mixChosen(p), picked = pickOf(p);
   const again = () => { saveSettings(); renderModes(); openMixService(p); };
   subMenu([
     { label: `Use ${name} in the discussion`, sub: PROVIDERS[p].onDevice ? 'Free, and nothing leaves this computer' : `${name} gets the conversation when an agent is on this service`, icon: I.agents, on, run: () => { choose(p, !on); again(); } },
@@ -284,16 +322,18 @@ function openAgentMenu(a, at) {
   const pick = key => () => { a.model = key; saveSettings(); renderModes(); openAgentMenu(a); };
   const turn = agentModel({ ...a, model: '' }, Math.max(0, S.council.agents.findIndex(sameAgent(a))), current());
   const seat = `${modelName(turn.prov, turn.model)} · ${placeOf(turn.prov)}${free(turn.prov)}`;
-  const mixed = turn.how === 'mix' && !(turn.prov === S.provider && turn.model === S.model);
-  const line = (p, m) => ({ label: m.name, checked: a.model === keyOfModel(p, m.id), run: pick(keyOfModel(p, m.id)) });
-  const local = !ready('local') ? [connectLocal()] : modelList('local').length ? modelList('local').map(m => line('local', m))
+  const mixed = turn.how === 'mix' && !(turn.prov === S.provider && turn.model === S.model), own = !!ownSeat(a);
+  // What is checked is what the agent answers on: its own model while it can be used, else the first line.
+  const line = (p, m) => ({ label: m.name, checked: own && a.model === keyOfModel(p, m.id), run: pick(keyOfModel(p, m.id)) });
+  const local = !ready('local') ? [connectLocal()] : modelsFor(a, 'local').length ? modelsFor(a, 'local').map(m => line('local', m))
     : [{ label: 'No models found. Check the connection', dialog: true, run: () => openKeyFor('local') }];
   subMenu([
     { label: 'Edit name and role', icon: I.pen, dialog: true, run: () => editAgent(a) },
     { heading: 'Model' },
-    { label: 'Same as the chat model', sub: mixed ? `With Mix AI services on: ${seat}` : seat, checked: !a.model, run: pick('') },
+    { label: 'Same as the chat model', sub: mixed ? `With Mix AI services on: ${seat}` : seat, checked: !own, run: pick('') },
     { heading: 'On your computer' }, ...local,
-    ...ALL.filter(p => !PROVIDERS[p].onDevice && ready(p) && modelList(p).length).flatMap(p => [{ heading: svcName(p) }, ...modelList(p).map(m => line(p, m))]),
+    ...ALL.filter(p => !PROVIDERS[p].onDevice && ready(p) && modelsFor(a, p).length)
+      .flatMap(p => [{ heading: svcName(p) }, ...modelsFor(a, p).map(m => line(p, m))]),
     ...(S.council.agents.length > 2 ? [{ label: 'Remove this agent', icon: I.trash, danger: true, dialog: true, run: () => removeAgent(a) }] : []),
   ], { pick: true, focus: 'first' }, openCouncilMenu);
   if (typeof at === 'string') focusLine(at);
@@ -311,23 +351,42 @@ export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off
 // The settings of the part, each saved through the save rule of Settings (Saved, with Undo, in the foot).
 const ON = { label: 'Multi-agent discussion', get: () => !!S.council.on, set: v => { S.council.on = !!v; renderModes(); } };
 const ROUNDS = { label: 'Rounds of discussion', get: roundsNow, set: v => { S.council.rounds = v; paintCost(); } };
-const MIX = { label: 'Mix AI services', get: () => !!S.council.mix, set: v => { S.council.mix = !!v; renderModes(); } };
+const MIX = { label: 'Mix AI services', get: () => !!S.council.mix, set: v => { S.council.mix = !!v; renderModes(); paintSeats(); } };
 const agentModelSetting = (id, name) => ({ label: `Model for ${name}`, el: { id: 'councilModel-' + id }, get: () => (byId(id) || {}).model || '',
   set: v => { const x = byId(id); if (x) x.model = v; renderModes(); } });
-const useSetting = p => ({ label: `Use ${svcName(p)} in the discussion`, el: { id: 'councilUse-' + p }, get: () => mixChosen(p), set: v => { choose(p, !!v); renderModes(); } });
-const svcModelSetting = p => ({ label: `Model for ${svcName(p)}`, el: { id: 'councilSvcModel-' + p }, get: () => (S.council.svcModel || {})[p] || '', set: v => { setSvcModel(p, v); renderModes(); } });
+const useSetting = p => ({ label: `Use ${svcName(p)} in the discussion`, el: { id: 'councilUse-' + p }, get: () => mixChosen(p),
+  set: v => { choose(p, !!v); renderModes(); paintSeats(); } });
+const svcModelSetting = p => ({ label: `Model for ${svcName(p)}`, el: { id: 'councilSvcModel-' + p }, get: () => (S.council.svcModel || {})[p] || '',
+  set: v => { setSvcModel(p, v); renderModes(); paintSeats(); } });
 const costText = () => `Several agents discuss, then one final answer. About ${S.council.agents.length * roundsNow() + 1} requests per question; agents on your computer cost nothing.`;
 function paintCost() { const d = document.getElementById('councilOn-d'); if (d) d.textContent = costText(); }
+// The first choice of an agent's model, none of its own: with Mix AI services on it says where the agent then answers, as
+// its line in + › Multi-agent and its menu do; else that is the chat model.
+function seatLabel(a, i) {
+  const t = agentModel({ ...a, model: '' }, i, current());
+  return t.how === 'mix' && !(t.prov === S.provider && t.model === S.model) ? `Mixed: ${modelName(t.prov, t.model)} · ${placeOf(t.prov)}`
+    : 'Same as the chat model';
+}
+// After a change to the mix, the first choice of each agent's select says anew where the agent answers.
+function paintSeats() {
+  S.council.agents.forEach((a, i) => {
+    const s = document.getElementById('councilModel-' + a.id); if (s && s.options[0]) s.options[0].text = seatLabel(a, i);
+  });
+}
 // Every model an agent can have: the chat model, the models on this computer and those of each service that is ready.
-function modelOptions() {
-  const opts = [['', 'Same as the chat model']];
-  if (ready('local')) modelList('local').forEach(m => opts.push([keyOfModel('local', m.id), `${m.name} · ${ON_DEVICE}`]));
-  ALL.filter(p => !PROVIDERS[p].onDevice && ready(p)).forEach(p => modelList(p).forEach(m => opts.push([keyOfModel(p, m.id), `${m.name} · ${svcName(p)}`])));
+// The select shows what the agent answers on: while the model chosen for it cannot be used (its service is removed or
+// turned off, or no longer has it), the first choice, which the agent then follows.
+function modelOptions(a, i) {
+  const opts = [['', seatLabel(a, i)]];
+  if (ready('local')) modelsFor(a, 'local').forEach(m => opts.push([keyOfModel('local', m.id), `${m.name} · ${ON_DEVICE}`]));
+  ALL.filter(p => !PROVIDERS[p].onDevice && ready(p))
+    .forEach(p => modelsFor(a, p).forEach(m => opts.push([keyOfModel(p, m.id), `${m.name} · ${svcName(p)}`])));
   return opts;
 }
 function agentRow(a, i) {
   const name = el('span', 'agent-name'); name.insertAdjacentHTML('beforeend', dotOf(i)); name.append(a.name);
-  const model = selectEl({ id: 'councilModel-' + a.id, value: a.model || '', options: modelOptions(), label: `Model for ${a.name}`, onChange: v => saveSetting(agentModelSetting(a.id, a.name), v) });
+  const model = selectEl({ id: 'councilModel-' + a.id, value: ownSeat(a) ? a.model : '', options: modelOptions(a, i), label: `Model for ${a.name}`,
+    onChange: v => saveSetting(agentModelSetting(a.id, a.name), v) });
   return { key: a.id, name, detail: a.role, col: model,
     menu: [{ label: 'Edit name and role', run: () => editAgent(a, true) }, ...(S.council.agents.length > 2 ? [{ label: 'Remove this agent', danger: true, run: () => removeAgent(a, true) }] : [])] };
 }
@@ -336,7 +395,7 @@ function serviceRow(p, mix) {
   const name = svcName(p);
   if (!ready(p)) return settingRow({ name, desc: 'Use in the discussion', sub: mix, control: { label: p === 'local' ? 'Connect' : 'Add a key to use it', run: () => openKeyFor(p) } }).row;
   const use = switchEl({ id: 'councilUse-' + p, checked: mixChosen(p), label: `Use ${name} in the discussion`, onChange: v => saveSetting(useSetting(p), v) });
-  const model = selectEl({ id: 'councilSvcModel-' + p, value: (S.council.svcModel || {})[p] || '', label: `Model for ${name}`, onChange: v => saveSetting(svcModelSetting(p), v),
+  const model = selectEl({ id: 'councilSvcModel-' + p, value: pickOf(p), label: `Model for ${name}`, onChange: v => saveSetting(svcModelSetting(p), v),
     options: [['', p === S.provider ? 'Same as the chat model' : 'Best default'], ...modelList(p).map(m => [m.id, m.name])] });
   return settingRow({ name, desc: 'Use in the discussion', sub: mix, control: [use, model] }).row;
 }
