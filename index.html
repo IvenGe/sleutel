@@ -890,7 +890,31 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 
 /* ==== tasks ==== */
-
+/* The sizes of the editor dialog (ui/editor.js, size 's', 'm' or 'l'). */
+.dlg-s{width:min(420px,calc(100vw - 32px))}
+.dlg-m{width:min(560px,calc(100vw - 32px))}
+.dlg-l{width:min(880px,calc(100vw - 32px))}
+/* A switch in the editor (type 'switch'): its name at the left, the switch at the right. */
+.field.ed-switch{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
+.field.ed-switch label{margin:0;flex:1;min-width:0}
+.field.ed-switch .help{flex-basis:100%}
+/* Two fields that share a row (half) stand as far from the fields around them, and on a phone from each other, as
+   single fields do: the margins of grid items do not fold into those next to them. */
+.ed-two{margin:14px 0}
+.ed-two > .field{margin:0}
+/* Settings › Scheduled tasks: the columns Task, Next run (as wide as its longest day) and Run now with the ⋯. A failed
+   last run is red. On a phone the name and its lines take the whole row, and the next run and the buttons share the
+   line under them; the column has no head there, so its cell says what it is. */
+#setTasks .set-list{grid-template-columns:minmax(0,1fr) minmax(7.5em,max-content) auto}
+#setTasks .pn-col{white-space:nowrap}
+#setTasks .pn-main .task-bad{color:var(--danger)}
+#setTasks .task-col-name{display:none}
+#setTasks .task-note{margin:10px 0 0}
+@media (max-width:560px){
+  #setTasks .set-list .pn-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'main main' 'col acts';row-gap:6px}
+  #setTasks .pn-col{align-self:center;white-space:normal}
+  #setTasks .task-col-name{display:inline}
+}
 
 /* ==== look ==== */
 
@@ -1052,7 +1076,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   </div>
 </dialog>
 
-<dialog id="editor" aria-labelledby="edTitle" style="width:min(500px,calc(100vw - 32px))">
+<dialog id="editor" aria-labelledby="edTitle">
   <div class="dlg">
     <div class="dlg-head"><h2 id="edTitle"></h2><button class="icon-btn" id="edClose" aria-label="Close"></button></div>
     <div class="dlg-body" id="edBody"></div>

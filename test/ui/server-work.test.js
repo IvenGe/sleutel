@@ -136,19 +136,31 @@ test('with encryption on, the tasks are still listed, to be paused or deleted, w
   await api('PUT', '/tasks', { tasks: [{ id: 'task-morning', title: 'Morning check', prompt: 'say: the secret morning prompt', time: '07:30', repeat: 'weekdays', tz: await zone(), provider: 'anthropic', model: 'claude-sonnet-5', web: true, enabled: true }] });
   await lockOn();
   await ui.sl(() => window.__sl.openTasks());
-  const box = () => ui.page.evaluate(() => ({ notes: [...document.querySelectorAll('#setTasks .pn-note')].map(p => p.textContent),
-    rows: [...document.querySelectorAll('#setTasks .pn-row')].map(r => [r.querySelector('b').textContent, ...[...r.querySelectorAll('button')].map(b => b.textContent)]), foot: !!document.querySelector('#setTasks .pn-foot') }));
+  const box = () => ui.page.evaluate(() => ({ notes: [...document.querySelectorAll('#setTasks .task-note')].map(p => [[...p.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(''), ...[...p.querySelectorAll('button')].map(b => b.textContent)]),
+    rows: [...document.querySelectorAll('#setTasks .pn-row')].map(r => [r.querySelector('b').textContent, ...[...r.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent)]), newTask: !!document.getElementById('taskNew') }));
+  // Options for <task>: its lines; or, with a line, that line picked.
+  const options = async line => {
+    await ui.page.click('#setTasks .pn-row .row-menu'); await ui.page.waitForSelector('.menu');
+    if (line) return ui.page.getByRole('menuitem', { name: line, exact: true }).click();
+    const lines = await ui.page.$$eval('.menu [role^=menuitem]', bs => bs.map(b => b.querySelector('span').firstChild.textContent)); await ui.page.keyboard.press('Escape');
+    return lines;
+  };
   await seen('the tasks under encryption', () => document.querySelectorAll('#setTasks .pn-row').length === 1);
-  assert.deepEqual(await box(), { notes: ['Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.',
-    'What these tasks should do is kept readable on the server until you delete them.'], rows: [['Morning check', 'Open chat', 'Pause', 'Delete']], foot: false });      // no Run now, Edit or New task
-  await ui.page.click('#setTasks .pn-row button:has-text("Pause")');
+  assert.deepEqual(await box(), { notes: [['Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.', 'Security']],
+    rows: [['Morning check', 'Options for Morning check']], newTask: false });      // no Run now, Edit or New task
+  assert.deepEqual(await options(), ['Open chat', 'Pause', 'Delete']);
+  await options('Pause');
   await until(async () => (await api('GET', '/tasks')).tasks[0].enabled === false, 'the task to be paused on the server');
-  await seen('the task to show as paused', () => (document.querySelector('#setTasks .pn-row b') || {}).textContent === 'Morning check (paused)');
-  await ui.page.click('#setTasks .pn-row button:has-text("Delete")');
+  await seen('the task to show as paused', () => (document.querySelector('#setTasks .pn-row .pn-col') || {}).textContent === 'Next run: Paused');
+  assert.deepEqual(await options(), ['Open chat', 'Resume', 'Delete']);
+  await options('Delete');
   assert.deepEqual(await question(), { title: 'Delete this task?', text: '“Morning check” and what it should do are removed from the server. The chat with its results stays.', yes: 'Delete task' });
   await ui.page.click('#cfYes'); await toast(/^Task deleted$/);
   assert.deepEqual((await api('GET', '/tasks')).tasks, []); assert.deepEqual(where('the secret morning prompt'), []);
   await seen('no tasks in the list', () => !document.querySelector('#setTasks .pn-row'));
+  // The note stays, and its button opens Settings › Security, where encryption is turned off.
+  await ui.page.click('#taskSecurity');
+  await seen('Settings › Security', () => { const r = document.getElementById('lockRow'); return !!r && r.getClientRects().length > 0 && !r.closest('.set-sec[hidden]'); });
   await ui.page.keyboard.press('Escape');
 });
 
