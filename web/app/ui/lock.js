@@ -73,3 +73,5 @@ export function showUnlock() {
 // Its part of Settings (Security › Locking: locking when idle, set per device). What it shows comes later; until then
 // its section is left out.
 export const idleSettings = { box: 'setIdle' };
+// Locks Sleutel after the time without use that this device chose. It does nothing until the locking comes.
+export function wireIdleLock() {}

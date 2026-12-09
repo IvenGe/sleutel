@@ -72,18 +72,18 @@ import { agentsSettings } from './sandbox/agents.js';
 import { secretsSettings } from './sandbox/secrets.js';
 import { foundSettings, serviceListSettings, servicesSettings } from './features/services.js';
 import { glanceSettings } from './features/glance.js';
-import { notifySettings } from './features/notify.js';
+import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
 import { archivedSettings } from './features/archived.js';
 import { storageSettings } from './features/storage-page.js';
 import { passwordsSettings, vaultSettings } from './features/vault.js';
 import { vaultMoveSettings } from './features/vault-import.js';
 import { accessibilitySettings, appearanceSettings } from './ui/appearance.js';
 import { installSettings } from './ui/install.js';
-import { setSettingsPages } from './ui/settings-pages.js';
+import { repaintOpenPage, setSettingsPages } from './ui/settings-pages.js';
 import './ui/editor.js';
 import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
-import { idleSettings, showUnlock } from './ui/lock.js';
+import { idleSettings, showUnlock, wireIdleLock } from './ui/lock.js';
 import './ui/backup.js';
 import { buildKeyBlocks, paintClaudeKey, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
@@ -99,7 +99,10 @@ on('sync-state-changed', paintSyncState);
 on('settings-replaced', placeServices);         // first: the services another device added are known before a model is picked
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
+on('settings-replaced', repaintOpenPage);   // last: the page of Settings that is open shows what came, except what is being typed
 on('data-changed', renderAll);
+on('data-changed', notifyTaskResults);
+on('reply-done', notifyReplyDone);
 on('passphrase-needed', showUnlock);
 on('model-checked', paintModel);
 on('model-checked', renderModes);
@@ -187,6 +190,7 @@ setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, sy
 // height. Its key listener captures, so Enter on a line of the list picks that line and never sends the message.
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
+wireNotify(); wireIdleLock();
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';

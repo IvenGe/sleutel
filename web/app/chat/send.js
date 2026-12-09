@@ -1,5 +1,6 @@
 // Sending a message and receiving the reply as it is written.
 import { $, uid } from '../core/dom.js';
+import { emit } from '../core/events.js';
 import { capEffort, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
@@ -241,6 +242,7 @@ export async function runAssistant(chat, opts = {}) {
   }
   if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
+  emit('reply-done', chat.id);           // last, so that what hears it comes after the rest of the reply
 }
 async function nameChat(chat) {
   chat.titled = true;
