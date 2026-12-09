@@ -162,8 +162,8 @@ async function takeNews() {
   // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
   let changed = false;
   if (r.settings && r.settings.data) {
-    const theirs = { ...r.settings.data }, moved = lockTag(theirs) !== meta.lockSeen;
-    const verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first, moved);
+    const theirs = { ...r.settings.data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig();
+    const verdict = settingsVerdict(theirs.lock, S.lock, was !== meta.set, first, moved);
     if (verdict === 'relock') {
       await relock(theirs, first);
       emit('data-changed'); setState('locked'); emit('passphrase-needed'); return false;
@@ -175,9 +175,12 @@ async function takeNews() {
       // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
       // also when they are the very settings this device sent last (its edit of an item is newer than the one another
       // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-      const sendBack = await takeSettings(theirs, verdict === 'mix');
-      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = setSig();
-      emit('settings-replaced'); changed = true;
+      const sendBack = await takeSettings(theirs, verdict === 'mix'), now = setSig();
+      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
+      // The screen is drawn again in every case: the settings hold new objects now. Whether they came back as this
+      // device had them (as its own do on the pull after its push) is told along: that is no news, and the offer to
+      // undo a change in Settings stays.
+      emit('settings-replaced', now === was); changed = true;
     }
     meta.lockSeen = lockTag(theirs);
   }

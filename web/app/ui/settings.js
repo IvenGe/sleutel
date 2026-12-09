@@ -60,7 +60,6 @@ export function paintAcctHelp() {
 }
 export function openSettings() {
   if (isSmall()) setSide(true);                                                     // on a phone the sidebar makes room for the dialog
-  paintLock();
   fields().forEach(p => { $('key-' + p).type = 'password'; if (!isUnsaved('key-' + p)) say($('status-' + p), ''); });
   $('keyShow').textContent = 'Show keys'; $('fLocalKey').type = 'password';
   if (!isUnsaved('fLocal') && !isUnsaved('fLocalKey')) say($('status-local'), '');
@@ -82,12 +81,21 @@ export function openKeyFor(p) {
   return openSettingsAt(p === 'local' ? 'fLocal' : P ? 'key-' + p : 'svcOwnAddress');
 }
 // The fields show what the settings hold: the keys and the local model, except what was typed there and not saved, and
-// the fields bound to one setting each, except the one with the focus.
+// the fields bound to one setting each, except the one with the focus. The Encryption row shows the lock as it is now,
+// which another device may have set or removed.
 export function paintStaticFields() {
   const show = (id, v) => { const f = $(id); if (f && !isUnsaved(id) && f !== document.activeElement) f.value = v; };
   fields().forEach(p => show('key-' + p, S.keys[p] || ''));
   show('fLocal', S.localUrl); show('fLocalKey', S.localKey);
-  paintFields();
+  paintFields(); paintLock();
+}
+// Locked: the keys leave the fields as they left the settings, also a key that was typed and not saved, here or on the
+// card of a service, as it cannot be kept sealed, which is said. Unlocked, Settings shows the saved keys again when it opens.
+export function emptyKeyFields() {
+  const typed = unsavedIds().length > 0;
+  discardUnsaved(); paintStaticFields();
+  document.querySelectorAll('#settings input[type=password]').forEach(f => { f.value = ''; });
+  if (typed) toast('Key not saved');
 }
 // The fields of the dialog that stand for one setting each save themselves (ui/settings-save.js).
 export function bindStaticFields() {
@@ -97,7 +105,8 @@ export function bindStaticFields() {
   bindField($('fTitles'), { label: 'Name chats automatically', get: () => S.autoTitle, set: v => { S.autoTitle = v; } });
   bindField($('fFiles'), { label: 'Name the files in replies', get: () => S.fileHint, set: v => { S.fileHint = v; } });
 }
-// X, Esc and Done close Settings. A key or an address that was typed and not saved is not lost without a question.
+// X, Esc and Done close Settings. A key or an address that was typed and not saved is not lost without a question; Keep
+// editing goes back to it, also when it is on another page than the one shown.
 let asking = false;
 export async function closeSettingsDialog() {
   if (asking || !$('settings').open) return;
@@ -107,14 +116,15 @@ export async function closeSettingsDialog() {
     let discard;
     try { discard = await confirmDialog(`Discard the ${unsavedNames()} you typed?`, 'It is not saved yet. To keep it, choose Keep editing, then Check key or Save key.', 'Discard'); }
     finally { no.textContent = was; asking = false; }
-    if (!discard) { const first = $(unsavedIds()[0]); if (first) first.focus(); return; }
+    if (!discard) { const first = unsavedIds()[0]; if (first) openSettingsAt(first); return; }
     discardUnsaved();
   }
   flushFields(); $('settings').close();
 }
 // Settings closed, also from code (Lock now, opening a chat, a door to elsewhere): what is being typed in a field is
-// saved, and a key that was typed and not saved stays in its field for the next time, which is said.
-export function settingsClosed() { flushFields(); if (unsavedIds().length) toast('Key not saved'); }
+// saved, and a key that was typed and not saved stays in its field for the next time, which is said. Lock now empties
+// the key fields instead, and says it there (emptyKeyFields), once: the close comes after its key is gone.
+export function settingsClosed() { flushFields(); if (unsavedIds().length && !SYNC.paused()) toast('Key not saved'); }
 // The last line of the + menu.
 export const settingsEntry = () => ({ label: 'Settings', sub: 'Models and keys, memory, appearance, privacy', icon: I.gear, run: () => openSettingsHome() });
 const cleanLocal = v => { v = v.trim().replace(/\/+$/, ''); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = 'http://' + v; try { const u = new URL(v); if (u.pathname === '/' || u.pathname === '') v = u.origin + '/v1'; } catch {} return v; };
@@ -127,13 +137,16 @@ function offerAnyway(st, keep) { const b = el('button', 'btn btn-small'); b.type
 // such a step changes nothing. One that ends after the field was typed in again saves nothing either, and says so.
 const checks = new Map();
 const nextCheck = id => { const n = (checks.get(id) || 0) + 1; checks.set(id, n); return n; };
+// A check that ends after Lock now saves nothing: unlocking puts the saved keys back over the locked app. What was typed
+// is not kept either (Lock now empties the key fields, and said Key not saved), and its line no longer says Checking.
+const lockedMeanwhile = st => { if (!SYNC.paused()) return false; say(st, ''); return true; };
 
 // The local model: the address (and a key, when its server asks for one) is checked with its server, then saved.
 export async function checkLocal() {
   const ks = $('status-local'), url = cleanLocal($('fLocal').value), key = $('fLocalKey').value.trim();
   if (!url) { say(ks, 'Fill in the address of your local server first.', 'bad'); return; }
   $('fLocal').value = url; say(ks, 'Connecting…');
-  const run = nextCheck('local'), over = () => checks.get('local') !== run || localChanged(url, key);
+  const run = nextCheck('local'), over = () => checks.get('local') !== run || lockedMeanwhile(ks) || localChanged(url, key);
   try {
     const list = await fetchModels('local', key, url);
     if (over()) return;
@@ -191,7 +204,7 @@ async function checkKey(p) {
   const id = 'key-' + p, key = $(id).value.trim(), ks = $('status-' + p);
   if (!key && S.keys[p]) { removeKey(p); return; }
   if (!key && p !== 'anthropic') { say(ks, 'Paste a key first.', 'bad'); return; }
-  const run = nextCheck(id), over = () => checks.get(id) !== run || keyChanged(p, key);
+  const run = nextCheck(id), over = () => checks.get(id) !== run || lockedMeanwhile(ks) || keyChanged(p, key);
   say(ks, 'Checking…');
   // An empty Anthropic field checks the key this site includes, when the site has a road to Claude (core/claude-route.js).
   const site = key ? null : await claude.find().then(() => claude.road(''));

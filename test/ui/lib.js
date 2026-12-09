@@ -23,10 +23,20 @@ const freePort = () => new Promise((resolve, reject) => { const s = net.createSe
 const get = (port, route) => new Promise(resolve => { http.get({ host: '127.0.0.1', port, path: route }, r => { r.resume(); resolve(r.statusCode); }).on('error', () => resolve(0)); });
 const post = (port, route, body) => new Promise(resolve => { const r = http.request({ host: '127.0.0.1', port, path: route, method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' } }, x => { x.resume(); x.on('end', () => resolve(x.statusCode)); }); r.on('error', () => resolve(0)); r.end(JSON.stringify(body)); });
 
+// Two free ports: the kernel can give the one just closed again, and another test file can take one in between, which
+// stack() then tries again with new ones.
+async function twoPorts() { const a = await freePort(); let b = await freePort(); while (b === a) b = await freePort(); return [a, b]; }
+
 // A Sleutel for one test file. repo: where the page and the API come from (default: this repository). env: more
 // settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too.
-async function stack({ repo = ROOT, env = {} } = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-')), apiPort = await freePort(), webPort = await freePort();
+async function stack(opts = {}) {
+  for (let tries = 1; ; tries++) {
+    try { return await stackOnce(opts); }
+    catch (e) { if (e.code !== 'EADDRINUSE' || tries === 3) throw e; }
+  }
+}
+async function stackOnce({ repo = ROOT, env = {} } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-')), [apiPort, webPort] = await twoPorts();
   const email = `test-${path.basename(dataDir).slice(-6).toLowerCase()}@example.com`, web = `http://127.0.0.1:${webPort}`;
   const log = [];
   const api = spawn(process.execPath, [path.join(repo, 'api', 'server.js')], { stdio: ['ignore', 'pipe', 'pipe'],
@@ -35,7 +45,9 @@ async function stack({ repo = ROOT, env = {} } = {}) {
   api.stdout.on('data', d => log.push(String(d))); api.stderr.on('data', d => log.push(String(d)));
   for (let i = 0; i < 100 && await get(apiPort, '/api/health') !== 200; i++) await sleep(100);
   if (await get(apiPort, '/api/health') !== 200) { api.kill(); throw new Error('the Sleutel API did not start:\n' + log.join('')); }
-  const model = await mock.start({ repo, apiPort, port: webPort });
+  let model;
+  try { model = await mock.start({ repo, apiPort, port: webPort }); }
+  catch (e) { api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true }); throw e; }   // no API left running to hold the test file open
   return { url: model.url, model, apiPort, dataDir, email, apiLog: log, sandbox: !!process.env.SLEUTEL_RUNNER_URL,
     async stop() {
       if (process.env.SLEUTEL_RUNNER_URL) await post(apiPort, '/api/sandbox/stop', { wipe: true });      // the sandboxes this account made, and their files

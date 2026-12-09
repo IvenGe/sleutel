@@ -319,5 +319,7 @@ function flash(n) {
 // part shows (an environment saved, a task run).
 export function refreshPart(id) { return dlg().open && pageWith(id) === setTab ? refreshTab() : Promise.resolve(); }
 // Shows what the settings hold now on the page that is open: after Undo, after a change made elsewhere, and when another
-// device's settings arrived, which also ends the offer to undo. The field with the focus and typed keys are left alone.
-export function repaintOpenPage() { dropUndo(); if (!dlg().open) return; paintStaticFields(); refreshTab(true); }
+// device's settings arrived, which also ends the offer to undo. same: the settings came back from the server as they
+// were here (this device's own, on the pull after its push), and the offer to undo stays. The field with the focus and
+// typed keys are left alone.
+export function repaintOpenPage(same = false) { if (same !== true) dropUndo(); if (!dlg().open) return; paintStaticFields(); refreshTab(true); }

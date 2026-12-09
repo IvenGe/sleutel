@@ -3,7 +3,7 @@ import { $, el } from '../core/dom.js';
 import { ACCT, LS_CHATS, LS_PROJ } from '../core/storage.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
-import { b64, deriveKey, LS_VAULT, saveVault, seal, unseal, vaultTimer } from '../core/vault.js';
+import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -12,20 +12,27 @@ import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
 import { renderAll } from './navigation.js';
 import { openEditor } from './editor.js';
-import { paintAcctHelp } from './settings.js';
+import { emptyKeyFields, paintAcctHelp } from './settings.js';
 
+// The Encryption row of Settings › Security, as the lock is now. It is drawn anew only when encryption was turned on or
+// off, here or on another device (ui/settings.js paints it with the fields), and keeps the focus when it had it. Each
+// button looks at the lock again when it is clicked: Lock now without a lock would empty this device, and its next push
+// would empty the server.
 export function paintLock() {
-  const row = $('lockRow'), help = $('lockHelp'); row.textContent = '';
-  const btn = (t, cls, fn) => { const b = el('button', 'btn ' + (cls || '')); b.type = 'button'; b.textContent = t; b.addEventListener('click', fn); row.appendChild(b); };
-  if (S.lock) {
-    btn('Lock now', '', () => { $('settings').close(); lockNow(); });
-    btn('Change passphrase', '', () => setPassphrase(true));
-    btn('Turn encryption off', 'btn-danger', turnLockOff);
-    help.textContent = 'Your chats, projects and API keys are stored encrypted (AES-256) on this device and unlocked with your passphrase. Lose the passphrase and they are gone.';
-  } else {
-    btn('Encrypt with a passphrase', 'btn-primary', () => setPassphrase(false));
-    help.textContent = 'Encrypt your chats, projects and API keys on this device with a passphrase. You unlock them each time you open the app. The connection to the AI services is already encrypted (HTTPS); this protects what is stored here.';
+  const row = $('lockRow'), help = $('lockHelp'), state = S.lock ? 'on' : 'off';
+  if (row.dataset.lock !== state) {
+    const had = row.contains(document.activeElement); row.textContent = ''; row.dataset.lock = state;
+    const btn = (t, cls, fn) => { const b = el('button', 'btn ' + (cls || '')); b.type = 'button'; b.textContent = t; b.addEventListener('click', fn); row.appendChild(b); };
+    if (S.lock) {
+      btn('Lock now', '', () => { if (!S.lock) { paintLock(); return; } $('settings').close(); lockNow(); });
+      btn('Change passphrase', '', () => { if (S.lock) setPassphrase(true); else paintLock(); });
+      btn('Turn encryption off', 'btn-danger', turnLockOff);
+    } else btn('Encrypt with a passphrase', 'btn-primary', () => { if (S.lock) paintLock(); else setPassphrase(false); });
+    if (had) row.firstElementChild.focus();
   }
+  help.textContent = S.lock
+    ? 'Your chats, projects and API keys are stored encrypted (AES-256) on this device and unlocked with your passphrase. Lose the passphrase and they are gone.'
+    : 'Encrypt your chats, projects and API keys on this device with a passphrase. You unlock them each time you open the app. The connection to the AI services is already encrypted (HTTPS); this protects what is stored here.';
   paintAcctHelp();
 }
 function setPassphrase(change) {
@@ -49,8 +56,16 @@ async function turnLockOff() {
   try { localStorage.setItem(LS_CHATS, JSON.stringify(app.chats)); localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {}
   saveSettings(); paintLock(); toast('Encryption is off');
 }
-function lockNow() {
-  clearTimeout(vaultTimer); saveVault(); setTimeout(() => { app.vaultKey = null; app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {}; app.currentId = null; renderAll(); paintUser(); showUnlock(); }, 200);
+// The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
+// write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, then put away, and
+// no key is left in a field of Settings (a key typed and not saved cannot be kept sealed: Key not saved said so).
+async function lockNow() {
+  const key = app.vaultKey, vault = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
+  forgetKey();
+  try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal(vault, key))); }
+  catch { toast('Browser storage is full. Export and delete old chats to keep saving.'); }
+  app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {}; emptyKeyFields();
+  app.currentId = null; renderAll(); paintUser(); showUnlock();
 }
 export function showUnlock() {
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'); inp.value = ''; err.textContent = '';
@@ -61,7 +76,8 @@ export function showUnlock() {
       const v = JSON.parse(localStorage.getItem(LS_VAULT) || 'null'); const data = v ? await unseal(v, key) : {};
       app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; Object.assign(S, secretsFrom(data));
       app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
-      d.close(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); SYNC.resume();
+      // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
+      d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); SYNC.resume();
     } catch { err.textContent = 'That passphrase does not unlock the vault.'; }
     $('ulGo').disabled = false;
   };

@@ -2,7 +2,8 @@
 // Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
-// middle of a pull or a push loses nothing: the answer is taken in once the device is unlocked.
+// middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
+// check saves nothing into the locked app.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -261,6 +262,42 @@ test('a device locked while its pull or its push is on its way takes the whole a
     const s = await chatsOnServer();
     assert.deepEqual([...has(s.titles), s.deleted.includes(gone.id)], [true, false, true], `${via}: and so has the server`);
     assert.ok(notTaken, `${via}: locked, A did not count the answer as taken`);
+  }
+});
+
+test('a check of a key that ends after Lock now saves nothing: no false notice is shown, the typed key is not kept, and what was saved just before is kept', async () => {
+  await a.page.evaluate(() => {
+    window.__notices = [];
+    new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) window.__notices.push(t); })
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+  // The answer of the check comes 1.5 s after the click on Lock now, or 100 ms after it.
+  for (const [when, ms] of [['late', 1500], ['soon', 100]]) {
+    const key = 'sk-test-checked-' + when, title = 'Saved just before Lock now, ' + when;
+    let release; const gate = new Promise(r => { release = r; });
+    await a.page.route(/^https:\/\/api\.openai\.com\/v1\/models/, async r => { await gate; await r.fallback(); });
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    await a.page.fill('#key-openai', key); await a.page.click('#check-openai');
+    await a.page.waitForFunction(() => document.getElementById('status-openai').textContent === 'Checking…');
+    await a.sl(() => window.__sl.openSettingsTab('security'));
+    await a.sl(c => { window.__notices.length = 0; window.__sl.app.chats.push(c); window.__sl.saveChats(); }, chatOf('cjust' + Date.now(), title, Date.now()));
+    await a.page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+    await sleep(ms); release();
+    await a.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 10000 });
+    await sleep(1500);
+    const seen = await a.sl(() => ({ line: document.getElementById('status-openai').textContent, key: window.__sl.S.keys.openai || '',
+      notices: window.__notices.slice() }));
+    assert.deepEqual(seen, { line: '', key: '', notices: ['Key not saved'] },
+      `${when}: nothing is saved into the locked app, and the only notice is the one Lock now gives`);
+    await a.page.unroute(/^https:\/\/api\.openai\.com\/v1\/models/);
+    await unlock(a.page);
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    const after = { field: await a.page.inputValue('#key-openai'), saved: await a.sl(() => window.__sl.S.keys.openai || ''),
+      note: await a.page.textContent('#setFootNote'), chat: (await titles(a)).includes(title) };
+    // Lock now empties the key fields (a key in the page could be read while locked); Key not saved said so.
+    assert.deepEqual({ ...after, note: /Unsaved/.test(after.note) }, { field: '', saved: '', note: false, chat: true },
+      `${when}: unlocked, the typed key is not back and not saved, and the chat saved just before the lock is there`);
+    await a.page.evaluate(() => document.getElementById('settings').close());
   }
 });
 

@@ -36,8 +36,9 @@ function undoLast() {
 }
 // Undo is offered no longer: its time is up, or another device's settings arrived.
 export function dropUndo() { last = null; clearTimeout(footTimer); paintFoot(); }
-// A save that does not go through saveSetting (a key, an address, which have no Undo): a refused write is named all the same.
-export function noteKept(kept) { if (kept === false) { full = true; paintFoot(); } }
+// A save that does not go through saveSetting (a key, an address, which have no Undo): a refused write is named all the same,
+// and a write that the browser kept again ends that note, as a save of a field does.
+export function noteKept(kept) { if (full === !kept) return; full = !kept; paintFoot(); }
 // A fresh foot when Settings opens; a key that was typed and not saved stays marked.
 export function resetFoot() { last = null; full = false; clearTimeout(footTimer); paintDots(); paintFoot(); }
 

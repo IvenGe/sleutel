@@ -206,6 +206,21 @@ test('Undo puts back the value this device set, and is dropped when another devi
   await ui.sl(() => { window.__sl.S.system = ''; window.__sl.saveSettings(); return window.__sl.sync.push(); });
 });
 
+test('Undo stays when the pull after the push brings back this device\'s own settings', async () => {
+  await openPage('general');
+  const was = await page.isChecked('#fTitles');
+  await page.click('#fTitles');
+  await ui.sl(() => window.__sl.sync.push());
+  // The pull of the next half minute, at once: the server answers with the settings this device just sent.
+  const answer = page.waitForResponse(r => /\/api\/sync\?since=/.test(r.url()));
+  await ui.sl(() => window.__sl.sync.pull());
+  assert.ok((await (await answer).json()).settings, 'the server sent the settings back');
+  assert.deepEqual(await foot(), { note: 'Saved: Name chats automatically', acts: ['Undo', 'Done'] });
+  await page.click('#setUndo');
+  assert.equal(await page.isChecked('#fTitles'), was);
+  assert.equal((await stored()).autoTitle, was);
+});
+
 test('when browser storage is full, the foot says Not saved and offers Storage', async () => {
   await openPage('general');
   await page.evaluate(() => {
@@ -221,6 +236,28 @@ test('when browser storage is full, the foot says Not saved and offers Storage',
   await openPage('general');
   await page.click('#fTitles');
   assert.deepEqual(await foot(), { note: 'Saved: Name chats automatically', acts: ['Undo', 'Done'] });
+});
+
+test('a key saved while browser storage is full says Not saved, and the next key that the browser keeps ends that note', async () => {
+  await openPage('models');
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem; window.realSetItem = set;
+    Storage.prototype.setItem = function (k, v) { if (/settings\.v1$/.test(k)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); return set.call(this, k, v); };
+  });
+  try {
+    await page.fill('#key-openai', 'sk-test-openai'); await page.click('#setSaveKey');
+    assert.deepEqual(await foot(), { note: 'Not saved: browser storage is full.', acts: ['Storage', 'Done'] });
+  } finally { await page.evaluate(() => { Storage.prototype.setItem = window.realSetItem; }); }
+  // Storage has room again: the next key is kept, and the foot says the rule again.
+  await page.fill('#key-deepseek', 'sk-test-deepseek'); await page.click('#check-deepseek');
+  await page.waitForFunction(() => /^Key works and is saved\./.test(document.getElementById('status-deepseek').textContent), null, { timeout: 15000 });
+  assert.equal((await stored()).keys.deepseek, 'sk-test-deepseek');
+  assert.deepEqual(await foot(), RULE);
+  // A key typed after that gets Discard and Save key in the foot again.
+  await page.fill('#key-deepseek', 'sk-test-deepseek-2');
+  assert.deepEqual(await foot(), { note: 'Unsaved: DeepSeek key', acts: ['Discard', 'Save key', 'Done'] });
+  await page.click('#setDiscard');
+  await page.evaluate(() => { const S = window.__sl.S; delete S.keys.openai; delete S.keys.deepseek; delete S.models.deepseek; window.__sl.saveSettings(); });
 });
 
 test('a typed key that is not saved: a dot on its page, Discard and Save key in the foot, and X asks Discard or Keep editing (Esc keeps editing)', async () => {
@@ -255,6 +292,30 @@ test('a typed key that is not saved: a dot on its page, Discard and Save key in 
   await openPage('models');
   assert.deepEqual(await state(), { dot: false, value: 'sk-test-openai' });
   await page.evaluate(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); });
+});
+
+test('Keep editing goes back to a key typed on another page: its page is shown and the key has the focus, on a computer and on a phone', async () => {
+  // The phone has a Sleutel of its own: a new device of this account would sync it while the tests change it.
+  const app2 = await stack(), phone = await open(app2, { viewport: { width: 390, height: 844 } });
+  try {
+    for (const [u, close] of [[ui, 'Escape'], [phone, 'X']]) {
+      const p = u.page;
+      await openPage('models', u);
+      await p.fill('#key-openai', 'sk-test-typed');
+      // On to General: on a phone through the list of pages. Then Esc or X asks, and Keep editing is chosen.
+      if (await p.isVisible('#setBack')) await p.click('#setBack');
+      await p.click('#tab-general'); await p.waitForFunction(() => !document.getElementById('sec-general').hidden);
+      if (close === 'Escape') await p.keyboard.press('Escape'); else await p.click('#setClose');
+      await p.waitForSelector('#confirm[open]'); await p.click('#cfNo');
+      await p.waitForFunction(() => document.activeElement && document.activeElement.id === 'key-openai', null, { timeout: 5000 });
+      assert.equal(await p.evaluate(() => document.getElementById('sec-models').hidden), false, 'the page of the key is shown');
+      await p.keyboard.type('X');
+      assert.equal(await p.inputValue('#key-openai'), 'sk-test-typedX');
+      await p.click('#setDiscard');
+      assert.deepEqual(await foot(p), RULE);
+    }
+    assert.deepEqual(phone.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await phone.close(); await app2.stop(); }
 });
 
 test('a key typed while the key before it is being checked is not saved: its line says it changed, and it stays marked as not saved', async () => {
@@ -334,6 +395,38 @@ test('a close from code never asks, keeps the typed key in its field and says Ke
   assert.equal(await page.evaluate(() => document.getElementById('tab-models').classList.contains('has-unsaved')), true);
   await page.click('#setDiscard');
   assert.equal(await page.inputValue('#key-deepseek'), '');
+});
+
+test('Lock now leaves no key in the page: the saved key and the typed ones leave their fields, and the saved one is back once unlocked', async () => {
+  // A Sleutel of its own, as the encryption is for the whole account.
+  const app2 = await stack(), u = await open(app2), p = u.page;
+  const PASS = 'correct horse battery staple', KEYS = ['sk-test-openai', 'sk-test-deepseek', 'AIza-test-key'];
+  const inPage = () => p.evaluate(keys => [...document.querySelectorAll('input, textarea')].filter(f => keys.some(k => f.value.includes(k))).map(f => f.id), KEYS);
+  try {
+    // An OpenAI key saved, encryption on, then a DeepSeek key and a Gemini key (on its card) typed and not saved.
+    await openPage('models', u);
+    await p.fill('#key-openai', 'sk-test-openai'); await p.click('#setSaveKey');
+    await openPage('security', u);
+    await p.click('#lockRow button.btn-primary');
+    await p.fill('#ed-p1', PASS); await p.fill('#ed-p2', PASS); await p.click('#edSave');
+    await p.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+    await openPage('models', u);
+    await p.fill('#key-deepseek', 'sk-test-deepseek'); await p.fill('#key-gemini', 'AIza-test-key');
+    // Lock now: it says the typed key was not saved, and no field holds a key.
+    await openPage('security', u);
+    await p.click('#lockRow button:has-text("Lock now")');
+    await p.waitForSelector('#unlock[open]');
+    await p.waitForFunction(() => document.getElementById('toast').textContent === 'Key not saved');
+    assert.deepEqual({ fields: await inPage(), keys: await u.sl(() => window.__sl.S.keys) }, { fields: [], keys: {} });
+    // Unlocked, Models & keys shows the saved key again; the typed ones are gone.
+    await p.fill('#ulPass', PASS); await p.click('#ulGo');
+    await p.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+    await openPage('models', u);
+    const shown = await p.evaluate(() => Object.fromEntries(['openai', 'deepseek', 'gemini'].map(k => [k, document.getElementById('key-' + k).value])));
+    assert.deepEqual(shown, { openai: 'sk-test-openai', deepseek: '', gemini: '' });
+    assert.deepEqual(await foot(p), RULE);
+    assert.deepEqual(u.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await u.close(); await app2.stop(); }
 });
 
 test('what another device changed survives: B changes the theme while A has Settings open, A receives it, then changes its name, and both changes are kept', async () => {

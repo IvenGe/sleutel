@@ -127,6 +127,49 @@ test('encryption turned on on another device: this one asks for the passphrase, 
   await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
 });
 
+// With encryption on and unlocked, as the test before leaves this device; this one leaves it so too.
+test('the Encryption row of an open Settings follows the lock another device removed or set, and a Lock now left over empties nothing', async () => {
+  const row = () => ui.page.$$eval('#lockRow button', b => b.map(x => x.textContent));
+  const ON = ['Lock now', 'Change passphrase', 'Turn encryption off'], OFF = ['Encrypt with a passphrase'];
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  assert.deepEqual(await row(), ON);
+  // A Lock now from before the lock went (the row not yet drawn anew) neither closes Settings nor empties this device.
+  const chats = await ui.sl(() => window.__sl.chats.length);
+  const left = await ui.sl(() => {
+    const S = window.__sl.S, lock = S.lock; delete S.lock;
+    try { [...document.querySelectorAll('#lockRow button')].find(b => b.textContent === 'Lock now').click(); } finally { S.lock = lock; }
+    return new Promise(r => setTimeout(() => r({ settings: document.getElementById('settings').open, unlock: document.getElementById('unlock').open,
+      chats: window.__sl.chats.length, key: !!window.__sl.app.vaultKey }), 400));
+  });
+  assert.deepEqual(left, { settings: true, unlock: false, chats, key: true });
+  await ui.page.evaluate(() => document.getElementById('settings').close());
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  assert.deepEqual(await row(), ON);
+  // The other device turns encryption off: the row here offers to encrypt, and the focus stays in the row.
+  await ui.page.focus('#lockRow button:has-text("Change passphrase")');
+  await other.sl(() => window.__sl.openSettingsTab('security'));
+  await other.page.click('#lockRow button:has-text("Turn encryption off")'); await other.page.click('#cfYes');
+  await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
+  await other.sl(() => window.__sl.sync.push());
+  await until('no lock on the server', async () => { const s = await serverSettings(); return !!s && !s.lock; });
+  await pullUntil(ui, () => !window.__sl.S.lock);
+  assert.deepEqual(await row(), OFF);
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Encrypt with a passphrase');
+  assert.match(await textOf(ui, 'lockHelp'), /^Encrypt your chats/);
+  // It turns encryption on again: this one asks for the passphrase over its open Settings, and once unlocked the row
+  // offers to lock.
+  await other.page.click('#lockRow button:has-text("Encrypt with a passphrase")');
+  await other.page.fill('#ed-p1', PASS); await other.page.fill('#ed-p2', PASS); await other.page.click('#edSave');
+  await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+  await until('the lock on the server', async () => { const s = await serverSettings(); return !!s && !!s.lock; });
+  await pullUntil(ui, () => document.getElementById('unlock').open);
+  await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
+  await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+  assert.equal(await ui.page.evaluate(() => document.getElementById('settings').open), true);
+  assert.deepEqual(await row(), ON);
+  await pullUntil(ui, () => /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
+});
+
 // With encryption on and unlocked, as the test before leaves this device.
 test('a notice of the layers below is shown: the encrypted copy no longer fits in this browser', async () => {
   await ui.sl(() => {
