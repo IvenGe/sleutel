@@ -9,10 +9,10 @@ const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
 
 let app, ui, start;
+// The tab says it is in the background, so that the page does not swap its settings for the server's copy halfway.
+const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
 before(async () => {
   app = await stack(); ui = await open(app);
-  // The tab says it is in the background, so that the page does not swap its settings for the server's copy halfway.
-  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
   await ui.ctx.addInitScript(background); await ui.sl(background);
   await ui.use('anthropic', 'claude-sonnet-5');
   start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
@@ -64,21 +64,27 @@ async function confirm(yes) {
 
 /* ---- waiting, holding back ---- */
 const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
-// hold(pick) keeps every request to a model whose body fits pick in the browser, until release() lets them go on;
-// drop() throws away what the page itself gave up on (a reply that was stopped).
+// hold(pick) keeps every request to a model whose body fits pick in the browser (in tab p, the first one unless said),
+// until release() lets them go on; drop() throws away what the page itself gave up on (a reply that was stopped).
 const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
 const gates = [];
-async function hold(pick) {
+async function hold(pick, p = ui.page) {
   const waiting = []; let opened = false;
   const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (opened || !b || !pick(b)) return route.fallback(); waiting.push(route); };
-  await ui.page.route(MODEL, handler);
-  const end = how => async () => { opened = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await ui.page.unroute(MODEL, handler); };
+  await p.route(MODEL, handler);
+  const end = how => async () => { opened = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await p.unroute(MODEL, handler).catch(() => {}); };
   const gate = { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
   gates.push(gate); return gate;
 }
 // The request of these agents (a name, or names as 'Analyst|Pragmatist') in this round.
 const agentIn = (who, round) => b => { const sys = bodySys(b), later = /This is round (\d) of \d/.exec(sys); return new RegExp(`You are "(${who})"`).test(sys) && (later ? +later[1] : 1) === round; };
 
+// The settings of a new account in tab t, with more settings over them.
+const settle = (t, more) => t.sl(([was, more]) => {
+  const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+  for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+  window.__sl.saveSettings(); window.__sl.renderModes();
+}, [start, more]);
 // Every test starts with nothing running, the settings of a new account with Claude Sonnet 5 as the chat model, an
 // empty new chat and no requests remembered. local: a model on this computer is connected too. set: more settings.
 async function fresh({ local = false, set = {} } = {}) {
@@ -88,11 +94,7 @@ async function fresh({ local = false, set = {} } = {}) {
   await ui.sl(() => { const d = document.getElementById('settings'); if (d.open) document.getElementById('setClose').click(); });
   await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
   await ui.page.waitForSelector('#send[aria-label="Send message"]');
-  await ui.sl(([was, more]) => {
-    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
-    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
-    window.__sl.saveSettings(); window.__sl.renderModes();
-  }, [start, set]);
+  await settle(ui, set);
   if (local) await ui.use('local', 'local-test-model');
   await ui.use('anthropic', 'claude-sonnet-5');
   await ui.page.click('#newChat');
@@ -340,6 +342,34 @@ test('Esc on Stop stops the discussion, as its title says, and the focus goes to
   await gate.drop();
   assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
   await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
+});
+
+test('on a touch screen Stop in the line above a discussion and the rounds of Settings › Modes are 40px touch targets', async () => {
+  await fresh();
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await phone.sl(background);
+    await settle(phone, { council: { on: true, rounds: 1 } });
+    await phone.use('anthropic', 'claude-sonnet-5');
+    app.model.script(panelists);
+    const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)), p);
+    await phone.say('Should we move the office?');
+    await until(() => final.count() === 1, 'the final answer');
+    const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = line.locator('.step-stop');
+    const s = await stop.boundingBox(), h = await line.boundingBox();
+    assert.ok(s.width >= 40 && s.height >= 40, `Stop is ${s.width}x${s.height}`);
+    assert.ok(s.y >= h.y - 0.5 && s.y + s.height <= h.y + h.height + 0.5, `Stop stays in its line: ${JSON.stringify([s, h])}`);
+    // a tap on it stops the reply
+    await stop.tap();
+    await phone.reply(/You stopped this reply/, 10000);
+    await final.drop();
+    // the number of rounds, in Settings › Modes › Multi-agent
+    await phone.sl(() => window.__sl.openSettingsTab('modes'));
+    const rounds = await p.$$eval('#councilRounds .seg-btn', b => b.map(x => [x.textContent, Math.round(x.getBoundingClientRect().width)]));
+    assert.equal(rounds.length, 3);
+    assert.deepEqual(rounds.filter(([, w]) => w < 40), []);
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await phone.close(); }
 });
 
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {

@@ -499,6 +499,26 @@ test('on a phone the page does not scroll sideways, and a row of these lists tak
   }
 });
 
+test('on a touch screen Use for new chats and the folds of the page are 40px high, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, locale: 'en-US' } }), p = phone.page;
+  try {
+    await p.route('**/api/sandbox/status', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...OFFERS, sandboxes: [] }) }));
+    // An environment that is not the one new chats start in, on this device only: its row offers Use for new chats.
+    await phone.sl(() => { const s = window.__sl.S.sandbox; s.envs = [...(s.envs || []), { id: 'etouch', name: 'Touch', image: 'base' }]; });
+    await phone.sl(() => window.__sl.openSettingsTab('computer'));
+    await p.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]'); return !!s && !s.querySelector('.sbx-running[aria-busy]') && !/Loading…/.test(s.innerText); }, null, { timeout: 20000, polling: 50 });
+    const heights = sel => p.$$eval(sel, l => l.filter(x => x.getClientRects().length > 0).map(x => [x.textContent.trim(), Math.round(x.getBoundingClientRect().height)]));
+    const use = await heights('#setSandbox .pn-row[data-key="env:etouch"] .pn-acts .btn');
+    assert.deepEqual(use.map(([t]) => t), ['Use for new chats']);
+    assert.deepEqual(use.filter(([, h]) => h < 40), []);
+    const folds = await heights('#setSandbox .set-more > summary');
+    assert.deepEqual(folds.map(([t]) => t).sort(), ['About this server', 'More about this']);
+    assert.deepEqual(folds.filter(([, h]) => h < 40), []);
+    await p.locator('#setSandbox .set-more > summary', { hasText: 'More about this' }).tap();
+    assert.equal(await p.locator('#setSandbox .set-more', { hasText: 'More about this' }).evaluate(d => d.open), true);
+  } finally { await phone.close(); }
+});
+
 test('the index of the page still leads to its sections after the page was drawn again', async () => {
   const marked = async () => [...new Set(await page.$$eval('#settings .set-index a.is-here', a => a.map(x => x.textContent)))];
   try {
