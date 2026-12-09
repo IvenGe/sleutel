@@ -47,8 +47,10 @@ async function plus(...labels) { await ui.page.click('#attach'); for (const l of
 const shut = () => ui.page.keyboard.press('Escape');
 const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
 const answer = () => ui.page.locator('.msg-assistant').last();
-// The steps above the last answer, each as 'label | detail'.
+// The steps above the last answer, each as 'label | detail', and the state each one is in ('' for a step without one).
 const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+const states = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => (r.querySelector('.step-state') || {}).textContent || ''));
+const head = () => answer().locator('.steps-head .step-label').innerText();
 const toast = () => ui.page.locator('#toast').textContent();
 const problem = () => ui.page.locator('#editor [role="alert"]').innerText();
 async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
@@ -460,10 +462,13 @@ test('in a discussion every agent answers in every round, and the final answer i
   assert.match(sysOf(final), /Now write the final answer for the user\./);
   // on the screen: the answer, and above it who said what
   assert.match(text, /^3 agents discussed in 2 rounds\n\nThe final answer\./);
-  assert.deepEqual(await steps(), [1, 2].flatMap(n => PANEL.map(who => `${who}, round ${n} | Claude Sonnet 5 (Claude)`)));
+  assert.deepEqual(await steps(), [...[1, 2].flatMap(() => PANEL.map(who => `${who} | Claude Sonnet 5 · Anthropic`)), 'Final answer | Claude Sonnet 5 · Anthropic']);
+  assert.deepEqual(await states(), [...Array(6).fill('Answered'), '']);
+  assert.deepEqual(await answer().locator('.step-round').allTextContents(), ['Round 1 · 3 of 3 answered', 'Round 2 · 3 of 3 answered']);
+  assert.deepEqual(await answer().locator('.step .agent-dot').evaluateAll(l => l.map(d => d.dataset.i)), ['1', '2', '3', '1', '2', '3']);
   const box = answer().locator('details.steps');
   if (!await box.evaluate(d => d.open)) await box.locator('summary.steps-head').click();
-  await box.locator('summary.step-row', { hasText: 'Critic, round 2' }).click();
+  await box.locator('summary.step-row', { hasText: 'Critic' }).nth(1).click();
   assert.equal(await box.locator('details.step[open] .step-body').innerText(), 'Critic thinks again.');
 });
 
@@ -473,13 +478,17 @@ test('while the agents discuss the screen shows who is at work, and stopping end
   const gate = await hold(b => /This is round 2 of 2/.test(bodySys(b)));
   await ui.say('Should we move the office?');
   await until(() => gate.count() === 3, 'the three agents to start round 2');
-  assert.match(await answer().locator('.steps-head .step-label').innerText(), /^Agents discussing…/);
-  assert.deepEqual(await steps(), [1, 2].flatMap(n => PANEL.map(who => `${who}, round ${n} | Claude Sonnet 5 (Claude)`)));
+  assert.match(await head(), /^Round 2 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
+  assert.deepEqual(await steps(), [1, 2].flatMap(() => PANEL.map(who => `${who} | Claude Sonnet 5 · Anthropic`)));
+  assert.deepEqual(await states(), [...Array(3).fill('Answered'), ...Array(3).fill('Answering…')]);
+  assert.equal(await answer().locator('.step.is-live').count(), 3);                     // the three of round 2 at work at the same time
   assert.equal(await answer().locator('.waiting').count(), 1);                          // nothing of the answer yet
   assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Stop reply');
   await ui.page.click('#send');
   await ui.reply(/You stopped this reply/);
   await gate.drop();
+  assert.equal(await head(), 'Stopped in round 2: 0 of 3 agents answered');
+  assert.deepEqual(await states(), [...Array(3).fill('Answered'), ...Array(3).fill('Stopped')]);
   assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Send message');
   assert.deepEqual(asked(), ['agent', 'agent', 'agent']);                               // round 2 and the final answer never left the page
 });
@@ -490,7 +499,10 @@ test('an agent that fails is passed over', async () => {
   await ui.say('Should we paint the office?');
   await ui.reply(/The final answer\./);
   assert.equal(sent('agent').length, 6);                                                // the critic is asked again in round 2
-  assert.equal((await steps())[1], "Critic, round 1 | Claude Sonnet 5 could not answer: Anthropic's API had a problem. Choose Retry to send the message again.");
+  assert.equal((await steps())[1], 'Critic | Claude Sonnet 5 · Anthropic');
+  assert.deepEqual(await states(), ['Answered', 'Could not answer', 'Answered', 'Answered', 'Could not answer', 'Answered', '']);
+  assert.deepEqual(await answer().locator('.step.is-bad .step-body').allTextContents(), Array(2).fill("Anthropic's API had a problem. The other agents went on without it."));
+  assert.equal(await head(), '3 agents discussed in 2 rounds, 1 could not answer');
   const sys = sysOf(sent('chat')[0]);
   assert.match(sys, /### Analyst, round 2\nAnalyst thinks again\./); assert.match(sys, /### Pragmatist, round 1\nPragmatist thinks first\./);
   assert.doesNotMatch(sys, /### Critic/);
@@ -502,6 +514,8 @@ test('when no agent answers, the reply is written without a discussion', async (
   await ui.say('Should we sell the office?');
   await ui.reply(/The answer alone\./);
   assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);                       // no second round after a first one without answers
+  assert.equal(await head(), 'The agents could not answer');
+  assert.deepEqual(await states(), ['Could not answer', 'Could not answer', 'Could not answer', '']);
   assert.doesNotMatch(sysOf(sent('chat')[0]), /a panel of AI agents/);
 });
 
@@ -509,9 +523,18 @@ test('the number of rounds is set in the menu', async () => {
   await fresh({ set: { council: { on: true } } });
   await plus('Multi-agent');
   assert.match(await item('Rounds of discussion').innerText(), /2$/);
-  await item('Rounds of discussion').click();                                           // 2, 3, then 1 again
+  assert.equal(await item('Rounds of discussion').getAttribute('aria-haspopup'), 'menu');
+  await item('Rounds of discussion').click();                                           // a pick-one list, which opens on the choice
+  assert.deepEqual(await ui.page.locator('.menu button').allInnerTexts(), ['Back', '1 round\nEach agent answers once', '2 rounds\nAgents react to each other once', '3 rounds\nAgents react to each other twice']);
+  assert.deepEqual(await ui.page.locator('.menu [role="menuitemradio"]').evaluateAll(l => l.map(b => b.getAttribute('aria-checked'))), ['false', 'true', 'false']);
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), '2 roundsAgents react to each other once');
+  await item('3 rounds').click();
   assert.match(await item('Rounds of discussion').innerText(), /3$/);
-  await item('Rounds of discussion').click();
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Rounds of discussion3', 'back on the line it came from');
+  await ui.page.keyboard.press('Enter');                                                  // the same with the keyboard
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), '3 roundsAgents react to each other twice');
+  for (const key of ['ArrowUp', 'ArrowUp', 'Enter']) await ui.page.keyboard.press(key);
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Rounds of discussion1');
   assert.match(await item('Multi-agent discussion').innerText(), /3 agents, 1 round, then one final answer/);
   await shut();
   app.model.script(panelists);
@@ -543,23 +566,38 @@ test('an agent of your own is added, gets its own model, and takes part in the d
   assert.deepEqual(await pills(), ['4 agents']);
   await plus('Multi-agent', 'Lawyer', 'Claude Haiku 5.5');
   await item('Back').click();
-  assert.match(await item('Lawyer').innerText(), /Claude Haiku 5\.5 \(Claude\)/);
-  assert.match(await item('Analyst').innerText(), /Chat model: Claude Sonnet 5 \(Claude\)/);
+  assert.match(await item('Lawyer').innerText(), /^Lawyer\nClaude Haiku 5\.5 · Anthropic$/);
+  assert.match(await item('Analyst').innerText(), /^Analyst\nChat model: Claude Sonnet 5 · Anthropic$/);
   await shut();
   app.model.script(panelists);
   await ui.say('Can we sign this?');
   await ui.reply(/The final answer\./);
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.body.model}`).sort(), ['Analyst: claude-sonnet-5', 'Critic: claude-sonnet-5', 'Lawyer: claude-haiku-5-5', 'Pragmatist: claude-sonnet-5']);
   assert.match(sysOf(sent('agent').find(r => agentOf(r) === 'Lawyer')), /You are "Lawyer", one of 4 AI agents \(Analyst, Critic, Pragmatist, Lawyer\) on a panel[^\n]* Look at everything as a lawyer would\./);
-  assert.equal((await steps())[3], 'Lawyer, round 1 | Claude Haiku 5.5 (Claude)');
+  assert.equal((await steps())[3], 'Lawyer | Claude Haiku 5.5 · Anthropic');
   assert.match(sysOf(sent('chat')[0]), /### Lawyer, round 1\nLawyer thinks first\./);
 });
+
+// Remove this agent asks first; the answer is given here.
+async function confirm(yes) {
+  await ui.page.locator('#confirm[open]').waitFor();
+  const asked = [await ui.page.locator('#cfTitle').innerText(), await ui.page.locator('#cfText').innerText(), await ui.page.locator('#cfYes').innerText()];
+  await ui.page.click(yes ? '#cfYes' : '#cfNo');
+  return asked;
+}
 
 test('an agent is removed in the menu', async () => {
   await fresh({ set: { council: { on: true, rounds: 1 } } });
   await plus('Multi-agent', 'Critic', 'Remove this agent');
+  assert.deepEqual(await confirm(false), ['Remove Critic?', 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent']);
+  assert.equal(await item('Edit name and role').count(), 1, 'no: back in the menu of the Critic');
+  const line = () => ui.page.evaluate(() => document.activeElement.textContent);
+  assert.equal(await line(), 'Remove this agent', 'on the line that asked');
+  await ui.page.keyboard.press('Enter');
+  await confirm(true);
   assert.equal(await item('Critic').count(), 0);
   assert.match(await item('Multi-agent discussion').innerText(), /2 agents, 1 round/);
+  assert.match(await line(), /^Pragmatist/, 'on the agent that took its place');
   // with two agents left, there is nothing to remove any more
   await item('Analyst').click();
   assert.equal(await item('Remove this agent').count(), 0);
@@ -571,9 +609,10 @@ test('an agent is removed in the menu', async () => {
   assert.deepEqual(await pills(), ['2 agents']);
 });
 
-test('the pill counts the agents that are left as soon as one is removed', { todo: 'it keeps the old number until something else redraws the pills' }, async () => {
+test('the pill counts the agents that are left as soon as one is removed', async () => {
   await fresh({ set: { council: { on: true } } });
   await plus('Multi-agent', 'Critic', 'Remove this agent');
+  await confirm(true);
   await shut();
   assert.deepEqual(await pills(), ['2 agents']);
 });
@@ -602,7 +641,8 @@ test('an agent gets another name and role in the menu, and five agents is the mo
 test('Mix AI services spreads the agents over the services you have a key for', async () => {
   await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1 } } });
   await plus('Multi-agent', 'Mix AI services');
-  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Claude, ChatGPT, DeepSeek/);
+  assert.equal(await item('Mix AI services').getAttribute('aria-checked'), 'true');
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Anthropic, OpenAI, DeepSeek/);
   assert.match(await ui.page.locator('.menu .menu-note').innerText(), /your conversation goes to each of these companies/);
   await shut();
   assert.deepEqual(await pills(), ['3 agents, mixed']);
@@ -610,7 +650,7 @@ test('Mix AI services spreads the agents over the services you have a key for', 
   await ui.say('A mixed question?');
   await ui.reply(/The final answer\./);
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-sol', 'Pragmatist: deepseek, deepseek-flash']);
-  assert.deepEqual(await steps(), ['Analyst, round 1 | Claude Sonnet 5 (Claude)', 'Critic, round 1 | gpt-6-sol (ChatGPT)', 'Pragmatist, round 1 | deepseek-flash (DeepSeek)']);
+  assert.deepEqual(await steps(), ['Analyst | Claude Sonnet 5 · Anthropic', 'Critic | gpt-6-sol · OpenAI', 'Pragmatist | deepseek-flash · DeepSeek', 'Final answer | Claude Sonnet 5 · Anthropic']);
   assert.equal(sent('chat')[0].provider, 'anthropic');                                  // the final answer comes from the chat model
   assert.match(sysOf(sent('chat')[0]), /### Critic, round 1\nCritic thinks first\./);
 });
@@ -620,10 +660,10 @@ test('a service can be left out of the mix, or take part with a model you choose
   await plus('Multi-agent', 'DeepSeek', 'Use DeepSeek in the discussion');
   await item('Back').click();
   assert.match(await item('DeepSeek').innerText(), /Not used in the discussion/);
-  await item('ChatGPT').click(); await item('gpt-6-luna').click();
+  await item('OpenAI').click(); await item('gpt-6-luna').click();
   await item('Back').click();
-  assert.match(await item('ChatGPT').innerText(), /Takes part, with gpt-6-luna/);
-  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Claude, ChatGPT$/);
+  assert.match(await item('OpenAI').innerText(), /Takes part, with gpt-6-luna/);
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Anthropic, OpenAI$/);
   await shut();
   app.model.script(panelists);
   await ui.say('A mixed question?');
@@ -1030,7 +1070,7 @@ test('a compared model that fails says what went wrong and cannot be chosen', as
   await ui.say('Compare these.');
   await ui.reply(/First answer\./);
   assert.equal(await ui.page.locator('.cmp-head').innerText(), 'Above: Claude Sonnet 5. The same question to 2 other models; pick the best answer to continue with it.');
-  assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['gpt-6-sol · ChatGPT', 'Claude Haiku 5.5']);
+  assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['gpt-6-sol · OpenAI', 'Claude Haiku 5.5']);
   const cards = ui.page.locator('.cmp-card');
   assert.equal(await cards.nth(0).locator('.cmp-body.is-err').innerText(), 'Rate or spending limit reached. Slow down.');
   assert.equal(await cards.nth(0).locator('button').count(), 0);
@@ -1347,20 +1387,96 @@ test('under the mask the local model reads the real text, and its notes are mask
   assert.deepEqual(leaks(here, /⟦/), []);
 });
 
-test('a question the router keeps on your computer is not sent to the cloud by the agents', { todo: 'with Multi-agent on every agent still asks the cloud model, while the step says "Answered by your local model"' }, async () => {
+test('a question the router keeps on your computer is not sent to the cloud by the agents', async () => {
   await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  // the Critic has a model of its own on a service: for this question it answers on this computer too
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; window.__sl.saveSettings(); });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple fact') : panelists(r));
   await ui.say('What is the capital of France?');
   await ui.reply(/The final answer\./);
   assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local').map(r => `${kind(r)}: ${r.provider}, ${r.body.model}`), []);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.body.model}`).sort(), PANEL.map(who => `${who}: local-test-model`));
+  // each row says where its agent answered, and so does the row of the final answer
+  assert.deepEqual(await steps(), ['Answered by your local model | a simple fact', ...PANEL.map(who => `${who} | local-test-model · on your computer`), 'Final answer | local-test-model · on your computer']);
+  // Retry asks the router again (chat/send.js runAssistant, as for a step of a work plan and Continue), and the
+  // discussion follows its choice again
+  app.model.requests.length = 0;
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['router: local', 'agent: local', 'agent: local', 'agent: local', 'chat: local']);
+  // a question the router sends to the cloud is discussed there, with the Critic on its own model
+  app.model.requests.length = 0;
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'a hard question') : panelists(r));
+  await ui.say('Why is the sky blue at noon and red at dusk?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: anthropic, claude-haiku-5-5', 'Pragmatist: anthropic, claude-sonnet-5']);
 });
 
-test('under the mask a name that the local model would hide is not sent to the cloud by the agents', { todo: 'when the answer stays on your computer the names are not looked for, and the agents send them to the cloud' }, async () => {
+test('under the mask a name that the local model would hide is not sent to the cloud by the agents', async () => {
   await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
   await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
   await ui.reply(/The final answer\./);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|voorbeeld/), []);
+});
+
+test('under the mask, with the chat model on your computer, an agent on a service gets the names the local model finds hidden', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: true, rounds: 1 } } });
+  await ui.use('local', 'local-test-model');
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
+  await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`).sort(), ['agent: anthropic', 'agent: local', 'agent: local', 'chat: local', 'names: local']);   // the names are looked for once
+  const critic = sent('agent').find(r => r.provider === 'anthropic');
+  assert.deepEqual(leaks(critic, /Sofie|Janssens|voorbeeld/), []);
+  assert.equal(critic.said, '⟦NAME-1⟧ mails ⟦EMAIL-1⟧, right?');
+  // on this computer the agents and the final answer read the message as it is
+  assert.ok(sent('agent').filter(r => r.provider === 'local').every(r => r.said === 'Sofie Janssens mails jan@voorbeeld.be, right?'));
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new', 'Analyst | local-test-model · on your computer', 'Critic | Claude Haiku 5.5 · Anthropic',
+    'Pragmatist | local-test-model · on your computer', 'Final answer | local-test-model · on your computer']);
+  assert.equal(await answer().locator('.step .step-body').nth(1).textContent(), 'Critic thinks first.');
+});
+
+test('under the mask, a name from an earlier message that stayed on your computer is hidden from an agent on a service too', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false, rounds: 1 } } });
+  await ui.use('local', 'local-test-model');
+  const NAMES = ['Sofie Janssens', 'Jan Peeters'];
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(NAMES.filter(n => r.said.includes(n))) } : panelists(r));
+  await ui.say('Sofie Janssens is my neighbour.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['chat: local'], 'nothing left this computer, so nothing was looked for');
+  // the next question is discussed, with the Critic on a service
+  await ui.sl(() => { const S = window.__sl.S; S.council.on = true; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  app.model.requests.length = 0;
+  await ui.say('What should I bring her?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
+  assert.equal(sent('agent').filter(r => r.provider === 'anthropic').length, 1);
+  // both messages are read for names, in one request to the local model
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nWhat should I bring her?']);
+  assert.equal((await steps())[0], 'Masked 1 private value | 1 new');
+  // a message read once is not read again: the next discussion reads only the new one
+  app.model.requests.length = 0;
+  await ui.say('And what about Jan Peeters?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['And what about Jan Peeters?']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|Peeters/), []);
+});
+
+test('under the mask, a name from an earlier message that stayed on your computer is hidden when the chat moves to a service',
+  { todo: 'chat/send.js looks for names in the latest message only, so the earlier one leaves as it is' }, async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false } } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(['Sofie Janssens'].filter(n => r.said.includes(n))) } : panelists(r));
+  await ui.say('Sofie Janssens is my neighbour.');
+  await ui.reply(/The final answer\./);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  app.model.requests.length = 0;
+  await ui.say('What should I bring her?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('chat').map(r => r.provider), ['anthropic']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

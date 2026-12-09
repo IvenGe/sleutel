@@ -66,8 +66,8 @@ test('the key hint under the message box opens the Anthropic key field', async (
 test('the doors of Multi-agent, Save tokens, Canvas and the image card open their key or local-model field', async () => {
   // Multi-agent › Mix AI services: a service without a key leads to its key field.
   await page.click('#attach'); await item('Multi-agent').click(); await item('Mix AI services').click();
-  await item('ChatGPT').click();
-  await focusOn('key-openai'); assert.deepEqual(await where(), OPEN_AT('key-openai'), 'Multi-agent › ChatGPT');
+  await item('OpenAI').click();
+  await focusOn('key-openai'); assert.deepEqual(await where(), OPEN_AT('key-openai'), 'Multi-agent › OpenAI');
   await closeSettings();
   await ui.sl(() => { window.__sl.S.council.mix = false; window.__sl.saveSettings(); });
 

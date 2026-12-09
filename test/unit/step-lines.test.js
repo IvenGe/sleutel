@@ -11,6 +11,10 @@ const search = (done = true) => ({ t: 'search', query: 'trees', done });
 const tool = (done = true) => ({ t: 'tool', name: 'lookup', done });
 const cmd = (more = {}) => ({ t: 'cmd', command: 'ls', done: true, ...more });
 const agent = (who, round) => ({ t: 'agent', who, label: who, round, done: true });
+// An agent step of today: its place among the agents and the number of rounds; done with an answer unless more says otherwise.
+const PANEL = ['Analyst', 'Critic', 'Pragmatist'];
+const seat = (who, round, rounds, more = {}) => ({ t: 'agent', who, idx: PANEL.indexOf(who) + 1, round, rounds, model: 'Claude Sonnet 5', place: 'Anthropic', text: `${who} says.`, done: true, ...more });
+const final = (done = false) => ({ t: 'agent-final', model: 'Claude Sonnet 5', place: 'Anthropic', done });
 const route = (label, done = true) => ({ t: 'route', label, done });
 
 test('summary: one kind of step, in the singular and in the plural', async () => {
@@ -51,15 +55,33 @@ test('summary: agents are counted by who spoke, and the rounds are named from th
   const { summary } = await load();
   assert.strictEqual(summary([agent('Critic', 1), agent('Builder', 1)]), '2 agents discussed');
   assert.strictEqual(summary([agent('Critic', 1), agent('Builder', 1), agent('Critic', 2), agent('Builder', 3)]), '2 agents discussed in 3 rounds');
-  assert.strictEqual(summary([agent('Critic')]), '1 agents discussed', 'the word stays in the plural for one agent, as it always did');
-  assert.strictEqual(summary([agent('Critic', 2), think()]), '1 agents discussed in 2 rounds, thought it through');
+  assert.strictEqual(summary([agent('Critic')]), '1 agent discussed', 'one agent in the singular');
+  assert.strictEqual(summary([agent('Critic', 2), think()]), '1 agent discussed in 2 rounds, thought it through');
+  // the steps of today read the same, and the final answer adds nothing to the line
+  const two = [1, 2].flatMap(r => PANEL.map(who => seat(who, r, 2)));
+  assert.strictEqual(summary([...two, final(true)]), '3 agents discussed in 2 rounds');
+  assert.strictEqual(summary([...PANEL.map(who => seat(who, 1, 1)), final(true), search()]), '3 agents discussed, searched the web');
+});
+
+test('summary: a failed agent and a stop are counted', async () => {
+  const { summary } = await load();
+  const failed = { failed: "Anthropic's API had a problem.", text: '' };
+  assert.strictEqual(summary([seat('Analyst', 1, 2), seat('Critic', 1, 2, failed), seat('Pragmatist', 1, 2), seat('Analyst', 2, 2), seat('Critic', 2, 2, failed), seat('Pragmatist', 2, 2), final(true)]),
+    '3 agents discussed in 2 rounds, 1 could not answer');
+  assert.strictEqual(summary([seat('Analyst', 1, 2), seat('Critic', 1, 2, failed), seat('Pragmatist', 1, 2), seat('Analyst', 2, 2), seat('Critic', 2, 2), seat('Pragmatist', 2, 2)]),
+    '3 agents discussed in 2 rounds, 1 could not answer', 'an agent that failed once is counted once');
+  assert.strictEqual(summary(PANEL.map(who => seat(who, 1, 2, failed)).concat(final(true))), 'The agents could not answer');
+  const stop = { stopped: true, text: '' };
+  assert.strictEqual(summary([seat('Analyst', 1, 2), seat('Critic', 1, 2, stop), seat('Pragmatist', 1, 2, stop)]), 'Stopped in round 1: 1 of 3 agents answered');
+  assert.strictEqual(summary([...PANEL.map(who => seat(who, 1, 2)), seat('Analyst', 2, 2, stop), seat('Critic', 2, 2), seat('Pragmatist', 2, 2, stop)]), 'Stopped in round 2: 1 of 3 agents answered');
+  assert.strictEqual(summary([...PANEL.map(who => seat(who, 1, 2, stop)), think()]), 'Stopped in round 1: 0 of 3 agents answered, thought it through');
 });
 
 test('summary: the model the router chose is named once it is chosen, and not when agents discussed', async () => {
   const { summary } = await load();
   assert.strictEqual(summary([route('Sent to Claude Sonnet 5')]), 'Sent to Claude Sonnet 5');
   assert.strictEqual(summary([route('Choosing a model', false), think()]), 'Thought it through', 'a choice that is not made yet says nothing');
-  assert.strictEqual(summary([route('Sent to Claude Sonnet 5'), agent('Critic', 1)]), '1 agents discussed');
+  assert.strictEqual(summary([route('Sent to Claude Sonnet 5'), agent('Critic', 1)]), '1 agent discussed');
   assert.strictEqual(summary([route('First choice'), route('Second choice')]), 'First choice', 'the first route step speaks for all');
   assert.strictEqual(summary([route(''), think()]), 'Thought it through');
 });
@@ -80,6 +102,28 @@ test('liveLabel: what the last step is doing', async () => {
   assert.strictEqual(liveLabel([cmd({ done: false })]), 'Running a command…');
   assert.strictEqual(liveLabel([agent('Critic', 1)]), 'Agents discussing…', 'agents count as busy even when their step is done');
   assert.strictEqual(liveLabel([{ t: 'agent', who: 'Critic', done: false }]), 'Agents discussing…');
+});
+
+test('liveLabel: the agents answering in a round are named, then the final answer', async () => {
+  const { liveLabel } = await load();
+  const busy = { done: false, text: '' };
+  assert.strictEqual(liveLabel(PANEL.map(who => seat(who, 1, 2, busy))), 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…');
+  assert.strictEqual(liveLabel([seat('Analyst', 1, 2), seat('Critic', 1, 2, busy), seat('Pragmatist', 1, 2)]), 'Round 1 of 2 · Critic is still answering…', 'the order the answers come in does not matter');
+  assert.strictEqual(liveLabel([seat('Analyst', 1, 2, busy), seat('Critic', 1, 2), seat('Pragmatist', 1, 2, busy)]), 'Round 1 of 2 · Analyst and Pragmatist are still answering…');
+  assert.strictEqual(liveLabel([...PANEL.map(who => seat(who, 1, 2)), ...PANEL.map(who => seat(who, 2, 2, busy))]), 'Round 2 of 2 · Analyst, Critic and Pragmatist are answering…');
+  assert.strictEqual(liveLabel([seat('Analyst', 1, 1, busy), seat('Critic', 1, 1, busy)]), 'Analyst and Critic are answering…', 'one round needs no number');
+  assert.strictEqual(liveLabel([seat('Analyst', 1, 1, busy), seat('Critic', 1, 1, { failed: 'No.', text: '' })]), 'Analyst is still answering…', 'an agent that failed is not at work');
+  // names that do not fit in the line are counted
+  const five = ['Analyst', 'Critic', 'Pragmatist', 'Lawyer', 'Poet'].map((who, i) => ({ ...seat(who, 1, 2, busy), idx: i + 1 }));
+  assert.strictEqual(liveLabel(five), 'Round 1 of 2 · 5 agents are answering…');
+  assert.strictEqual(liveLabel([{ ...five[0], done: true, text: 'Yes.' }, ...five.slice(1)]), 'Round 1 of 2 · 4 agents are still answering…');
+  assert.strictEqual(liveLabel([seat('Analyst', 1, 1, { ...busy, who: 'A security expert with a long name' }), seat('Critic', 1, 1, { ...busy, who: 'A lawyer who reads the small print' })]), '2 agents are answering…');
+  // then the model that writes the final answer, also while that answer searches the web
+  const talked = PANEL.map(who => seat(who, 1, 1));
+  assert.strictEqual(liveLabel([...talked, final()]), 'Writing the final answer with Claude Sonnet 5…');
+  assert.strictEqual(liveLabel([...talked, final(), search(false)]), 'Searching the web…');
+  assert.strictEqual(liveLabel([...talked, final(), search()]), 'Writing the final answer with Claude Sonnet 5…', 'a step that is done hands the line back to the final answer');
+  assert.strictEqual(liveLabel([...talked, final(), think(false)]), 'Thinking…');
 });
 
 test('liveLabel: between two steps, and for a step that has nothing to say, the reply is working', async () => {

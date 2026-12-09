@@ -1,21 +1,27 @@
-// Multi-agent: several agents discuss the question, then one final answer is written.
+// Multi-agent: several agents discuss the question, then one final answer is written. The agents of a round answer at
+// the same time, and each step of the reply says who answers, with which model and where that runs. Its menu (+ ›
+// Multi-agent) and its part of Settings (Modes › Multi-agent) are here too.
 import { I } from '../core/icons.js';
-import { $, uid } from '../core/dom.js';
+import { el, uid } from '../core/dom.js';
 import { ALL, keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
-import { current } from '../core/chats.js';
+import { current, plainText } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
-import { toast } from '../ui/toast.js';
-import { closeMenu, openMenu } from '../ui/menu.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { systemText } from '../chat/system.js';
-import { MASK_HINT, maskFiles, maskMessages, maskOn, maskText, unmaskText } from './mask.js';
+import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { openKeyFor } from '../ui/settings.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
+import { dropUndo, noteKept, saveSetting } from '../ui/settings-save.js';
+import { menuEl } from '../ui/menu.js';
+import { segEl, selectEl, settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
+import { ON_DEVICE } from '../ui/step-lines.js';
 
 if (!S.council || typeof S.council !== 'object') S.council = { on: false, rounds: 2 };
 const COUNCIL_ROLES = [
@@ -24,11 +30,14 @@ const COUNCIL_ROLES = [
   { name: 'Pragmatist', role: 'Focus on what works in practice: concrete steps, trade-offs, costs, and what the user should actually do.' },
 ];
 if (!Array.isArray(S.council.agents) || S.council.agents.length < 2) S.council.agents = COUNCIL_ROLES.map(r => ({ id: uid(), ...r, model: '' }));
-// "Mix AI services": the agents are spread over ChatGPT (OpenAI), Claude (Anthropic) and DeepSeek, as far as there are keys,
-// and over the services set up from their card (Gemini, OpenRouter, an AI added by its address) once they are set up.
-// Paused while the privacy mask is on, so the conversation does not go to more companies than the chat model's.
+const MAX_AGENTS = 5;
+const roundsNow = () => Math.min(3, Math.max(1, +S.council.rounds || 2));
+// "Mix AI services": the agents are spread over OpenAI, Anthropic and DeepSeek, as far as there are keys, over the
+// services set up from their card (Gemini, OpenRouter, an AI added by its address) once they are set up, and over the
+// model on this computer once it is chosen: it is offered, never assumed, so that nobody's discussion changes by
+// itself. Paused while the privacy mask is on, so the conversation does not go to more companies than the chat model's.
 const MIX_FIRST = ['openai', 'anthropic', 'deepseek'];
-const mixOrder = () => [...MIX_FIRST, ...PIDS.filter(p => PROVIDERS[p].extra && ready(p))];
+const mixOrder = () => [...MIX_FIRST, ...PIDS.filter(p => PROVIDERS[p].extra && ready(p)), ...(ready('local') ? ['local'] : [])];
 export const mixOn = () => !!S.council.mix && !S.mask.on;
 export const canRead = (p, chat) => !(chat && p === 'deepseek' && chat.messages.some(m => (m.content || []).some(b => b.type === 'image' || b.type === 'document')));   // DeepSeek reads no images or PDFs
 export function mixServices(chat) {
@@ -36,18 +45,35 @@ export function mixServices(chat) {
   const okay = all.filter(p => canRead(p, chat));
   return okay.length ? okay : all;
 }
-const mixChosen = p => !Array.isArray(S.council.svcs) || S.council.svcs.includes(p);   // which services take part (all by default)
+// Which services take part: every service on the internet until one is left out, and the local model once chosen.
+// S.council.svcs is written the first time a service is switched, starting from what took part until then.
+const mixChosen = p => Array.isArray(S.council.svcs) ? S.council.svcs.includes(p) : p !== 'local';
+function choose(p, on) {
+  const now = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : mixOrder().filter(x => x !== 'local');
+  S.council.svcs = on ? [...new Set([...now, p])] : now.filter(x => x !== p);
+}
 export function bestModel(p) {
   const pick = S.council.svcModel && S.council.svcModel[p];
   if (pick && modelList(p).some(m => m.id === pick)) return pick;                        // the model you chose for this service
   return p === S.provider ? S.model : ((modelList(p).find(m => PROVIDERS[p].prefer.test(m.id)) || modelList(p)[0]) || { id: '' }).id;
 }
-function agentModel(a, i = 0, chat = null) {
-  if (a.model) { const cut = a.model.indexOf('::'), p = a.model.slice(0, cut), id = a.model.slice(cut + 2); if (ALL.includes(p) && ready(p) && canRead(p, chat)) return { prov: p, model: id }; }
-  if (mixOn()) { const l = mixServices(chat); if (l.length) { const p = l[i % l.length]; return { prov: p, model: bestModel(p) }; } }
-  return { prov: S.provider, model: S.model };
+function setSvcModel(p, id) {
+  const all = { ...(S.council.svcModel || {}) };
+  if (id) all[p] = id; else delete all[p];
+  S.council.svcModel = all;
 }
-export const svcName = p => p === 'openai' ? 'ChatGPT' : p === 'anthropic' ? 'Claude' : PROVIDERS[p].name;
+// Where an agent answers: on the model chosen for it, else on its turn in the mix, else on the chat model. how says which.
+function agentModel(a, i = 0, chat = null) {
+  if (a.model) { const cut = a.model.indexOf('::'), p = a.model.slice(0, cut), id = a.model.slice(cut + 2); if (ALL.includes(p) && ready(p) && canRead(p, chat)) return { prov: p, model: id, how: 'own' }; }
+  if (mixOn()) { const l = mixServices(chat); if (l.length) { const p = l[i % l.length]; return { prov: p, model: bestModel(p), how: 'mix' }; } }
+  return { prov: S.provider, model: S.model, how: 'chat' };
+}
+// The name of a service, as Settings calls it; where a model runs: that service, or this computer.
+export const svcName = p => (PROVIDERS[p] || { name: p }).name;
+const placeOf = p => PROVIDERS[p] && PROVIDERS[p].onDevice ? ON_DEVICE : svcName(p);
+const free = p => PROVIDERS[p] && PROVIDERS[p].onDevice ? ', free' : '';
+// An agent's colour. An svg, like the icon of any other menu line, so that the first span of a line stays its label.
+const dotOf = i => `<svg class="agent-dot" data-i="${i + 1}" aria-hidden="true"></svg>`;
 export async function askOnce(chat, sendChat, prov, model, system, signal, maxTokens = 3000) {
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
@@ -56,72 +82,280 @@ export async function askOnce(chat, sendChat, prov, model, system, signal, maxTo
   try { addSpend(prov, model, usage); } catch {}
   return text.trim();
 }
-export async function runCouncil(chat, sendChat, step, queue, signal) {
-  const agents = S.council.agents.slice(0, 5), rounds = Math.min(3, Math.max(1, +S.council.rounds || 2)), panel = agents.map(a => a.name).join(', ');
-  const base = systemText(chat, false, ''), said = [];
-  for (let r = 1; r <= rounds; r++) {
-    const prev = said.filter(x => x.round === r - 1), heard = [];      // heard[i]: what agent i said in this round
-    await Promise.all(agents.map(async (a, i) => {
-      const { prov, model } = agentModel(a, i, sendChat);
-      const st = step({ t: 'agent', who: a.name, round: r, label: `${a.name}, round ${r}`, reason: `${modelName(prov, model)}${prov !== 'local' ? ` (${svcName(prov)})` : ''}`, text: '' });
-      const sys = [base, `You are "${a.name}", one of ${agents.length} AI agents (${panel}) on a panel that discusses the user's latest message before one final answer is written for the user. ${a.role}`,
-        r === 1 || !prev.length ? "Give your own answer to the user's latest message. Be concise: at most about 250 words."
-          : `This is round ${r} of ${rounds}. What the panel said in the previous round:\n\n${prev.map(x => `### ${x.name}\n${x.text}`).join('\n\n')}\n\nReact to the others: say where you agree or disagree and why, correct mistakes (your own too), then give your improved answer. Be concise: at most about 250 words.`].filter(Boolean).join('\n\n');
-      try { const t = await askOnce(chat, sendChat, prov, model, sys, signal); if (t) { heard[i] = { round: r, name: a.name, text: t }; st.text = unmaskText(chat, t); } }
-      catch (e) { if (e.name === 'AbortError') throw e; st.reason = `${modelName(prov, model)} could not answer: ${explain(e, prov)}`.slice(0, 180); }
-      st.done = true; queue();
-    }));
-    // In the order of the agents, not in the order their answers came in: what the next round and the final answer
-    // read is then the same however fast each service was.
-    heard.forEach(x => { if (x) said.push(x); });
-    if (!said.some(x => x.round === r)) break;
+
+/* ---- the discussion ---- */
+// The reply the discussion is for. chat/send.js puts it last in the chat before anything is asked, and notes on it
+// who writes it (provider, model) and whether the local model kept the question on this computer (routed: 'local').
+const replyOf = chat => { const m = chat && chat.messages[chat.messages.length - 1]; return m && m.role === 'assistant' && m.pending ? m : null; };
+// Where each agent answers in this discussion. When the local model keeps the question on this computer, nothing of
+// it goes to a service on the internet: an agent that would ask one answers with the local model instead.
+function seatsOf(agents, sendChat, reply) {
+  const here = !!reply && reply.routed === 'local' && !!PROVIDERS[reply.provider] && !!PROVIDERS[reply.provider].onDevice;
+  return agents.map((a, i) => { const s = agentModel(a, i, sendChat); return here && !PROVIDERS[s.prov].onDevice ? { prov: reply.provider, model: reply.model } : s; });
+}
+// Under the privacy mask the local model looks for names before anything leaves this computer. chat/send.js does that
+// for the latest message when the model that writes the reply is on a service. When that model runs on this computer
+// nothing was looked at, also not in the earlier turns that stayed here, and an agent on a service would send the
+// names of the whole conversation as they are. Then the discussion looks, once, before its first request: in every
+// message of the user it has not read in this session, and in the files of the latest one.
+const looked = new WeakSet();
+async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
+  if (maskOn(chat, reply ? reply.provider : S.provider) || !seats.some(s => maskOn(chat, s.prov)) || !S.mask.detect || !ready('local')) return;
+  const mine = sendChat.messages.filter(m => m.role === 'user'), unread = mine.filter(m => !looked.has(m));
+  const st = step({ t: 'route', label: 'Masking private values', reason: unread.length ? 'your local model looks for names' : '' });
+  const before = maskCount(chat), say = t => { st.reason = t; queue(); };
+  let slow = '';
+  try {
+    const limit = limitSignal(signal, 45000);
+    for (const part of namesParts(unread)) {
+      const found = part.text.trim() ? await detectNames(chat, part.text, limit) : [];
+      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
+      part.done.forEach(m => looked.add(m));
+    }
+  } catch (e) { if (e.name === 'AbortError') throw e; slow = 'your local model was too slow, so only the built-in patterns were used'; }
+  try {
+    await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
+    slow = (await scanAttachments(chat, signal, say)) || slow;
+  } catch (e) { if (e.name === 'AbortError') throw e; }
+  mine.forEach(m => maskText(chat, plainText(m)));
+  const now = maskCount(chat);
+  st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
+  st.reason = [now > before ? `${now - before} new` : '', slow].filter(Boolean).join(', '); st.done = true; queue();
+}
+// What the local model reads for names, in parts as long as it reads at once (features/mask.js: 6000 characters): short
+// messages together, a long one in pieces. done: the messages that are read in full once that part is.
+function namesParts(msgs, size = 6000) {
+  const parts = []; let part = { text: '', done: [] };
+  for (const m of msgs) {
+    const text = plainText(m);
+    for (let i = 0; i < text.length; i += size) {
+      const piece = text.slice(i, i + size);
+      if (part.text && part.text.length + 2 + piece.length > size) { parts.push(part); part = { text: '', done: [] }; }
+      part.text += (part.text ? '\n\n' : '') + piece;
+    }
+    part.done.push(m);
   }
+  if (part.done.length) parts.push(part);
+  return parts;
+}
+// Why an agent could not answer, without the advice to choose Retry: the discussion went on without it.
+const whyNot = (e, prov) => explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim().slice(0, 300);
+export async function runCouncil(chat, sendChat, step, queue, signal) {
+  const agents = S.council.agents.slice(0, MAX_AGENTS), rounds = roundsNow(), panel = agents.map(a => a.name).join(', ');
+  const reply = replyOf(chat), seats = seatsOf(agents, sendChat, reply), mine = [];
+  await hideNames(chat, sendChat, reply, seats, step, queue, signal);
+  const base = systemText(chat, false, ''), said = [];
+  try {
+    for (let r = 1; r <= rounds; r++) {
+      const prev = said.filter(x => x.round === r - 1), heard = [];      // heard[i]: what agent i said in this round
+      await Promise.all(agents.map(async (a, i) => {
+        const { prov, model } = seats[i], name = modelName(prov, model), place = placeOf(prov);
+        const st = step({ t: 'agent', who: a.name, idx: i + 1, round: r, rounds, model: name, place, label: `${a.name}, round ${r}`, reason: `${name} · ${place}`, text: '' });
+        mine.push(st);
+        const sys = [base, `You are "${a.name}", one of ${agents.length} AI agents (${panel}) on a panel that discusses the user's latest message before one final answer is written for the user. ${a.role}`,
+          r === 1 || !prev.length ? "Give your own answer to the user's latest message. Be concise: at most about 250 words."
+            : `This is round ${r} of ${rounds}. What the panel said in the previous round:\n\n${prev.map(x => `### ${x.name}\n${x.text}`).join('\n\n')}\n\nReact to the others: say where you agree or disagree and why, correct mistakes (your own too), then give your improved answer. Be concise: at most about 250 words.`].filter(Boolean).join('\n\n');
+        try {
+          const t = await askOnce(chat, sendChat, prov, model, sys, signal);
+          if (t) { heard[i] = { round: r, name: a.name, text: t }; st.text = unmaskText(chat, t); } else st.failed = 'It gave an empty answer.';
+        } catch (e) { if (e.name === 'AbortError') throw e; st.failed = whyNot(e, prov); }
+        if (st.failed) st.reason = `${name} could not answer: ${st.failed}`.slice(0, 180);      // what a version of the app from before st.failed shows
+        st.done = true; queue();
+      }));
+      // In the order of the agents, not in the order their answers came in: what the next round and the final answer
+      // read is then the same however fast each service was.
+      heard.forEach(x => { if (x) said.push(x); });
+      if (!said.some(x => x.round === r)) break;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') mine.forEach(st => { if (!st.done) st.stopped = true; });       // stopped: the agents still at work did not answer
+    throw e;
+  }
+  // The final answer is written by the model of the reply, which the steps name before it starts. A version of the app
+  // from before this kind of step draws it as a tool, 'Used <name>'.
+  const by = reply || { provider: S.provider, model: S.model }, model = modelName(by.provider, by.model), place = placeOf(by.provider);
+  step({ t: 'agent-final', model, place, name: `${model} (${place}) for the final answer` });
   if (!said.length) return '';
   return `Before you answer, a panel of AI agents (${panel}) discussed the user's latest message. Their discussion:\n\n${said.map(x => `### ${x.name}, round ${x.round}\n${x.text}`).join('\n\n')}\n\nNow write the final answer for the user. Build on the strongest points, fix the errors the panel found, and where the agents disagree, say briefly which view you follow and why. Answer the user directly; mention the panel only where it helps.`;
 }
-export function openCouncilMenu() {
-  const n = S.council.agents.length, r = S.council.rounds || 2, svcs = mixServices(current());
-  const mixSub = S.mask.on ? 'Paused while Privacy mask is on: every agent uses your chat model' : svcs.length < 2 ? 'Add API keys for at least two of ChatGPT, Claude and DeepSeek' : `Agents take turns on ${svcs.map(svcName).join(', ')}`;
+
+/* ---- the agents: kept in S.council.agents ---- */
+const sameAgent = a => x => x === a || (!!a.id && x.id === a.id);
+const byId = id => S.council.agents.find(x => x.id === id);
+// The ⋯ of an agent's row in Settings, found again by its id once the part is drawn anew.
+const menuId = id => 'councilMenu-' + id;
+// Writes the agents. In Settings, as in every list there, an agent added, edited or removed is saved as it is, without
+// Undo, and an Undo still offered for an earlier change goes (it may be about this agent). The part is then drawn anew;
+// focus: the agent whose ⋯ gets the focus that went with the old part.
+function setAgents(list, inSettings, focus) {
+  S.council.agents = list; renderModes();
+  if (!inSettings) { saveSettings(); return; }
+  dropUndo(); noteKept(saveSettings());
+  refreshPart(councilSettings.box).then(() => { const b = focus && document.getElementById(menuId(focus.id)); if (b) b.focus(); });
+}
+function editAgent(a, inSettings = false) {
+  openEditor({ title: a ? 'Edit agent' : 'New agent', saveLabel: a ? 'Save agent' : 'Add agent', values: a || {},
+    fields: [{ id: 'name', label: 'Name', placeholder: 'For example: Security expert' },
+      { id: 'role', label: 'How this agent thinks', type: 'textarea', placeholder: 'For example: Look at every answer from the point of view of security and privacy.', help: 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.' }],
+    onSave: v => {
+      if (!v.name) return 'Give the agent a name.'; if (!v.role) return 'Describe how this agent should think.';
+      setAgents(a ? S.council.agents.map(x => sameAgent(a)(x) ? { ...x, ...v } : x) : [...S.council.agents, { id: uid(), model: '', ...v }], inSettings);
+      toast('Agent saved');
+    } });
+}
+// Removing an agent asks first. The focus then goes to the agent that takes its place in the list, or the one before:
+// its line in the menu, its ⋯ in Settings. From the menu, the menu comes back: the agents that are left, or, when the
+// answer was no, this agent's menu on the line that asked.
+async function removeAgent(a, inSettings = false) {
+  const yes = await confirmDialog(`Remove ${a.name}?`, 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent', { danger: true });
+  const at = S.council.agents.findIndex(sameAgent(a)), left = S.council.agents.filter(x => !sameAgent(a)(x)), next = left[at] || left[at - 1];
+  if (yes) { setAgents(left, inSettings, next); if (inSettings) toast('Agent removed'); }
+  if (!inSettings) { if (yes) openCouncilMenu(next && next.name); else openAgentMenu(a, 'Remove this agent'); }
+}
+
+/* ---- + › Multi-agent ---- */
+// What an agent's line says about its model: the chat model, its turn in the mix, or the model chosen for it.
+function seatLine(a, i, chat) {
+  const s = agentModel(a, i, chat), same = s.prov === S.provider && s.model === S.model;
+  return `${s.how === 'own' ? '' : same ? 'Chat model: ' : 'Mixed: '}${modelName(s.prov, s.model)} · ${placeOf(s.prov)}${free(s.prov)}`;
+}
+function mixLine(svcs) {
+  if (S.mask.on) return 'Paused while Privacy mask is on: every agent uses your chat model';
+  if (svcs.length > 1) return `Agents take turns on ${svcs.map(svcName).join(', ')}`;
+  return mixOrder().filter(p => ready(p) && modelList(p).length).length > 1 ? 'Needs two services: switch on another one below'
+    : 'Needs two services: add a key, connect a local model or add an AI by its address';
+}
+const connectLocal = () => ({ label: 'Connect a local model', sub: 'Free, and nothing leaves this computer', icon: I.key(16, 1.8), dialog: true, run: () => openKeyFor('local') });
+// A service in the mix: what it does in the discussion, and its menu; without a key, the way to its key.
+function serviceLine(p) {
+  if (!ready(p)) return p === 'local' ? connectLocal() : { label: svcName(p), sub: 'Add a key to use it', dialog: true, run: () => openKeyFor(p) };
+  return { label: svcName(p), sub: mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}${free(p)}` : 'Not used in the discussion', menu: true, run: () => openMixService(p) };
+}
+// at: the label of the line that gets the focus when the menu comes back: the line whose list a choice was made in, or
+// the agent that took the place of one that was removed.
+export function openCouncilMenu(at) {
+  const chat = current(), n = S.council.agents.length, r = roundsNow(), svcs = mixServices(chat);
+  const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
   subMenu([
-    { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, checked: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); openCouncilMenu(); } },
-    { label: 'Rounds of discussion', right: String(r), icon: I.retry, run: () => { S.council.rounds = r % 3 + 1; saveSettings(); openCouncilMenu(); } },
-    { label: 'Mix AI services', sub: mixSub, icon: I.globe, checked: !!S.council.mix, run: () => { S.council.mix = !S.council.mix; saveSettings(); renderModes(); openCouncilMenu(); } },
-    ...(S.council.mix ? mixOrder().map(p => ({ label: svcName(p), sub: !ready(p) ? 'Add an API key in Settings to use it' : mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}` : 'Not used in the discussion',
-      checked: ready(p) && mixChosen(p), run: () => { if (ready(p)) openMixService(p); else { closeMenu(); openKeyFor(p); } } })) : []),
+    { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); openCouncilMenu(); } },
+    { label: 'Rounds of discussion', right: String(r), icon: I.retry, menu: true, run: openRoundsMenu },
     { heading: 'Agents' },
-    ...S.council.agents.map((a, i) => { const m = agentModel(a, i, current()); return { label: a.name, sub: `${a.model ? '' : mixOn() && svcs.length > 1 ? 'Mixed: ' : 'Chat model: '}${modelName(m.prov, m.model)}${m.prov !== 'local' ? ` (${svcName(m.prov)})` : ''}`, icon: I.pen, run: () => openAgentMenu(a) }; }),
-    ...(n < 5 ? [{ label: 'Add an agent', icon: I.plus, run: () => editAgent(null) }] : []),
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests. The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && svcs.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+    ...S.council.agents.map((a, i) => ({ label: a.name, sub: seatLine(a, i, chat), icon: dotOf(i), menu: true, run: () => openAgentMenu(a) })),
+    ...(n < MAX_AGENTS ? [{ label: 'Add an agent', icon: I.plus, dialog: true, run: () => editAgent(null) }] : []),
+    { heading: 'AI services' },
+    { label: 'Mix AI services', sub: mixLine(svcs), icon: I.globe, on: !!S.council.mix, run: () => { S.council.mix = !S.council.mix; saveSettings(); renderModes(); openCouncilMenu(); } },
+    ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
+    ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
+    { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
+  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests. The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  if (typeof at === 'string') focusLine(at);
+}
+// The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
+// span, before its sub.
+function focusLine(label) {
+  const named = b => { const s = b.querySelector(':scope > span'); return !!s && !!s.firstChild && s.firstChild.textContent === label; };
+  const line = menuEl && [...menuEl.querySelectorAll('[role^="menuitem"]')].find(named);
+  if (line) { line.focus({ preventScroll: true }); line.scrollIntoView({ block: 'nearest' }); }
+}
+// How many rounds: a pick-one list. A choice goes back to the menu above, which shows it, on the line of the rounds.
+function openRoundsMenu() {
+  const r = roundsNow(), pick = n => () => { S.council.rounds = n; saveSettings(); openCouncilMenu('Rounds of discussion'); };
+  subMenu([
+    { label: '1 round', sub: 'Each agent answers once', checked: r === 1, run: pick(1) },
+    { label: '2 rounds', sub: 'Agents react to each other once', checked: r === 2, run: pick(2) },
+    { label: '3 rounds', sub: 'Agents react to each other twice', checked: r === 3, run: pick(3) },
+  ], { pick: true }, openCouncilMenu);
+}
+// A service in the mix: whether it takes part, and with which model.
+function openMixService(p) {
+  const name = svcName(p), on = mixChosen(p), picked = (S.council.svcModel || {})[p] || '';
+  const again = () => { saveSettings(); renderModes(); openMixService(p); };
+  subMenu([
+    { label: `Use ${name} in the discussion`, sub: PROVIDERS[p].onDevice ? 'Free, and nothing leaves this computer' : `${name} gets the conversation when an agent is on this service`, icon: I.agents, on, run: () => { choose(p, !on); again(); } },
+    { heading: `Model for ${name}` },
+    { label: p === S.provider ? 'Same as the chat model' : 'Best default', checked: !picked, run: () => { setSvcModel(p, ''); again(); } },
+    ...modelList(p).map(m => ({ label: m.name, sub: m.name !== m.id ? m.id : '', checked: picked === m.id, run: () => { setSvcModel(p, m.id); again(); } })),
+  ], { pick: true, focus: 'first' }, openCouncilMenu);
+}
+// An agent: its name and role, its model (the chat model, the local model or a model of a service that is ready),
+// and, with three agents or more, removing it. Without a model of its own, the agent takes the chat model, or its turn
+// when Mix AI services is on: the first choice says which. at: as for openCouncilMenu.
+function openAgentMenu(a, at) {
+  const pick = key => () => { a.model = key; saveSettings(); renderModes(); openAgentMenu(a); };
+  const turn = agentModel({ ...a, model: '' }, Math.max(0, S.council.agents.findIndex(sameAgent(a))), current());
+  const seat = `${modelName(turn.prov, turn.model)} · ${placeOf(turn.prov)}${free(turn.prov)}`;
+  const mixed = turn.how === 'mix' && !(turn.prov === S.provider && turn.model === S.model);
+  const line = (p, m) => ({ label: m.name, checked: a.model === keyOfModel(p, m.id), run: pick(keyOfModel(p, m.id)) });
+  const local = !ready('local') ? [connectLocal()] : modelList('local').length ? modelList('local').map(m => line('local', m))
+    : [{ label: 'No models found. Check the connection', dialog: true, run: () => openKeyFor('local') }];
+  subMenu([
+    { label: 'Edit name and role', icon: I.pen, dialog: true, run: () => editAgent(a) },
+    { heading: 'Model' },
+    { label: 'Same as the chat model', sub: mixed ? `With Mix AI services on: ${seat}` : seat, checked: !a.model, run: pick('') },
+    { heading: 'On your computer' }, ...local,
+    ...ALL.filter(p => !PROVIDERS[p].onDevice && ready(p) && modelList(p).length).flatMap(p => [{ heading: svcName(p) }, ...modelList(p).map(m => line(p, m))]),
+    ...(S.council.agents.length > 2 ? [{ label: 'Remove this agent', icon: I.trash, danger: true, dialog: true, run: () => removeAgent(a) }] : []),
+  ], { pick: true, focus: 'first' }, openCouncilMenu);
+  if (typeof at === 'string') focusLine(at);
 }
 // The line of the + menu that opens the menu above.
-export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', run: openCouncilMenu });
+export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', menu: true, run: openCouncilMenu });
 // Multi-agent as a pill: how many agents, and whether they are spread over several AI services for the open chat.
 export const councilPill = ({ chat }) => S.council.on && { text: `${S.council.agents.length} agents${mixOn() && mixServices(chat).length > 1 ? ', mixed' : ''}`,
   title: `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`,
   remove() { S.council.on = false; saveSettings(); renderModes(); } };
 // The / command that switches Multi-agent.
 export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } };
-function openMixService(p) {
-  const on = mixChosen(p), toggle = () => { const cur = Array.isArray(S.council.svcs) ? S.council.svcs.slice() : mixOrder(); S.council.svcs = on ? cur.filter(x => x !== p) : [...cur, p]; saveSettings(); renderModes(); openMixService(p); };
-  const items = [{ label: 'Back', icon: I.back, run: openCouncilMenu },
-    { label: `Use ${svcName(p)} in the discussion`, sub: `${PROVIDERS[p].name} gets the conversation when an agent is on this service`, icon: I.agents, checked: on, run: toggle },
-    { heading: `Model for ${svcName(p)}` },
-    { label: p === S.provider ? 'Same as the chat model' : 'Best default', checked: !(S.council.svcModel && S.council.svcModel[p]), run: () => { if (S.council.svcModel) delete S.council.svcModel[p]; saveSettings(); openMixService(p); } }];
-  modelList(p).forEach(m => items.push({ label: m.name, sub: m.name !== m.id ? m.id : '', checked: !!(S.council.svcModel && S.council.svcModel[p] === m.id), run: () => { S.council.svcModel = { ...(S.council.svcModel || {}), [p]: m.id }; saveSettings(); openMixService(p); } }));
-  openMenu($('attach'), items);
+
+/* ---- Settings › Modes › Multi-agent ---- */
+// The settings of the part, each saved through the save rule of Settings (Saved, with Undo, in the foot).
+const ON = { label: 'Multi-agent discussion', get: () => !!S.council.on, set: v => { S.council.on = !!v; renderModes(); } };
+const ROUNDS = { label: 'Rounds of discussion', get: roundsNow, set: v => { S.council.rounds = v; paintCost(); } };
+const MIX = { label: 'Mix AI services', get: () => !!S.council.mix, set: v => { S.council.mix = !!v; renderModes(); } };
+const agentModelSetting = (id, name) => ({ label: `Model for ${name}`, el: { id: 'councilModel-' + id }, get: () => (byId(id) || {}).model || '',
+  set: v => { const x = byId(id); if (x) x.model = v; renderModes(); } });
+const useSetting = p => ({ label: `Use ${svcName(p)} in the discussion`, el: { id: 'councilUse-' + p }, get: () => mixChosen(p), set: v => { choose(p, !!v); renderModes(); } });
+const svcModelSetting = p => ({ label: `Model for ${svcName(p)}`, el: { id: 'councilSvcModel-' + p }, get: () => (S.council.svcModel || {})[p] || '', set: v => { setSvcModel(p, v); renderModes(); } });
+const costText = () => `Several agents discuss, then one final answer. About ${S.council.agents.length * roundsNow() + 1} requests per question; agents on your computer cost nothing.`;
+function paintCost() { const d = document.getElementById('councilOn-d'); if (d) d.textContent = costText(); }
+// Every model an agent can have: the chat model, the models on this computer and those of each service that is ready.
+function modelOptions() {
+  const opts = [['', 'Same as the chat model']];
+  if (ready('local')) modelList('local').forEach(m => opts.push([keyOfModel('local', m.id), `${m.name} · ${ON_DEVICE}`]));
+  ALL.filter(p => !PROVIDERS[p].onDevice && ready(p)).forEach(p => modelList(p).forEach(m => opts.push([keyOfModel(p, m.id), `${m.name} · ${svcName(p)}`])));
+  return opts;
 }
-function openAgentMenu(a) {
-  const items = [{ label: 'Back', icon: I.back, run: openCouncilMenu }, { label: 'Edit name and role', icon: I.pen, run: () => editAgent(a) },
-    { heading: 'Model' }, { label: 'Same as the chat model', checked: !a.model, run: () => { a.model = ''; saveSettings(); openAgentMenu(a); } }];
-  ALL.filter(ready).forEach(p => modelList(p).forEach(m => items.push({ label: m.name, sub: PROVIDERS[p].name, checked: a.model === keyOfModel(p, m.id), run: () => { a.model = keyOfModel(p, m.id); saveSettings(); openAgentMenu(a); } })));
-  if (S.council.agents.length > 2) items.push({ label: 'Remove this agent', icon: I.trash, danger: true, run: () => { S.council.agents = S.council.agents.filter(x => x !== a); saveSettings(); openCouncilMenu(); } });
-  openMenu($('attach'), items);
+function agentRow(a, i) {
+  const name = el('span', 'agent-name'); name.insertAdjacentHTML('beforeend', dotOf(i)); name.append(a.name);
+  const model = selectEl({ id: 'councilModel-' + a.id, value: a.model || '', options: modelOptions(), label: `Model for ${a.name}`, onChange: v => saveSetting(agentModelSetting(a.id, a.name), v) });
+  return { key: a.id, name, detail: a.role, col: model,
+    menu: [{ label: 'Edit name and role', run: () => editAgent(a, true) }, ...(S.council.agents.length > 2 ? [{ label: 'Remove this agent', danger: true, run: () => removeAgent(a, true) }] : [])] };
 }
-function editAgent(a) {
-  openEditor({ title: a ? 'Edit agent' : 'New agent', saveLabel: a ? 'Save agent' : 'Add agent', values: a || {},
-    fields: [{ id: 'name', label: 'Name', placeholder: 'For example: Security expert' },
-      { id: 'role', label: 'How this agent thinks', type: 'textarea', placeholder: 'For example: Look at every answer from the point of view of security and privacy.', help: 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.' }],
-    onSave: v => { if (!v.name) return 'Give the agent a name.'; if (!v.role) return 'Describe how this agent should think.'; if (a) Object.assign(a, v); else S.council.agents.push({ id: uid(), model: '', ...v }); saveSettings(); renderModes(); toast('Agent saved'); } });
+// A service of the mix, nested under its switch: whether it takes part and with which model, or the way to its key.
+function serviceRow(p, mix) {
+  const name = svcName(p);
+  if (!ready(p)) return settingRow({ name, desc: 'Use in the discussion', sub: mix, control: { label: p === 'local' ? 'Connect' : 'Add a key to use it', run: () => openKeyFor(p) } }).row;
+  const use = switchEl({ id: 'councilUse-' + p, checked: mixChosen(p), label: `Use ${name} in the discussion`, onChange: v => saveSetting(useSetting(p), v) });
+  const model = selectEl({ id: 'councilSvcModel-' + p, value: (S.council.svcModel || {})[p] || '', label: `Model for ${name}`, onChange: v => saveSetting(svcModelSetting(p), v),
+    options: [['', p === S.provider ? 'Same as the chat model' : 'Best default'], ...modelList(p).map(m => [m.id, m.name])] });
+  return settingRow({ name, desc: 'Use in the discussion', sub: mix, control: [use, model] }).row;
 }
-// Its part of Settings (Modes › Multi-agent). What it shows comes later; until then its section is left out.
-export const councilSettings = { box: 'setCouncil' };
+function fillCouncil(box) {
+  box.textContent = '';
+  const n = S.council.agents.length;
+  box.appendChild(settingRow({ name: 'Multi-agent discussion', desc: costText(), control: switchEl({ id: 'councilOn', checked: !!S.council.on, onChange: v => saveSetting(ON, v) }) }).row);
+  box.appendChild(settingRow({ name: 'Rounds of discussion', desc: '1: each agent answers once. 2: they react to each other once. 3: twice.',
+    control: segEl({ id: 'councilRounds', value: roundsNow(), options: [[1, '1'], [2, '2'], [3, '3']], onChange: v => saveSetting(ROUNDS, v) }) }).row);
+  const agents = settingSection({ id: 'councilAgents', title: 'Agents', count: n, action: n < MAX_AGENTS ? { label: '+ Add agent', run: () => editAgent(null, true) } : null });
+  const list = settingList({ id: 'councilAgents', columns: ['Agent', 'Model'], rows: S.council.agents.map(agentRow) });
+  list.querySelectorAll('.pn-row[data-key]').forEach(r => { const b = r.querySelector('.row-menu'); if (b) b.id = menuId(r.dataset.key); });
+  agents.appendChild(list);
+  if (!ready('local')) agents.appendChild(settingRow({ name: 'No local model', desc: 'Connect a local model to use it for agents: free, and nothing leaves this computer.', control: { label: 'Connect', run: () => openKeyFor('local') } }).row);
+  box.appendChild(agents);
+  const services = settingSection({ id: 'councilServices', title: 'AI services' });
+  const mix = switchEl({ id: 'councilMix', checked: !!S.council.mix, onChange: v => saveSetting(MIX, v) });
+  services.appendChild(settingRow({ name: 'Mix AI services', desc: 'Agents take turns on different services. Paused while Privacy mask is on.', control: mix }).row);
+  for (const p of [...mixOrder().filter(x => x !== 'local'), 'local']) services.appendChild(serviceRow(p, mix));
+  box.appendChild(services);
+}
+export const councilSettings = { box: 'setCouncil', holds: [/^council/, 'ss-councilAgents', 'ss-councilServices'], fill: fillCouncil };
