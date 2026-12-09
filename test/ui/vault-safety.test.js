@@ -52,12 +52,18 @@ const serverRecord = async () => (await api('GET', '/sync?since=0')).settings ||
 // sealing): the names of the items and the number of deletions. null when the settings have no vault.
 const keys = new Map();
 async function vaultIn(rec) {
+  const v = await openVault(rec);
+  if (!v) return null;
+  const p = v.passwords || { items: [], gone: [] };
+  return { items: p.items.map(x => x.name), gone: p.gone.length };
+}
+// Everything the vault of the server's settings (rec) holds, opened with the passphrase. null when there is no vault.
+async function openVault(rec) {
   const d = rec && rec.data;
   if (!d || !d.lock || !d.vault) return null;
   const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
   if (!keys.has(d.lock.salt)) keys.set(d.lock.salt, await seal.deriveKey(PASS, d.lock.salt));
-  const p = (await seal.unseal(d.vault, keys.get(d.lock.salt))).passwords || { items: [], gone: [] };
-  return { items: p.items.map(x => x.name), gone: p.gone.length };
+  return seal.unseal(d.vault, keys.get(d.lock.salt));
 }
 const onServer = async () => vaultIn(await serverRecord());
 // The names of the saved passwords a device holds, and how many deletions it keeps.
@@ -388,6 +394,47 @@ test('a device locked while its pull or its push is on its way takes the whole a
     assert.deepEqual([...has(s.titles), s.deleted.includes(gone.id)], [true, false, true], `${via}: and so has the server`);
     assert.ok(notTaken, `${via}: locked, A did not count the answer as taken`);
   }
+});
+
+test('Lock now while a pull opens the vault of settings another device changed loses no key: the locked app holds none, and once unlocked this device, the server and the other device keep them all', async () => {
+  // A key, the key of the local model and a memory, all made up, on A; B takes them in.
+  const made = { key: 'AIza-test-pull-lock', localKey: 'sk-test-local-pull-lock', memory: 'A made-up memory of the pull' };
+  const secretsOf = v => ({ key: (v.keys || {}).gemini || '', localKey: v.localKey || '', memory: ((v.memory || {}).items || []).some(x => x.text === made.memory) });
+  const holds = u => u.sl(() => { const S = window.__sl.S; return { keys: S.keys, localKey: S.localKey, memory: S.memory }; }).then(secretsOf);
+  const kept = { key: made.key, localKey: made.localKey, memory: true }, none = { key: '', localKey: '', memory: false };
+  const secrets = (u, add) => u.sl(([m, add]) => {
+    const S = window.__sl.S;
+    S.memory.items = S.memory.items.filter(x => x.text !== m.memory);
+    if (add) { S.keys.gemini = m.key; S.localKey = m.localKey; S.memory.items.push({ id: 'mpull', text: m.memory, at: Date.now() }); }
+    else { delete S.keys.gemini; S.localKey = ''; }
+    window.__sl.saveSettings();
+  }, [made, add]);
+  await secrets(a, true);
+  await inStep(a); await inStep(b);
+  assert.deepEqual(await holds(b), kept, 'B has them');
+  // A changes a setting that is no secret. On B, the opening of the vault that comes with it is held until the test
+  // lets it go (as on a slow phone, or with a large vault), and Lock now is clicked meanwhile.
+  const hint = await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); return sl.S.fileHint; });
+  await inStep(a);
+  await b.page.evaluate(() => {
+    const real = SubtleCrypto.prototype.decrypt;
+    let go; const gate = new Promise(r => { go = r; });
+    window.__opening = 0; window.__letOpen = () => { SubtleCrypto.prototype.decrypt = real; go(); };
+    SubtleCrypto.prototype.decrypt = async function (...x) { window.__opening++; await gate; return real.apply(this, x); };
+  });
+  await b.page.evaluate(() => { window.__sl.sync.pull(); });
+  await until('the vault being opened on B', () => b.page.evaluate(() => window.__opening > 0));
+  await lockNow(b);
+  await b.page.evaluate(() => window.__letOpen());
+  await sleep(1500);
+  const locked = { secrets: await holds(b), fields: [...await fieldsWith(b, made.key), ...await fieldsWith(b, made.localKey)] };
+  await unlock(b.page);
+  await inStep(b); await inStep(a);
+  const seen = { locked, b: await holds(b), server: secretsOf(await openVault(await serverRecord())), a: await holds(a),
+    hint: [await b.sl(() => window.__sl.S.fileHint), (await serverRecord()).data.fileHint] };
+  await secrets(a, false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { locked: { secrets: none, fields: [] }, b: kept, server: kept, a: kept, hint: [hint, hint] },
+    'nothing of the vault is put into the locked app, and the keys sealed at the click come back: none is sent up empty');
 });
 
 test('Lock now keeps the models taken from the list of OpenRouter, and the chat model chosen among them: here, on the server and on the other device', async () => {

@@ -71,7 +71,8 @@ export const keysOfBoth = (here, taken) => ({ ...here, ...taken });
 // merged, so that settings without saved passwords stay exactly as they were.
 export const hasPasswords = x => !!x && typeof x === 'object' && 'passwords' in x;
 // On 'keep' the settings here go up over the server's. Their saved passwords first take in those of the server's vault,
-// when this device can open it: encryption is on here, with the same lock as the server's.
+// when this device can open it: encryption is on here, with the same lock as the server's. (On 'take' and 'mix' that
+// says too whether the vault is opened: with another lock there is no key here for it.)
 export const mergesOnKeep = (serverLock, localLock) => !!localLock && JSON.stringify(serverLock) === JSON.stringify(localLock);
 
 // A deletion is kept for 90 days, so that a device that was away for less than that still learns of it.

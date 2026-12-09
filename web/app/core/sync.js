@@ -77,16 +77,21 @@ const allButPasswords = ({ passwords, ...rest }) => rest;
 // Takes the server's settings in place of this device's. S is changed, never replaced: every part of the app holds
 // on to it. mix: the keys only this device has are kept. The saved passwords are merged, not taken, when the server's
 // vault opened here. Says whether the server's copy lacks something of that merge, so that it has to go up again.
+// The vault is opened before anything here changes, and nothing is taken (null) when the app was locked meanwhile, or
+// when encryption was turned off or the passphrase changed here: Lock now seals the secrets as they are at the click, so
+// they may not have been emptied by the readable settings yet, what the vault holds may not land in the locked app, and
+// the server's lock may not undo the one set here. Only the key of the lock this device has can open the vault
+// (mergesOnKeep says when): a relock has nothing to wait for.
 async function takeSettings(theirs, mix) {
-  const mine = secretsOf(S), { values, vault, lockOff } = settingsToTake(S, theirs);
+  const lock = S.lock, opened = theirs.vault && app.vaultKey && mergesOnKeep(theirs.lock, lock) ? await open({ enc: theirs.vault }) : null;
+  if (paused() || S.lock !== lock) return null;
+  const mine = secretsOf(S), { values, lockOff } = settingsToTake(S, theirs);
   let sendBack = false;
   if (lockOff) delete S.lock;
   Object.assign(S, values);
   if (S.lock) {
-    const opened = vault && app.vaultKey ? await open({ enc: vault }) : null;
     Object.assign(S, allButPasswords(secretsToUse(opened, mine)));
-    // Not when the app was locked while the vault was being opened: saved passwords are not kept while it is locked.
-    if (opened && app.vaultKey) sendBack = mergeSaved(opened).sendBack;
+    if (opened) sendBack = mergeSaved(opened).sendBack;
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
@@ -175,12 +180,18 @@ async function takeNews() {
       // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
       // also when they are the very settings this device sent last (its edit of an item is newer than the one another
       // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-      const sendBack = await takeSettings(theirs, verdict === 'mix'), now = setSig();
-      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
-      // The screen is drawn again in every case: the settings hold new objects now. Whether they came back as this
-      // device had them (as its own do on the pull after its push) is told along: that is no news, and the offer to
-      // undo a change in Settings stays.
-      emit('settings-replaced', now === was); changed = true;
+      const sendBack = await takeSettings(theirs, verdict === 'mix');
+      // Locked while the vault was being opened: nothing was taken, and nothing is marked as taken.
+      if (paused()) { setState('locked'); return false; }
+      // null: the lock here changed meanwhile, and the settings here stay, to go up with the next push. Otherwise they
+      // were taken, and the screen is drawn again in every case: the settings hold new objects now. Whether they came
+      // back as this device had them (as its own do on the pull after its push) is told along: that is no news, and the
+      // offer to undo a change in Settings stays.
+      if (sendBack !== null) {
+        const now = setSig();
+        if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
+        emit('settings-replaced', now === was); changed = true;
+      }
     }
     meta.lockSeen = lockTag(theirs);
   }

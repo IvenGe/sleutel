@@ -509,6 +509,17 @@ test('the server\'s vault being opened while encryption is turned off or the app
   assert.deepEqual(run(false, 'lockApp'), empty, 'taken from the server, locked meanwhile: none in memory until it is unlocked');
 });
 
+test('a passphrase changed here while the server\'s vault is being opened stays: the lock of the server does not undo it, and the new one goes up', LIMIT, () => {
+  const out = device(`${SYNCED}
+    const other = await keyFor('another made-up passphrase');
+    meanwhile(() => { app.vaultKey = other.key; S.lock = other.lock; saveSettings(); });   // as ui/lock.js enableLock sets them
+    await SYNC.pull(); await SYNC.push();
+    const which = l => !l ? 'none' : l.salt === other.lock.salt ? 'the new one' : 'the old one';
+    out.r = { here: which(S.lock), server: which(server.blobs.settings.data.lock), key: app.vaultKey === other.key };
+  `, { 'sleutel.account': 'me@example.com' });
+  assert.deepEqual(out.r, { here: 'the new one', server: 'the new one', key: true });
+});
+
 test('the app locked while the answer of a pull or of a push is on its way: none of it is counted as taken or sent over, and once unlocked another device\'s key and project arrive', LIMIT, () => {
   const run = via => device(`${VAULT_OF}
     const { secretsFrom } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core/secrets.js')).href)});
