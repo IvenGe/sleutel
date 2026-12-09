@@ -104,7 +104,14 @@ function paintFoot() {
   if (full) { text = small ? 'Not saved: storage full' : 'Not saved: browser storage is full.'; acts = ['setStorageBtn']; }
   else if (last) { text = offline() ? (small ? 'Saved on this device' : 'Saved on this device. It syncs when your server can be reached.') : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
   else if (unsaved.size) { const n = unsavedNames(); text = small ? (unsaved.size > 1 ? 'Unsaved keys' : 'Unsaved key') : 'Unsaved: ' + n[0].toUpperCase() + n.slice(1); acts = ['setDiscard', 'setSaveKey']; }
-  note.textContent = text;
+  // The note is a live region: every write is read out again, so it is written only when the news changes (every key
+  // typed in a field paints the foot). The setting saved is part of the news, also where the words are only 'Saved'.
+  const news = text + (last ? '\n' + last.setting.label : '');
+  if (note.dataset.news !== news) { note.dataset.news = news; note.textContent = text; }
   const run = { setUndo: undoLast, setDiscard: discardUnsaved, setSaveKey: saveUnsaved, setStorageBtn: () => openSettingsAt('setStorage') };
+  const had = document.activeElement;
   Object.entries(run).forEach(([id, fn]) => { const b = $(id); if (b) { b.hidden = !acts.includes(id); b.onclick = fn; } });
+  // A button of the foot that hides while it has the focus (after Save key or Discard, or Undo whose time is up) gives
+  // it to Done, so that the focus stays in the dialog where the person was.
+  if (had && had.hidden && $('setFootActs').contains(had)) $('setSave').focus();
 }

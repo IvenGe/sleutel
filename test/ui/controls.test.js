@@ -567,3 +567,37 @@ test('setStatus and moreFold: the kinds of a status line and a closed fold', asy
   assert.equal(await text.isVisible(), true);
   assert.equal(await page.locator('#tKeysHelp').isVisible(), false);
 });
+
+test('in forced colours (Windows high contrast) a switch that is on, a chosen choice and the fill of a meter can still be seen, in a dark and a light palette', async () => {
+  // There the browser paints backgrounds in its own colour, so a state shown by a background alone is gone. Each pair
+  // differs only in its state: a switch on and off (of the parts and of a menu line), the middle one of three choices
+  // with the same icon, chosen in one group and not in the other, and a meter at 60% and at 0%.
+  await page.evaluate(() => {
+    const { switchEl, segEl, meterEl } = window.parts, b = window.partsBox();
+    const same = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>';
+    const meter = (id, value) => { const r = meterEl({ label: 'Storage used', value, max: 100 }); r.id = id; r.style.width = '240px'; return r; };
+    const group = (id, value) => segEl({ id, label: id, value, icons: true, options: [['a', 'One', same], ['b', 'Two', same], ['c', 'Three', same]] });
+    const tools = document.createElement('button'); tools.type = 'button'; tools.id = 'tTools'; tools.textContent = 'Tools';
+    b.append(switchEl({ id: 'tOn', label: 'On', checked: true }), switchEl({ id: 'tOff', label: 'Off' }),
+      group('tMiddle', 'b'), group('tLast', 'c'),
+      meter('tFull', 60), meter('tEmpty', 0), tools);
+  });
+  const pic = loc => loc.screenshot();
+  const differ = async (a, b) => Buffer.compare(await pic(a), await pic(b)) !== 0;
+  const looks = {};
+  try {
+    for (const [name, forcedColors, colorScheme] of [['normal', 'none', 'dark'], ['forced dark', 'active', 'dark'], ['forced light', 'active', 'light']]) {
+      await page.emulateMedia({ forcedColors, colorScheme });
+      await page.evaluate(async () => {
+        const { openMenu } = await import('/app/ui/menu.js');
+        openMenu(document.getElementById('tTools'), [{ label: 'Web search', on: true, run() {} }, { label: 'Web search', on: false, run() {} }]);
+      });
+      const lines = page.locator('.menu [role=menuitemcheckbox] .menu-switch'), middle = id => box.locator(`#${id} .seg-btn`).nth(1);
+      looks[name] = { switch: await differ(box.locator('#tOn'), box.locator('#tOff')), menuSwitch: await differ(lines.nth(0), lines.nth(1)),
+        choice: await differ(middle('tMiddle'), middle('tLast')), meter: await differ(box.locator('#tFull .meter'), box.locator('#tEmpty .meter')) };
+      await page.evaluate(async () => (await import('/app/ui/menu.js')).closeMenu());
+    }
+  } finally { await page.emulateMedia({ forcedColors: 'none', colorScheme: 'light' }); }
+  const seen = { switch: true, menuSwitch: true, choice: true, meter: true };
+  assert.deepEqual(looks, { normal: seen, 'forced dark': seen, 'forced light': seen });
+});

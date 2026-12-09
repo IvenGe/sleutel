@@ -95,6 +95,28 @@ test('closing Settings gives the focus back to what opened it, or to the message
   assert.equal(await focused(), 'input');
 });
 
+test('on a phone, Settings opened from the gear gives the focus back to Show sidebar, in sight, not to the gear in the closed sidebar', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 } }), p = phone.page;
+  try {
+    for (const how of ['#setSave', '#setClose', 'Escape']) {
+      // The gear is at the foot of the sidebar, which a phone keeps closed until it is shown, and closes when Settings opens.
+      await p.click('#openSide'); await p.waitForFunction(() => document.getElementById('side').getBoundingClientRect().left >= -0.5);
+      await p.click('#openSettings'); await p.waitForSelector('#settings[open]');
+      if (how === 'Escape') await p.keyboard.press('Escape'); else await p.click(how);
+      await p.waitForFunction(() => !document.getElementById('settings').open);
+      // The browser itself gives the focus back to the gear as the dialog closes; the page moves it on when the close
+      // event comes, a moment later.
+      await p.waitForFunction(() => document.activeElement && document.activeElement.id === 'openSide', null, { timeout: 2000 }).catch(() => {});
+      const at = await p.evaluate(() => {
+        const a = document.activeElement, r = a.getBoundingClientRect();
+        return { focus: a.id || a.tagName, inSight: r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight };
+      });
+      assert.deepEqual(at, { focus: 'openSide', inSight: true }, how);
+    }
+    assert.deepEqual(phone.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await phone.close(); }
+});
+
 test('a switch saves the moment it changes, and the foot says what was saved, with Undo', async () => {
   await openPage('general');
   assert.deepEqual(await foot(), RULE);
@@ -408,6 +430,55 @@ test('settings kept before this version still work: keys, the local address, con
     assert.deepEqual(await show(), all);
     assert.deepEqual(u.errors.filter(e => !LOAD.test(e)), []);
   } finally { await u.close(); await app2.stop(); }
+});
+
+test('a button of the foot that hides while it has the focus gives the focus to Done: Save key, Discard, and Undo whose time is up', async () => {
+  await openPage('models');
+  try {
+    // From the keyboard, after a key was typed: Save key keeps it, Discard puts back the saved one.
+    for (const [button, key] of [['setSaveKey', 'sk-test-deepseek'], ['setDiscard', 'sk-test-other']]) {
+      await page.fill('#key-deepseek', key);
+      await page.focus('#' + button); await page.keyboard.press('Enter');
+      assert.deepEqual({ foot: await foot(), focus: await focused() }, { foot: RULE, focus: 'setSave' }, button);
+    }
+    assert.deepEqual({ field: await page.inputValue('#key-deepseek'), kept: (await stored()).keys.deepseek }, { field: 'sk-test-deepseek', kept: 'sk-test-deepseek' });
+    // Undo has the focus when its ten seconds are up (dropUndo is what the timer calls).
+    await openPage('general');
+    const was = await page.isChecked('#fTitles');
+    await page.click('#fTitles'); await page.focus('#setUndo');
+    await page.evaluate(async () => (await import('/app/ui/settings-save.js')).dropUndo());
+    assert.deepEqual({ foot: await foot(), focus: await focused() }, { foot: RULE, focus: 'setSave' });
+    await page.click('#fTitles');
+    assert.equal(await page.isChecked('#fTitles'), was);
+  } finally { await page.evaluate(() => { delete window.__sl.S.keys.deepseek; delete window.__sl.S.models.deepseek; window.__sl.saveSettings(); }); }
+});
+
+test('the note of the foot, a live region, is written only when its news changes: not for every key typed, nor for every pause in typing', async () => {
+  // Every write of the note (role=status) is a change that a screen reader reads out.
+  const watch = () => page.evaluate(() => {
+    const n = document.getElementById('setFootNote'); window.noteWrites = [];
+    if (window.noteWatch) window.noteWatch.disconnect();
+    window.noteWatch = new MutationObserver(ms => ms.forEach(m => { if (m.addedNodes.length) window.noteWrites.push(n.textContent); }));
+    window.noteWatch.observe(n, { childList: true, characterData: true, subtree: true });
+  });
+  const writes = () => page.evaluate(() => window.noteWrites);
+  const was = await page.evaluate(() => ({ system: window.__sl.S.system, name: window.__sl.S.name }));
+  try {
+    // Fifteen keys typed in the address of the local model: one news, not saved yet.
+    await openPage('models'); await watch();
+    await page.focus('#fLocal'); await page.keyboard.type('http://10.0.0.5');
+    assert.deepEqual(await writes(), ['Unsaved: Local model address']);
+    await page.click('#setDiscard');
+    // The instructions, saved after each of two pauses in typing, then the name: two news.
+    await openPage('personal'); await watch();
+    await page.focus('#fSystem');
+    for (const part of ['Answer in Dutch.', ' Keep it short.']) { await page.keyboard.type(part); await page.waitForFunction(t => window.__sl.S.system.includes(t), part); }
+    await page.focus('#fName'); await page.keyboard.type('Ada');
+    await page.waitForFunction(() => document.getElementById('setFootNote').textContent === 'Saved: Your name');
+    assert.deepEqual(await writes(), ['Saved: Instructions for every chat', 'Saved: Your name']);
+  } finally {
+    await page.evaluate(w => { if (window.noteWatch) window.noteWatch.disconnect(); Object.assign(window.__sl.S, w); window.__sl.saveSettings(); }, was);
+  }
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

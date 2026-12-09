@@ -449,4 +449,84 @@ test('a door to a part that is drawn again while the door waits (Usage & costs, 
   await closeSettings();
 });
 
+test('Shift+Tab up a long page never leaves the control with the focus under the sticky heading of the page, on a computer and at 200% zoom', async () => {
+  // At 200% zoom a window of 1280x860 is 640x430 at twice the pixels, and gets the phone layout.
+  const zoom = await open(app, { viewport: { width: 640, height: 430 }, context: { deviceScaleFactor: 2 } });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  try {
+    for (const u of [ui, zoom]) {
+      await u.sl(() => window.__sl.openSettingsTab('models'));
+      await u.page.focus('#setSave');
+      // From Done up the page, stop by stop, until the focus leaves the page: the controls that the heading covers.
+      const under = [];
+      for (let i = 0, inPage = true; i < 80 && inPage; i++) {
+        await u.page.keyboard.press('Shift+Tab');
+        const at = await u.page.evaluate(() => {
+          const a = document.activeElement, r = a.getBoundingClientRect(), h = document.querySelector('#sec-models > h3').getBoundingClientRect();
+          return { inPage: document.getElementById('setBody').contains(a), name: a.id || a.textContent.trim().slice(0, 30), under: Math.min(r.bottom, h.bottom) - Math.max(r.top, h.top) };
+        });
+        inPage = at.inPage; if (inPage && at.under > 0) under.push(`${at.name} (${Math.round(at.under)}px)`);
+      }
+      assert.deepEqual(under, [], u === ui ? 'computer' : '200% zoom');
+      await closeSettings(u.page);
+    }
+    assert.deepEqual(zoom.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await zoom.close(); await page.setViewportSize({ width: 1280, height: 900 }); }
+});
+
+test('Enter on a link of the index of a page gives the focus to the heading of that section, and Tab goes on in that section', async () => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('models'));
+    // The rail is full at this size: the index stands on the page under its intro, the first stops of Tab after the rail.
+    await page.focus('#tab-models');
+    for (let i = 0; i < 6 && await page.evaluate(() => document.activeElement.textContent) !== 'On this computer'; i++) await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.closest('.set-index') && document.activeElement.textContent), 'On this computer');
+    await page.keyboard.press('Enter');
+    // The element with the focus: its section, and whether it can be seen below the sticky heading of the page.
+    const at = () => page.evaluate(() => {
+      const a = document.activeElement, s = a.closest('.set-section'), r = a.getBoundingClientRect();
+      const b = document.getElementById('setBody').getBoundingClientRect(), h = document.querySelector('#sec-models > h3').getBoundingClientRect();
+      return { tag: a.tagName, section: s ? s.querySelector('.set-section-title').firstChild.textContent.trim() : null, seen: r.top >= h.bottom - 1 && r.bottom <= b.bottom + 1 };
+    });
+    assert.deepEqual(await at(), { tag: 'H4', section: 'On this computer', seen: true });
+    await page.keyboard.press('Tab');
+    assert.deepEqual({ ...await at(), tag: undefined }, { tag: undefined, section: 'On this computer', seen: true });
+    await closeSettings();
+  } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
+});
+
+test('on a phone each row of the list of pages says what is on its page after its name, as the line under it does', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 } }), p = phone.page;
+  try {
+    await p.click('#openSide');
+    await p.waitForFunction(() => document.getElementById('side').getBoundingClientRect().left >= -0.5);
+    await p.click('#openSettings'); await p.waitForSelector('#settings.is-index');
+    // What a screen reader gets for a row: its name and its description, from the accessibility tree of the browser.
+    const cdp = await p.context().newCDPSession(p), { root } = await cdp.send('DOM.getDocument', { depth: -1 });
+    const said = async id => {
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#' + id });
+      const [n] = (await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false })).nodes;
+      return [n.name ? n.name.value : '', n.description ? n.description.value : ''];
+    };
+    const rows = await p.$$eval('#setTabs .set-tab', b => b.filter(x => x.getClientRects().length > 0)
+      .map(x => [x.id, x.querySelector('.set-tab-name').textContent, x.querySelector('.set-tab-desc').textContent]));
+    assert.ok(rows.length >= 16);
+    for (const [id, name, line] of rows) assert.deepEqual(await said(id), [name, line], id);
+    await closeSettings(p);
+    assert.deepEqual(phone.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await phone.close(); }
+});
+
+test('on a touch screen the links of the index of a page are 40px high, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await phone.sl(() => window.__sl.openSettingsTab('models'));
+    const links = await p.$$eval('#settings .set-index a', l => l.filter(a => a.getClientRects().length > 0).map(a => [a.textContent, Math.round(a.getBoundingClientRect().height)]));
+    assert.ok(links.length >= 2, 'Models & keys has an index');
+    assert.deepEqual(links.filter(([, h]) => h < 40), []);
+    await closeSettings(p);
+  } finally { await phone.close(); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

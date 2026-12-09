@@ -83,6 +83,7 @@ function railButton(page) {
   b.type = 'button'; b.id = 'tab-' + page.id; b.tabIndex = -1;
   b.setAttribute('aria-label', page.label); b.setAttribute('aria-controls', 'sec-' + page.id);
   const name = el('span', 'set-tab-name'), desc = el('span', 'set-tab-desc'); name.textContent = page.label; desc.textContent = page.desc || '';
+  if (page.desc) { desc.id = b.id + '-d'; b.setAttribute('aria-describedby', desc.id); }     // the label is the name; the line under it is said after it
   b.append(name, desc);
   b.addEventListener('click', () => { showTab(page.id); if (isSmall()) $('setBack').focus(); });
   return b;
@@ -236,8 +237,11 @@ function indexNav(heads, rail) {
   heads.forEach(h => {
     const a = el('a'); a.href = '#' + h.id; a.textContent = titleOf(h);
     if (rail) a.tabIndex = -1;
+    // The heading of the section gets the focus, as after a link to a place on a page: a screen reader says where it
+    // went, and Tab goes on in that section instead of back at the link.
     a.addEventListener('click', e => {
       e.preventDefault(); (h.closest('.set-section') || h).scrollIntoView({ block: 'start' });
+      h.tabIndex = -1; h.focus({ preventScroll: true });
       picked = { head: h, top: $('setBody').scrollTop }; markSection();
     });
     nav.appendChild(a);
