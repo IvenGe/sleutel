@@ -574,4 +574,64 @@ test('the note of the foot, a live region, is written only when its news changes
   }
 });
 
+test('news from another device reaches the part of Settings with the focus, which keeps it; a part being typed in follows once the focus leaves it', async () => {
+  const b = await second();
+  const was = await page.evaluate(() => JSON.stringify(window.__sl.S.council.agents));
+  await page.evaluate(async () => { window.__sl.S.keys.openai = 'sk-test-openai'; window.__sl.saveSettings(); await window.__sl.refreshModels(); });
+  await ui.sl(() => window.__sl.sync.push());
+  await pullUntil(b, () => !!window.__sl.S.keys.openai);
+  const news = (fn, arg) => b.sl(fn, arg).then(() => b.sl(() => { window.__sl.saveSettings(); return window.__sl.sync.push(); }));
+  const MODELS = 'https://api.openai.com/v1/models';
+  try {
+    // Modes › Multi-agent, the focus on the model of the first agent: B removes the third agent and adds another
+    await ui.sl(() => window.__sl.openSettingsAt('setCouncil'));
+    const ids = await ui.sl(() => window.__sl.S.council.agents.map(a => a.id));
+    await page.focus('#councilModel-' + ids[0]);
+    await news(id => { const S = window.__sl.S, security = { id: 'agent-security', name: 'Security', role: 'Look at security.', model: '' };
+      S.council.agents = S.council.agents.filter(x => x.id !== id).concat([security]); }, ids[2]);
+    await pullUntil(ui, () => window.__sl.S.council.agents.some(x => x.name === 'Security'));
+    const names = () => page.$$eval('#setCouncil [data-key] .agent-name', ns => ns.map(n => n.textContent).join());
+    await page.waitForFunction(() => !!document.querySelector('#setCouncil [data-key="agent-security"]'), null, { timeout: 3000 }).catch(() => {});
+    assert.deepEqual([await names(), await focused()], ['Analyst,Critic,Security', 'councilModel-' + ids[0]]);
+    // Add a service, with a name typed for another AI: B adds Gemini. Your AI services lists it at once; the part with
+    // the typed name follows once the focus has left it, and what was typed stays.
+    await ui.sl(() => window.__sl.openSettingsAt('svcOwnAddress'));
+    await page.fill('#svcOwnName', 'My server');
+    await news(() => { window.__sl.S.keys.gemini = 'AIza-test-key'; });
+    await pullUntil(ui, () => !!document.querySelector('#setMine [data-svc="gemini"]'));
+    assert.deepEqual([await page.textContent('#check-gemini'), await page.inputValue('#svcOwnName'), await focused()], ['Add', 'My server', 'svcOwnName']);
+    await page.focus('#setSave');
+    await page.waitForFunction(() => document.getElementById('check-gemini').textContent === 'Check key', null, { timeout: 3000 }).catch(() => {});
+    assert.deepEqual([await page.textContent('#check-gemini'), await page.inputValue('#svcOwnName')], ['Check key', 'My server']);
+    await page.fill('#svcOwnName', '');
+    // Your AI services, the focus on Check of OpenAI while it checks: B removes OpenAI. Its row goes, the focus stays in
+    // the list, and the check that ends after that leaves no note: OpenAI added again is not still being checked.
+    const held = [];
+    await page.route(MODELS, r => { held.push(r); });
+    await ui.sl(() => window.__sl.openSettingsAt('mine-openai'));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'mine-openai');
+    await page.click('#mine-openai');
+    await until('the check of OpenAI', async () => held.length > 0);
+    await news(() => { const S = window.__sl.S; delete S.keys.openai; delete S.models.openai; });
+    await pullUntil(ui, () => !window.__sl.S.keys.openai);
+    await page.waitForFunction(() => !document.querySelector('#setMine [data-svc="openai"]'), null, { timeout: 3000 }).catch(() => {});
+    const inList = () => page.evaluate(() => document.getElementById('setMine').contains(document.activeElement));
+    assert.deepEqual([await page.locator('#setMine [data-svc="openai"]').count(), await inList()], [0, true]);
+    const answered = page.waitForResponse(MODELS);
+    for (const r of held.splice(0)) await r.fallback();
+    await answered; await page.unroute(MODELS);
+    await page.evaluate(async () => {
+      const sl = window.__sl; sl.S.keys.openai = 'sk-test-openai'; sl.saveSettings(); await sl.refreshModels(); await sl.refreshPart('setMine');
+    });
+    assert.equal(await page.locator('#setMine [data-svc="openai"] .key-status').innerText(), '');
+  } finally {
+    await page.unroute(MODELS);
+    await page.evaluate(w => {
+      const S = window.__sl.S; S.council.agents = JSON.parse(w); for (const p of ['openai', 'gemini']) { delete S.keys[p]; delete S.models[p]; } window.__sl.saveSettings();
+    }, was);
+    await ui.sl(() => window.__sl.sync.push());
+    await pullUntil(b, n => !window.__sl.S.keys.openai && !window.__sl.S.keys.gemini && window.__sl.S.council.agents.length === n, JSON.parse(was).length);
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

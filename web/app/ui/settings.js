@@ -36,6 +36,14 @@ export function say(id, kind, text, action) {
   if (text || action || kind === 'busy') said.set(id, [kind, text, action]); else said.delete(id);
   const line = $(id); if (line) setStatus(line, kind, text, action);
 }
+// A status line is read out when its words change while it is on the page, not when it is drawn with them: what ends a
+// check is said after the row that a fill draws anew is in the page and painted (a frame, then a tick).
+export const afterPaint = fn => requestAnimationFrame(() => setTimeout(fn));
+// fn once the row of key p is drawn and painted, unless another check, a save or a discard of that key came first.
+const onceDrawn = (p, fn) => { const id = 'key-' + p, run = checks.get(id); return () => afterPaint(() => { if (checks.get(id) === run) fn(); }); };
+// Save anyway goes with the words that take its place: the focus that it had goes to the Check button of its row, not
+// to the page.
+const refocus = id => { const a = document.activeElement, b = $(id); if ((!a || a === document.body) && b) b.focus({ preventScroll: true }); };
 function forgetLines() {
   [...said.keys()].forEach(id => {
     if ((id === 'status-local' ? ['fLocal', 'fLocalKey'] : [id.replace(/^status-/, 'key-')]).some(isUnsaved)) return;
@@ -247,7 +255,10 @@ export async function checkLocal() {
     if (over()) return false;
     // That the server does not let this page connect is the most likely cause: the fold under the key says what to do.
     const was = S.localUrl; S.localUrl = url; const why = e.name === 'TypeError' ? `Could not connect to ${url}.` : explain(e, 'local'); S.localUrl = was;
-    say('status-local', 'bad', why, { label: 'Save anyway', run: () => { if (localChanged(url, key)) return; keepLocal(url, key); say('status-local', '', 'Address saved without a check.'); } });
+    say('status-local', 'bad', why, { label: 'Save anyway', run: () => {
+      if (localChanged(url, key)) return;
+      keepLocal(url, key); say('status-local', '', 'Address saved without a check.'); refocus('check-local');
+    } });
     return false;
   }
 }
@@ -336,11 +347,15 @@ export async function checkKey(p) {
     const list = site ? await fetchModels(p, site.key, site.base) : await tryKey(p, key, PROVIDERS[p].base);
     if (over()) return;
     if (site) { S.models[p] = list; say(line, 'ok', 'Included key works.'); return; }
-    keepKey(p, key, list); say(line, 'ok', `Key works and is saved. ${modelsOf(p, list.length)}.`);
+    keepKey(p, key, list).then(onceDrawn(p, () => say(line, 'ok', `Key works and is saved. ${modelsOf(p, list.length)}.`)));
   } catch (e) {
     if (over()) return;
-    // Save anyway has an id, so that it keeps the focus when the row of Gemini or OpenRouter is drawn anew.
-    const anyway = () => { if (keyChanged(p, key)) return; keepKey(p, key); say(line, '', 'Key saved without a check.'); };
+    // Save anyway has an id, so that it keeps the focus when the row of Gemini or OpenRouter is drawn anew, until the
+    // words that take its place are said.
+    const anyway = () => {
+      if (keyChanged(p, key)) return;
+      keepKey(p, key).then(onceDrawn(p, () => { say(line, '', 'Key saved without a check.'); refocus('check-' + p); }));
+    };
     say(line, 'bad', keyProblem(e, p), key && { label: 'Save anyway', id: 'anyway-' + p, run: anyway });
   }
 }
@@ -358,7 +373,7 @@ function keepKey(p, key, list) {
   noteKept(saveSettings()); clearUnsaved('key-' + p); paintBadge(p);
   paintUser(); ensureModel(); refreshModels();
   if (added) toast(`${PROVIDERS[p].name} added. Pick it with the model button below the message box.`);
-  repaintModels();
+  return repaintModels();
 }
 async function removeKey(p) {
   const own = p === 'anthropic' && claude.state === 'found';            // Claude stays, with the key this site includes

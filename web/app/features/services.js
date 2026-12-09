@@ -20,7 +20,8 @@ import { pbtn } from '../ui/panel.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { isUnsaved } from '../ui/settings-save.js';
 import { badge, rowMenu, sectionHead, setStatus, settingList, settingRow } from '../ui/controls.js';
-import { checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, modelsOf, repaintModels, showKey, turnOffLocal, useAsLocal, useLocal } from '../ui/settings.js';
+import { afterPaint, checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, modelsOf, repaintModels, showKey, turnOffLocal, useAsLocal,
+  useLocal } from '../ui/settings.js';
 import { allModels, ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
 import { sbxCall } from '../sandbox/api.js';
@@ -72,10 +73,12 @@ export async function detect() {
   found.note = `Found ${ok ? ok + ' model server' + (ok > 1 ? 's' : '') : 'no model server'} on this computer${shut ? ` (and ${shut} that does not let this page connect)` : ''}.`;
   repaint();
 }
-// The harnesses that are known: the ones Detect saw, then the ones environments bring that it did not see.
+// The harnesses that are known: the ones Detect saw, then the ones environments bring that it did not see. An environment
+// is known by its id: the settings hold new objects after every sync, and one Detect looked in may be renamed or deleted since.
 export function allHarnesses() {
-  const seen = found.harnesses.slice();
-  harnessesIn(sbxEnvs()).forEach(x => { if (!seen.some(y => y.harness === x.harness && (y.env || null) === x.env)) seen.push(x); });
+  const idOf = e => (e && e.id) || '';
+  const seen = found.harnesses.filter(x => !x.env || envById(x.env.id)).map(x => ({ ...x, env: x.env ? envById(x.env.id) : null }));
+  harnessesIn(sbxEnvs()).forEach(x => { if (!seen.some(y => y.harness === x.harness && idOf(y.env) === idOf(x.env))) seen.push(x); });
   return seen;
 }
 
@@ -193,6 +196,8 @@ function turnOff() {
   turnOffLocal(); toast('Local model turned off.');
   repaintModels(then);
 }
+// A service removed while it was checked, here or on another device: its note goes, and so does its row.
+function gone(p) { notes.delete(p); repaintModels(nextRow(p)); }
 // Check on a row: the service is asked again with what is kept (its key, the key this site includes, or the address),
 // and the row says what it answered, with the number of models it gives, which the menu then has.
 async function checkService(p) {
@@ -208,15 +213,18 @@ async function checkService(p) {
     } else if (P.own) { list = await fetchModels(p, S.keys[p] || '', P.base); text = `Connected. ${count(list.length)} available.`; }
     else { list = await tryKey(p, S.keys[p], P.base); text = `Key works. ${modelsOf(p, list.length)}.`; }
   } catch (e) {
-    if (runs.get(p) !== run || !ready(p)) return;
+    if (runs.get(p) !== run) return;
+    if (!ready(p)) { gone(p); return; }
     note(p, 'bad', p === 'local' ? (e.name === 'TypeError' ? `Could not connect to ${S.localUrl}.` : explain(e, 'local')) : P.own ? ownProblem(e, new URL(P.base).host, S.keys[p]) : keyProblem(e, p));
     return;
   }
-  if (runs.get(p) !== run || !ready(p)) return;
+  if (runs.get(p) !== run) return;
+  if (!ready(p)) { gone(p); return; }
   if (list.length || p === 'local') S.models[p] = list;
   saveSettings(); ensureModel();
-  note(p, 'ok', text);
-  repaintModels();
+  // The row is drawn anew (its count) while its line still says Checking; what came of it is said once that line is on
+  // the page, as a status line drawn with its words already in it is not read out.
+  repaintModels().then(() => afterPaint(() => { if (runs.get(p) === run && (notes.get(p) || [])[0] === 'busy') note(p, 'ok', text); }));
 }
 
 /* ---------------- OpenRouter's models ---------------- */
