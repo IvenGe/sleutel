@@ -573,3 +573,15 @@ test('the line under a reply made with agents counts their requests too, and say
   // a reply from before this count still reads as it did
   assert.equal(await ui.page.locator('.msg-assistant').first().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
 });
+
+// The final answer can fail once the agents have answered. Their requests went out and count in Usage & costs, so the
+// line under the reply still says so; the final answer it could not write has no count of its own.
+test('the line under a reply whose final answer failed still counts the requests of the agents', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1 } } });
+  await ui.sl(() => { window.__sl.S.council.agents.forEach(a => { a.model = 'openai::gpt-6-sol'; }); window.__sl.saveSettings(); });
+  app.model.script(r => agentOf(r) ? panelists(r) : r.stream ? { error: { status: 500, message: 'The model is out.' } } : null);
+  await ui.say('Where should we eat?');
+  await ui.reply();
+  assert.equal(await answer().locator('.msg-error').innerText(), "Anthropic's API had a problem. Choose Retry to send the message again.");
+  assert.deepEqual(await answer().locator('.usage').allInnerTexts(), ['Claude Sonnet 5, agents: 3 requests, 30 tokens in, 15 out']);
+});
