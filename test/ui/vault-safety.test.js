@@ -2,9 +2,9 @@
 // Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
-// middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app. No field keeps the passphrase or a key that was typed and not saved, Lock
-// now keeps the lists of models, and a page that opens locked keeps the chosen model.
+// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once
+// the device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that
+// was typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -378,6 +378,75 @@ test('a check of a key that ends after Lock now saves nothing: no false notice i
       `${when}: unlocked, the typed key is not back and not saved, and the chat saved just before the lock is there`);
     await a.page.evaluate(() => document.getElementById('settings').close());
   }
+});
+
+test('Lock now while an added AI is checked or asked about a new key, a new address or itself saves nothing: no false notice is shown, and what was saved stays', async () => {
+  // The added AIs are the pretend model of this stack, at made-up addresses. A question of A is held until the test
+  // lets it go, and answered then.
+  const waiting = []; let holdIf = () => false, body = null;
+  await pretendAIs(/^https:\/\/ai[23]?\.example\.test\//, (u, req, url) => {
+    if (u !== a || !holdIf(url, req.headers())) return null;
+    const given = body;
+    return answer => waiting.push(() => answer(given ? { body: given } : {}));
+  });
+  await a.page.evaluate(() => {
+    if (window.__notices) return;
+    window.__notices = [];
+    new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) window.__notices.push(t); })
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#svcOwnAddress', 'https://ai.example.test/v1'); await a.page.fill('#svcOwnName', 'Example AI'); await a.page.fill('#svcOwnKey', 'sk-test-own-saved');
+  await a.page.click('#svcOwnAdd');
+  await until('Example AI added', () => a.sl(() => (window.__sl.S.services || []).some(s => s.name === 'Example AI')));
+  const id = await a.sl(() => window.__sl.S.services.find(s => s.name === 'Example AI').id);
+  const saved = () => a.sl(id => { const S = window.__sl.S; return { services: S.services.map(s => `${s.name} ${s.base}`), key: S.keys[id] || '',
+    models: (S.models[id] || []).map(m => m.id) }; }, id);
+  const was = await saved();
+  const edit = async (entry, value) => {
+    await a.page.getByRole('button', { name: 'Options for Example AI', exact: true }).click();
+    await a.page.getByRole('menuitem', { name: entry, exact: true }).click();
+    await a.page.fill('#svcEdit', value); await a.page.press('#svcEdit', 'Enter');
+  };
+  // [which request is held, what asks, what it is answered with]. The check is first: once unlocked, the models of the
+  // AI are asked for again, with the same key.
+  const asks = {
+    'a check': [(url, h) => url.host === 'ai.example.test' && /sk-test-own-saved/.test(h.authorization || ''),
+      () => a.page.locator(`#setMine [data-svc="${id}"]`).getByRole('button', { name: 'Check', exact: true }).click(),
+      { object: 'list', data: [{ id: 'made-up-model-of-the-check', object: 'model' }] }],
+    'a new key': [(url, h) => /sk-test-own-new/.test(h.authorization || ''), () => edit('Replace key', 'sk-test-own-new')],
+    'a new address': [url => url.host === 'ai3.example.test', () => edit('Change address', 'https://ai3.example.test/v1')],
+    'an AI being added': [url => url.host === 'ai2.example.test', async () => {
+      await a.page.fill('#svcOwnAddress', 'https://ai2.example.test/v1'); await a.page.fill('#svcOwnName', 'Second AI'); await a.page.fill('#svcOwnKey', 'sk-test-own-second');
+      await a.page.click('#svcOwnAdd');
+    }],
+  };
+  const seen = {}, expected = {};
+  for (const [what, [hold, ask, answer = null]] of Object.entries(asks)) {
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    holdIf = hold; body = answer; await ask();
+    await until('the question on its way', async () => waiting.length === 1);
+    await a.sl(() => { window.__notices.length = 0; });
+    await lockNow(a);
+    holdIf = () => false; for (const go of waiting.splice(0)) await go();
+    await sleep(1500);
+    // Lock now may say Key not saved; nothing else is told, and the locked app holds none of the answer.
+    const locked = { notices: await a.sl(() => window.__notices.filter(t => t !== 'Key not saved')), ...await saved() };
+    await unlock(a.page);
+    seen[what] = { locked, unlocked: await saved() };
+    expected[what] = { locked: { notices: [], services: was.services, key: '', models: was.models }, unlocked: was };
+  }
+  // The AI goes again, and the form is emptied.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#svcOwnAddress', ''); await a.page.fill('#svcOwnName', ''); await a.page.fill('#svcOwnKey', '');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await a.sl(async id => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = S.services.filter(s => s.id !== id); delete S.keys[id]; delete S.models[id];
+    placeServices(); window.__sl.saveSettings();
+  }, id);
+  await inStep(a);
+  assert.deepEqual(seen, expected, 'the answers that came after Lock now are not saved, and the AI keeps its address, its saved key and its models');
 });
 
 test('a key typed for an added AI and not saved: Lock now says Key not saved, and no field gets it back, locked or unlocked', async () => {
