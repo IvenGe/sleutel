@@ -4,7 +4,7 @@
 // the kinds of field (days, password, fold), actions under the title, and the focus once the editor closes.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
 before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
@@ -242,6 +242,56 @@ test('actions under the title, and the focus goes back to what opened the editor
   await opened(); await page.keyboard.press('Escape'); await closed();
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'openPlant');
   await page.evaluate(() => document.getElementById('openPlant').remove());
+});
+
+test('Delete that took the last row of the list under the editor: the focus goes to the first control of that list', async () => {
+  // A list in a dialog of its own, as Settings has them: Delete draws it anew while the editor is still open, and it is
+  // drawn again once the editor has closed. The Edit that opened the editor is gone then.
+  await page.evaluate(async () => {
+    const { openEditor } = await import('/app/ui/editor.js');
+    const box = document.createElement('dialog'); box.id = 'plantBox'; box.innerHTML = '<div id="plantList"></div>'; document.body.appendChild(box);
+    const plants = ['Fern', 'Moss'];
+    const draw = () => {
+      const list = document.getElementById('plantList'); list.textContent = '';
+      plants.forEach(name => {
+        const row = document.createElement('div'), b = document.createElement('b'), edit = document.createElement('button');
+        b.textContent = name; edit.type = 'button'; edit.textContent = 'Edit';
+        edit.onclick = () => openEditor({ title: 'Plant', values: { name }, fields: [{ id: 'name', label: 'Name' }], onSave: () => {},
+          onDelete: () => { plants.splice(plants.indexOf(name), 1); draw(); } });
+        row.append(b, edit); list.appendChild(row);
+      });
+      const add = document.createElement('button'); add.type = 'button'; add.textContent = 'New plant'; list.appendChild(add);
+    };
+    window.__redraw = () => { if (box.open) setTimeout(draw, 0); };
+    document.getElementById('editor').addEventListener('close', window.__redraw);
+    draw(); box.showModal();
+  });
+  // What has the focus: a button, with the plant of its row.
+  const on = () => page.evaluate(() => { const a = document.activeElement, r = a.closest('#plantList > div'); return a === document.body ? 'nothing' : a.textContent + (r ? ' of ' + r.querySelector('b').textContent : ''); });
+  const stays = async want => {
+    await page.waitForFunction(w => { const a = document.activeElement, r = a.closest('#plantList > div'); return a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '') === w; }, want, { timeout: 3000 })
+      .catch(() => {});                                                // the assertion below says where the focus is instead
+    await sleep(400);                                                  // the list has been drawn again for the close
+    assert.equal(await on(), want);
+  };
+  const remove = async name => {
+    await page.locator('#plantList div', { hasText: name }).locator('button', { hasText: /^Edit$/ }).click(); await page.waitForSelector('#editor[open]');
+    await page.click('#edDelete'); await closed();
+  };
+  try {
+    // With a row left, its Edit takes the place of the one that went.
+    await remove('Moss');
+    await stays('Edit of Fern');
+    // The last one: the first control of the list.
+    await remove('Fern');
+    await stays('New plant');
+    assert.equal(await isOpen('plantBox'), true);                       // the editor closed alone
+  } finally {
+    await page.evaluate(() => {
+      document.getElementById('editor').removeEventListener('close', window.__redraw);
+      const box = document.getElementById('plantBox'); if (box.open) box.close(); box.remove();
+    });
+  }
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors, []); });

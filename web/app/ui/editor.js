@@ -226,9 +226,11 @@ function valueOf(f) {
 
 // Back to what opened the editor. ui/dialog.js focuses it when it is still on the page, but a page under the editor
 // can draw its rows anew when the editor closes (Settings does), and then that button is gone. Its stand-in is the
-// control of the same kind, with the same text, as many places down in the same box: for a moment after the close,
-// whenever the focus is lost, it gets it. A click or a key ends that moment.
+// control of the same kind, with the same text, as many places down in the same box; when the box has no such control
+// (Delete took the last row of a list), the first control of the box, which a way into Settings focuses too. For a
+// moment after the close, whenever the focus is lost, the stand-in gets it. A click or a key ends that moment.
 const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+const CONTROL = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 const lost = () => { const a = document.activeElement; return !a || a === document.body || !a.isConnected || !!a.closest('dialog:not([open])'); };
 const keyOf = n => `${n.textContent.trim()}|${n.getAttribute('aria-label') || ''}`;
 function addressOf(n) {
@@ -245,9 +247,13 @@ function standIn(a) {
   const n = same[Math.min(a.nth, same.length - 1)];
   return usable(n) && !(isSmall() && n.matches(TYPED)) ? n : null;       // on a phone a text field would bring up the keyboard
 }
+function firstIn(a) {
+  const box = a.scope ? $(a.scope) : null;
+  return (box && [...box.querySelectorAll(CONTROL)].find(n => usable(n) && !n.disabled && !(isSmall() && n.matches(TYPED)))) || null;
+}
 function followUp(address) {
   if (!address) return;
-  const fix = () => { if (!lost()) return; const n = standIn(address); if (n) n.focus(); };
+  const fix = () => { if (!lost()) return; const n = standIn(address) || firstIn(address); if (n) n.focus(); };
   const obs = new MutationObserver(fix);
   let timer = 0;
   const stop = () => {
