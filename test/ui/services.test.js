@@ -119,9 +119,14 @@ test('OpenRouter: it checks the key itself; Kimi K3.1 Pro comes with its name an
   await field('OpenRouter API key').fill('sk-or-test');
   await card('openrouter').getByRole('button', { name: 'Add', exact: true }).click();
   await mine('openrouter').waitFor();
+  // What a check says counts the models in the menu, as the row does, not the hundreds OpenRouter has.
+  assert.equal(await words('#status-openrouter'), 'Key works and is saved. 1 model in your menu.');
   assert.deepEqual(await S(() => window.__sl.S.models.openrouter), [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }]);
   assert.deepEqual(await mine('openrouter').locator('.svc-chip').allInnerTexts(), ['Kimi K3.1 Pro']);
   assert.equal(await mine('openrouter').locator('.svc-chip button').count(), 0, 'the last model has no ×');
+  await mine('openrouter').getByRole('button', { name: 'Check', exact: true }).click();
+  await page.waitForFunction(() => /^Key works\./.test(document.querySelector('#setMine [data-svc="openrouter"] > .key-status').textContent));
+  assert.equal(await words('#setMine [data-svc="openrouter"] > .key-status'), 'Key works. 1 model in your menu.');
 
   // Another model of OpenRouter, from its list; an id it does not have is refused. What was added leaves the field.
   const other = field('Another model of OpenRouter'), status = '#setMine [data-svc="openrouter"] > .key-status';
@@ -179,8 +184,11 @@ test('Add an AI by its address: one on this computer is asked about first; what 
   await page.waitForFunction(() => /on your computer/.test(document.querySelector('#svcOwnStatus').textContent));
   assert.equal(await words('#svcOwnStatus'), 'This address is on your computer. Use it as your local model? Then it is free, private, used by Save tokens and left alone by the privacy mask.');
   assert.deepEqual(await page.locator('#svcOwnStatus button').allInnerTexts(), ['Use as local model', 'Add as another AI']);
-  await page.locator('#svcOwnStatus').getByRole('button', { name: 'Add as another AI' }).click();
+  // Answered by keyboard: the answer goes with the question, and the focus goes to the address, where it is put right.
+  await page.locator('#svcOwnStatus').getByRole('button', { name: 'Add as another AI' }).focus();
+  await page.keyboard.press('Enter');
   await page.waitForFunction(() => /Could not reach localhost:11434/.test(document.querySelector('#svcOwnStatus').textContent));    // nothing listens there in this test
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'svcOwnAddress', 'the focus is not lost with the question');
   await address.fill('ai.example.test');
   await named.fill('Example AI');
   await key.fill('sk-own-test');
@@ -399,6 +407,123 @@ test('the Turn off preset is in the page and shows only while a local model is c
     await page.unroute(/^http:\/\/localhost:\d+\//);
     await page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
     await S(() => { window.__sl.S.localUrl = ''; delete window.__sl.S.models.local; window.__sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
+// The sections of Models & keys are drawn anew when a check ends and when another device's settings arrive. What had the
+// focus keeps it, and a fold that is open stays open.
+test('what has the focus, or is open, stays so when Models & keys is drawn again: Choose a model, a question, Save anyway and the fold', async () => {
+  const focus = () => page.evaluate(() => { const a = document.activeElement; return a && a !== document.body ? a.id : 'nothing'; });
+  // A check of OpenAI's row that ends while the focus is elsewhere (it was clicked, then the person tabbed on), and a sync.
+  const checkEnds = async () => {
+    await page.evaluate(() => document.querySelector('#setMine [data-svc="openai"] .set-row-ctl button').click());
+    await page.waitForFunction(() => /^Key works/.test(document.querySelector('#setMine [data-svc="openai"] > .key-status').textContent));
+  };
+  const sync = () => page.evaluate(async () => (await import('/app/ui/settings-pages.js')).repaintOpenPage());
+  await S(() => { window.__sl.S.keys.openai = 'sk-test-openai'; window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+  try {
+    await openModels();
+    // Choose a model in the head of Your AI services.
+    const head = page.locator('section:has(> #setMine) > .set-section-head').getByRole('button', { name: 'Choose a model', exact: true });
+    await head.focus(); const id = await focus();
+    await sync(); assert.equal(await focus(), id, 'after a sync');
+    await checkEnds(); assert.equal(await focus(), id, 'after a check that ends');
+    // The one in the note of a service that was just added.
+    await field('Gemini API key').fill('AIza-test-key'); await card('gemini').getByRole('button', { name: 'Add', exact: true }).click();
+    const note = mine('gemini').locator('.key-status').getByRole('button', { name: 'Choose a model', exact: true });
+    await note.focus(); const noted = await focus();
+    await checkEnds(); assert.equal(await focus(), noted, 'the note of Gemini, after a check that ends');
+    // Save anyway, after a key that is refused.
+    await field('OpenRouter API key').fill('sk-or-bad'); await card('openrouter').getByRole('button', { name: 'Add', exact: true }).click();
+    const anyway = page.locator('#status-openrouter').getByRole('button', { name: 'Save anyway' });
+    await anyway.focus(); const saving = await focus();
+    await checkEnds(); assert.equal(await focus(), saving, 'Save anyway, after a check that ends');
+    // The question about an address on this computer.
+    await field('Address of the service').fill('localhost:11434'); await page.click('#svcOwnAdd');
+    const local = page.locator('#svcOwnStatus').getByRole('button', { name: 'Use as local model' });
+    await local.focus(); const asked = await focus();
+    await checkEnds(); assert.equal(await focus(), asked, 'the question, after a check that ends');
+    // The fold with the help on where keys are kept, opened by keyboard, so with the focus.
+    await page.locator('#setServices summary', { hasText: 'Where your keys are kept' }).focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#keysHelp').isVisible(), true);
+    await checkEnds(); await sync();
+    assert.equal(await page.locator('#keysHelp').isVisible(), true, 'the fold stays open');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Where your keys are kept', 'and keeps the focus');
+  } finally {
+    await field('Address of the service').fill('').catch(() => {}); await field('OpenRouter API key').fill('').catch(() => {});
+    await S(() => { const s = window.__sl.S; delete s.keys.openai; delete s.keys.gemini; delete s.models.gemini;
+      window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+    await closeSettings();
+  }
+});
+
+test('an edit of an added AI that ends while its save asks the service changes nothing; a save that has started goes on when Settings closes', async () => {
+  // The added AI answers at /v1 at once; at /v2 it answers when the test lets it (the same list of models).
+  let wait = null, release = () => {}, answered = 0;
+  const hold = () => { wait = new Promise(r => { release = () => { wait = null; r(); }; }); };
+  await page.route('https://ai.example.test/**', async route => {
+    const u = new URL(route.request().url());
+    if (u.pathname.startsWith('/v2') && wait) await wait;
+    const to = app.url + 'local' + u.pathname.replace(/^\/v2/, '/v1');
+    const res = await page.context().request.fetch(to, { method: route.request().method(), headers: route.request().headers() });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+    answered++;
+  });
+  // Lets the held answer go, and gives the page a moment to do what it does with it.
+  const answer = async () => {
+    const was = answered; release();
+    for (let i = 0; i < 100 && answered === was; i++) await page.waitForTimeout(50);
+    await page.waitForTimeout(300);
+  };
+  const line = '#setMine [data-own] > .key-status', base = () => S(() => window.__sl.S.services.map(s => s.base));
+  const save = async address => {
+    await fromMenu('Edit AI', 'Change address');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
+    hold(); await page.fill('#svcEdit', address); await page.press('#svcEdit', 'Enter');
+    await page.waitForFunction(s => /^Connecting/.test(document.querySelector(s).textContent), line);
+  };
+  try {
+    await openModels();
+    await field('Address of the service').fill('ai.example.test'); await field('Name of the service').fill('Edit AI'); await page.click('#svcOwnAdd');
+    await page.locator('#setMine [data-own]').waitFor();
+    // Esc while the new address is asked: it is not saved, also when the answer comes.
+    await save('https://ai.example.test/v2');
+    await page.press('#svcEdit', 'Escape');
+    await page.waitForFunction(() => !document.getElementById('svcEdit'));
+    assert.equal(await words(line), 'Not changed.');
+    await answer();
+    assert.deepEqual([await base(), await words(line)], [['https://ai.example.test/v1'], 'Not changed.']);
+    // Another edit of the row while the address is asked: that edit stays open, with what is typed in it.
+    await save('https://ai.example.test/v2');
+    await fromMenu('Edit AI', 'Add a key');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit' && document.activeElement.value === '');
+    await page.fill('#svcEdit', 'sk-typed-meanwhile');
+    await answer();
+    assert.deepEqual([await base(), await page.inputValue('#svcEdit'), await page.locator('#setMine [data-own] .set-row.is-sub .set-row-name').textContent()],
+      [['https://ai.example.test/v1'], 'sk-typed-meanwhile', 'New API key of Edit AI']);
+    await page.press('#svcEdit', 'Escape');
+    // Typed again while it was asked: what was asked is not saved, and the field keeps what is typed now.
+    await save('https://ai.example.test/v2');
+    await page.fill('#svcEdit', 'https://ai.example.test/v3');
+    await answer();
+    assert.deepEqual([await base(), await page.inputValue('#svcEdit'), await words(line)],
+      [['https://ai.example.test/v1'], 'https://ai.example.test/v3', 'The address changed while it was checked. Save it again.']);
+    // Saved, then Settings closed before the answer: it is saved all the same, and a toast says so.
+    await page.fill('#svcEdit', 'https://ai.example.test/v2'); hold(); await page.press('#svcEdit', 'Enter');
+    await page.waitForFunction(s => /^Connecting/.test(document.querySelector(s).textContent), line);
+    await closeSettings();
+    await answer();
+    assert.deepEqual(await base(), ['https://ai.example.test/v2']);
+    assert.equal(await page.locator('#toast').textContent(), 'The new address of Edit AI is saved.');
+    await openModels();
+    assert.match(await page.locator('#setMine [data-own]').innerText(), /^Edit AI\s+https:\/\/ai\.example\.test\/v2 · 1 model$/m);
+    assert.equal(await page.locator('#svcEdit').count(), 0, 'the edit ended with Settings');
+    await fromMenu('Edit AI', 'Remove'); await question(); await page.click('#cfYes');
+    await page.waitForFunction(() => !document.querySelector('#setMine [data-own]'));
+  } finally {
+    release();
+    await page.unroute('https://ai.example.test/**');
     await closeSettings();
   }
 });

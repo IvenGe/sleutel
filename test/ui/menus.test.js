@@ -134,7 +134,7 @@ test('picking a line of the / list: a command, the start of a request, a saved p
   } finally { await page.fill('#input', ''); await closeAll(); }
 });
 
-test('Settings: the pages in their groups and what stands on each', { todo: 'Models & keys has three sections now (models-keys); its new lines are under "Lines for the merge" in the report of models-keys, as this file is also plus-menu-pills\'s' }, async () => {
+test('Settings: the pages in their groups and what stands on each', async () => {
   await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   const pages = [];
   for (const id of await page.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].map(b => b.id))) {
@@ -167,7 +167,8 @@ test('Settings: the pages in their groups and what stands on each', { todo: 'Mod
     ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', foot],
     ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
     ['AI › {key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
-      '## Add a service: .field #keyBlocks #key-anthropic, #setServices', '## On this computer (Sleutel has one local model; add other servers by their address.): .field #fLocal #check-local, #setFound', foot],
+      '## Your AI services: #setMine', '## Add a service: .set-rows #keyBlocks #key-anthropic-n, #setServices',
+      '## On this computer (Sleutel has one local model; add other servers by their address.): .set-rows #fLocal-n #fLocal-d, #setFound', foot],
     ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
     ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
     ['AI › {coin} Usage & costs', 'Usage & costs: What your use of the AI services costs, by estimate.', '#setUsage', foot],

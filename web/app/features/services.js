@@ -20,7 +20,7 @@ import { pbtn } from '../ui/panel.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { isUnsaved } from '../ui/settings-save.js';
 import { badge, rowMenu, sectionHead, setStatus, settingList, settingRow } from '../ui/controls.js';
-import { checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, repaintModels, showKey, turnOffLocal, useAsLocal, useLocal } from '../ui/settings.js';
+import { checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, modelsOf, repaintModels, showKey, turnOffLocal, useAsLocal, useLocal } from '../ui/settings.js';
 import { allModels, ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
 import { sbxCall } from '../sandbox/api.js';
@@ -102,6 +102,7 @@ function note(p, kind, text, action) {
   notes.set(p, [kind, text, action]);
   const line = document.querySelector(`#setMine [data-svc="${p}"] > .key-status`); if (line) setStatus(line, kind, text, action);
 }
+// An edit of an added AI is closed with Settings; a save of it that has started goes on (saveEdit).
 let watching = false;
 function watchClose() {
   if (watching) return; watching = true;
@@ -126,8 +127,12 @@ function fillMine(box) {
   box.textContent = '';
   const list = inUse();
   if (!seen) seen = new Set([...list, ...(claude.state === 'asking' ? ['anthropic'] : [])]);
-  list.forEach(p => { if (!seen.has(p)) { seen.add(p); notes.set(p, ['ok', ADDED, { label: 'Choose a model', run: chooseModel }]); } });
-  sectionHead(box, { action: list.length ? { label: 'Choose a model', run: chooseModel } : null });
+  // The Choose a model of a note has an id of its own, so that the focus finds it again when the row is drawn anew.
+  list.forEach(p => { if (!seen.has(p)) { seen.add(p); notes.set(p, ['ok', ADDED, { label: 'Choose a model', id: 'choose-' + p, run: chooseModel }]); } });
+  // The one in the head of the section is made once, so that it keeps the focus while the list is drawn again (a check
+  // that ends, a sync); it hides while there is nothing to choose.
+  if (!$('mineChoose')) sectionHead(box, { action: { label: 'Choose a model', id: 'mineChoose', run: chooseModel } });
+  const go = $('mineChoose'); if (go) go.hidden = !list.length;
   if (!list.length) { box.appendChild(settingList({ id: 'setMine', empty: 'No AI service yet. Add one below; Gemini has a free key.' })); return; }
   list.forEach(p => box.appendChild(mineRow(p)));
 }
@@ -201,7 +206,7 @@ async function checkService(p) {
       if (!site) throw Object.assign(new Error('This site does not include Claude.'), { status: 0 });
       list = await fetchModels(p, site.key, site.base); text = 'Included key works.';
     } else if (P.own) { list = await fetchModels(p, S.keys[p] || '', P.base); text = `Connected. ${count(list.length)} available.`; }
-    else { list = await tryKey(p, S.keys[p], P.base); text = `Key works. ${count(list.length)} available.`; }
+    else { list = await tryKey(p, S.keys[p], P.base); text = `Key works. ${modelsOf(p, list.length)}.`; }
   } catch (e) {
     if (runs.get(p) !== run || !ready(p)) return;
     note(p, 'bad', p === 'local' ? (e.name === 'TypeError' ? `Could not connect to ${S.localUrl}.` : explain(e, 'local')) : P.own ? ownProblem(e, new URL(P.base).host, S.keys[p]) : keyProblem(e, p));
@@ -306,13 +311,17 @@ function ownRow() {
   if (ownNote) ownSay(...ownNote, status);
   return row;
 }
-// What the line under the form says: [kind, text, actions]. A question has two actions.
+// What the line under the form says: [kind, text, actions]. A question has two actions, each with an id, so that the
+// focus finds it again when the form is drawn anew. A button of the line that has the focus goes with what the line
+// said; the focus then goes to the address, where what went wrong is put right, or the next one is typed.
 let ownNote = null;
 function ownSay(kind, text, actions = [], line = $('svcOwnStatus')) {
   ownNote = text ? [kind, text, actions] : null;
   if (!line) return;
+  const had = line.contains(document.activeElement);
   setStatus(line, kind, text, actions[0]);
-  actions.slice(1).forEach(a => line.appendChild(pbtn(a.label, a.run, 'btn btn-small')));
+  actions.slice(1).forEach(a => { const b = pbtn(a.label, a.run, 'btn btn-small'); if (a.id) b.id = a.id; line.appendChild(b); });
+  if (had && !line.contains(document.activeElement)) { const f = $('svcOwnAddress'); if (f) f.focus({ preventScroll: true }); }
 }
 const ownProblem = (e, host, key) => e.name === 'TypeError' ? `Could not reach ${host}. Check the address, and that the service lets this page connect (CORS).`
   : e.status === 401 || e.status === 403 ? `${host} did not accept ${key ? 'the key' : 'a request without a key'}.`
@@ -329,7 +338,8 @@ async function addOwn(asked) {
   if (PIDS.some(p => PROVIDERS[p].base === base)) { ownSay('bad', 'That service is in Sleutel already.'); return; }
   if (onThisComputer(base) && asked !== base) {
     ownSay('warn', 'This address is on your computer. Use it as your local model? Then it is free, private, used by Save tokens and left alone by the privacy mask.',
-      [{ label: 'Use as local model', run: () => useOwnAsLocal(base, key) }, { label: 'Add as another AI', run: () => addOwn(base) }]);
+      [{ label: 'Use as local model', id: 'svcOwnLocal', run: () => useOwnAsLocal(base, key) },
+        { label: 'Add as another AI', id: 'svcOwnOther', run: () => addOwn(base) }]);
     return;
   }
   if (adding) return;
@@ -361,18 +371,27 @@ async function removeOwn(id) {
   const P = PROVIDERS[id]; if (!P) return;
   if (!await confirmDialog(`Remove ${P.name}?`, 'It is removed from Sleutel with its key. Your chats stay as they are.', 'Remove')) return;
   const then = nextRow(id);
+  if (editing && editing.p === id) endEditing();
   S.services = (S.services || []).filter(s => s.id !== id); delete S.keys[id]; delete S.models[id];
-  notes.delete(id); if (editing && editing.p === id) editing = null;
+  notes.delete(id);
   placeServices(); saveSettings(); ensureModel();
   toast(`${P.name} removed`);
   repaintModels(then);
 }
 // Change address and Replace key of an added AI: a field under its row, which is checked with the service before it is
-// saved. Esc or Cancel leaves it as it was.
-let editing = null;                           // { p, what: 'address' | 'key' }
+// saved. Esc, Cancel, another edit and Remove end the edit and leave the service as it was, also while its save is
+// asking the service: that save then changes nothing. A save that has started goes on when Settings closes, and a
+// toast says how it went.
+let editing = null;                           // { p, what: 'address' | 'key', busy: its save is asking, ended }
 function editOwn(p, what) {
+  endEditing();
   editing = { p, what }; forget('own-edit');
   repaintModels().then(() => { const f = $('svcEdit'); if (f) { f.focus(); f.select(); } });
+}
+// The edit that is open ends here. A save of it that is still asking the service is let go, and its row says so.
+function endEditing() {
+  if (editing && editing.busy) { editing.ended = true; note(editing.p, '', 'Not changed.'); }
+  editing = null;
 }
 function editRow(p) {
   const P = PROVIDERS[p], what = editing.what, field = el('div', 'key-field'), input = el('input', 'input' + (what === 'key' ? ' is-key' : ''));
@@ -388,28 +407,40 @@ function editRow(p) {
   const { row } = settingRow({ name: what === 'address' ? `New address of ${P.name}` : `New API key of ${P.name}`, control: [field, { label: 'Cancel', run: () => endEdit(p) }], stacked: true, sub: true });
   return row;
 }
-function endEdit(p) { editing = null; forget('own-edit'); repaintModels(`mine-${p}-more`); }
+function endEdit(p) { endEditing(); forget('own-edit'); repaintModels(`mine-${p}-more`); }
+// Whether the row of a service is on the page Settings shows; where it is not, a toast says what its line says.
+const rowShown = p => { const r = document.querySelector(`#setMine [data-svc="${p}"]`); return !!r && $('settings').open && r.getClientRects().length > 0; };
 async function saveEdit(p) {
-  const P = PROVIDERS[p], what = editing && editing.what, typedNow = ($('svcEdit') || { value: '' }).value;
-  if (!P || !what) return;
+  const P = PROVIDERS[p], mine = editing, input = $('svcEdit');
+  if (!P || !mine || mine.p !== p || mine.busy || !input) return;          // once at a time: Enter again waits for the answer
+  const what = mine.what, typedNow = input.value;
   const base = what === 'address' ? addressOf(typedNow) : P.base, key = what === 'key' ? typedNow.trim() : S.keys[p] || '';
   if (!base) { note(p, 'bad', 'Write the address of the service, for example https://api.example.com/v1. A key goes in its own field.'); return; }
   if (base !== P.base && PIDS.some(q => PROVIDERS[q].base === base)) { note(p, 'bad', 'That service is in Sleutel already.'); return; }
-  note(p, 'busy', 'Connecting');
-  let list;
-  try { list = await fetchModels('local', key, base); }
-  catch (e) { note(p, 'bad', ownProblem(e, new URL(base).host, key)); return; }
-  if (!list.length) { note(p, 'bad', `${new URL(base).host} answered, but lists no models.`); return; }
-  if (!PROVIDERS[p]) return;
+  note(p, 'busy', 'Connecting'); mine.busy = true;
+  const host = new URL(base).host;
+  let list = [], problem = '';
+  try { list = await fetchModels('local', key, base); if (!list.length) problem = `${host} answered, but lists no models.`; }
+  catch (e) { problem = ownProblem(e, host, key); }
+  mine.busy = false;
+  if (mine.ended || !PROVIDERS[p]) return;                                   // the edit ended meanwhile: nothing changes
+  const open = editing === mine, field = $('svcEdit'), named = what === 'address' ? `The new address of ${P.name}` : `The new API key of ${P.name}`;
+  if (open && field && field.value !== typedNow) { note(p, '', `The ${what} changed while it was checked. Save it again.`); return; }
+  if (problem) { note(p, 'bad', problem); if (!rowShown(p)) toast(`${named} was not saved. ${problem}`); return; }
   if (what === 'address') { S.services = (S.services || []).map(s => s.id === p ? { ...s, base } : s); placeServices(); }
   else if (key) S.keys[p] = key; else delete S.keys[p];
   S.models[p] = list; saveSettings(); ensureModel();
   note(p, 'ok', `Saved. ${count(list.length)} available.`);
-  endEdit(p);
+  if (!rowShown(p)) toast(`${named} is saved.`);
+  if (open) endEdit(p); else repaintModels();
 }
+// The rows are drawn anew. The fold at the end is made once and stays where it is, open or closed, and with the focus
+// when it has it.
 function fillServices(box) {
-  box.textContent = '';
-  box.append(...CARDS.map(serviceRow), ownRow(), keysHelpFold());
+  const fold = keysHelpFold();
+  [...box.childNodes].forEach(n => { if (n !== fold) n.remove(); });
+  box.prepend(...CARDS.map(serviceRow), ownRow());
+  if (fold.parentNode !== box) box.append(fold);
 }
 
 /* ---------------- On this computer ---------------- */

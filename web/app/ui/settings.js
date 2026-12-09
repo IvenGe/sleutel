@@ -23,6 +23,9 @@ import { bindField, clearUnsaved, discardUnsaved, flushFields, isUnsaved, markUn
 // features/services.js, which draws it with keyRow as well.
 const fields = () => PIDS.filter(p => !PROVIDERS[p].extra);
 const count = n => `${n} model${n === 1 ? '' : 's'}`;
+// How many models a check of a key found. A service with a catalog (OpenRouter) gives the ones taken into the menu, of
+// the hundreds it has, so its line says so, as its row does.
+export const modelsOf = (p, n) => `${count(n)} ${PROVIDERS[p] && PROVIDERS[p].catalog ? 'in your menu' : 'available'}`;
 
 /* ---------------- what the lines under the keys say ---------------- */
 
@@ -102,9 +105,11 @@ export function paintClaudeKey() {
   $('check-anthropic').textContent = included ? 'Check' : 'Check key';
   repaintModels();                    // Your AI services shows Claude as included, or not, now that it is known
 }
-// The help on where keys are kept, in the fold at the end of Add a service (features/services.js puts it there).
+// The help on where keys are kept, in the fold at the end of Add a service (features/services.js puts it there). The
+// fold is made once, so that it stays open while the section is drawn again.
 const keysHelp = el('p'); keysHelp.id = 'keysHelp';
-export const keysHelpFold = () => moreFold(keysHelp, 'Where your keys are kept');
+let keysFold = null;
+export const keysHelpFold = () => keysFold || (keysFold = moreFold(keysHelp, 'Where your keys are kept'));
 export function paintAcctHelp() {
   const synced = SYNC.on() || !!ACCT;
   $('acctField').hidden = !synced; $('acctMail').textContent = ACCT;
@@ -318,10 +323,12 @@ export async function checkKey(p) {
     const list = site ? await fetchModels(p, site.key, site.base) : await tryKey(p, key, PROVIDERS[p].base);
     if (over()) return;
     if (site) { S.models[p] = list; say(line, 'ok', 'Included key works.'); return; }
-    keepKey(p, key, list); say(line, 'ok', `Key works and is saved. ${count(list.length)} available.`);
+    keepKey(p, key, list); say(line, 'ok', `Key works and is saved. ${modelsOf(p, list.length)}.`);
   } catch (e) {
     if (over()) return;
-    say(line, 'bad', keyProblem(e, p), key && { label: 'Save anyway', run: () => { if (keyChanged(p, key)) return; keepKey(p, key); say(line, '', 'Key saved without a check.'); } });
+    // Save anyway has an id, so that it keeps the focus when the row of Gemini or OpenRouter is drawn anew.
+    const anyway = () => { if (keyChanged(p, key)) return; keepKey(p, key); say(line, '', 'Key saved without a check.'); };
+    say(line, 'bad', keyProblem(e, p), key && { label: 'Save anyway', id: 'anyway-' + p, run: anyway });
   }
 }
 // The key in the field is not the one that was checked any more: the line says so, and the field stays marked.
