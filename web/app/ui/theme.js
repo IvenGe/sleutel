@@ -12,10 +12,19 @@ import { SYNC } from '../core/sync.js';
 import { applyLook } from './appearance.js';
 
 const sysLight = matchMedia('(prefers-color-scheme: light)');
+// The colour of the browser's own bar: the background of the page in the theme that is shown.
+const BAR = { dark: '#1b1a18', light: '#f4f3f0' };
+// The theme, More contrast and Reduce motion as attributes of the page, which its CSS follows. 'System' leaves an
+// attribute off, so that the device's own setting applies. The start script in index.html sets the same before the
+// first paint; this keeps them up to date with every change, also when the device switches between light and dark.
 export function applyTheme() {
   try { applyLook(); } catch {}
-  const t = S.theme === 'system' ? (sysLight.matches ? 'light' : 'dark') : S.theme;
-  document.documentElement.dataset.theme = t;
+  const t = S.theme === 'system' ? (sysLight.matches ? 'light' : 'dark') : S.theme === 'light' ? 'light' : 'dark';
+  const root = document.documentElement, L = S.look || {};
+  root.dataset.theme = t;
+  if (L.contrast === 'more') root.dataset.contrast = 'more'; else delete root.dataset.contrast;
+  if (L.motion === 'reduce') root.dataset.motion = 'reduce'; else delete root.dataset.motion;
+  const bar = document.querySelector('meta[name=theme-color]'); if (bar) bar.content = BAR[t];
 }
 sysLight.addEventListener('change', applyTheme);
 export function paintChrome() {

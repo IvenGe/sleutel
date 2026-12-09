@@ -72,7 +72,10 @@ export async function runAssistant(chat, opts = {}) {
   chat.messages.push(msg); chat.updatedAt = Date.now();
   const controller = new AbortController();
   app.streaming = { controller, chatId: chat.id };
-  renderAll(); toBottom();
+  // The thread is busy while the reply is written, so that a screen reader reads the finished reply once. Sending
+  // scrolls to the new message, unless Settings › Appearance says to keep the place in the chat.
+  $('thread').setAttribute('aria-busy', 'true');
+  renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
 
   let raf = 0;
   const paint = () => {
@@ -230,6 +233,7 @@ export async function runAssistant(chat, opts = {}) {
     if (e.name === 'AbortError') msg.stopped = true; else msg.error = explain(e, prov);
   } finally {
     if (raf) cancelAnimationFrame(raf);
+    $('thread').setAttribute('aria-busy', 'false');
     if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }
     delete msg.pending; app.streaming = null; chat.updatedAt = Date.now();
     try { memoryAfter(chat, msg); } catch {}
