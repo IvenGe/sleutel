@@ -1603,9 +1603,10 @@ test('under the mask, a message the local server will not read does not keep the
   app.model.requests.length = 0;
   await ui.say('say: And what about Jan Peeters?');
   await ui.reply(/what about/);
-  // the new message on its own; then the earlier message and the reply to it, together, and one by one when that fails
-  assert.deepEqual(sent('names').map(r => r.said), ['say: And what about Jan Peeters?', 'Sofie Janssens grows tulips.\n\nsay: Sofie Janssens grows tulips.',
-    'Sofie Janssens grows tulips.', 'say: Sofie Janssens grows tulips.']);
+  // the new message on its own; then the earlier message and the reply to it, together, and one by one when that fails;
+  // each refused text once more with less room for the answer, as a server with a small context may need
+  const both = 'Sofie Janssens grows tulips.\n\nsay: Sofie Janssens grows tulips.', reply = 'Sofie Janssens grows tulips.', mine = 'say: Sofie Janssens grows tulips.';
+  assert.deepEqual(sent('names').map(r => r.said), ['say: And what about Jan Peeters?', both, both, reply, reply, mine, mine]);
   assert.deepEqual(leaks(sent('chat'), /Peeters/), []);
   assert.deepEqual(await steps(), ['Masked 1 private value | 1 new, your local model gave an error, so the built-in patterns covered the rest']);
 });
@@ -2065,6 +2066,79 @@ test('under the mask, the role you gave an agent is read for names before it goe
   await ui.reply(/The final answer\./);
   assert.match(sysOf(sent('agent').find(r => agentOf(r) === 'Analyst')), /Answer as the lawyer of ⟦NAME-\d⟧, who rents the flat at ⟦NAME-\d⟧\./);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Maes|Kerkstraat/), []);
+});
+
+/* ---- the name the local model found, and the form it has in the text ---- */
+// Everything that went to a service, not to the model on this computer.
+const away = () => app.model.requests.filter(r => r.provider !== 'local');
+// A pretend local model that writes a name as a person writes it, with a space, also where the text joins its parts
+// with an underscore, a dash or a dot, as the name of a file or a web address does.
+const spaced = (...names) => r => ({ text: JSON.stringify(names.filter(n => new RegExp(n.split(' ').join('[\\s_.-]+'), 'i').test(r.said))) });
+
+test('under the mask, a name that the name of a picture, a file or a web address writes with underscores or dashes is hidden too', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, readLinks: false } });
+  app.model.script(r => kind(r) === 'names' ? spaced('Sofie Janssens')(r) : null);
+  await attach('IMG_Sofie_Janssens.png', 'image/png', PNG);
+  await attach('notes-sofie-janssens.txt', 'text/plain', Buffer.from('Garden: cut the hedge, sweep the leaves.\n'));
+  await ui.say('say: Is https://example.com/team/sofie-janssens the right page to send?');
+  await ui.reply(/right page/);
+  assert.deepEqual(leaks(away(), /sofie[\s_.-]+janssens/i), []);
+  // and the reply shows the address as it was written
+  assert.match(await answer().locator('.prose').first().innerText(), /https:\/\/example\.com\/team\/sofie-janssens the right page/);
+});
+
+test('under the mask, a name that the text writes with a curly apostrophe, a soft hyphen or a hyphen at the end of a line is hidden too', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  // the local model writes each name as it is meant: a straight apostrophe, no hyphen
+  app.model.script(r => kind(r) !== 'names' ? null : { text: JSON.stringify([/Sinéad O.Brien/.test(r.said) && "Sinéad O'Brien", /Sofie Jans­sens/.test(r.said) && 'Sofie Janssens',
+    /Tom Mer-\ntens/.test(r.said) && 'Tom Mertens'].filter(Boolean)) });
+  await attach('minutes.txt', 'text/plain', Buffer.from('Minutes of the residents\' meeting. The meeting was chaired by Tom Mer-\ntens, who thanked everyone for coming.\n'));
+  await ui.say('say: Write to Sinéad O’Brien and to Sofie Jans­sens about the minutes.');
+  await ui.reply(/about the minutes/);
+  assert.deepEqual(leaks(away(), /Brien|Jans­sens|Mer-(?:\s|\\n)*tens/), []);
+  assert.match(sent('chat')[0].said, /^say: Write to ⟦NAME-\d⟧ and to ⟦NAME-\d⟧ about the minutes\.$/);
+});
+
+test('under the mask, a name with an s or with digits glued to it is hidden too', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  // the local model lists the name as it is, without the s of the Dutch possessive, or the year of a file name
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie', 'Janssens')(r) : null);
+  await attach('offerte_Janssens2024.txt', 'text/plain', Buffer.from('Price for the new kitchen: 12 400 euro, placed in March.\n'));
+  await ui.say('say: Morgen is het Sofies verjaardag. Is deze prijs goed?');
+  await ui.reply(/verjaardag/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+  assert.match(sent('chat')[0].said, /^say: Morgen is het ⟦NAME-\d⟧s verjaardag\./);
+  assert.match(await answer().locator('.prose').first().innerText(), /Morgen is het Sofies verjaardag\./);
+});
+
+test('under the mask, names that the local model lists with what kind of name each one is are hidden too', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) !== 'names' ? null
+    : { text: r.said.includes('Sofie Janssens') ? '["Sofie Janssens (person)", "Person: Tom Maes", "Company: Bouwbedrijf Peeters (company)"]' : '[]' });
+  await ui.say('say: Write to Sofie Janssens and Tom Maes of Bouwbedrijf Peeters about the invoice.');
+  await ui.reply(/the invoice/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes|Peeters/), []);
+  assert.deepEqual(await steps(), ['Masked 3 private values | 3 new']);
+});
+
+test('under the mask, the local model is asked for every form in which a name appears', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  assert.match(sysOf(sent('names')[0]), / List every form in which a name appears, also a first name or surname on its own\./);
+});
+
+test('under the mask, a local server with a small context reads a long file once it is given less room for its answer', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  // as vLLM does: a request whose text and room for the answer (max_tokens) do not fit in 4096 tokens is refused
+  const fits = r => Math.ceil(JSON.stringify(r.body.messages || []).length / 4) + (+r.body.max_tokens || 0) <= 4096;
+  app.model.script(r => kind(r) !== 'names' ? null : fits(r) ? finds('Sofie Janssens')(r) : { error: { status: 400, message: 'This model\'s maximum context length is 4096 tokens.' } });
+  const points = n => Array.from({ length: n }, (_, i) => `Point ${i + 1}: the hedge along the street is cut back to one metre.`).join('\n');
+  await attach('minutes.txt', 'text/plain', Buffer.from(`Minutes of the residents' meeting\n${points(36)}\nChaired by Sofie Janssens.\n${points(36)}\n`));      // about 4600 characters
+  await ui.say('say: Summarise the minutes.');
+  await ui.reply(/Summarise the minutes/);
+  assert.deepEqual(leaks(away(), /Janssens/), []);
+  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

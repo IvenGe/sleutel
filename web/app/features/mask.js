@@ -248,7 +248,9 @@ export function maskText(chat, text) {
   const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || [])].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
   MASK_RE.forEach(([kind, re]) => { out = out.replace(re, m => (kind === 'PHONE' && m.replace(/\D/g, '').length < 8) ? m : put(kind, m)); });
-  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?![\\p{L}\\p{N}])`, 'giu'), () => put('NAME', w)); });         // a name is found whatever space stands in it: a line break, a non-breaking space
+  // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
+  // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
+  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?=s?(?![\\p{L}]))`, 'giu'), () => put('NAME', w)); });
   return out;
 }
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
@@ -262,16 +264,38 @@ export function maskMessages(chat, prov, msgs) {                                
 // however they are written, with whatever space in them), or why it could not say (a key of WHY): no model, the server
 // said no, an answer that is not a list of names. A text it could not say anything about stays unread. Its answer may
 // be as long as a list of all the names in a piece, and a model that thinks first gets room for that too.
-const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';
+const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.';
 async function namesFrom(text, signal, allowed) {
   const model = routerModel(); if (!model) return 'none';
   if (!text.trim()) return [];
+  const part = text.slice(0, PART), once = limit => ask('local', { model, system: NAMES_PROMPT, text: part + (/qwen/i.test(model) ? ' /no_think' : ''), limit, temperature: 0, signal });
   let t;
-  try { t = (await ask('local', { model, system: NAMES_PROMPT, text: text.slice(0, PART) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: ROOM, temperature: 0, signal })).text; }
-  catch (e) { if (e.status) return 'error'; throw e; }
+  try { t = (await once(ROOM)).text; }
+  catch (e) {
+    if (!e.status) throw e;
+    // A server with a small context refuses a request whose text and room for the answer do not fit in it together
+    // (vLLM says 400, TGI 422): it is asked once more with room for about as many names as the text could hold.
+    if (![400, 413, 422].includes(e.status)) return 'error';
+    try { t = (await once(Math.min(ROOM, 300 + Math.ceil(part.length / 4)))).text; } catch (e2) { if (e2.status) return 'error'; throw e2; }
+  }
   const list = listIn(t); if (!list) return 'useless';
-  const where = flat(allowed || text);
-  return list.filter(x => x.trim().length > 1 && x.length < 60 && where.includes(flat(x)));
+  const src = allowed || text, where = flat(src);
+  return [...new Set(list.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60);
+}
+// The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
+// is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both.
+const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel = y => y.replace(/^\s*[\p{L} ]{2,20}:\s+/u, ''); return [x, bare, unlabel(x), unlabel(bare)]; };
+// A name as the text writes it: the first form that stands in it, or else the places where the text writes it otherwise
+// (writtenAs).
+const namesAs = (x, src, where) => { const forms = formsOf(String(x)), as = forms.find(f => f.trim().length > 1 && where.includes(flat(f))); return as ? [as] : writtenAs(src, forms[3]); };
+// Where the text writes a name otherwise than the local model gave it: its letters and digits in the same order, with at
+// most three other characters between them (an underscore, a dash, a dot, a soft hyphen, a curly apostrophe, a hyphen
+// at the end of a line), as a whole word, in any case. Each is kept as the text writes it, so that the mask finds it there.
+function writtenAs(text, name) {
+  const chars = [...name].filter(c => /[\p{L}\p{N}]/u.test(c));
+  if (chars.length < 2) return [];
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${chars.join('[^\\p{L}\\p{N}]{0,3}')}(?![\\p{L}\\p{N}])`, 'giu');
+  return [...new Set([...text.matchAll(re)].map(m => m[0]))];
 }
 // The names in an answer: those of every [...] in it that is a JSON array of strings, after any thinking (a model may
 // add a word of explanation with another list in it); null when there is none.
