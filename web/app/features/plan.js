@@ -9,7 +9,7 @@ import { toast } from '../ui/toast.js';
 import { runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
-import { markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readForNames, unmaskText } from './mask.js';
+import { markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -55,8 +55,9 @@ export async function makePlan(chat) {
     const raw = await askOnce(chat, chat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
     const m = raw.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
     // A plan that came back under the mask while all that went out was read holds no name the mask does not know: its
-    // steps are not read for names again (runPlan); one the local model could not read for is.
-    const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo', ...(masked && !note ? { masked: true } : {}) })).filter(s => s.title).slice(0, 30);
+    // steps are not read for names again (runPlan); one the local model could not read for, or did not read for at all
+    // (readAll), is.
+    const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo', ...(masked && readAll(controller.signal) ? { masked: true } : {}) })).filter(s => s.title).slice(0, 30);
     if (steps.length > 1) plan = { title: unmaskText(chat, String(j.title || 'Work plan')).slice(0, 80), steps, state: S.planReview ? 'draft' : 'paused', created: Date.now() };
   } catch (e) { if (e.name === 'AbortError') { msg.stopped = true; } }
   app.streaming = null; delete msg.pending; $('thread').setAttribute('aria-busy', 'false');
@@ -65,7 +66,7 @@ export async function makePlan(chat) {
   if (!plan) { chat.messages.pop(); renderAll(); await runAssistant(chat); return; }   // small request, or no usable plan: just answer
   msg.planMsg = true;
   msg.content[0].text = planText(plan);
-  if (masked) { msg.masked = !note; if (!note) markSeen(chat, [planWords(plan)]); }
+  if (masked) { msg.masked = readAll(controller.signal); if (msg.masked) markSeen(chat, [planWords(plan)]); }
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
   if (plan.state !== 'draft') await runPlan(chat);
 }

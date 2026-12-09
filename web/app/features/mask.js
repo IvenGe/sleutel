@@ -144,7 +144,8 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
   if (!chat) return '';
   const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = S.mask.seen || {};
   own.forEach(p => keepNames(chat, had[textMark(p)] || []));
-  if (!S.mask.detect || !ready('local')) return '';
+  // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
+  if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
   signal = signal || new AbortController().signal;
   const tally = { read: 0, why: '', slow: false, gone: false };
   const unread = unreadForNames(msgs), newest = chat.messages.filter(m => m.role === 'user').pop();

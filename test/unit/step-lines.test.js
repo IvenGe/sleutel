@@ -86,6 +86,22 @@ test('summary: the model the router chose is named once it is chosen, and not wh
   assert.strictEqual(summary([route(''), think()]), 'Thought it through');
 });
 
+test('summary: when the local model could not read all that went out, the line says so, also when the steps are folded', async () => {
+  const { summary } = await load();
+  const mask = (label, reason) => ({ t: 'route', label, reason, done: true });
+  assert.strictEqual(summary([mask('Nothing private found to mask', 'your local model was too slow, so only the built-in patterns were used')]),
+    'Nothing private found to mask (your local model was too slow)');
+  assert.strictEqual(summary([mask('Masked 2 private values', '1 new, your local model gave an error, so the built-in patterns covered the rest')]),
+    'Masked 2 private values (your local model gave an error)');
+  assert.strictEqual(summary([mask('Masked 1 private value', '1 new')]), 'Masked 1 private value', 'all was read: nothing more to say');
+  assert.strictEqual(summary([{ ...mask('Masking private values', 'your local model looks for names'), stopped: true }]), 'Masking private values', 'stopped while it read: no reason why it did not');
+  // after the step of the router, and when agents discussed, the step about the mask says it all the same
+  assert.strictEqual(summary([route('Sent to Claude Sonnet 5'), mask('Nothing private found to mask', 'your local model gave no usable answer, so only the built-in patterns were used')]),
+    'Sent to Claude Sonnet 5, nothing private found to mask (your local model gave no usable answer)');
+  assert.strictEqual(summary([mask('Nothing private found to mask', 'your local model could not be reached, so only the built-in patterns were used'), agent('Critic', 1)]),
+    '1 agent discussed, nothing private found to mask (your local model could not be reached)');
+});
+
 test('summary: a step of a kind that is not known adds nothing', async () => {
   const { summary } = await load();
   assert.strictEqual(summary([{ t: 'mystery', done: true }]), '');

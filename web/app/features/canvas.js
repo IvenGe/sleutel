@@ -10,7 +10,7 @@ import { explain } from '../chat/api.js';
 import { copyText, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
-import { markSeen, maskOn, readForNames, unmaskText } from './mask.js';
+import { markSeen, maskOn, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openKeyFor } from '../ui/settings.js';
 
@@ -101,14 +101,14 @@ async function canvasAsk(q) {
   try {
     const sys = `You edit a ${cv.kind === 'code' ? `code file${cv.lang ? ` (${cv.lang})` : ''}` : 'document written in Markdown'} for the user. Apply the user's instruction exactly and keep everything else the same.\nReply with ONLY the ${sel ? 'new version of the selected part' : 'complete new version of the whole text'}: no explanation, no greeting, no code fences around it.`;
     const msg = sel ? `Instruction: ${q}\n\nThe whole text, for context:\n<<<\n${full}\n>>>\n\nThe selected part to change:\n<<<\n${part}\n>>>` : `Instruction: ${q}\n\nThe text:\n<<<\n${full}\n>>>`;
-    const masked = maskOn(c, S.provider), note = masked ? await readForNames(c, null, { texts: [q, ...canvasWords(c)] }) : '';
+    const masked = maskOn(c, S.provider), reading = new AbortController().signal, note = masked ? await readForNames(c, reading, { texts: [q, ...canvasWords(c)] }) : '';
     let out = await askOnce(c, { messages: [{ role: 'user', content: [{ type: 'text', text: msg }] }] }, S.provider, S.model, sys, undefined, 16000);
     out = unmaskText(c, out).replace(/^```[\w.-]*\s*\n([\s\S]*?)\n```\s*$/, '$1').replace(/^<<<\n?|\n?>>>$/g, '');
     if (!out.trim()) throw new Error('The model returned nothing.');
     const next = sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out;
     // What the service wrote under the mask, while all that went out was read, holds no name the mask does not know: the
-    // new version is not read for names again (features/mask.js markSeen).
-    if (masked && !note) markSeen(c, [cv.title, next]);
+    // new version is not read for names again (features/mask.js markSeen). Not when no local model read at all.
+    if (masked && readAll(reading)) markSeen(c, [cv.title, next]);
     canvasSave(next, q.slice(0, 80)); toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
   } catch (e) { toast(e.message ? explain(e, S.provider) : 'The change did not work'); }
   finally { canvasBusy = false; paintCanvas(); }

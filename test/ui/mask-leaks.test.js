@@ -191,6 +191,23 @@ test('a canvas that the service changed under the mask is not read for names aga
   assert.deepEqual(sent('names').map(r => r.said), ['say: And now?']);
 });
 
+test('a canvas that the service changed while the local model did not look for names is read for names once it does', async () => {
+  await fresh({ mask: { on: true, detect: false } });
+  // the service writes a name into the canvas that the mask could not know: nothing looked for names
+  app.model.script(r => kind(r) === 'names' ? finds('Ms Janssens')(r) : kind(r) === 'canvas' ? { text: 'Dear Ms Janssens,\n\nThank you for the tulips.' } : null);
+  await ui.say('say: Hi.');
+  await ui.reply(/Hi\./);
+  await ui.sl(() => { const sl = window.__sl, c = sl.current(); c.canvas = { open: true, title: 'Letter', kind: 'doc', versions: [{ text: 'Dear neighbour,\n\nThank you for the tulips.', at: Date.now(), note: '' }], vi: 0 }; sl.saveChats(); sl.renderAll(); });
+  await ui.page.fill('.cv-foot textarea', 'Address it to my neighbour by name.');
+  await ui.page.press('.cv-foot textarea', 'Enter');
+  await until(() => ui.sl(() => window.__sl.current().canvas.versions.length === 2), 'the changed canvas');
+  await ui.sl(() => { window.__sl.S.mask.detect = true; window.__sl.saveSettings(); });      // "Let your local model spot names" switched on
+  app.model.requests.length = 0;
+  await ui.say('say: Is the letter polite?');
+  await ui.reply(/polite/);
+  assert.deepEqual(leaks(away(), /Janssens/), []);
+});
+
 test('passages of project files longer than the local model reads at once are read for names in full', async () => {
   await fresh();
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);

@@ -317,6 +317,8 @@ test('when the local model cannot be reached, the built-in patterns still mask a
   assert.equal(r.said, 'say: Sofie Janssens mails ⟦EMAIL-1⟧.');                        // nobody looked for names; the addresses are hidden all the same
   assert.deepEqual(leaks(r, /voorbeeld/), []);
   assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, your local model could not be reached, so only the built-in patterns were used']);
+  // the line above the folded steps says it too: it is all that shows of them
+  assert.equal(await head(), 'Masked 2 private values (your local model could not be reached)');
 });
 
 test('a chat with the local model itself is not masked', async () => {
@@ -2139,6 +2141,34 @@ test('under the mask, a local server with a small context reads a long file once
   await ui.reply(/Summarise the minutes/);
   assert.deepEqual(leaks(away(), /Janssens/), []);
   assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
+});
+
+/* ---- what came back while the local model did not look for names ---- */
+
+test('under the mask, a reply written while the local model did not look for names is read for names once it does', async () => {
+  await fresh({ local: true, set: { mask: { on: true, detect: false } } });
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Ms Janssens')(r)
+    : r.stream ? { text: /shorter/.test(r.said) ? 'A shorter invitation.' : 'Dear Ms Janssens, we would love to see you at the party on Saturday.' } : null);
+  await ui.say('Write an invitation to my neighbour Sofie Janssens for the party.');
+  await ui.reply(/Dear Ms Janssens/);
+  await ui.sl(() => { window.__sl.S.mask.detect = true; window.__sl.saveSettings(); });          // "Let your local model spot names" switched on
+  app.model.requests.length = 0;
+  await ui.say('Make it shorter.');
+  await ui.reply(/A shorter invitation/);
+  assert.deepEqual(leaks(away(), /Janssens/), []);
+});
+
+test('under the mask, a work plan made while the local model did not look for names is read for names once it does', async () => {
+  await fresh({ local: true, set: { mask: { on: true, detect: false }, planMode: true, planReview: true } });
+  const plan = { title: 'Mails for Ms Janssens', steps: [{ title: 'Write the first mail to Ms Janssens' }, { title: 'Write the second mail to Ms Janssens' }] };
+  app.model.script(planner(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Ms Janssens')(r) : null, plan));
+  await ui.say('Write two mails for my neighbour Sofie Janssens.');
+  await planIs(/not started$/);
+  await ui.sl(() => { window.__sl.S.mask.detect = true; window.__sl.saveSettings(); });
+  app.model.requests.length = 0;
+  await planButton('Start').click();
+  await planIs(/2 of 2 done$/);
+  assert.deepEqual(leaks(away(), /Janssens/), []);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
