@@ -346,6 +346,32 @@ test('the sealed secrets are sealed again only when they change, and a notice te
   assert.deepEqual(out.otherKey, [4, 2001, 1], 'another key seals anew; the notice is not told again');
 });
 
+test('a changed address is sealed into the vault of this browser at once, and no write of the vault puts back one that a lock took away or sealed anew', LIMIT, () => {
+  const out = device(`
+    const { forgetKey, removeVault } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core/vault.js')).href)});
+    // The address of the local model in the vault of this browser, opened with key; false when it cannot be opened with it.
+    const inVault = async key => { try { return (await seal.unseal(JSON.parse(store.get(LS_VAULT)), key)).localUrl; } catch { return false; } };
+    const soon = () => new Promise(done => setTimeout(done, 50));          // less than the moment other changes wait
+    const key = await lockOn(); await settled();
+    // The address changes: the vault has it at once, as unlocking takes it from there.
+    S.localUrl = 'https://changed.example.test/v1'; saveSettings(); await soon();
+    out.atOnce = await inVault(key);
+    // Another address, and while it is being sealed the key goes, and the vault with it (as a passphrase set on another
+    // device takes them, core/sync.js relock): the vault does not come back.
+    S.localUrl = 'https://forgotten.example.test/v1'; saveSettings(); await Promise.resolve();
+    forgetKey(); removeVault(); await settled();
+    out.gone = !store.has(LS_VAULT);
+    // Unlocked again; another address, and while it is being sealed a passphrase is set here, which seals the vault anew
+    // (ui/lock.js enableLock): the vault still opens with the new key.
+    app.vaultKey = key; saveSettings(); await settled();
+    const other = await keyFor('another made-up passphrase'), anew = JSON.stringify(await seal.seal({ localUrl: 'sealed anew' }, other.key));
+    S.localUrl = 'https://replaced.example.test/v1'; saveSettings(); await Promise.resolve();
+    app.vaultKey = other.key; S.lock = other.lock; store.set(LS_VAULT, anew); await settled();
+    out.opensWithNewKey = (await inVault(other.key)) !== false;
+  `);
+  assert.deepEqual(out, { atOnce: 'https://changed.example.test/v1', gone: true, opensWithNewKey: true });
+});
+
 test('sync with a pretend server: saved passwords are merged on mix, take and keep, sent back when the server lacks some, left alone on relock, and dropped when encryption goes off', LIMIT, () => {
   const out = device(`
     const T0 = ${Date.UTC(2026, 11, 8, 12)}, DAY = 86400000;

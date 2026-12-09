@@ -383,6 +383,55 @@ test('addresses changed in the readable settings of this browser while it is loc
     keysSentTo: ['added.example.test Bearer sk-test-added-key', 'model.example.test Bearer sk-test-model-key'] });
 });
 
+test('an address changed just before the page is reloaded is the one the app has once it is unlocked again, and the one the server gets', async () => {
+  // The local model and an added AI are the pretend model of this stack at made-up addresses. Each address is changed in
+  // Settings, as a person changes it, and the page is reloaded straight after: from the change on, nothing that the page
+  // would do 100 ms or more later is done (its timers are held), as when it is reloaded or closed at once.
+  await pretendAIs(/^https:\/\/(first|second)\.example\.test\//);
+  const at = host => `https://${host}.example.test/v1`, name = 'Reloaded AI';
+  await a.sl(async ({ first, name }) => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.localUrl = first; S.localKey = '';
+    S.services = [...(S.services || []), { id: 'own-reload1', name, base: first }]; S.keys['own-reload1'] = 'sk-test-reload-key';
+    placeServices(); window.__sl.saveSettings();
+  }, { first: at('first'), name });
+  await inStep(a); await sleep(1000);                       // the vault of this browser is written a moment later
+  const changes = {
+    'of the local model': async () => {
+      await a.sl(() => window.__sl.openSettingsTab('models'));
+      await a.page.fill('#fLocal', at('second')); await a.page.click('#check-local');
+    },
+    'of an added AI': async () => {
+      await a.sl(() => window.__sl.openSettingsTab('models'));
+      await a.page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
+      await a.page.getByRole('menuitem', { name: 'Change address', exact: true }).click();
+      await a.page.fill('#svcEdit', at('second')); await a.page.press('#svcEdit', 'Enter');
+    },
+  };
+  const ofThem = s => ({ local: s.localUrl, added: ((s.services || []).find(x => x.id === 'own-reload1') || {}).base });
+  const here = () => a.sl(() => { const S = window.__sl.S; return { localUrl: S.localUrl, services: S.services }; }).then(ofThem);
+  const seen = {}, expected = {};
+  for (const [what, change] of Object.entries(changes)) {
+    await a.page.evaluate(() => { const later = window.setTimeout; window.setTimeout = (f, ms, ...rest) => ms >= 100 ? 0 : later(f, ms, ...rest); });
+    const was = await here();
+    await change();
+    await until(`the new address ${what} saved`, async () => JSON.stringify(await here()) !== JSON.stringify(was));
+    const now = await here();
+    await sleep(500);
+    await a.page.reload(); await unlock(a.page); await inStep(a);
+    seen[what] = { here: await here(), server: ofThem(await openVault(await serverRecord())) };
+    expected[what] = { here: now, server: now };
+  }
+  await a.sl(async () => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = S.services.filter(s => s.id !== 'own-reload1'); delete S.keys['own-reload1']; delete S.models['own-reload1']; delete S.models.local;
+    S.localUrl = ''; placeServices(); window.__sl.saveSettings();
+  });
+  await inStep(a); await inStep(b);
+  assert.deepEqual(seen, expected);
+  assert.deepEqual(Object.values(expected).map(x => x.here), [{ local: at('second'), added: at('first') }, { local: at('second'), added: at('second') }]);
+});
+
 test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {
   for (const via of ['pull', 'push']) {
     const t = Date.now(), gone = { id: 'cgone' + t, title: 'Deleted on B, ' + via }, added = { id: 'cadded' + t, title: 'Added on B, ' + via };
