@@ -12,6 +12,7 @@ import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
+import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
 import { carriedBack, deleteApplies, deletedHere, hasPasswords, isChat, keysOfBoth, localChatWins, lockTag, mergePasswords, mergesOnKeep, projectsAfterPull,
   secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-merge.js';
 
@@ -28,8 +29,9 @@ if (typeof meta.lockSeen !== 'string') meta.lockSeen = lockTag(S);
 const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
 // on: this account syncs. busy: a pull or a push is under way, and again: another one was asked for meanwhile.
 // pulled: a pull has succeeded since the page loaded. carry: the chats this device had before it joined an
-// encrypted account, kept until it is unlocked.
-let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [];
+// encrypted account, kept until it is unlocked. kept: the secrets it held when another device changed the lock, kept
+// aside (out of the settings) until it is unlocked.
+let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [], kept = null;
 const toldTooBig = new Set();
 
 const sigOf = c => signature(lockTag(S), c);
@@ -77,16 +79,22 @@ const allButPasswords = ({ passwords, ...rest }) => rest;
 // Takes the server's settings in place of this device's. S is changed, never replaced: every part of the app holds
 // on to it. mix: the keys only this device has are kept. The saved passwords are merged, not taken, when the server's
 // vault opened here. Says whether the server's copy lacks something of that merge, so that it has to go up again.
+// The vault is opened before anything here changes, and nothing is taken (null) when the app was locked meanwhile, or
+// when encryption was turned off or the passphrase changed here: Lock now seals the secrets as they are at the click, so
+// they may not have been emptied by the readable settings yet, what the vault holds may not land in the locked app, and
+// the server's lock may not undo the one set here. Only the key of the lock this device has can open the vault
+// (mergesOnKeep says when): a relock has nothing to wait for.
 async function takeSettings(theirs, mix) {
-  const mine = secretsOf(S), { values, vault, lockOff } = settingsToTake(S, theirs);
+  const lock = S.lock, opened = theirs.vault && app.vaultKey && mergesOnKeep(theirs.lock, lock) ? await open({ enc: theirs.vault }) : null;
+  if (paused() || S.lock !== lock) return null;
+  const mine = secretsOf(S), { values, lockOff } = settingsToTake(S, theirs);
   let sendBack = false;
   if (lockOff) delete S.lock;
   Object.assign(S, values);
   if (S.lock) {
-    const opened = vault && app.vaultKey ? await open({ enc: vault }) : null;
     Object.assign(S, allButPasswords(secretsToUse(opened, mine)));
-    // Not when the app was locked while the vault was being opened: saved passwords are not kept while it is locked.
-    if (opened && app.vaultKey) sendBack = mergeSaved(opened).sendBack;
+    // A vault sealed by an older version, without the addresses, is sealed again with them by the push after this pull.
+    if (opened) sendBack = mergeSaved(opened).sendBack || !hasAddresses(opened);
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
@@ -141,19 +149,40 @@ function takeCarried() {
 // Encryption was turned on, or the passphrase changed, on another device. This device takes the new lock and forgets
 // what it holds, which was not sealed with that passphrase: the key, and the chats and projects in memory and in this
 // browser. They come back from the server once it is unlocked. first: this device had not synced yet; the chats it
-// had are kept aside and merged after unlocking.
+// had are kept aside and merged after unlocking. Its secrets are kept aside too, so that the settings anyone at the
+// locked device can read hold none, and come back once it is unlocked (takeKept); a second relock before that keeps
+// what the first kept.
 async function relock(theirs, first) {
   if (first) carry = app.chats.filter(syncable);
   await takeSettings(theirs, false);
+  // A device that never synced has no addresses of its own: those the server sent stand in until the vault is opened,
+  // and stay when it holds none (sealed by an older version), so that it does not send its own empty ones to every device.
+  if (first) Object.assign(S, addressesIn(theirs));
   forgetKey(); app.chats = []; app.projects = []; app.currentId = null;
+  const empty = emptySecrets(S);
+  if (!kept) kept = Object.fromEntries(Object.keys(empty).map(k => [k, S[k]]));
+  Object.assign(S, empty);
   dropLocalCopy();
   Object.assign(meta, { since: 0, sig: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
+}
+
+// Unlocked after a relock: the secrets this device kept aside come back, under what was put here since. The settings
+// of the server are then taken as on a first sync ('mix'): the keys only this device has stay, and the saved passwords
+// of both are merged. They are written to this browser at once (sealed with the new key), also when that pull fails.
+function takeKept() {
+  if (!kept) return;
+  const { keys, passwords, ...rest } = kept;
+  kept = null;
+  Object.assign(S, rest, { keys: keysOfBoth(keys, S.keys) });
+  if (passwords) S.passwords = mergePasswords(passwords, S.passwords, Date.now()).passwords;
+  writeSettingsLocal();
 }
 
 // The work of a pull: what changed on the server since the last one is fetched and taken in. Says whether sync can go
 // on: not after a relock, when this device has to be unlocked with the new passphrase first, nor when the app was
 // locked while the pull was under way.
 async function takeNews() {
+  takeKept();
   const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
   // Locked while the answer was on its way: nothing sealed in it can be opened now. None of it is taken and since stays,
   // so that the pull that unlocking starts asks for all of it again.
@@ -175,12 +204,18 @@ async function takeNews() {
       // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
       // also when they are the very settings this device sent last (its edit of an item is newer than the one another
       // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-      const sendBack = await takeSettings(theirs, verdict === 'mix'), now = setSig();
-      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
-      // The screen is drawn again in every case: the settings hold new objects now. Whether they came back as this
-      // device had them (as its own do on the pull after its push) is told along: that is no news, and the offer to
-      // undo a change in Settings stays.
-      emit('settings-replaced', now === was); changed = true;
+      const sendBack = await takeSettings(theirs, verdict === 'mix');
+      // Locked while the vault was being opened: nothing was taken, and nothing is marked as taken.
+      if (paused()) { setState('locked'); return false; }
+      // null: the lock here changed meanwhile, and the settings here stay, to go up with the next push. Otherwise they
+      // were taken, and the screen is drawn again in every case: the settings hold new objects now. Whether they came
+      // back as this device had them (as its own do on the pull after its push) is told along: that is no news, and the
+      // offer to undo a change in Settings stays.
+      if (sendBack !== null) {
+        const now = setSig();
+        if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
+        emit('settings-replaced', now === was); changed = true;
+      }
     }
     meta.lockSeen = lockTag(theirs);
   }

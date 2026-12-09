@@ -1,9 +1,11 @@
 'use strict';
 // Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
-// does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
-// middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app.
+// does not send its settings over the lock, and no copy that can be read ever holds a saved password. Addresses changed
+// where the server can read them take no key elsewhere: the devices keep those sealed in the vault. Lock now in the
+// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once the
+// device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that was
+// typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -50,13 +52,21 @@ const serverRecord = async () => (await api('GET', '/sync?since=0')).settings ||
 // sealing): the names of the items and the number of deletions. null when the settings have no vault.
 const keys = new Map();
 async function vaultIn(rec) {
-  const d = rec && rec.data;
-  if (!d || !d.lock || !d.vault) return null;
-  const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
-  if (!keys.has(d.lock.salt)) keys.set(d.lock.salt, await seal.deriveKey(PASS, d.lock.salt));
-  const p = (await seal.unseal(d.vault, keys.get(d.lock.salt))).passwords || { items: [], gone: [] };
+  const v = await openVault(rec);
+  if (!v) return null;
+  const p = v.passwords || { items: [], gone: [] };
   return { items: p.items.map(x => x.name), gone: p.gone.length };
 }
+// Everything the vault of the server's settings (rec) holds, opened with the passphrase. null when there is no vault.
+// sealWith: x sealed with the passphrase and the salt of a lock, as a device seals it (with the app's own sealing).
+const sealing = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+async function keyOf(salt) { if (!keys.has(salt)) keys.set(salt, await (await sealing()).deriveKey(PASS, salt)); return keys.get(salt); }
+async function openVault(rec) {
+  const d = rec && rec.data;
+  if (!d || !d.lock || !d.vault) return null;
+  return (await sealing()).unseal(d.vault, await keyOf(d.lock.salt));
+}
+const sealWith = async (x, salt) => (await sealing()).seal(x, await keyOf(salt));
 const onServer = async () => vaultIn(await serverRecord());
 // The names of the saved passwords a device holds, and how many deletions it keeps.
 const held = u => u.sl(async () => { const P = await import('/app/core/passwords.js'), S = window.__sl.S;
@@ -90,15 +100,33 @@ async function sentWith(n, ok) {
   });
 }
 // The passphrase is asked on a page (it is locked), and given.
-async function unlock(page) {
+async function unlock(page, pass = PASS) {
   await page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 20000 });
-  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.fill('#ulPass', pass); await page.click('#ulGo');
   await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
 }
 // Everything in a device's browser storage, and every file in the data folder of the server that holds this text.
 const storageOf = u => u.sl(() => Object.keys(localStorage).map(k => k + '=' + localStorage.getItem(k)).join('\n'));
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const where = text => files(app.dataDir).filter(f => fs.readFileSync(f, 'utf8').includes(text)).map(f => path.relative(app.dataDir, f));
+// AIs at made-up addresses (hosts): on both devices, every request to them is answered by the pretend local model of
+// this stack. seen(u, request, url) is told of each request first; when it gives a function, the request waits and that
+// function answers it (with the pretend model, or with { body } when given).
+async function pretendAIs(hosts, seen = () => null) {
+  for (const u of [a, b]) await u.ctx.route(hosts, async r => {
+    const req = r.request(), url = new URL(req.url());
+    if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const answer = async ({ body } = {}) => {
+      if (body) return r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+      const res = await u.ctx.request.fetch(app.url + 'local' + url.pathname + url.search, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined });
+      await r.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+    };
+    const later = seen(u, req, url);
+    if (later) later(answer); else await answer().catch(() => {});
+  });
+}
+// The ids of the fields of a page that hold text.
+const fieldsWith = (u, text) => u.sl(text => [...document.querySelectorAll('input, textarea')].filter(f => f.value.includes(text)).map(f => f.id), text);
 
 /* ================= encryption on, on A and B ================= */
 
@@ -201,6 +229,67 @@ test('a device that missed encryption being turned on takes the lock instead of 
   assert.deepEqual((await onServer()).items.sort(), items);
 });
 
+// The local model and an added AI at made-up addresses, with their keys, put on A (add), or gone again; and the addresses
+// a device holds of them.
+const ours = add => a.sl(async add => {
+  const { S, placeServices } = await import('/app/core/settings.js');
+  S.services = (S.services || []).filter(s => s.id !== 'own-mine1'); delete S.keys['own-mine1']; delete S.models['own-mine1']; delete S.models.local;
+  S.localUrl = add ? 'https://local.example.test/v1' : ''; S.localKey = add ? 'sk-test-local-key' : '';
+  if (add) { S.services.push({ id: 'own-mine1', name: 'My AI', base: 'https://mine.example.test/v1' }); S.keys['own-mine1'] = 'sk-test-mine-key'; }
+  placeServices(); window.__sl.saveSettings();
+}, add);
+const addresses = u => u.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
+const OURS = { local: 'https://local.example.test/v1', added: ['https://mine.example.test/v1'] };
+
+test('addresses changed in the readable settings on the server, without the passphrase, send no key elsewhere: the devices keep those of the vault', async () => {
+  // Someone who can write the readable settings of the account (with a stolen session, or in the data files of the
+  // server) but has no passphrase points the local model and an added AI at an address of theirs. The local model and
+  // the AI are the pretend model of this stack at made-up addresses; every request to them and to the other address is noted.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(local|mine|elsewhere)\.example\.test\//, (u, req, url) => { asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  const kept = OURS;
+  await ours(true);
+  await inStep(a); await inStep(b);
+  assert.deepEqual([await addresses(a), await addresses(b)], [kept, kept], 'both devices have them');
+  // The readable settings changed on the server: the addresses only; the lock and the vault stay as they were.
+  const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1';
+  const changed = await api('PUT', '/settings', { data: { ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  assert.ok(changed.rev > rec.rev);
+  await inStep(a); await inStep(b);
+  // The devices ask the AIs for their models, as at every start and unlock: with the key of each.
+  asked.length = 0;
+  for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
+  const seen = { a: await addresses(a), b: await addresses(b), asked: [...new Set(asked)].sort() };
+  // The lists of models changed on both devices: they go up from both first. B would otherwise send its settings, with
+  // the AIs of this test, over those that A sends without them.
+  await inStep(a); await inStep(b); await inStep(a);
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { a: kept, b: kept, asked: ['local.example.test Bearer sk-test-local-key', 'mine.example.test Bearer sk-test-mine-key'] });
+  const none = { local: '', added: [] };
+  assert.deepEqual([await addresses(a), await addresses(b)], [none, none], 'the AIs of this test are gone again');
+});
+
+test('a vault sealed by an older version holds no addresses: those changed where the server can read them take no key elsewhere either, and the vault gets them again', async () => {
+  // As above, but the vault next to the changed addresses is one that an older version sealed, without them: after an
+  // update, or put back by someone who kept the server's data from before.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(local|mine|elsewhere)\.example\.test\//, (u, req, url) => { asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  await ours(true);
+  await inStep(a); await inStep(b);
+  const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1', { localUrl, services, ...older } = await openVault(rec);
+  assert.ok(localUrl && services, 'the vault of this version holds the addresses');
+  const vault = await sealWith(older, rec.data.lock.salt);
+  await api('PUT', '/settings', { data: { ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  await inStep(a); await inStep(b);
+  asked.length = 0;
+  for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
+  const v = await openVault(await serverRecord());
+  const seen = { a: await addresses(a), b: await addresses(b), asked: [...new Set(asked)].sort(), vault: { local: v.localUrl, added: (v.services || []).map(s => s.base) } };
+  await inStep(a); await inStep(b); await inStep(a);
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { a: OURS, b: OURS, asked: ['local.example.test Bearer sk-test-local-key', 'mine.example.test Bearer sk-test-mine-key'], vault: OURS });
+});
+
 /* ================= Lock now while work is on its way ================= */
 
 // Lock now on device u (Settings › Security); the passphrase is asked.
@@ -224,6 +313,124 @@ async function chatsOnServer() {
   for (const c of r.chats) names.push(c.data.enc ? (await seal.unseal(c.data.enc, keys.get(salt))).title : c.data.title);
   return { titles: names.sort(), deleted: r.deleted };
 }
+
+test('no field of the page keeps the passphrase: not once it was chosen, typed to unlock or typed anew and discarded, nor while the app is locked', async () => {
+  // A chose it in the editor when encryption was turned on; B typed it to unlock, last after its reload. A dialog that
+  // closed sends its close a moment later: a short wait first.
+  const settled = () => sleep(300);
+  await settled();
+  assert.deepEqual([await fieldsWith(a, PASS), await fieldsWith(b, PASS)], [[], []], 'unlocked');
+  await lockNow(a);
+  assert.deepEqual(await fieldsWith(a, PASS), [], 'locked: someone at the device finds it nowhere in the page');
+  await unlock(a.page); await settled();
+  assert.deepEqual(await fieldsWith(a, PASS), [], 'unlocked again');
+  // Change passphrase, with a new one typed twice and then discarded: it is in no field either, and the passphrase stays.
+  const other = 'another made-up passphrase';
+  await a.sl(() => window.__sl.openSettingsTab('security'));
+  await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+  await a.page.fill('#ed-p1', other); await a.page.fill('#ed-p2', other);
+  await a.page.click('#edCancel'); await a.page.waitForSelector('#confirm[open]'); await a.page.click('#cfYes');
+  await a.page.waitForFunction(() => !document.getElementById('editor').open); await settled();
+  assert.deepEqual(await fieldsWith(a, other), [], 'discarded');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  assert.equal((await serverRecord()).data.lock.salt, await a.sl(() => window.__sl.S.lock.salt), 'the lock is the one of the account');
+});
+
+test('a device that opens locked keeps the chat model chosen on a service with a key: while locked, once unlocked and on the server', async () => {
+  // DeepSeek, with a key: it is sealed in the vault with the other keys, so the page opens without it.
+  await a.use('deepseek', 'deepseek-v4-pro');
+  await inStep(a);
+  const choice = () => a.sl(() => `${window.__sl.S.provider} ${window.__sl.S.model}`);
+  await a.page.reload();
+  await a.page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 20000 });
+  await sleep(1500);                                        // what the page checks as it opens has had the time
+  const locked = await choice();
+  await unlock(a.page);
+  await inStep(a);
+  const { provider, model } = (await serverRecord()).data;
+  assert.deepEqual({ locked, unlocked: await choice(), server: `${provider} ${model}` },
+    { locked: 'deepseek deepseek-v4-pro', unlocked: 'deepseek deepseek-v4-pro', server: 'deepseek deepseek-v4-pro' });
+});
+
+test('addresses changed in the readable settings of this browser while it is locked take no key elsewhere once it is unlocked', async () => {
+  // Someone at the locked device (or a program that can write its storage) points the local model and an added AI at
+  // an address of theirs, in the settings this browser keeps readable; the page is loaded again and its owner unlocks
+  // it. The AIs are the pretend model of this stack at made-up addresses; every request of A to them is noted.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(model|added|theirs)\.example\.test\//, (u, req, url) => { if (u === a) asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  const ours = add => a.sl(async add => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = (S.services || []).filter(s => s.id !== 'own-added1'); delete S.keys['own-added1']; delete S.models['own-added1']; delete S.models.local;
+    S.localUrl = add ? 'https://model.example.test/v1' : ''; S.localKey = add ? 'sk-test-model-key' : '';
+    if (add) { S.services.push({ id: 'own-added1', name: 'Added AI', base: 'https://added.example.test/v1' }); S.keys['own-added1'] = 'sk-test-added-key'; }
+    placeServices(); window.__sl.saveSettings();
+  }, add);
+  const addresses = () => a.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
+  await ours(true); await inStep(a);
+  await lockNow(a);
+  await a.sl(theirs => {
+    const k = `sleutel.u.${localStorage.getItem('sleutel.account')}.settings.v1`, set = JSON.parse(localStorage.getItem(k));
+    set.localUrl = theirs; set.services = set.services.map(s => ({ ...s, base: theirs }));
+    localStorage.setItem(k, JSON.stringify(set));
+  }, 'https://theirs.example.test/v1');
+  await a.page.reload();
+  await unlock(a.page);
+  await sleep(1500);                                        // once unlocked, the models are asked for, with the keys
+  // Locked, the page asked without a key (the keys are sealed): that is no secret. With a key, only the right addresses.
+  const seen = { addresses: await addresses(), keysSentTo: [...new Set(asked.filter(x => !/\(no key\)$/.test(x)))].sort() };
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { addresses: { local: 'https://model.example.test/v1', added: ['https://added.example.test/v1'] },
+    keysSentTo: ['added.example.test Bearer sk-test-added-key', 'model.example.test Bearer sk-test-model-key'] });
+});
+
+test('an address changed just before the page is reloaded is the one the app has once it is unlocked again, and the one the server gets', async () => {
+  // The local model and an added AI are the pretend model of this stack at made-up addresses. Each address is changed in
+  // Settings, as a person changes it, and the page is reloaded straight after: from the change on, nothing that the page
+  // would do 100 ms or more later is done (its timers are held), as when it is reloaded or closed at once.
+  await pretendAIs(/^https:\/\/(first|second)\.example\.test\//);
+  const at = host => `https://${host}.example.test/v1`, name = 'Reloaded AI';
+  await a.sl(async ({ first, name }) => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.localUrl = first; S.localKey = '';
+    S.services = [...(S.services || []), { id: 'own-reload1', name, base: first }]; S.keys['own-reload1'] = 'sk-test-reload-key';
+    placeServices(); window.__sl.saveSettings();
+  }, { first: at('first'), name });
+  await inStep(a); await sleep(1000);                       // the vault of this browser is written a moment later
+  const changes = {
+    'of the local model': async () => {
+      await a.sl(() => window.__sl.openSettingsTab('models'));
+      await a.page.fill('#fLocal', at('second')); await a.page.click('#check-local');
+    },
+    'of an added AI': async () => {
+      await a.sl(() => window.__sl.openSettingsTab('models'));
+      await a.page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
+      await a.page.getByRole('menuitem', { name: 'Change address', exact: true }).click();
+      await a.page.fill('#svcEdit', at('second')); await a.page.press('#svcEdit', 'Enter');
+    },
+  };
+  const ofThem = s => ({ local: s.localUrl, added: ((s.services || []).find(x => x.id === 'own-reload1') || {}).base });
+  const here = () => a.sl(() => { const S = window.__sl.S; return { localUrl: S.localUrl, services: S.services }; }).then(ofThem);
+  const seen = {}, expected = {};
+  for (const [what, change] of Object.entries(changes)) {
+    await a.page.evaluate(() => { const later = window.setTimeout; window.setTimeout = (f, ms, ...rest) => ms >= 100 ? 0 : later(f, ms, ...rest); });
+    const was = await here();
+    await change();
+    await until(`the new address ${what} saved`, async () => JSON.stringify(await here()) !== JSON.stringify(was));
+    const now = await here();
+    await sleep(500);
+    await a.page.reload(); await unlock(a.page); await inStep(a);
+    seen[what] = { here: await here(), server: ofThem(await openVault(await serverRecord())) };
+    expected[what] = { here: now, server: now };
+  }
+  await a.sl(async () => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = S.services.filter(s => s.id !== 'own-reload1'); delete S.keys['own-reload1']; delete S.models['own-reload1']; delete S.models.local;
+    S.localUrl = ''; placeServices(); window.__sl.saveSettings();
+  });
+  await inStep(a); await inStep(b);
+  assert.deepEqual(seen, expected);
+  assert.deepEqual(Object.values(expected).map(x => x.here), [{ local: at('second'), added: at('first') }, { local: at('second'), added: at('second') }]);
+});
 
 test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {
   for (const via of ['pull', 'push']) {
@@ -265,6 +472,69 @@ test('a device locked while its pull or its push is on its way takes the whole a
   }
 });
 
+test('Lock now while a pull opens the vault of settings another device changed loses no key: the locked app holds none, and once unlocked this device, the server and the other device keep them all', async () => {
+  // A key, the key of the local model and a memory, all made up, on A; B takes them in.
+  const made = { key: 'AIza-test-pull-lock', localKey: 'sk-test-local-pull-lock', memory: 'A made-up memory of the pull' };
+  const secretsOf = v => ({ key: (v.keys || {}).gemini || '', localKey: v.localKey || '', memory: ((v.memory || {}).items || []).some(x => x.text === made.memory) });
+  const holds = u => u.sl(() => { const S = window.__sl.S; return { keys: S.keys, localKey: S.localKey, memory: S.memory }; }).then(secretsOf);
+  const kept = { key: made.key, localKey: made.localKey, memory: true }, none = { key: '', localKey: '', memory: false };
+  const secrets = (u, add) => u.sl(([m, add]) => {
+    const S = window.__sl.S;
+    S.memory.items = S.memory.items.filter(x => x.text !== m.memory);
+    if (add) { S.keys.gemini = m.key; S.localKey = m.localKey; S.memory.items.push({ id: 'mpull', text: m.memory, at: Date.now() }); }
+    else { delete S.keys.gemini; S.localKey = ''; }
+    window.__sl.saveSettings();
+  }, [made, add]);
+  await secrets(a, true);
+  await inStep(a); await inStep(b);
+  assert.deepEqual(await holds(b), kept, 'B has them');
+  // A changes a setting that is no secret. On B, the opening of the vault that comes with it is held until the test
+  // lets it go (as on a slow phone, or with a large vault), and Lock now is clicked meanwhile.
+  const hint = await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); return sl.S.fileHint; });
+  await inStep(a);
+  await b.page.evaluate(() => {
+    const real = SubtleCrypto.prototype.decrypt;
+    let go; const gate = new Promise(r => { go = r; });
+    window.__opening = 0; window.__letOpen = () => { SubtleCrypto.prototype.decrypt = real; go(); };
+    SubtleCrypto.prototype.decrypt = async function (...x) { window.__opening++; await gate; return real.apply(this, x); };
+  });
+  await b.page.evaluate(() => { window.__sl.sync.pull(); });
+  await until('the vault being opened on B', () => b.page.evaluate(() => window.__opening > 0));
+  await lockNow(b);
+  await b.page.evaluate(() => window.__letOpen());
+  await sleep(1500);
+  const locked = { secrets: await holds(b), fields: [...await fieldsWith(b, made.key), ...await fieldsWith(b, made.localKey)] };
+  await unlock(b.page);
+  await inStep(b); await inStep(a);
+  const seen = { locked, b: await holds(b), server: secretsOf(await openVault(await serverRecord())), a: await holds(a),
+    hint: [await b.sl(() => window.__sl.S.fileHint), (await serverRecord()).data.fileHint] };
+  await secrets(a, false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { locked: { secrets: none, fields: [] }, b: kept, server: kept, a: kept, hint: [hint, hint] },
+    'nothing of the vault is put into the locked app, and the keys sealed at the click come back: none is sent up empty');
+});
+
+test('Lock now keeps the models taken from the list of OpenRouter, and the chat model chosen among them: here, on the server and on the other device', async () => {
+  // OpenRouter with its key, and a model of its list taken next to the one it comes with, as Models & keys does it.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#key-openrouter', 'sk-test-openrouter'); await a.page.click('#check-openrouter');
+  await until('OpenRouter added', () => a.sl(() => window.__sl.S.keys.openrouter === 'sk-test-openrouter'));
+  await a.page.fill('#svcRouterModel', 'deepseek/deepseek-v4-pro'); await a.page.click('#svcRouterAdd');
+  await until('the model taken from the list', () => a.sl(() => (window.__sl.S.models.openrouter || []).some(m => m.id === 'deepseek/deepseek-v4-pro')));
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await a.use('openrouter', 'deepseek/deepseek-v4-pro');
+  await inStep(a); await inStep(b);
+  const state = u => u.sl(() => { const S = window.__sl.S; return { models: (S.models.openrouter || []).map(m => m.id), chat: `${S.provider} ${S.model}` }; });
+  const kept = { models: ['moonshotai/kimi-k3.1-pro', 'deepseek/deepseek-v4-pro'], chat: 'openrouter deepseek/deepseek-v4-pro' };
+  assert.deepEqual([await state(a), await state(b)], [kept, kept], 'A and B have them');
+  await lockNow(a);
+  await unlock(a.page);
+  await sleep(1500);                                        // once unlocked, the models are asked for again
+  await inStep(a); await inStep(b);
+  const d = (await serverRecord()).data;
+  assert.deepEqual({ a: await state(a), server: { models: ((d.models || {}).openrouter || []).map(m => m.id), chat: `${d.provider} ${d.model}` }, b: await state(b) },
+    { a: kept, server: kept, b: kept });
+});
+
 test('a check of a key that ends after Lock now saves nothing: no false notice is shown, the typed key is not kept, and what was saved just before is kept', async () => {
   await a.page.evaluate(() => {
     window.__notices = [];
@@ -299,6 +569,195 @@ test('a check of a key that ends after Lock now saves nothing: no false notice i
       `${when}: unlocked, the typed key is not back and not saved, and the chat saved just before the lock is there`);
     await a.page.evaluate(() => document.getElementById('settings').close());
   }
+});
+
+test('Lock now while an added AI is checked or asked about a new key, a new address or itself saves nothing, also when the app is unlocked again before the answer: no false notice is shown, and what was saved stays', async () => {
+  // The added AIs are the pretend model of this stack, at made-up addresses. A question of A is held until the test
+  // lets it go, and answered then.
+  const waiting = []; let holdIf = () => false, body = null;
+  await pretendAIs(/^https:\/\/ai[23]?\.example\.test\//, (u, req, url) => {
+    if (u !== a || !holdIf(url, req.headers())) return null;
+    const given = body;
+    return answer => waiting.push(() => answer(given ? { body: given } : {}));
+  });
+  await a.page.evaluate(() => {
+    if (window.__notices) return;
+    window.__notices = [];
+    new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) window.__notices.push(t); })
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#svcOwnAddress', 'https://ai.example.test/v1'); await a.page.fill('#svcOwnName', 'Example AI'); await a.page.fill('#svcOwnKey', 'sk-test-own-saved');
+  await a.page.click('#svcOwnAdd');
+  await until('Example AI added', () => a.sl(() => (window.__sl.S.services || []).some(s => s.name === 'Example AI')));
+  const id = await a.sl(() => window.__sl.S.services.find(s => s.name === 'Example AI').id);
+  const saved = () => a.sl(id => { const S = window.__sl.S; return { services: S.services.map(s => `${s.name} ${s.base}`), key: S.keys[id] || '',
+    models: (S.models[id] || []).map(m => m.id) }; }, id);
+  const was = await saved();
+  const edit = async (entry, value) => {
+    await a.page.getByRole('button', { name: 'Options for Example AI', exact: true }).click();
+    await a.page.getByRole('menuitem', { name: entry, exact: true }).click();
+    await a.page.fill('#svcEdit', value); await a.page.press('#svcEdit', 'Enter');
+  };
+  // [which request is held, what asks, what it is answered with]. The check is first: once unlocked, the models of the
+  // AI are asked for again, with the same key.
+  const asks = {
+    'a check': [(url, h) => url.host === 'ai.example.test' && /sk-test-own-saved/.test(h.authorization || ''),
+      () => a.page.locator(`#setMine [data-svc="${id}"]`).getByRole('button', { name: 'Check', exact: true }).click(),
+      { object: 'list', data: [{ id: 'made-up-model-of-the-check', object: 'model' }] }],
+    'a new key': [(url, h) => /sk-test-own-new/.test(h.authorization || ''), () => edit('Replace key', 'sk-test-own-new')],
+    'a new address': [url => url.host === 'ai3.example.test', () => edit('Change address', 'https://ai3.example.test/v1')],
+    'an AI being added': [url => url.host === 'ai2.example.test', async () => {
+      await a.page.fill('#svcOwnAddress', 'https://ai2.example.test/v1'); await a.page.fill('#svcOwnName', 'Second AI'); await a.page.fill('#svcOwnKey', 'sk-test-own-second');
+      await a.page.click('#svcOwnAdd');
+    }],
+  };
+  const seen = {}, expected = {};
+  // The answer comes while the app is locked, or once it was unlocked again (the models of the AI are then asked for
+  // anew, with the saved key, and answered at once).
+  for (const [what, [hold, ask, answer = null]] of Object.entries(asks)) for (const unlockedFirst of [false, true]) {
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    holdIf = hold; body = answer; await ask();
+    await until('the question on its way', async () => waiting.length === 1);
+    holdIf = () => false;
+    await a.sl(() => { window.__notices.length = 0; });
+    await lockNow(a);
+    if (unlockedFirst) { await unlock(a.page); await sleep(1500); }
+    for (const go of waiting.splice(0)) await go();
+    await sleep(1500);
+    // Lock now may say Key not saved; nothing else is told, and the app holds none of the answer.
+    const told = await a.sl(() => window.__notices.filter(t => t !== 'Key not saved'));
+    if (unlockedFirst) {
+      seen[what + ', unlocked before the answer'] = { notices: told, ...await saved() };
+      expected[what + ', unlocked before the answer'] = { notices: [], ...was };
+      continue;
+    }
+    const locked = { notices: told, ...await saved() };
+    await unlock(a.page);
+    seen[what] = { locked, unlocked: await saved() };
+    expected[what] = { locked: { notices: [], services: was.services, key: '', models: was.models }, unlocked: was };
+  }
+  // The AI goes again, and the form is emptied.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#svcOwnAddress', ''); await a.page.fill('#svcOwnName', ''); await a.page.fill('#svcOwnKey', '');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await a.sl(async id => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = S.services.filter(s => s.id !== id); delete S.keys[id]; delete S.models[id];
+    placeServices(); window.__sl.saveSettings();
+  }, id);
+  await inStep(a);
+  assert.deepEqual(seen, expected, 'the answers that came after Lock now are not saved, and the AI keeps its address, its saved key and its models');
+});
+
+test('a key typed for an added AI and not saved: Lock now says Key not saved, and no field gets it back, locked or unlocked', async () => {
+  // An added AI with a saved key (the pretend model of this stack, at a made-up address), whose key can be replaced.
+  await pretendAIs(/^https:\/\/typed\.example\.test\//);
+  const id = 'own-typed1', services = (u, add) => u.sl(async ([id, add]) => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = (S.services || []).filter(s => s.id !== id); delete S.keys[id];
+    if (add) { S.services.push({ id, name: 'Typed AI', base: 'https://typed.example.test/v1' }); S.keys[id] = 'sk-test-typed-saved'; }
+    placeServices(); window.__sl.saveSettings();
+  }, [id, add]);
+  await services(a, true);
+  const typeIn = {
+    'the API key of Another AI': key => a.page.fill('#svcOwnKey', key),
+    'Replace key of the added AI': async key => {
+      await a.page.getByRole('button', { name: 'Options for Typed AI', exact: true }).click();
+      await a.page.getByRole('menuitem', { name: 'Replace key', exact: true }).click();
+      await a.page.fill('#svcEdit', key);
+    },
+  };
+  // Lock now, and what the toasts said meanwhile.
+  const toldAtLock = async () => {
+    await a.page.evaluate(() => {
+      const told = window.__toldAtLock = [];
+      window.__lockWatch = new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) told.push(t); });
+      window.__lockWatch.observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+    });
+    await lockNow(a);
+    await sleep(500);
+    return a.page.evaluate(() => { window.__lockWatch.disconnect(); return window.__toldAtLock; });
+  };
+  const seen = {}, expected = {};
+  for (const [where, type] of Object.entries(typeIn)) {
+    const key = 'sk-test-typed-' + Object.keys(seen).length;
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    await type(key);
+    const notices = await toldAtLock();
+    // Models & keys drawn again while the app is locked (a pull or a check does that; anyone at the device can too).
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    const locked = await fieldsWith(a, key);
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    await unlock(a.page);
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    const unlocked = await fieldsWith(a, key);
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    seen[where] = { notices, locked, unlocked }; expected[where] = { notices: ['Key not saved'], locked: [], unlocked: [] };
+  }
+  // A new address typed in Change address is no secret: Lock now does not say Key not saved about it.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.getByRole('button', { name: 'Options for Typed AI', exact: true }).click();
+  await a.page.getByRole('menuitem', { name: 'Change address', exact: true }).click();
+  await a.page.fill('#svcEdit', 'https://typed-new.example.test/v1');
+  seen['Change address of the added AI'] = { notices: await toldAtLock() };
+  expected['Change address of the added AI'] = { notices: [] };
+  await unlock(a.page);
+  await a.sl(() => window.__sl.openSettingsTab('models')); await a.page.fill('#svcOwnKey', '');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await services(a, false); await inStep(a);
+  assert.deepEqual(seen, expected);
+});
+
+test('a passphrase changed on another device closes the open Settings of this one: no key stays to be read while it is locked, and once unlocked it has its own keys back', async () => {
+  const other = 'another made-up passphrase', typed = 'sk-test-typed-at-relock', onlyHere = 'sk-test-only-on-b', shared = 'AIza-test-shared-relock';
+  // A new passphrase on A, through Settings › Security (the lock comes a moment after the editor closed), and up to the server.
+  const passphrase = async pass => {
+    const was = await a.sl(() => window.__sl.S.lock.salt);
+    await a.sl(() => window.__sl.openSettingsTab('security'));
+    await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+    await a.page.fill('#ed-p1', pass); await a.page.fill('#ed-p2', pass); await a.page.click('#edSave');
+    const salt = await until('the new lock on A', () => a.sl(was => window.__sl.S.lock.salt !== was && window.__sl.S.lock.salt, was));
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    await until('the new lock on the server', async () => { await push(a); return (await serverRecord()).data.lock.salt === salt; });
+  };
+  const keysOf = u => u.sl(() => ({ ...window.__sl.S.keys }));
+  // B has a key that A has too, and one of its own that has not gone up yet. Its Settings is open on Models & keys,
+  // with a key typed for Another AI and not saved.
+  await a.sl(k => { window.__sl.S.keys.gemini = k; window.__sl.saveSettings(); }, shared);
+  await inStep(a); await inStep(b);
+  assert.equal((await keysOf(b)).gemini, shared);
+  await b.sl(() => window.__sl.openSettingsTab('models'));
+  await b.page.fill('#svcOwnKey', typed);
+  await b.page.evaluate(() => {
+    const told = window.__toldAtRelock = [];
+    new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) told.push(t); })
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+  await passphrase(other);
+  await b.sl(k => { window.__sl.S.keys.openai = k; window.__sl.saveSettings(); }, onlyHere);
+  await pull(b);
+  await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+  await sleep(500);
+  const made = [shared, onlyHere, typed];
+  const fields = async () => (await Promise.all(made.map(k => fieldsWith(b, k)))).flat();
+  const locked = { settings: await b.sl(() => document.getElementById('settings').open), told: await b.sl(() => window.__toldAtRelock.slice()),
+    fields: await fields(), keys: await keysOf(b) };
+  await unlock(b.page, other);
+  await inStep(b); await inStep(a);
+  await b.sl(() => window.__sl.openSettingsTab('models'));
+  const unlocked = { fields: await fieldsWith(b, typed), b: await keysOf(b), a: await keysOf(a) };
+  await b.page.evaluate(() => document.getElementById('settings').close());
+  // The passphrase of the tests comes back, and the keys of this test go again.
+  await passphrase(PASS);
+  await pull(b); await unlock(b.page);
+  await b.sl(() => { const S = window.__sl.S; delete S.keys.openai; delete S.keys.gemini; window.__sl.saveSettings(); });
+  await inStep(b); await inStep(a);
+  assert.deepEqual(locked, { settings: false, told: ['Key not saved'], fields: [], keys: {} },
+    'locked: Settings closed, Key not saved told, and no key in a field or in the settings anyone at the device can read');
+  assert.deepEqual({ fields: unlocked.fields, b: [unlocked.b.gemini, unlocked.b.openai], a: [unlocked.a.gemini, unlocked.a.openai] },
+    { fields: [], b: [shared, onlyHere], a: [shared, onlyHere] },
+    'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
 });
 
 test('settings taken from a device that turned encryption off leave no password readable', async () => {

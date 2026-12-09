@@ -3,7 +3,7 @@
 
 // Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
 // the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
-import { secretsFrom, secretsIn } from './secrets.js';
+import { addressesIn, secretsFrom, secretsIn } from './secrets.js';
 
 /* ---- Has it changed here since the last sync? ---- */
 
@@ -55,8 +55,9 @@ export function settingsToTake(local, server) {
 // server's settings; the keys are copied, because the settings get other keys before these are used.
 export const secretsOf = settings => ({ ...secretsIn(settings), keys: { ...settings.keys } });
 // With encryption on, the secrets come from the vault the server sent (opened) when it could be opened here.
-// Otherwise this device keeps the ones it had (mine).
-export const secretsToUse = (opened, mine) => opened ? secretsFrom(opened) : mine;
+// Otherwise this device keeps the ones it had (mine). A vault sealed by an older version has no addresses: those of this
+// device stay then, never the ones the server can read (whoever changed those without the passphrase would get the keys).
+export const secretsToUse = (opened, mine) => opened ? { ...addressesIn(mine), ...secretsFrom(opened) } : mine;
 // For the verdict 'mix': the keys of both. Where both have a key for the same provider, the one that was taken wins.
 export const keysOfBoth = (here, taken) => ({ ...here, ...taken });
 
@@ -71,7 +72,8 @@ export const keysOfBoth = (here, taken) => ({ ...here, ...taken });
 // merged, so that settings without saved passwords stay exactly as they were.
 export const hasPasswords = x => !!x && typeof x === 'object' && 'passwords' in x;
 // On 'keep' the settings here go up over the server's. Their saved passwords first take in those of the server's vault,
-// when this device can open it: encryption is on here, with the same lock as the server's.
+// when this device can open it: encryption is on here, with the same lock as the server's. (On 'take' and 'mix' that
+// says too whether the vault is opened: with another lock there is no key here for it.)
 export const mergesOnKeep = (serverLock, localLock) => !!localLock && JSON.stringify(serverLock) === JSON.stringify(localLock);
 
 // A deletion is kept for 90 days, so that a device that was away for less than that still learns of it.

@@ -2,6 +2,7 @@
 // of the dialog that are bound to one setting each.
 import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
+import { emit } from '../core/events.js';
 import { ACCT } from '../core/storage.js';
 import { keyRefused, PIDS, PROVIDERS } from '../core/providers.js';
 import { app } from '../core/app.js';
@@ -162,12 +163,15 @@ export function paintStaticFields() {
   paintTurnOff();
   paintFields(); paintLock();
 }
-// Locked: the keys leave the fields as they left the settings, also a key that was typed and not saved, here or on the
-// card of a service, as it cannot be kept sealed, which is said. Unlocked, Settings shows the saved keys again when it opens.
+// Locked: the keys leave the fields as they left the settings, also a key that was typed and not saved, here, on the
+// card of a service or in the forms of an added AI (Another AI and its Replace key, which features/services.js draws
+// and keeps what is typed in, until it hears that the keys were emptied), as it cannot be kept sealed, which is said.
+// Unlocked, Settings shows the saved keys again when it opens.
 export function emptyKeyFields() {
-  const typed = unsavedIds().length > 0;
+  const typed = unsavedIds().length > 0 || [...document.querySelectorAll('#svcOwnKey, #svcEdit.is-key')].some(f => f.value.trim() !== '');
   discardUnsaved(); showKeys(false); paintStaticFields();
   document.querySelectorAll('#settings input.is-key, #settings input[type=password]').forEach(f => { f.value = ''; });
+  emit('keys-emptied');
   if (typed) toast('Key not saved');
 }
 // Models & keys shows what a key, an address or a service changed, where Settings shows that page: its boxes are filled

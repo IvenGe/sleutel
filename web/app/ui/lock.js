@@ -2,7 +2,7 @@
 import { $, el } from '../core/dom.js';
 import { ACCT, LS_CHATS, LS_PROJ } from '../core/storage.js';
 import { app } from '../core/app.js';
-import { S } from '../core/settings.js';
+import { placeServices, S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
@@ -65,17 +65,23 @@ async function turnLockOff() {
   saveSettings(); paintLock(); toast('Encryption is off');
 }
 // The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
-// write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, then put away, and
-// no key is left in a field of Settings (a key typed and not saved cannot be kept sealed: Key not saved said so).
+// write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, then put away
+// (showUnlock empties the fields of Settings). The lists of models stay: they are no secret (the settings that can be
+// read hold them), and the models taken from the list of OpenRouter are not asked for again once the app is unlocked.
 async function lockNow() {
   const key = app.vaultKey, vault = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
   forgetKey();
   try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal(vault, key))); }
   catch { toast('Browser storage is full. Export and delete old chats to keep saving.'); }
-  app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {}; emptyKeyFields();
+  app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
   app.currentId = null; renderAll(); paintUser(); showUnlock();
 }
+// The passphrase is asked: after Lock now, when the page opens locked, or when another device turned encryption on or
+// changed the passphrase. Settings closes, and no key is left in one of its fields to be read while locked (a key typed
+// and not saved cannot be kept sealed: Key not saved says so).
 export function showUnlock() {
+  if ($('settings').open) $('settings').close();
+  emptyKeyFields();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'); inp.value = ''; err.textContent = '';
   const go = async () => {
     err.textContent = ''; $('ulGo').disabled = true;
@@ -83,6 +89,7 @@ export function showUnlock() {
       const key = await deriveKey(inp.value, S.lock.salt); await unseal(S.lock.check, key);
       const v = JSON.parse(localStorage.getItem(LS_VAULT) || 'null'); const data = v ? await unseal(v, key) : {};
       app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; Object.assign(S, secretsFrom(data));
+      placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
       app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
       // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
       d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); SYNC.resume();
@@ -91,6 +98,8 @@ export function showUnlock() {
   };
   $('ulGo').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
   d.oncancel = e => e.preventDefault();
+  // Unlocked, or the device forgotten: the passphrase does not stay in the field of the closed dialog.
+  d.onclose = () => { inp.value = ''; };
   $('ulWipe').onclick = (SYNC.on() || ACCT) ? async () => { if (!(await confirmDialog('Forget this device?', 'This browser forgets its encrypted copy and signs you out. Your encrypted chats stay on your Sleutel server: sign in and unlock with your passphrase to get them back.', 'Forget and sign out'))) return; SYNC.forgetDevice(); } : async () => { if (!(await confirmDialog('Forget everything?', 'The encrypted chats, projects and keys on this device will be deleted. Without the passphrase there is no other way in.', 'Delete everything'))) return; localStorage.removeItem(LS_VAULT); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll(); };
   d.showModal(); inp.focus();
 }
