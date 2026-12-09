@@ -1,50 +1,268 @@
-// The editor dialog: a small form with a title, fields, and Save and Delete.
-import { $, el } from '../core/dom.js';
+// The editor dialog: a form with a title, fields, and Save and Delete. Enter saves, Esc cancels (asking first when
+// something was changed), and a check that fails says so under the field it is about.
+import { $, el, isSmall } from '../core/dom.js';
 import { pbtn } from './panel.js';
+import { showModal } from './dialog.js';
+import { confirmDialog } from './toast.js';
 
 // A field is a line of text by default. Other kinds: type 'textarea' (mono: for scripts), 'select' (options: [value,
-// label, unavailable]), 'checkbox', or an input type such as 'number'. half: two fields share a row. show(values)
-// decides whether a field is there, given what the other fields say now. Between the fields: type 'heading' starts
-// a group, type 'note' is a line of explanation. actions: [label, fn(close)] are extra buttons under the fields.
-export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, width = 500 }) {
-  const d = $('editor'), body = $('edBody'); $('edTitle').textContent = title; $('edSave').textContent = saveLabel; body.textContent = '';
+// label, unavailable]), 'checkbox', 'days' (Mon to Sun; its value is a list of day numbers, 1 for Monday), 'password'
+// (hidden, with a button that shows it), or an input type such as 'number'. half: two fields share a row. show(values)
+// decides whether a field is there, given what the other fields say now. Between the fields: type 'heading' starts a
+// group, type 'note' is a line of explanation (link: { label, to } ends it with a link to the field with id to), and
+// type 'fold' is a group of fields (fields) that opens on a click, and by itself when one of them has a value or a
+// message.
+// onSave(values) checks what was typed and keeps it. It gives nothing when all is well, otherwise a message: under its
+// field when it is [fieldId, text], in the line under the form when it is a text. onDelete may ask first: the editor
+// waits for it, and stays open when it gives false. actions: [label, fn(close, editor)] are extra buttons under the
+// fields, or under the title with actionsAt 'top'; editor.changed() tells whether anything was changed since the
+// editor opened, and editor.say(text) shows a message in the line.
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const plain = f => f.type === 'heading' || f.type === 'note' || f.type === 'fold';
+const TYPED = 'textarea, select, input:not([type=checkbox]):not([type=radio]):not([type=button])';
+let cur = null;          // the editor that is open: its fields, its callbacks and its state
+let follow = null;       // for a moment after an editor closed: { address, stop }, see followUp
+let wired = false;
+
+export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, actionsAt, width = 500, opener = document.activeElement }) {
+  const d = $('editor'), body = $('edBody'), save = $('edSave');
+  // A form that opens right after another one closed (From a Git repository, then the environment) goes back to what
+  // opened the first one.
+  const back = follow && (!usable(opener) || d.contains(opener)) ? follow.address : addressOf(opener);
+  if (follow) follow.stop();
+  $('edTitle').textContent = title; save.textContent = saveLabel; body.textContent = '';
   d.style.width = `min(${width}px,calc(100vw - 32px))`;
-  const plain = f => f.type === 'heading' || f.type === 'note';
-  const all = () => { const v = {}; fields.forEach(f => { if (plain(f)) return; const n = $('ed-' + f.id); v[f.id] = f.type === 'checkbox' ? n.checked : n.value.trim(); }); return v; };
+  const every = fields.flatMap(f => f.type === 'fold' ? [f, ...f.fields] : [f]), list = every.filter(f => !plain(f));
+  const form = el('form'); form.id = 'edForm'; form.method = 'dialog'; form.noValidate = true;
+  addFields(form, fields, values);
+  const err = el('p', 'key-status bad'); err.setAttribute('role', 'alert');
+  const acts = actions && actions.length ? el('div', 'ed-acts') : null;
+  if (acts && actionsAt === 'top') body.append(acts, err, form); else body.append(form, ...(acts ? [acts] : []), err);
+
+  const ed = cur = { list, onSave, onDelete, err, back, busy: false, last: null };
+  ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f)]));
+  const start = JSON.stringify(ed.values());
+  ed.changed = () => JSON.stringify(ed.values()) !== start;
+  const close = () => { if (cur === ed && d.open) d.close(); };
+  if (acts) actions.forEach(([label, fn]) => acts.appendChild(pbtn(label, () => fn(close, { changed: ed.changed, say: text => say(ed, text) }))));
+
+  const fit = () => { const v = ed.values(); every.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
+  if (every.some(f => f.show)) form.addEventListener('change', fit);
+  fit();
+  form.addEventListener('submit', e => { e.preventDefault(); submit(ed); });
+  form.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); form.requestSubmit(save); } });
+  form.addEventListener('input', e => unmark(e.target));            // a message under a field goes once the field is changed
+  form.addEventListener('focusin', e => { ed.last = e.target; });
+  $('edDelete').hidden = !onDelete;
+  save.type = 'submit'; save.setAttribute('form', form.id);
+  showModal(d, opener);
+  wire(d);
+  const first = list.find(f => !$('edf-' + f.id).closest('[hidden], details:not([open])'));
+  if (first) target(first.id).focus();
+}
+
+// The buttons and keys of the dialog, wired once; each acts on the editor that is open.
+function wire(d) {
+  if (wired) return;
+  wired = true;
+  $('edCancel').onclick = $('edClose').onclick = () => cancel();
+  $('edDelete').onclick = () => remove();
+  d.addEventListener('keydown', e => { if (e.key === 'Escape' && cur && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); cancel(); } });
+  // Other ways the browser closes a dialog (the back gesture of a phone) ask first as well, where they can be stopped.
+  d.addEventListener('cancel', e => { if (cur && e.cancelable && (cur.busy || cur.changed())) { e.preventDefault(); cancel(); } });
+  // The close of an earlier editor can come after the next one opened (the browser sends it a moment later): that
+  // one stays as it is.
+  d.addEventListener('close', () => { if (d.open) return; const ed = cur; cur = null; if (ed) followUp(ed.back); });
+}
+
+function submit(ed) {
+  if (cur !== ed || ed.busy) return;
+  clear(ed);
+  const problem = ed.onSave(ed.values());
+  if (problem) { show(ed, problem); return; }
+  if (cur === ed && $('editor').open) $('editor').close();
+}
+async function cancel() {
+  const ed = cur;
+  if (!ed || ed.busy) return;
+  if (ed.changed()) {
+    ed.busy = true;
+    let discard;
+    try { discard = await askDiscard(); } finally { ed.busy = false; }
+    if (cur !== ed) return;
+    if (!discard) { if (ed.last && ed.last.isConnected && !ed.last.closest('[hidden]')) ed.last.focus(); return; }
+  }
+  if (cur === ed && $('editor').open) $('editor').close();
+}
+// The question before what was typed is lost. Esc there means Keep editing, and is taken here rather than left to the
+// browser: its request to close may go on to the editor under the question (dialogs opened with no click between them
+// can be closed as one group), and the editor would close with what was typed.
+async function askDiscard() {
+  const q = $('confirm'), no = $('cfNo'), was = no.textContent;
+  const esc = e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); no.click(); } };
+  no.textContent = 'Keep editing'; q.addEventListener('keydown', esc);
+  try { return await confirmDialog('Discard your changes?', 'What you typed in this dialog is lost.', 'Discard'); }
+  finally { no.textContent = was; q.removeEventListener('keydown', esc); }
+}
+// Delete may ask first; the editor closes once that is done, unless the answer was no (false), and then what was typed
+// is still there.
+async function remove() {
+  const ed = cur;
+  if (!ed || ed.busy || !ed.onDelete) return;
+  ed.busy = true;
+  let result;
+  try { result = await ed.onDelete(); } finally { ed.busy = false; }
+  if (cur === ed && result !== false && $('editor').open) $('editor').close();
+}
+
+// A message from a check: [fieldId, text] under that field, which gets the focus; a text, or a field that is not
+// there right now, in the line.
+function show(ed, problem) {
+  const [id, text] = Array.isArray(problem) ? problem : [null, problem];
+  const w = id != null && ed.list.some(f => f.id === id) ? $('edf-' + id) : null;
+  if (!w || w.closest('[hidden]')) { say(ed, text); return; }
+  const fold = w.closest('details');
+  if (fold) fold.open = true;
+  const n = $('ed-' + id), p = el('p', 'ed-err'); p.id = `ed-${id}-err`; p.textContent = text;
+  (n.closest('.checkline, .ed-pass') || n).after(p);
+  n.setAttribute('aria-invalid', 'true'); n.setAttribute('aria-describedby', p.id);
+  w.scrollIntoView({ block: 'nearest' });
+  target(id).focus({ preventScroll: true });
+}
+function say(ed, text) { ed.err.textContent = text; if (text) ed.err.scrollIntoView({ block: 'nearest' }); }
+function clear(ed) { ed.err.textContent = ''; $('edBody').querySelectorAll('.ed-err').forEach(unmark); }
+function unmark(n) {
+  const w = n.closest && n.closest('.field'), p = w && w.querySelector(':scope > .ed-err');
+  if (!p) return;
+  p.remove();
+  w.querySelectorAll('[aria-invalid]').forEach(x => { x.removeAttribute('aria-invalid'); x.removeAttribute('aria-describedby'); });
+}
+// What gets the focus for a field: the field itself, or the first day of a row of days.
+const target = id => { const n = $('ed-' + id); return n.matches('.ed-days') ? n.querySelector('input') : n; };
+
+function addFields(box, fields, values) {
   let pair = null;
   fields.forEach(f => {
-    if (plain(f)) { const t = el(f.type === 'heading' ? 'div' : 'p', f.type === 'heading' ? 'ed-sub' : 'pn-note'); t.id = 'edf-' + f.id; t.textContent = f.label; if (f.type === 'heading') { t.setAttribute('role', 'heading'); t.setAttribute('aria-level', '3'); } pair = null; body.appendChild(t); return; }
-    const w = el('div', 'field'); w.id = 'edf-' + f.id;
-    let inp;
-    if (f.type === 'checkbox') {
-      const l = el('label', 'checkline'); l.style.fontWeight = '400'; inp = el('input'); inp.type = 'checkbox'; inp.checked = !!values[f.id];
-      l.append(inp, document.createTextNode(' ' + f.label)); w.appendChild(l);
-    } else {
-      const lab = el('label'); lab.textContent = f.label; lab.htmlFor = 'ed-' + f.id;
-      if (f.type === 'select') {
-        inp = el('select');
-        f.options.forEach(([value, text, off]) => { const o = el('option'); o.value = value; o.textContent = text; o.disabled = !!off; inp.appendChild(o); });
-        inp.value = values[f.id] != null && values[f.id] !== '' ? values[f.id] : f.options[0][0];
-      } else {
-        inp = el(f.type === 'textarea' ? 'textarea' : 'input', f.type === 'textarea' ? (f.mono ? 'code' : '') : 'input');
-        if (f.type && f.type !== 'textarea') inp.type = f.type; if (f.type === 'textarea') inp.style.minHeight = (f.height || 130) + 'px';
-        inp.placeholder = f.placeholder || ''; inp.value = values[f.id] != null ? values[f.id] : ''; inp.autocomplete = 'off'; inp.spellcheck = f.type === 'textarea' && !f.mono;
-        Object.entries(f.attrs || {}).forEach(([k, x]) => inp.setAttribute(k, x));
-      }
-      w.append(lab, inp);
-    }
-    inp.id = 'ed-' + f.id;
-    if (f.help) { const h = el('p', 'help'); h.textContent = f.help; w.appendChild(h); }
-    if (f.half) { if (!pair || pair.children.length > 1) { pair = el('div', 'two'); body.appendChild(pair); } pair.appendChild(w); } else { pair = null; body.appendChild(w); }
+    const n = f.type === 'fold' ? foldNode(f, values) : plain(f) ? textNode(f) : fieldNode(f, values);
+    if (!f.half || plain(f)) { pair = null; box.appendChild(n); return; }
+    if (!pair || pair.children.length > 1) { pair = el('div', 'two'); box.appendChild(pair); }
+    pair.appendChild(n);
   });
-  const fit = () => { const v = all(); fields.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
-  body.onchange = fields.some(f => f.show) ? fit : null; fit();
-  const close = () => { d.close(); $('edSave').onclick = $('edDelete').onclick = body.onchange = null; };
-  if (actions && actions.length) { const row = el('div', 'ed-acts'); actions.forEach(([label, fn]) => row.appendChild(pbtn(label, () => fn(close)))); body.appendChild(row); }
-  const err = el('p', 'key-status bad'); err.setAttribute('role', 'alert'); body.appendChild(err);
-  $('edDelete').hidden = !onDelete;
-  $('edDelete').onclick = async () => { close(); if (onDelete) await onDelete(); };
-  $('edSave').onclick = () => { const problem = onSave(all()); if (problem) { err.textContent = problem; err.scrollIntoView({ block: 'nearest' }); return; } close(); };
-  $('edCancel').onclick = $('edClose').onclick = close;
-  d.showModal(); $('ed-' + fields[0].id).focus();
+}
+function textNode(f) {
+  const t = el(f.type === 'heading' ? 'div' : 'p', f.type === 'heading' ? 'ed-sub' : 'pn-note'); t.id = 'edf-' + f.id; t.textContent = f.label;
+  if (f.type === 'heading') { t.setAttribute('role', 'heading'); t.setAttribute('aria-level', '3'); }
+  if (f.link) {
+    const a = el('a'); a.href = '#ed-' + f.link.to; a.textContent = f.link.label;
+    a.addEventListener('click', e => { e.preventDefault(); reveal(f.link.to); });
+    t.append(' ', a);
+  }
+  return t;
+}
+// A link in a note shows its field: the fold around it opens, and on a computer the field gets the focus (on a phone
+// that would bring up the keyboard over it).
+function reveal(id) {
+  const w = $('edf-' + id);
+  if (!w) return;
+  const fold = w.closest('details');
+  if (fold) fold.open = true;
+  w.scrollIntoView({ block: 'start' });
+  if (!isSmall()) target(id).focus({ preventScroll: true });
+}
+function foldNode(f, values) {
+  const d = el('details', 'ed-fold'), s = el('summary'); d.id = 'edf-' + f.id; s.textContent = f.label; d.appendChild(s);
+  addFields(d, f.fields, values);
+  d.open = f.fields.some(x => !plain(x) && filled(values[x.id]));
+  return d;
+}
+const filled = v => v != null && v !== '' && v !== false && !(Array.isArray(v) && !v.length);
+function fieldNode(f, values) {
+  const w = el('div', 'field'), v = values[f.id]; w.id = 'edf-' + f.id;
+  let inp;
+  if (f.type === 'checkbox') {
+    const l = el('label', 'checkline'); l.style.fontWeight = '400'; inp = el('input'); inp.type = 'checkbox'; inp.checked = !!v;
+    l.append(inp, document.createTextNode(' ' + f.label)); w.appendChild(l);
+  } else if (f.type === 'days') {
+    const lab = el('div', 'label'); lab.id = 'edl-' + f.id; lab.textContent = f.label;
+    inp = el('div', 'ed-days'); inp.setAttribute('role', 'group'); inp.setAttribute('aria-labelledby', lab.id);
+    const on = new Set((Array.isArray(v) ? v : []).map(Number));
+    DAYS.forEach((name, i) => {
+      const l = el('label'), c = el('input'); c.type = 'checkbox'; c.value = String(i + 1); c.checked = on.has(i + 1);
+      l.append(c, name); inp.appendChild(l);
+    });
+    w.append(lab, inp);
+  } else {
+    const lab = el('label'); lab.textContent = f.label; lab.htmlFor = 'ed-' + f.id;
+    if (f.type === 'select') {
+      inp = el('select');
+      f.options.forEach(([value, text, off]) => { const o = el('option'); o.value = value; o.textContent = text; o.disabled = !!off; inp.appendChild(o); });
+      inp.value = v != null && v !== '' ? v : f.options[0][0];
+    } else {
+      inp = el(f.type === 'textarea' ? 'textarea' : 'input', f.type === 'textarea' ? (f.mono ? 'code' : '') : 'input');
+      if (f.type && f.type !== 'textarea') inp.type = f.type; if (f.type === 'textarea') inp.style.minHeight = (f.height || 130) + 'px';
+      inp.placeholder = f.placeholder || ''; inp.value = v != null ? v : ''; inp.autocomplete = 'off'; inp.spellcheck = f.type === 'textarea' && !f.mono;
+      Object.entries(f.attrs || {}).forEach(([k, x]) => inp.setAttribute(k, x));
+    }
+    w.append(lab, f.type === 'password' ? hidden(inp, f.id) : inp);
+  }
+  inp.id = 'ed-' + f.id;
+  if (f.help) { const h = el('p', 'help'); h.textContent = f.help; w.appendChild(h); }
+  return w;
+}
+// A password field, with a button that shows what was typed and hides it again.
+function hidden(inp, id) {
+  const box = el('div', 'ed-pass');
+  const eye = pbtn('Show', () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; eye.textContent = show ? 'Hide' : 'Show'; });
+  eye.setAttribute('aria-controls', 'ed-' + id);
+  box.append(inp, eye);
+  return box;
+}
+function valueOf(f) {
+  const n = $('ed-' + f.id);
+  if (f.type === 'checkbox') return n.checked;
+  if (f.type === 'days') return [...n.querySelectorAll('input:checked')].map(c => Number(c.value));
+  return n.value.trim();
+}
+
+// Back to what opened the editor. ui/dialog.js focuses it when it is still on the page, but a page under the editor
+// can draw its rows anew when the editor closes (Settings does), and then that button is gone. Its stand-in is the
+// control of the same kind, with the same text, as many places down in the same box; when the box has no such control
+// (Delete took the last row of a list), the first control of the box, which a way into Settings focuses too. For a
+// moment after the close, whenever the focus is lost, the stand-in gets it. A click or a key ends that moment.
+const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+const CONTROL = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
+const lost = () => { const a = document.activeElement; return !a || a === document.body || !a.isConnected || !!a.closest('dialog:not([open])'); };
+const keyOf = n => `${n.textContent.trim()}|${n.getAttribute('aria-label') || ''}`;
+function addressOf(n) {
+  if (!usable(n) || n.closest('#editor')) return null;
+  if (n.id) return { id: n.id };
+  const box = n.parentElement.closest('[id]');
+  if (!box || box === document.body) return null;
+  const key = keyOf(n), same = [...box.querySelectorAll(n.tagName)].filter(x => keyOf(x) === key);
+  return { scope: box.id, tag: n.tagName, key, nth: same.indexOf(n) };
+}
+function standIn(a) {
+  if (a.id) return usable($(a.id)) ? $(a.id) : null;
+  const box = $(a.scope), same = box ? [...box.querySelectorAll(a.tag)].filter(x => keyOf(x) === a.key) : [];
+  const n = same[Math.min(a.nth, same.length - 1)];
+  return usable(n) && !(isSmall() && n.matches(TYPED)) ? n : null;       // on a phone a text field would bring up the keyboard
+}
+function firstIn(a) {
+  const box = a.scope ? $(a.scope) : null;
+  return (box && [...box.querySelectorAll(CONTROL)].find(n => usable(n) && !n.disabled && !(isSmall() && n.matches(TYPED)))) || null;
+}
+function followUp(address) {
+  if (!address) return;
+  const fix = () => { if (!lost()) return; const n = standIn(address) || firstIn(address); if (n) n.focus(); };
+  const obs = new MutationObserver(fix);
+  let timer = 0;
+  const stop = () => {
+    obs.disconnect(); clearTimeout(timer); removeEventListener('pointerdown', stop, true); removeEventListener('keydown', stop, true);
+    if (follow && follow.stop === stop) follow = null;
+  };
+  obs.observe(document.body, { childList: true, subtree: true });
+  addEventListener('pointerdown', stop, true); addEventListener('keydown', stop, true);
+  timer = setTimeout(stop, 3000);
+  follow = { address, stop };
+  fix();
 }

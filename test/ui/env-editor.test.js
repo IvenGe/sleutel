@@ -1,0 +1,325 @@
+'use strict';
+// The editor of an environment, opened from Settings › Computer: New, Edit, From a Git repository, Import of what Copy
+// as JSON gave, Duplicate and Delete, and what each of them keeps.
+// These tests need a sandbox runner, as the editor asks the server what its sandboxes can have:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:8788 SLEUTEL_RUNNER_TOKEN=... node --test test/ui/env-editor.test.js
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done, sleep } = require('./lib');
+
+const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
+let app, ui, page;
+before(async () => {
+  if (skip) return;
+  app = await stack(); ui = await open(app); page = ui.page;
+  // What Copy as JSON puts on the clipboard is kept where the tests can read it.
+  await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+// A test that failed halfway leaves nothing open for the next one.
+beforeEach(async () => {
+  if (page) await page.evaluate(() => {
+    if (document.getElementById('confirm').open) document.getElementById('cfNo').click();
+    for (const id of ['editor', 'panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); }
+  });
+});
+
+// Settings › Computer, with its list of environments.
+async function computer() {
+  await page.evaluate(() => window.__sl.openSettingsTab('computer'));
+  await page.waitForSelector('#setSandbox .pn-foot');
+}
+const row = name => page.locator('#setSandbox .pn-row').filter({ has: page.locator('b', { hasText: new RegExp(`^${name}$`) }) });
+async function edit(name) {
+  await row(name).locator('button', { hasText: /^Edit$/ }).click();
+  await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment');
+}
+async function foot(label) { await page.locator('#setSandbox .pn-foot button', { hasText: new RegExp(`^${label}$`) }).click(); await page.waitForSelector('#editor[open]'); }
+const closed = () => page.waitForFunction(() => !document.getElementById('editor').open);
+const envs = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__sl.S.sandbox.envs || [])));
+const envNamed = async name => (await envs()).find(e => e.name === name);
+// Every field of the editor by its id (without ed-), as the form shows it.
+const form = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#edBody input[id^="ed-"], #edBody select[id^="ed-"], #edBody textarea[id^="ed-"]')]
+  .map(n => [n.id.slice(3), n.type === 'checkbox' ? n.checked : n.value])));
+// Opens the group of fields that is folded away (More: limits, start script and variables), where there is one.
+const more = () => page.evaluate(() => { const f = document.querySelector('#edBody details'); if (f) f.open = true; });
+// The messages the editor shows: under fields and in its line.
+const problems = () => page.evaluate(() => [...document.querySelectorAll('#edBody .ed-err, #edBody [role=alert]')].map(n => n.textContent).filter(Boolean));
+const toast = re => page.waitForFunction(src => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(src).test(t.textContent); }, re.source);
+const isOpen = id => page.evaluate(x => document.getElementById(x).open, id);
+const focused = () => page.evaluate(() => document.activeElement && document.activeElement.id);
+const question = () => page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent,
+  yes: document.getElementById('cfYes').textContent, no: document.getElementById('cfNo').textContent }));
+// What has the focus: a button with the name of the environment of its row, or a field by its id.
+const focusOn = () => page.evaluate(() => {
+  const a = document.activeElement, r = a && a.closest('.pn-row');
+  return !a || a === document.body ? 'nothing' : a.id || a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '');
+});
+// Settings draws its page again when the editor closes: the focus has to be where it should once that is done.
+async function focusStays(want) {
+  await page.waitForFunction(w => { const a = document.activeElement, r = a && a.closest('.pn-row'); return !!a && a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '') === w; }, want);
+  await sleep(400);
+  assert.equal(await focusOn(), want);
+}
+// An environment as it is saved, put in the list directly.
+async function seed(env) {
+  await page.evaluate(x => { const sl = window.__sl; sl.S.sandbox.envs = [...(sl.S.sandbox.envs || []).filter(e => e.id !== x.id), x]; sl.saveSettings(); return sl.refreshPart('setSandbox'); }, env);
+}
+// The note at the top of a form that Sleutel filled in (from a Git repository, an import), and where it stands.
+const filledIn = () => page.evaluate(() => { const n = document.getElementById('edf-hFrom'); return n && { first: n === document.getElementById('edForm').firstElementChild, text: n.textContent, link: n.querySelector('a').textContent }; });
+const FILLED_IN = { first: true, text: 'Sleutel filled this in. Read the setup script before you create it: it runs on your server. Show setup script', link: 'Show setup script' };
+const QUARRY = { id: 'equarry', name: 'Quarry', image: 'dev', apt: ['ffmpeg'], pip: ['polars', 'duckdb==1.1.3'], npm: [], workdir: '/workspace/quarry', scope: 'shared', storage: 'disk',
+  net: 'limited', registries: true, hosts: ['api.example.com', '*.example.org:8443'], memMb: 1536, cpus: 1.5, pids: 400, diskMb: 4096, idleMin: 45,
+  setup: 'git clone https://example.com/quarry /workspace/quarry\ncd /workspace/quarry && npm ci', start: 'echo started', vars: { MODE: 'test', LEVEL: '2' },
+  approve: 'always', notes: 'The project is in /workspace/quarry.' };
+
+test('New saves every field', { skip }, async () => {
+  await computer(); await foot('New environment');
+  assert.equal(await page.textContent('#edTitle'), 'New environment');
+  assert.equal(await page.textContent('#edSave'), 'Create environment');
+  assert.ok(await page.isHidden('#edDelete'));
+  const fresh = await form();
+  assert.deepEqual([fresh.name, fresh.image, fresh.scope, fresh.storage, fresh.net, fresh.registries, fresh.approve, fresh.vars, fresh.setup], ['', 'base', 'chat', 'ram', 'none', true, '', '', '']);
+  await page.fill('#ed-name', 'Garden website');
+  await page.selectOption('#ed-image', 'dev');
+  await page.fill('#ed-apt', 'ffmpeg graphviz'); await page.fill('#ed-pip', 'polars, duckdb==1.1.3 polars'); await page.fill('#ed-npm', 'typescript');
+  await page.fill('#ed-workdir', '/workspace/garden/');
+  await page.selectOption('#ed-storage', 'disk'); await page.fill('#ed-diskMb', '3072');
+  await page.selectOption('#ed-net', 'limited'); await page.uncheck('#ed-registries'); await page.fill('#ed-hosts', 'api.example.com\nhttps://*.example.org/');
+  await page.fill('#ed-setup', 'git clone https://example.com/garden /workspace/garden');
+  await page.selectOption('#ed-approve', 'risky'); await page.fill('#ed-notes', 'Run the tests with npm test.');
+  await more();
+  await page.fill('#ed-memMb', '1024'); await page.fill('#ed-cpus', '1.6'); await page.fill('#ed-pids', '300'); await page.fill('#ed-idleMin', '30');
+  await page.fill('#ed-start', 'echo started'); await page.fill('#ed-vars', 'MODE=test\n# a comment\nLEVEL=2');
+  await page.click('#edSave'); await closed();
+  await toast(/^Environment saved\. Its extra packages are installed when the first command runs\.$/);
+  const { id, ...saved } = await envNamed('Garden website');
+  assert.match(id, /^e\w+$/);
+  assert.deepEqual(saved, { name: 'Garden website', image: 'dev', apt: ['ffmpeg', 'graphviz'], pip: ['polars', 'duckdb==1.1.3'], npm: ['typescript'], workdir: '/workspace/garden',
+    scope: 'chat', storage: 'disk', net: 'limited', registries: false, hosts: ['api.example.com', '*.example.org'], memMb: 1024, cpus: 1.5, pids: 300, diskMb: 3072, idleMin: 30,
+    setup: 'git clone https://example.com/garden /workspace/garden', start: 'echo started', vars: { MODE: 'test', LEVEL: '2' }, approve: 'risky', notes: 'Run the tests with npm test.' });
+  await row('Garden website').waitFor();
+});
+
+test('Edit shows the saved values', { skip }, async () => {
+  await computer(); await seed(QUARRY); await edit('Quarry');
+  assert.equal(await page.textContent('#edSave'), 'Save environment');
+  assert.ok(await page.isVisible('#edDelete'));
+  assert.deepEqual(await form(), { name: 'Quarry', image: 'dev', apt: 'ffmpeg', pip: 'polars duckdb==1.1.3', npm: '', workdir: '/workspace/quarry', scope: 'shared', storage: 'disk',
+    diskMb: '4096', net: 'limited', registries: true, hosts: 'api.example.com\n*.example.org:8443', memMb: '1536', cpus: '1.5', pids: '400', idleMin: '45',
+    setup: QUARRY.setup, start: 'echo started', vars: 'MODE=test\nLEVEL=2', approve: 'always', notes: 'The project is in /workspace/quarry.' });
+  assert.deepEqual(await page.$$eval('#edBody .ed-acts button', b => b.map(x => x.textContent)), ['Duplicate', 'Copy as JSON', 'Terminal']);
+  // Saved without a change, it stays as it was.
+  await page.click('#edSave'); await closed();
+  assert.deepEqual(await envNamed('Quarry'), QUARRY);
+});
+
+test('From a Git repository proposes a setup script and says where it came from', { skip }, async () => {
+  await computer(); await foot('From a Git repository');
+  assert.equal(await page.textContent('#edTitle'), 'Environment from a Git repository');
+  assert.equal(await page.textContent('#edSave'), 'Continue');
+  await page.fill('#ed-url', 'github.com/owner/project'); await page.click('#edSave');
+  assert.deepEqual(await problems(), ['Give the https address of the repository, such as https://github.com/owner/project, without a name or password in it.']);
+  await page.fill('#ed-url', 'https://github.com/owner/project.git'); await page.fill('#ed-branch', 'main'); await page.click('#edSave');
+  await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edSave').textContent === 'Create environment');
+  const f = await form();
+  assert.equal(f.name, 'project'); assert.equal(f.image, 'dev'); assert.equal(f.workdir, '/workspace/project');
+  assert.deepEqual([f.scope, f.storage, f.net, f.registries, f.hosts], ['shared', 'disk', 'limited', true, '']);
+  assert.match(f.setup, /^# Runs once, when the workspace of this environment is made\./);
+  assert.match(f.setup, /\n\[ -d \/workspace\/project\/\.git \] \|\| git clone --branch 'main' 'https:\/\/github\.com\/owner\/project\.git' \/workspace\/project\n/);
+  assert.match(f.notes, /^The project https:\/\/github\.com\/owner\/project\.git \(main\) is checked out in \/workspace\/project, where your commands start\./);
+  // Its title says where it came from, and its first note that Sleutel filled it in, with a way to the setup script.
+  assert.equal(await page.textContent('#edTitle'), 'New environment from github.com/owner/project');
+  assert.deepEqual(await filledIn(), FILLED_IN);
+  await page.click('#edf-hFrom a');
+  await page.waitForFunction(() => document.activeElement.id === 'ed-setup');
+  assert.ok(await page.evaluate(() => { const r = document.getElementById('ed-setup').getBoundingClientRect(), b = document.getElementById('edBody').getBoundingClientRect(); return r.top >= b.top && r.top < b.bottom; }));
+  await page.click('#edSave'); await closed();
+  const saved = await envNamed('project');
+  assert.equal(saved.setup, f.setup); assert.equal(saved.workdir, '/workspace/project');
+});
+
+test('Import of Copy as JSON round-trips', { skip }, async () => {
+  await computer(); await seed(QUARRY); await edit('Quarry');
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\. Use “Import” to add it somewhere else\.$/);
+  const json = await page.evaluate(() => window.__copied.pop());
+  assert.equal(JSON.parse(json).sleutel, 'environment');
+  await page.click('#edCancel'); await closed();
+  await foot('Import');
+  assert.equal(await page.textContent('#edTitle'), 'Import an environment');
+  await page.fill('#ed-json', 'not json'); await page.click('#edSave');
+  assert.equal((await problems()).length, 1);
+  await page.fill('#ed-json', json); await page.click('#edSave');
+  await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edSave').textContent === 'Create environment');
+  assert.equal(await page.inputValue('#ed-name'), 'Quarry 2');
+  assert.equal(await page.textContent('#edTitle'), 'Imported environment');
+  assert.deepEqual(await filledIn(), FILLED_IN);
+  await page.click('#edSave'); await closed();
+  const { id, name, ...copy } = await envNamed('Quarry 2'), { id: was, name: before, ...orig } = QUARRY;
+  assert.notEqual(id, was); assert.equal(name, 'Quarry 2'); assert.equal(before, 'Quarry');
+  assert.deepEqual(copy, orig);
+});
+
+test('Duplicate makes “ARTEX copy”', { skip }, async () => {
+  await computer(); await edit('ARTEX');
+  const count = (await envs()).length;
+  await page.locator('#edBody .ed-acts button', { hasText: /^Duplicate$/ }).click();
+  await closed();
+  await toast(/^“ARTEX copy” was added, with a workspace of its own$/);
+  const all = await envs(), { id, name, ...copy } = all.find(e => e.name === 'ARTEX copy'), { id: was, name: before, ...orig } = all.find(e => e.name === 'ARTEX');
+  assert.equal(all.length, count + 1); assert.notEqual(id, was);
+  assert.deepEqual(copy, orig);
+  await row('ARTEX copy').waitFor();
+});
+
+test('saving without a name puts the message under Name and focuses it', { skip }, async () => {
+  await computer(); await foot('New environment');
+  await page.click('#edSave');
+  assert.deepEqual(await page.evaluate(() => {
+    const n = document.getElementById('ed-name'), p = document.getElementById('ed-name-err');
+    return { text: p && p.textContent, under: !!p && p.previousElementSibling === n, invalid: n.getAttribute('aria-invalid'), described: n.getAttribute('aria-describedby') };
+  }), { text: 'Give the environment a name.', under: true, invalid: 'true', described: 'ed-name-err' });
+  assert.equal(await focused(), 'ed-name');
+  assert.deepEqual(await problems(), ['Give the environment a name.']);            // under Name, and nowhere else
+  assert.equal(await isOpen('editor'), true);
+  // The other checks say it under their own fields; one in the fold opens it.
+  await page.fill('#ed-name', 'artex'); await page.click('#edSave');
+  assert.deepEqual(await problems(), ['Another environment already has this name.']);
+  assert.equal(await focused(), 'ed-name');
+  await page.fill('#ed-name', 'Stable');
+  await page.evaluate(() => { document.getElementById('ed-vars').value = 'not a variable'; });
+  assert.equal(await page.evaluate(() => document.getElementById('edf-more').open), false);
+  await page.click('#edSave');
+  assert.equal(await page.evaluate(() => document.getElementById('edf-more').open), true);
+  assert.equal(await page.textContent('#ed-vars-err'), '“not a variable” is not a variable. Write one per line, as NAME=value.');
+  assert.equal(await focused(), 'ed-vars');
+  await page.fill('#ed-vars', 'MODE=test');
+  await page.selectOption('#ed-net', 'limited'); await page.uncheck('#ed-registries'); await page.click('#edSave');
+  assert.equal(await page.textContent('#ed-hosts-err'), 'List at least one host or allow the package registries. For a sandbox that reaches nothing, pick “No network”.');
+  assert.equal(await focused(), 'ed-hosts');
+  await page.fill('#ed-hosts', '10.0.0.1'); await page.click('#edSave');
+  assert.deepEqual(await problems(), ['“10.0.0.1” is not a host name. Write it like example.com or *.example.com.']);
+  await page.fill('#ed-hosts', 'api.example.com'); await page.fill('#ed-workdir', '/etc'); await page.click('#edSave');
+  assert.match(await page.textContent('#ed-workdir-err'), /^The start folder has to be \/workspace or a folder in it/);
+  await page.fill('#ed-workdir', ''); await page.fill('#ed-pip', 'polars; rm'); await page.click('#edSave');
+  assert.deepEqual(await problems(), ['“polars;” cannot be in the list of Python packages. Write names only, with a version if you like: polars or polars==1.9.0.']);
+  assert.equal(await focused(), 'ed-pip');
+  // What was typed is not kept when the question is answered Discard.
+  await page.click('#edCancel'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes'); await closed();
+  assert.equal(await envNamed('Stable'), undefined);
+});
+
+test('Cancel at Delete “ARTEX”? keeps the editor open with the typed name', { skip }, async () => {
+  await computer(); await edit('ARTEX');
+  await page.fill('#ed-name', 'ARTEX changed');
+  await page.click('#edDelete'); await page.waitForSelector('#confirm[open]');
+  assert.deepEqual(await question(), { title: 'Delete “ARTEX”?', text: 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.',
+    yes: 'Delete environment', no: 'Cancel' });
+  await page.click('#cfNo'); await page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.equal(await isOpen('editor'), true);
+  assert.equal(await page.inputValue('#ed-name'), 'ARTEX changed');
+  assert.equal(await focused(), 'edDelete');
+  assert.ok(await envNamed('ARTEX'));
+  // Delete environment closes the editor; once the server has removed its sandboxes, the list is drawn again (whatever
+  // page of Settings holds it). The removal is held back here until the page is marked.
+  let release = () => {};
+  const held = new Promise(r => { release = r; });
+  await page.route('**/api/sandbox/stop', async r => { await held; await r.continue(); });
+  try {
+    await page.click('#edDelete'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await closed();
+    await toast(/^Environment deleted$/);
+    assert.equal(await envNamed('ARTEX'), undefined);
+    assert.equal(await row('ARTEX').count(), 0);
+    await sleep(300);                                              // Settings has drawn the page again for the close
+    await page.evaluate(() => { document.querySelector('#setSandbox .pn-foot').dataset.mark = 'drawn before the sandboxes were removed'; });
+    release();
+    await page.waitForFunction(() => !document.querySelector('#setSandbox .pn-foot[data-mark]'), null, { timeout: 10000 });
+  } finally { release(); await page.unroute('**/api/sandbox/stop'); }
+  // The one that came with Sleutel can be added again.
+  await page.locator('#setSandbox .pn-foot button', { hasText: /^Add ARTEX again$/ }).click();
+  await toast(/^The ARTEX environment is back$/);
+  await row('ARTEX').waitFor();
+});
+
+test('Terminal and Duplicate with unsaved changes say Save your changes first.', { skip }, async () => {
+  await computer(); await edit('ARTEX');
+  // They stand under the title, above the fields, with the line for their messages.
+  assert.deepEqual(await page.evaluate(() => [...document.getElementById('edBody').children].map(n => n.tagName.toLowerCase() + (n.className ? '.' + n.className.split(' ')[0] : ''))),
+    ['div.ed-acts', 'p.key-status', 'form']);
+  const count = (await envs()).length, notes = (await envNamed('ARTEX')).notes;
+  await page.fill('#ed-notes', 'Changed, not saved yet.');
+  for (const act of ['Terminal', 'Duplicate']) {
+    await page.evaluate(() => { document.querySelector('#edBody [role=alert]').textContent = ''; });
+    await page.locator('#edBody .ed-acts button', { hasText: new RegExp(`^${act}$`) }).click();
+    assert.equal(await page.textContent('#edBody [role=alert]'), 'Save your changes first.');
+    assert.deepEqual([await isOpen('editor'), await isOpen('panel')], [true, false]);
+  }
+  assert.equal((await envs()).length, count);
+  assert.equal(await page.inputValue('#ed-notes'), 'Changed, not saved yet.');
+  // Copy as JSON copies the environment as it was saved, changes or not.
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\./);
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.pop())).notes, notes);
+  // Typed back to what was saved, there is nothing to save, and Duplicate works.
+  await page.fill('#ed-notes', notes);
+  await page.locator('#edBody .ed-acts button', { hasText: /^Duplicate$/ }).click();
+  await closed();
+  assert.equal((await envs()).length, count + 1);
+});
+
+test('over Settings › Computer: Esc asks first, Esc on the question keeps both dialogs, and the focus goes back to Edit', { skip }, async () => {
+  const shown = () => page.evaluate(() => ({ settings: document.getElementById('settings').open, editor: document.getElementById('editor').open, question: document.getElementById('confirm').open }));
+  await computer(); await edit('ARTEX');
+  // Without a change Esc closes the editor at once, and the editor only.
+  await page.keyboard.press('Escape'); await closed();
+  assert.deepEqual(await shown(), { settings: true, editor: false, question: false });
+  await focusStays('Edit of ARTEX');
+  // With one, Esc asks first; Esc on that question keeps the editor, with what was typed, and Settings under it.
+  await edit('ARTEX');
+  await page.fill('#ed-name', 'ARTEX changed');
+  await page.keyboard.press('Escape'); await page.waitForSelector('#confirm[open]');
+  assert.deepEqual(await question(), { title: 'Discard your changes?', text: 'What you typed in this dialog is lost.', yes: 'Discard', no: 'Keep editing' });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.deepEqual(await shown(), { settings: true, editor: true, question: false });
+  assert.equal(await page.inputValue('#ed-name'), 'ARTEX changed');
+  assert.equal(await focused(), 'ed-name');
+  // Discard closes the editor alone and keeps nothing; the focus is on Edit of ARTEX again.
+  await page.keyboard.press('Escape'); await page.waitForSelector('#confirm[open]');
+  await page.click('#cfYes'); await closed();
+  assert.deepEqual(await shown(), { settings: true, editor: false, question: false });
+  assert.ok(await envNamed('ARTEX'));
+  await focusStays('Edit of ARTEX');
+  // After Save too, though the list was drawn again while the editor was open; and after New environment, on its button.
+  await edit('ARTEX'); await page.click('#edSave'); await closed();
+  await focusStays('Edit of ARTEX');
+  await foot('New environment'); await page.click('#edClose'); await closed();
+  await focusStays('New environment');
+  assert.deepEqual(await shown(), { settings: true, editor: false, question: false });
+});
+
+test('More: limits, start script and variables is folded away until one of them has a value or a message', { skip }, async () => {
+  await computer(); await foot('New environment');
+  const fold = () => page.evaluate(() => {
+    const d = document.getElementById('edf-more');
+    return { summary: d.querySelector('summary').textContent, open: d.open, last: d === document.getElementById('edForm').lastElementChild, fields: [...d.querySelectorAll('.field > label')].map(l => l.textContent) };
+  });
+  assert.deepEqual(await fold(), { summary: 'More: limits, start script and variables', open: false, last: true,
+    fields: ['Memory, in MB', 'Processors', 'Processes at the same time', 'Minutes without use before it stops', 'Start script', 'Variables'] });
+  assert.equal(await page.textContent('#edf-vars .help'), 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.');
+  // The main fields keep their order, under these headings.
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#edForm input[id^="ed-"], #edForm select[id^="ed-"], #edForm textarea[id^="ed-"]')].filter(n => !n.closest('details')).map(n => n.id.slice(3))),
+    ['name', 'image', 'apt', 'pip', 'npm', 'workdir', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'setup', 'approve', 'notes']);
+  assert.deepEqual(await page.$$eval('#edForm .ed-sub', h => h.map(x => x.textContent)), ['What a sandbox starts with', 'Sandboxes and their files', 'Network', 'Setup', 'In a chat']);
+  await page.click('#edf-more summary');
+  assert.equal((await fold()).open, true);
+  await page.click('#edCancel'); await closed();
+  // ARTEX has limits, a start script and variables of its own: there it is open from the start.
+  await edit('ARTEX');
+  assert.equal((await fold()).open, true);
+  await page.click('#edCancel'); await closed();
+});
+
+test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors, []); });
