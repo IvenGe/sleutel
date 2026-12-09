@@ -16,6 +16,7 @@ import { envSummary, sbxCall, sbxHas, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
+import { repaintAgents } from './agents.js';
 
 /* ---- Settings › Computer ---- */
 // The box draws its own three sections. Its fill runs every time the page is shown or a change is made here, so every
@@ -39,10 +40,12 @@ export const sandboxSettings = { box: 'setSandbox', holds: ['sbxApprove', /^sbx/
 export const environmentsCommand = { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsAt(sandboxSettings.box) };
 
 // The one setting that the + menu, the pill, /computer and the switches on Computer and Tools share. Without the server
-// no command can run, so the switch only shows how it stands.
+// no command can run, so the switch only shows how it stands. Agent programs, further down the Computer page, says what
+// to do next by whether the computer is on, so it is drawn again with every change, Undo included.
 function computerSwitch(id) {
   const sw = switchEl({ id, checked: !!S.sandbox.on, disabled: !SYNC.on() });
-  if (SYNC.on()) bindField(sw, { label: 'Use the computer in chats', get: () => !!S.sandbox.on, set: v => { S.sandbox.on = v; renderModes(); } });
+  if (SYNC.on()) bindField(sw, { label: 'Use the computer in chats', get: () => !!S.sandbox.on,
+    set: v => { S.sandbox.on = v; renderModes(); repaintAgents(); } });
   return sw;
 }
 const ASK = [['never', 'Never: the model works on its own'], ['risky', 'Risky only: commands that send data out or delete kept work'],

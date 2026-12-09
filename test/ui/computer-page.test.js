@@ -91,6 +91,55 @@ test('Agent programs: what an environment brings and what Look for agent program
   }
 });
 
+test('Agent programs says what to do next as soon as the computer is switched on or off above it, and the switch keeps the focus', async () => {
+  const computerIs = on => S(on => { const sl = window.__sl; sl.S.sandbox.on = on; sl.saveSettings(); sl.renderModes(); }, on);
+  const empty = () => page.locator('#setAgents .list-empty').innerText();
+  const OFF = 'Agent programs run on the sandbox computer. Turn the computer on above, then choose Look for agent programs.';
+  // With the computer on it asks to look, or, after a look that found nothing (an earlier test may have looked), says how
+  // to add one.
+  const ON = ['Choose Look for agent programs to see which ones the sandbox computer has.',
+    'No agent programs found. Add one to an environment as an npm package, then choose Look for agent programs.'];
+  // What an earlier look found is put aside, so that the list is empty and its line says what to do.
+  const found = list => S(async list => {
+    const f = (await import('/app/features/services.js')).found, had = f.harnesses; f.harnesses = list; return had;
+  }, list);
+  const had = await found([]);
+  await computerIs(false);
+  try {
+    await computer();
+    assert.equal(await empty(), OFF);
+    await page.click('#sbxOn');
+    assert.equal(await S(() => window.__sl.S.sandbox.on), true);
+    const on = await empty();
+    assert.ok(ON.includes(on), `with the computer on: ${on}`);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'sbxOn');
+    await page.click('#setUndo');
+    assert.equal(await S(() => window.__sl.S.sandbox.on), false);
+    assert.equal(await empty(), OFF);
+  } finally { await computerIs(false); await found(had); await closeSettings(); }
+});
+
+// The note comes from detectHarnesses in features/services.js, the file of models-keys in this wave, which still names
+// Detect, the button this one was before: its line changes when the wave is merged (see the report of computer).
+test('Look for agent programs while the sandbox computer is still being set up says to look again in a minute', {
+  todo: 'needs the line for the merge in web/app/features/services.js (models-keys): "… Look for agent programs again in a minute."',
+}, async () => {
+  await S(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); });
+  await page.route('**/api/sandbox/run', route => route.fulfill({ status: 200, contentType: 'application/json',
+    body: JSON.stringify({ stdout: '', stderr: '', exit: 0, setup: 'running' }) }));
+  try {
+    await computer();
+    await page.click('#agentsDetect');
+    await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
+    assert.equal(await page.textContent('#agentsFound'),
+      'Found no agent program on the sandbox computer. The sandbox computer is still being set up. Look for agent programs again in a minute.');
+  } finally {
+    await page.unroute('**/api/sandbox/run');
+    await S(() => { const sl = window.__sl; sl.S.sandbox.on = false; sl.saveSettings(); sl.renderModes(); });
+    await closeSettings();
+  }
+});
+
 test('Computer and Scheduled tasks are two pages, and Shared links is on Data controls', async () => {
   // The page that is shown: the group it stands under in the rail, its title, and per section in sight its heading
   // (without the count after it) and the boxes and blocks in it.
@@ -357,10 +406,19 @@ test('the terminal of a sandbox of its own says it counts as one of the 3, and i
   }
 });
 
-test('on a phone a row of these lists takes two lines: its name and what it is over the whole width, its buttons under it', async () => {
+test('on a phone the page does not scroll sideways, and a row of these lists takes two lines, its buttons under its name', async () => {
   await S(() => { const sl = window.__sl; sl.seedEnvs(); sl.saveSettings(); });
   await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-quiet', env: 'equiet', scope: 'shared', net: 'none', diskMb: 512, usedMb: 3 }), RUNNING({ box: 'sbx-other' })] });
   await page.setViewportSize({ width: 390, height: 844 });
+  // How far the page scrolls sideways, and how much room the select of when to ask leaves at either side of the page.
+  // Its longest choice is wider than a phone; font: a font size for it, as on a device whose font is wider.
+  const room = font => page.evaluate(font => {
+    const body = document.getElementById('setBody'), sel = document.getElementById('sbxApprove'); sel.style.fontSize = font || '';
+    const b = body.getBoundingClientRect(), s = sel.getBoundingClientRect();
+    const got = { scroll: body.scrollWidth - body.clientWidth, left: Math.round(s.left - b.left), right: Math.round(b.right - s.right),
+      wide: Math.round(s.width) };
+    sel.style.fontSize = ''; return got;
+  }, font);
   try {
     await computer();
     const rows = await page.evaluate(() => [...document.querySelectorAll('#setSandbox .set-list .pn-row')].map(r => {
@@ -373,6 +431,15 @@ test('on a phone a row of these lists takes two lines: its name and what it is o
       assert.ok(r.wide >= 300, `${r.name}: its text has the width of the row (${r.wide}px)`);
       assert.ok(r.lines < 4, `${r.name}: its name takes ${r.lines} em, not a letter per line`);
     }
+    // On a phone the select takes the whole row, with its arrow in sight.
+    const phone = await room();
+    assert.equal(phone.scroll, 0, `the page does not scroll sideways: ${JSON.stringify(phone)}`);
+    assert.ok(phone.left >= 0 && phone.right >= 0 && phone.wide >= 300, `the select fills the row and stays in the page: ${JSON.stringify(phone)}`);
+    // Between a phone and a computer it keeps its own width, but never more than its row, whatever the font.
+    await page.setViewportSize({ width: 600, height: 844 });
+    const between = await room('24px');
+    assert.equal(between.scroll, 0, `at 600px the page does not scroll sideways: ${JSON.stringify(between)}`);
+    assert.ok(between.right >= 0, `at 600px the select stays in the page: ${JSON.stringify(between)}`);
   } finally {
     await playStatus({ ...OFFERS, sandboxes: [] });
     await closeSettings();

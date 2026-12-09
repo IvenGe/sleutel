@@ -16,12 +16,12 @@ const computerOn = () => SYNC.on() && !!(S.sandbox && S.sandbox.on);
 
 async function detect() {
   if (look.busy) return;
-  look.busy = true; look.note = computerOn() ? 'Looking on the sandbox computer…' : ''; repaint();
+  look.busy = true; look.note = computerOn() ? 'Looking on the sandbox computer…' : ''; repaintAgents();
   const h = await detectHarnesses();
   found.harnesses = h.list; Object.assign(look, { asked: true, busy: false });
   const n = allHarnesses().length;
   look.note = computerOn() ? [`Found ${n ? n + ' agent program' + (n > 1 ? 's' : '') : 'no agent program'} on the sandbox computer.`, h.note].filter(Boolean).join(' ') : '';
-  repaint();
+  repaintAgents();
 }
 // A program, where it is and how to try it. An environment of your own can be edited from its row; the default one has
 // nothing to edit.
@@ -51,6 +51,9 @@ function fillAgents(box) {
   }
   if (had && $('agentsDetect')) $('agentsDetect').focus();
 }
-const repaint = () => { const b = $('setAgents'); if (b && b.isConnected) fillAgents(b); };
+// Draws the part again where it stands, and only it: after a look, and when the computer is switched on or off above it
+// on the same page (its empty line says what to do next), where drawing the whole page would take the switch away from
+// under the focus.
+export function repaintAgents() { const b = $('setAgents'); if (b && b.isConnected) fillAgents(b); }
 // Its part of Settings: a box that is filled every time its page is shown.
 export const agentsSettings = { box: 'setAgents', fill: fillAgents };
