@@ -882,6 +882,18 @@ const ENVS = [
   { id: 'etest3', name: 'Broken setup', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: 'echo about-to-fail\nfalse\necho not-reached', start: '' },
 ];
 const addEnvs = list => ui.sl(l => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push(...l); sl.saveSettings(); }, list);
+// The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
+// them back from the server as objects of their own. A setting is changed and changed back for it, and that is tried
+// again while sync is still busy with a pull of its own (Settings asks for one when it opens). Says whether they came.
+const syncRound = () => ui.sl(async () => {
+  const sl = window.__sl, was = sl.S.sandbox, end = Date.now() + 20000;
+  while (sl.S.sandbox === was && Date.now() < end) {
+    for (const v of [!sl.S.autoTitle, sl.S.autoTitle]) { sl.S.autoTitle = v; sl.saveSettings(); await sl.sync.push(); }
+    await sl.sync.pull();
+    if (sl.S.sandbox === was) await new Promise(r => setTimeout(r, 100));
+  }
+  return sl.S.sandbox !== was;
+});
 
 test('an environment picked in the menu shows in the pill and decides what the sandbox is', { skip }, async () => {
   await addEnvs(ENVS);
@@ -999,6 +1011,37 @@ test('an environment deleted while the question of its command waits does not ge
   assert.deepEqual(results(), ['The command was not run: the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).']);
   const [s] = await steps();
   assert.deepEqual([s.label, s.exit, s.bad], ['Command failed', 'The environment of this chat no longer exists', true]);
+});
+
+// The settings come back from the server as objects of their own after every change that went up. An environment edited
+// after that, while the question of its command waits, is still the one the question is about: its line says what was
+// changed, and Run sends the command there as it is now.
+test('an environment edited while the question of its command waits gets the command as it is now, also after a sync', { skip }, async () => {
+  await addEnvs([{ id: 'etest6', name: 'Orchard', image: 'base', scope: 'chat', storage: 'ram', net: 'open', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '' }]);
+  await page.click('#newChat');
+  await menu('Computer', 'Orchard');
+  await say('run: echo in-the-orchard');
+  await question().waitFor();
+  const line = () => question().locator('.sbx-context').innerText(), n = runs().length;
+  assert.equal(await line(), 'Runs in “Orchard”: open internet · a sandbox for this chat.');
+  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  // No network for Orchard, in the Settings that When to ask… opens.
+  await button('When to ask…', question()).click();
+  await rowMenu('Orchard', 'Edit');
+  await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment');
+  await page.selectOption('#ed-net', 'none');
+  await page.click('#edSave');
+  await page.waitForFunction(() => !document.getElementById('editor').open);
+  await toast(/^Environment saved$/);
+  await page.locator('#setSandbox .pn-row', { hasText: 'Orchard' }).filter({ hasText: 'no network' }).waitFor();
+  await page.click('#setClose');
+  await question().locator('.sbx-context', { hasText: 'no network' }).waitFor({ timeout: 2000 }).catch(() => {});
+  assert.equal(await line(), 'Runs in “Orchard”: no network · a sandbox for this chat.');
+  await button('Run', question()).click();
+  await ended();
+  assert.equal(runs().length, n + 1);
+  assert.equal(runs().pop().body.env.net, 'none', 'where the question said');
+  assert.deepEqual(results().map(main), [ok('in-the-orchard\n')]);
 });
 
 test('chats in a shared environment work in one workspace, which the setup script prepared', { skip }, async () => {
