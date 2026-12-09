@@ -36,6 +36,7 @@ async function plus(...labels) { await ui.page.click('#attach'); for (const l of
 const shut = () => ui.page.keyboard.press('Escape');
 const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
 const heads = () => ui.page.locator('.menu .menu-head').allInnerTexts();
+const toast = () => ui.page.locator('#toast').textContent();
 const answer = () => ui.page.locator('.msg-assistant').last();
 // The rows of the steps above the last answer as 'name | model · place', their states, the round headings and the
 // line above them. Read as text, so that it works while the box is folded too.
@@ -121,6 +122,8 @@ test('agents of one round show as answering at the same time, then answered, und
   assert.equal(await head(), '3 agents discussed in 2 rounds');
   assert.deepEqual(await states(), [...Array(6).fill('Answered'), '']);
   assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  // a version of the app from before the row of the final answer draws a step it does not know as 'Used <name>'
+  assert.equal(await ui.sl(() => window.__sl.current().messages.at(-1).steps.find(s => s.t === 'agent-final').name), 'Claude Sonnet 5 (Anthropic) for the final answer');
   // what each agent said opens under its row
   await answer().locator('summary.steps-head').click();
   await answer().locator('summary.step-row', { hasText: 'Pragmatist' }).first().click();
@@ -181,6 +184,57 @@ test('Stop in the head stops the discussion and marks the unfinished agents', as
   await ui.reply(/You stopped this reply/);
   await gate.drop();
   assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
+  // Enter on Stop stops it too, and the focus then goes to the message box, not to the top of the page
+  gate = await hold(agentIn('Critic', 1));
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic once more');
+  await answer().locator('.steps-head .step-stop').focus();
+  await ui.page.keyboard.press('Enter');
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+});
+
+test('Stop in the head works when it is held down a moment, with the mouse or with Space, while the final answer is written', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  // The final answer comes a word at a time, and the box with the steps is drawn anew with every word. A person lets
+  // go of a button a moment after pressing it; by then the Stop that was pressed may have been drawn anew.
+  const words = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ');
+  app.model.script(r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : r.stream ? { text: words, slow: true } : null);
+  const writing = () => ui.page.waitForFunction(() => (((([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText) || '').match(/word\d+/g) || []).length >= 3, null, { timeout: 20000 });
+  const stop = () => answer().locator('.steps-head .step-stop');
+  await ui.say('Tell me a long story.');
+  await writing();
+  assert.match(await head(), /^Writing the final answer with Claude Sonnet 5… \d:\d\d$/);
+  const at = await stop().boundingBox();
+  await ui.page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await ui.page.mouse.down(); await ui.page.waitForTimeout(150); await ui.page.mouse.up();
+  await ui.reply(/You stopped this reply/);
+  assert.equal(await head(), '3 agents discussed');
+  assert.deepEqual(await states(), ['Answered', 'Answered', 'Answered', 'Stopped']);
+  assert.ok(((await answer().innerText()).match(/word\d+/g) || []).length < 100, 'the rest of the answer was not written');
+  // Space, held as long
+  await ui.say('Tell me another long story.');
+  await writing();
+  await stop().focus();
+  await ui.page.keyboard.down(' '); await ui.page.waitForTimeout(150); await ui.page.keyboard.up(' ');
+  await ui.reply(/You stopped this reply/);
+  assert.deepEqual(await states(), ['Answered', 'Answered', 'Answered', 'Stopped']);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+  assert.equal(await ui.page.locator('#input').inputValue(), '', 'Space went to the Stop, not into the message box');
+  // in a narrow window too: whoever stops with a key has a keyboard, so the focus goes to the message box there as well
+  await ui.page.setViewportSize({ width: 600, height: 900 });
+  try {
+    if (await ui.page.isVisible('#backdrop')) await ui.page.click('#backdrop');          // the side panel lies over the chat there
+    await ui.say('And one more long story.');
+    await writing();
+    await stop().focus(); await ui.page.keyboard.press('Enter');
+    await ui.reply(/You stopped this reply/);
+    await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+  } finally {
+    await ui.page.setViewportSize({ width: 1280, height: 900 });
+    if (await ui.page.evaluate(() => document.getElementById('app').classList.contains('side-closed'))) await ui.page.click('#openSide');
+  }
 });
 
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {
@@ -275,17 +329,46 @@ test('Settings › Modes › Multi-agent: the same switches, the agents with the
   await ui.page.selectOption('#councilModel-' + await ui.sl(() => window.__sl.S.council.agents[1].id), 'openai::gpt-6-luna');
   assert.equal(await foot(), 'Saved: Model for Critic');
   assert.equal(await ui.sl(() => window.__sl.S.council.agents[1].model), 'openai::gpt-6-luna');
-  // removing one asks, and Undo brings it back
-  await box.getByRole('button', { name: 'Options for Critic' }).click();
+  // an agent is added and edited with the keyboard, and the focus stays where the work is
+  const focused = () => ui.page.evaluate(() => { const a = document.activeElement; return a ? (a.getAttribute('aria-label') || a.textContent).trim() : ''; });
+  await box.locator('.set-action', { hasText: 'Add agent' }).focus();
+  await ui.page.keyboard.press('Enter');
+  await ui.page.locator('#editor[open]').waitFor();
+  await ui.page.keyboard.type('Lawyer'); await ui.page.keyboard.press('Tab'); await ui.page.keyboard.type('Read the small print.');
+  await ui.page.keyboard.press('Control+Enter');
+  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (4)', 'four agents');
+  assert.equal(await toast(), 'Agent saved');
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.classList.contains('set-action'));
+  await box.getByRole('button', { name: 'Options for Lawyer' }).focus();
+  await ui.page.keyboard.press('Enter');
+  await item('Edit name and role').focus(); await ui.page.keyboard.press('Enter');
+  await ui.page.locator('#editor[open]').waitFor();
+  await ui.page.fill('#ed-name', 'Notary');
+  await ui.page.keyboard.press('Enter');
+  await until(async () => (await box.locator('.set-list .pn-main b').allInnerTexts()).includes('Notary'), 'the new name');
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Options for Notary');
+  // removing one asks; like every list of Settings it has no Undo, and the focus goes to the agent that takes its place
+  await box.getByRole('button', { name: 'Options for Critic' }).focus();
+  await ui.page.keyboard.press('Enter');
   assert.deepEqual(await ui.page.locator('.menu button').allInnerTexts(), ['Edit name and role', 'Remove this agent']);
+  await item('Remove this agent').focus(); await ui.page.keyboard.press('Enter');
+  await ui.page.locator('#confirm[open]').waitFor();
+  assert.deepEqual([await ui.page.locator('#cfTitle').innerText(), await ui.page.locator('#cfText').innerText(), await ui.page.locator('#cfYes').innerText()],
+    ['Remove Critic?', 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent']);
+  await ui.page.focus('#cfYes'); await ui.page.keyboard.press('Enter');
+  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (3)', 'three agents');
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Options for Pragmatist');
+  assert.equal(await toast(), 'Agent removed');
+  assert.equal(await foot(), 'Changes are saved as you make them.');
+  assert.equal(await ui.page.isVisible('#setUndo'), false);
+  assert.deepEqual(await pills(), ['3 agents']);
+  assert.deepEqual(await ui.sl(() => window.__sl.S.council.agents.map(a => a.name)), ['Analyst', 'Pragmatist', 'Notary']);
+  // the last agent of the list gives the focus to the one before it
+  await box.getByRole('button', { name: 'Options for Notary' }).click();
   await item('Remove this agent').click();
-  assert.deepEqual(await confirm(true), ['Remove Critic?', 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent']);
-  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (2)', 'two agents');
-  assert.equal(await foot(), 'Saved: Agents');
-  assert.deepEqual(await pills(), ['2 agents']);
-  await ui.page.click('#setUndo');
-  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (3)', 'the Critic back');
-  assert.equal(await ui.sl(() => window.__sl.S.council.agents[1].model), 'openai::gpt-6-luna');
+  await confirm(true);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Options for Pragmatist');
+  assert.equal(await focused(), 'Options for Pragmatist');
   // no local model yet: a way to connect one
   assert.equal(await box.locator('[data-row]', { hasText: 'No local model' }).locator('button').innerText(), 'Connect');
   // Mix AI services, with a row per service under it

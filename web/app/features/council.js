@@ -18,7 +18,8 @@ import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { openKeyFor } from '../ui/settings.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
-import { saveSetting } from '../ui/settings-save.js';
+import { dropUndo, noteKept, saveSetting } from '../ui/settings-save.js';
+import { menuEl } from '../ui/menu.js';
 import { segEl, selectEl, settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { ON_DEVICE } from '../ui/step-lines.js';
 
@@ -92,33 +93,57 @@ function seatsOf(agents, sendChat, reply) {
   const here = !!reply && reply.routed === 'local' && !!PROVIDERS[reply.provider] && !!PROVIDERS[reply.provider].onDevice;
   return agents.map((a, i) => { const s = agentModel(a, i, sendChat); return here && !PROVIDERS[s.prov].onDevice ? { prov: reply.provider, model: reply.model } : s; });
 }
-// Under the privacy mask the local model looks for the names in the latest message before anything leaves this
-// computer. chat/send.js does that for the model that writes the reply; when that model runs on this computer it did
-// not look, and an agent on a service on the internet would send the names as they are. Then the discussion looks,
-// once, before its first request.
-async function hideNames(chat, reply, seats, step, queue, signal) {
+// Under the privacy mask the local model looks for names before anything leaves this computer. chat/send.js does that
+// for the latest message when the model that writes the reply is on a service. When that model runs on this computer
+// nothing was looked at, also not in the earlier turns that stayed here, and an agent on a service would send the
+// names of the whole conversation as they are. Then the discussion looks, once, before its first request: in every
+// message of the user it has not read in this session, and in the files of the latest one.
+const looked = new WeakSet();
+async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   if (maskOn(chat, reply ? reply.provider : S.provider) || !seats.some(s => maskOn(chat, s.prov)) || !S.mask.detect || !ready('local')) return;
-  const last = chat.messages.filter(m => m.role === 'user').pop(), text = last ? plainText(last) : '';
-  const st = step({ t: 'route', label: 'Masking private values', reason: 'your local model looks for names' });
-  const before = maskCount(chat);
-  const say = t => { st.reason = t; queue(); };
+  const mine = sendChat.messages.filter(m => m.role === 'user'), unread = mine.filter(m => !looked.has(m));
+  const st = step({ t: 'route', label: 'Masking private values', reason: unread.length ? 'your local model looks for names' : '' });
+  const before = maskCount(chat), say = t => { st.reason = t; queue(); };
+  let slow = '';
   try {
-    const found = text ? await detectNames(chat, text, limitSignal(signal, 45000)) : [];
-    if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
+    const limit = limitSignal(signal, 45000);
+    for (const part of namesParts(unread)) {
+      const found = part.text.trim() ? await detectNames(chat, part.text, limit) : [];
+      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
+      part.done.forEach(m => looked.add(m));
+    }
+  } catch (e) { if (e.name === 'AbortError') throw e; slow = 'your local model was too slow, so only the built-in patterns were used'; }
+  try {
     await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
-    await scanAttachments(chat, signal, say);
+    slow = (await scanAttachments(chat, signal, say)) || slow;
   } catch (e) { if (e.name === 'AbortError') throw e; }
-  maskText(chat, text);
+  mine.forEach(m => maskText(chat, plainText(m)));
   const now = maskCount(chat);
   st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-  st.reason = now > before ? `${now - before} new` : ''; st.done = true; queue();
+  st.reason = [now > before ? `${now - before} new` : '', slow].filter(Boolean).join(', '); st.done = true; queue();
+}
+// What the local model reads for names, in parts as long as it reads at once (features/mask.js: 6000 characters): short
+// messages together, a long one in pieces. done: the messages that are read in full once that part is.
+function namesParts(msgs, size = 6000) {
+  const parts = []; let part = { text: '', done: [] };
+  for (const m of msgs) {
+    const text = plainText(m);
+    for (let i = 0; i < text.length; i += size) {
+      const piece = text.slice(i, i + size);
+      if (part.text && part.text.length + 2 + piece.length > size) { parts.push(part); part = { text: '', done: [] }; }
+      part.text += (part.text ? '\n\n' : '') + piece;
+    }
+    part.done.push(m);
+  }
+  if (part.done.length) parts.push(part);
+  return parts;
 }
 // Why an agent could not answer, without the advice to choose Retry: the discussion went on without it.
 const whyNot = (e, prov) => explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim().slice(0, 300);
 export async function runCouncil(chat, sendChat, step, queue, signal) {
   const agents = S.council.agents.slice(0, MAX_AGENTS), rounds = roundsNow(), panel = agents.map(a => a.name).join(', ');
   const reply = replyOf(chat), seats = seatsOf(agents, sendChat, reply), mine = [];
-  await hideNames(chat, reply, seats, step, queue, signal);
+  await hideNames(chat, sendChat, reply, seats, step, queue, signal);
   const base = systemText(chat, false, ''), said = [];
   try {
     for (let r = 1; r <= rounds; r++) {
@@ -146,9 +171,10 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
     if (e.name === 'AbortError') mine.forEach(st => { if (!st.done) st.stopped = true; });       // stopped: the agents still at work did not answer
     throw e;
   }
-  // The final answer is written by the model of the reply, which the steps name before it starts.
-  const by = reply || { provider: S.provider, model: S.model };
-  step({ t: 'agent-final', model: modelName(by.provider, by.model), place: placeOf(by.provider) });
+  // The final answer is written by the model of the reply, which the steps name before it starts. A version of the app
+  // from before this kind of step draws it as a tool, 'Used <name>'.
+  const by = reply || { provider: S.provider, model: S.model }, model = modelName(by.provider, by.model), place = placeOf(by.provider);
+  step({ t: 'agent-final', model, place, name: `${model} (${place}) for the final answer` });
   if (!said.length) return '';
   return `Before you answer, a panel of AI agents (${panel}) discussed the user's latest message. Their discussion:\n\n${said.map(x => `### ${x.name}, round ${x.round}\n${x.text}`).join('\n\n')}\n\nNow write the final answer for the user. Build on the strongest points, fix the errors the panel found, and where the agents disagree, say briefly which view you follow and why. Answer the user directly; mention the panel only where it helps.`;
 }
@@ -156,13 +182,16 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
 /* ---- the agents: kept in S.council.agents ---- */
 const sameAgent = a => x => x === a || (!!a.id && x.id === a.id);
 const byId = id => S.council.agents.find(x => x.id === id);
-const copy = v => JSON.parse(JSON.stringify(v));
-// The agents as one setting of Settings, so that Undo brings back an agent that was edited or removed there.
-const AGENTS = { label: 'Agents', get: () => copy(S.council.agents), set: v => { S.council.agents = copy(v); renderModes(); refreshPart(councilSettings.box); } };
-// Writes the agents: through the save rule of Settings when the change was made there, else straight away.
-function setAgents(list, inSettings) {
-  if (inSettings) { saveSetting(AGENTS, list); return; }
-  S.council.agents = list; saveSettings(); renderModes();
+// The ⋯ of an agent's row in Settings, found again by its id once the part is drawn anew.
+const menuId = id => 'councilMenu-' + id;
+// Writes the agents. In Settings, as in every list there, an agent added, edited or removed is saved as it is, without
+// Undo, and an Undo still offered for an earlier change goes (it may be about this agent). The part is then drawn anew;
+// focus: the agent whose ⋯ gets the focus that went with the old part.
+function setAgents(list, inSettings, focus) {
+  S.council.agents = list; renderModes();
+  if (!inSettings) { saveSettings(); return; }
+  dropUndo(); noteKept(saveSettings());
+  refreshPart(councilSettings.box).then(() => { const b = focus && document.getElementById(menuId(focus.id)); if (b) b.focus(); });
 }
 function editAgent(a, inSettings = false) {
   openEditor({ title: a ? 'Edit agent' : 'New agent', saveLabel: a ? 'Save agent' : 'Add agent', values: a || {},
@@ -171,15 +200,17 @@ function editAgent(a, inSettings = false) {
     onSave: v => {
       if (!v.name) return 'Give the agent a name.'; if (!v.role) return 'Describe how this agent should think.';
       setAgents(a ? S.council.agents.map(x => sameAgent(a)(x) ? { ...x, ...v } : x) : [...S.council.agents, { id: uid(), model: '', ...v }], inSettings);
-      if (!inSettings) toast('Agent saved');
+      toast('Agent saved');
     } });
 }
-// Removing an agent asks first. From the menu, the menu comes back: the agents that are left, or this agent's menu
-// when the answer was no.
+// Removing an agent asks first. The focus then goes to the agent that takes its place in the list, or the one before:
+// its line in the menu, its ⋯ in Settings. From the menu, the menu comes back: the agents that are left, or, when the
+// answer was no, this agent's menu on the line that asked.
 async function removeAgent(a, inSettings = false) {
   const yes = await confirmDialog(`Remove ${a.name}?`, 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent', { danger: true });
-  if (yes) setAgents(S.council.agents.filter(x => !sameAgent(a)(x)), inSettings);
-  if (!inSettings) { if (yes) openCouncilMenu(); else openAgentMenu(a); }
+  const at = S.council.agents.findIndex(sameAgent(a)), left = S.council.agents.filter(x => !sameAgent(a)(x)), next = left[at] || left[at - 1];
+  if (yes) { setAgents(left, inSettings, next); if (inSettings) toast('Agent removed'); }
+  if (!inSettings) { if (yes) openCouncilMenu(next && next.name); else openAgentMenu(a, 'Remove this agent'); }
 }
 
 /* ---- + › Multi-agent ---- */
@@ -200,7 +231,9 @@ function serviceLine(p) {
   if (!ready(p)) return p === 'local' ? connectLocal() : { label: svcName(p), sub: 'Add a key to use it', dialog: true, run: () => openKeyFor(p) };
   return { label: svcName(p), sub: mixChosen(p) ? `Takes part, with ${modelName(p, bestModel(p))}${free(p)}` : 'Not used in the discussion', menu: true, run: () => openMixService(p) };
 }
-export function openCouncilMenu() {
+// at: the label of the line that gets the focus when the menu comes back: the line whose list a choice was made in, or
+// the agent that took the place of one that was removed.
+export function openCouncilMenu(at) {
   const chat = current(), n = S.council.agents.length, r = roundsNow(), svcs = mixServices(chat);
   const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
   subMenu([
@@ -215,10 +248,18 @@ export function openCouncilMenu() {
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
   ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests. The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  if (typeof at === 'string') focusLine(at);
 }
-// How many rounds: a pick-one list. A choice goes back to the menu above, which shows it.
+// The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
+// span, before its sub.
+function focusLine(label) {
+  const named = b => { const s = b.querySelector(':scope > span'); return !!s && !!s.firstChild && s.firstChild.textContent === label; };
+  const line = menuEl && [...menuEl.querySelectorAll('[role^="menuitem"]')].find(named);
+  if (line) { line.focus({ preventScroll: true }); line.scrollIntoView({ block: 'nearest' }); }
+}
+// How many rounds: a pick-one list. A choice goes back to the menu above, which shows it, on the line of the rounds.
 function openRoundsMenu() {
-  const r = roundsNow(), pick = n => () => { S.council.rounds = n; saveSettings(); openCouncilMenu(); };
+  const r = roundsNow(), pick = n => () => { S.council.rounds = n; saveSettings(); openCouncilMenu('Rounds of discussion'); };
   subMenu([
     { label: '1 round', sub: 'Each agent answers once', checked: r === 1, run: pick(1) },
     { label: '2 rounds', sub: 'Agents react to each other once', checked: r === 2, run: pick(2) },
@@ -238,8 +279,8 @@ function openMixService(p) {
 }
 // An agent: its name and role, its model (the chat model, the local model or a model of a service that is ready),
 // and, with three agents or more, removing it. Without a model of its own, the agent takes the chat model, or its turn
-// when Mix AI services is on: the first choice says which.
-function openAgentMenu(a) {
+// when Mix AI services is on: the first choice says which. at: as for openCouncilMenu.
+function openAgentMenu(a, at) {
   const pick = key => () => { a.model = key; saveSettings(); renderModes(); openAgentMenu(a); };
   const turn = agentModel({ ...a, model: '' }, Math.max(0, S.council.agents.findIndex(sameAgent(a))), current());
   const seat = `${modelName(turn.prov, turn.model)} · ${placeOf(turn.prov)}${free(turn.prov)}`;
@@ -255,6 +296,7 @@ function openAgentMenu(a) {
     ...ALL.filter(p => !PROVIDERS[p].onDevice && ready(p) && modelList(p).length).flatMap(p => [{ heading: svcName(p) }, ...modelList(p).map(m => line(p, m))]),
     ...(S.council.agents.length > 2 ? [{ label: 'Remove this agent', icon: I.trash, danger: true, dialog: true, run: () => removeAgent(a) }] : []),
   ], { pick: true, focus: 'first' }, openCouncilMenu);
+  if (typeof at === 'string') focusLine(at);
 }
 // The line of the + menu that opens the menu above.
 export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', menu: true, run: openCouncilMenu });
@@ -305,7 +347,9 @@ function fillCouncil(box) {
   box.appendChild(settingRow({ name: 'Rounds of discussion', desc: '1: each agent answers once. 2: they react to each other once. 3: twice.',
     control: segEl({ id: 'councilRounds', value: roundsNow(), options: [[1, '1'], [2, '2'], [3, '3']], onChange: v => saveSetting(ROUNDS, v) }) }).row);
   const agents = settingSection({ id: 'councilAgents', title: 'Agents', count: n, action: n < MAX_AGENTS ? { label: '+ Add agent', run: () => editAgent(null, true) } : null });
-  agents.appendChild(settingList({ id: 'councilAgents', columns: ['Agent', 'Model'], rows: S.council.agents.map(agentRow) }));
+  const list = settingList({ id: 'councilAgents', columns: ['Agent', 'Model'], rows: S.council.agents.map(agentRow) });
+  list.querySelectorAll('.pn-row[data-key]').forEach(r => { const b = r.querySelector('.row-menu'); if (b) b.id = menuId(r.dataset.key); });
+  agents.appendChild(list);
   if (!ready('local')) agents.appendChild(settingRow({ name: 'No local model', desc: 'Connect a local model to use it for agents: free, and nothing leaves this computer.', control: { label: 'Connect', run: () => openKeyFor('local') } }).row);
   box.appendChild(agents);
   const services = settingSection({ id: 'councilServices', title: 'AI services' });

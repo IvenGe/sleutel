@@ -530,8 +530,11 @@ test('the number of rounds is set in the menu', async () => {
   assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), '2 roundsAgents react to each other once');
   await item('3 rounds').click();
   assert.match(await item('Rounds of discussion').innerText(), /3$/);
-  await item('Rounds of discussion').click();
-  await item('1 round').click();
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Rounds of discussion3', 'back on the line it came from');
+  await ui.page.keyboard.press('Enter');                                                  // the same with the keyboard
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), '3 roundsAgents react to each other twice');
+  for (const key of ['ArrowUp', 'ArrowUp', 'Enter']) await ui.page.keyboard.press(key);
+  assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Rounds of discussion1');
   assert.match(await item('Multi-agent discussion').innerText(), /3 agents, 1 round, then one final answer/);
   await shut();
   app.model.script(panelists);
@@ -588,10 +591,13 @@ test('an agent is removed in the menu', async () => {
   await plus('Multi-agent', 'Critic', 'Remove this agent');
   assert.deepEqual(await confirm(false), ['Remove Critic?', 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent']);
   assert.equal(await item('Edit name and role').count(), 1, 'no: back in the menu of the Critic');
-  await item('Remove this agent').click();
+  const line = () => ui.page.evaluate(() => document.activeElement.textContent);
+  assert.equal(await line(), 'Remove this agent', 'on the line that asked');
+  await ui.page.keyboard.press('Enter');
   await confirm(true);
   assert.equal(await item('Critic').count(), 0);
   assert.match(await item('Multi-agent discussion').innerText(), /2 agents, 1 round/);
+  assert.match(await line(), /^Pragmatist/, 'on the agent that took its place');
   // with two agents left, there is nothing to remove any more
   await item('Analyst').click();
   assert.equal(await item('Remove this agent').count(), 0);
@@ -1430,6 +1436,47 @@ test('under the mask, with the chat model on your computer, an agent on a servic
   assert.deepEqual(await steps(), ['Masked 2 private values | 2 new', 'Analyst | local-test-model · on your computer', 'Critic | Claude Haiku 5.5 · Anthropic',
     'Pragmatist | local-test-model · on your computer', 'Final answer | local-test-model · on your computer']);
   assert.equal(await answer().locator('.step .step-body').nth(1).textContent(), 'Critic thinks first.');
+});
+
+test('under the mask, a name from an earlier message that stayed on your computer is hidden from an agent on a service too', async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false, rounds: 1 } } });
+  await ui.use('local', 'local-test-model');
+  const NAMES = ['Sofie Janssens', 'Jan Peeters'];
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(NAMES.filter(n => r.said.includes(n))) } : panelists(r));
+  await ui.say('Sofie Janssens is my neighbour.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(app.model.requests.map(r => `${kind(r)}: ${r.provider}`), ['chat: local'], 'nothing left this computer, so nothing was looked for');
+  // the next question is discussed, with the Critic on a service
+  await ui.sl(() => { const S = window.__sl.S; S.council.on = true; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  app.model.requests.length = 0;
+  await ui.say('What should I bring her?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
+  assert.equal(sent('agent').filter(r => r.provider === 'anthropic').length, 1);
+  // both messages are read for names, in one request to the local model
+  assert.deepEqual(sent('names').map(r => r.said), ['Sofie Janssens is my neighbour.\n\nWhat should I bring her?']);
+  assert.equal((await steps())[0], 'Masked 1 private value | 1 new');
+  // a message read once is not read again: the next discussion reads only the new one
+  app.model.requests.length = 0;
+  await ui.say('And what about Jan Peeters?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['And what about Jan Peeters?']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|Peeters/), []);
+});
+
+test('under the mask, a name from an earlier message that stayed on your computer is hidden when the chat moves to a service',
+  { todo: 'chat/send.js looks for names in the latest message only, so the earlier one leaves as it is' }, async () => {
+  await fresh({ local: true, set: { mask: { on: true }, council: { on: false } } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(['Sofie Janssens'].filter(n => r.said.includes(n))) } : panelists(r));
+  await ui.say('Sofie Janssens is my neighbour.');
+  await ui.reply(/The final answer\./);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  app.model.requests.length = 0;
+  await ui.say('What should I bring her?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('chat').map(r => r.provider), ['anthropic']);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

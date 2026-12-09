@@ -1,8 +1,9 @@
 // The steps of a reply (thinking, searching, commands, agents that discuss): how they are drawn, what the user opened,
 // and the live timer. What the line above them says, and every other word in the box, is in ui/step-lines.js.
 import { I } from '../core/icons.js';
-import { $, el } from '../core/dom.js';
+import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { on } from '../core/events.js';
 import { reasoningOf } from '../core/chats.js';
 import { liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
 
@@ -91,15 +92,42 @@ function headEl(steps, live, ui) {
   if (live && steps.some(st => !st.done && kindOf(st).stop)) head.appendChild(stopEl(ui));
   return head;
 }
-// Stop, in the line above the steps of a discussion: what the send button does in its Stop mode (and Esc). The line
-// is a summary that folds the box, so the click goes no further. The box is drawn anew as the reply comes in; a Stop
-// that had the focus hands it to the one that takes its place.
+// Stop, in the line above the steps of a discussion: what the send button does in its Stop mode (and Esc). The box is
+// drawn anew with every word of the reply, so a reply has one Stop, which moves into each new line and keeps the focus
+// it had. A browser drops a click whose button was taken away between press and release, so Stop acts on the press:
+// a mouse button going down, Enter or Space. A tap, and what a screen reader does, still come as a click. The line is a
+// summary that folds the box, so nothing goes further than Stop.
 function stopEl(ui) {
-  const b = el('button', 'btn-link step-stop'); b.type = 'button'; b.title = STOP_WORDS.title; b.textContent = STOP_WORDS.label;
-  b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const send = $('send'); if (send && app.streaming) send.click(); });
-  const had = ui.stop && ui.stop === document.activeElement; ui.stop = b;
-  if (had) queueMicrotask(() => { if (b.isConnected) b.focus({ preventScroll: true }); });
+  const had = !!ui.stop && ui.stop === document.activeElement;
+  const b = ui.stop || (ui.stop = makeStop());
+  if (had) queueMicrotask(() => { if (b.isConnected && document.activeElement !== b) b.focus({ preventScroll: true }); });
   return b;
+}
+function makeStop() {
+  const b = el('button', 'btn-link step-stop'); b.type = 'button'; b.title = STOP_WORDS.title; b.textContent = STOP_WORDS.label;
+  const stop = (e, keys) => {
+    e.preventDefault(); e.stopPropagation();
+    const send = $('send'); if (!send || !app.streaming) return;
+    if (document.activeElement === b) afterStop(keys);
+    send.click();
+  };
+  // The mouse does not move the focus here: it stays where the person was typing.
+  b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) stop(e); });
+  b.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing) { if (e.repeat) e.preventDefault(); else stop(e, true); } });
+  b.addEventListener('click', e => stop(e));
+  return b;
+}
+// Stop had the focus, and goes once the reply has stopped. The focus then goes to the message box, not to the top of
+// the page: after a key always, as there is a keyboard; after a tap or a click only on a wide screen, so that the
+// keyboard of a phone stays down.
+function afterStop(keys) {
+  const off = on('reply-done', () => {
+    off();
+    requestAnimationFrame(() => {
+      const a = document.activeElement, box = $('input');
+      if ((!a || a === document.body) && (keys || !isSmall()) && box) box.focus({ preventScroll: true });
+    });
+  });
 }
 
 /* ---- the box with the steps ---- */
