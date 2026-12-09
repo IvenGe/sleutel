@@ -18,7 +18,9 @@ const tie = (node, attr, id) => { const ids = (node.getAttribute(attr) || '').sp
 
 // A small button with a verb. An action is { label, run, danger, ariaLabel, title, disabled, id }. A label that starts
 // with '+ ' is drawn with the plus icon ('+ New task'); a ' ▾' at its end stands for the menu it opens, which draws
-// its own arrow. run gets the button, so that it can say 'Running…' on it.
+// its own arrow. run gets the button it was started from, so that it can mark it busy: its own, or the ⋯ of its row
+// when it was picked from that menu (listRow). In the ⋯ a new text takes the place of the icon, so a run that can end
+// up there says 'Running…' in a status line or a toast, and only disables its button.
 function actionBtn(a, cls = '') {
   const b = el('button', ['btn btn-small', a.danger && 'btn-danger', cls].filter(Boolean).join(' ')); b.type = 'button';
   const words = String(a.label ?? '').replace(/\s*▾$/, ''), plus = /^\+\s+/.test(words);
@@ -34,29 +36,54 @@ function actionBtn(a, cls = '') {
 
 // openMenu puts its menu at the end of the page. While a modal dialog such as Settings is open, the rest of the page is
 // inert and drawn under that dialog, so the menu of a part inside a dialog moves into the dialog, where it can be seen,
-// clicked and focused. Esc in it closes the menu only, not the dialog; the menu goes when the dialog closes.
+// clicked and focused. Esc in it closes the menu only, not the dialog; a menu still open goes when the dialog closes,
+// through one listener per dialog, which holds no menu.
+const watched = new WeakSet();
 function intoDialog(m, anchor) {
   const d = anchor.closest('dialog[open]'); if (!d || d.contains(m)) return;
   d.appendChild(m);
   m.addEventListener('keydown', e => { if (e.key === 'Escape') e.preventDefault(); });
-  d.addEventListener('close', () => { if (menuEl === m) closeMenu(); }, { once: true });
-  const first = m.querySelector('button:not(:disabled)'); if (first) first.focus();
+  if (!watched.has(d)) { watched.add(d); d.addEventListener('close', () => { if (menuEl && d.contains(menuEl)) closeMenu(); }); }
+  // In the inert page openMenu could not focus its line: the focus goes to the one it chose, the checked line or else
+  // the first, so that a pick-one list opens on the current choice here too.
+  const lines = [...m.querySelectorAll('button:not(:disabled)')];
+  const to = lines.find(l => l.querySelector('.check')) || lines[0]; if (to) to.focus();
+}
+
+// openMenu takes no tooltip or name of a line's own: a line that has them (an action that moved into ⋯) gets them here.
+function nameLines(m, lines) {
+  const btns = m.querySelectorAll('[role^=menuitem]');
+  lines.filter(it => !it.heading).forEach((it, i) => {
+    const b = btns[i]; if (!b) return;
+    if (it.title) b.title = it.title;
+    if (it.ariaLabel) b.setAttribute('aria-label', it.ariaLabel);
+  });
 }
 
 // A button that opens a menu says so (aria-haspopup, and aria-expanded while its menu is open). It opens on a click,
 // on Enter or Space (the keys of every button) and on Shift+F10 or the Menu key. Destructive lines go last, and
-// openMenu draws them red. items: the menu lines, or a function that makes them when the menu opens.
+// openMenu draws them red. openMenu draws no greyed line, so a line marked disabled is left out, and a menu without
+// lines does not open. items: the menu lines, or a function that makes them when the menu opens.
 const openers = new WeakMap();
 function menuButton(b, items) {
   b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false');
-  const open = () => {
-    const list = (typeof items === 'function' ? items() : items) || [];
-    const lines = [...list.filter(it => !it.danger), ...list.filter(it => it.danger)];
-    openMenu(b, lines, { alignRight: true, onOpen: () => b.setAttribute('aria-expanded', 'true'), onClose: () => b.setAttribute('aria-expanded', 'false') });
-    if (menuEl && menuEl._anchor === b) intoDialog(menuEl, b);
+  // A picked line goes with its menu while it has the focus, which would fall to the top of the page. It comes back to
+  // this button instead, before the line runs: Tab goes on from here, and a question the line asks gives it back here.
+  const onClose = () => {
+    b.setAttribute('aria-expanded', 'false');
+    if ((!document.activeElement || document.activeElement === document.body) && b.isConnected) b.focus({ preventScroll: true });
   };
-  // A click on the button of an open menu closes it, as everywhere; the menu keys only open.
-  const openOnce = () => { if (b.getAttribute('aria-expanded') !== 'true') open(); };
+  const open = () => {
+    if (menuEl && menuEl._anchor === b) { closeMenu(); return; }
+    const list = ((typeof items === 'function' ? items() : items) || []).filter(it => !it.disabled);
+    const lines = [...list.filter(it => !it.danger), ...list.filter(it => it.danger)];
+    if (!lines.some(it => !it.heading)) return;
+    openMenu(b, lines, { alignRight: true, onOpen: () => b.setAttribute('aria-expanded', 'true'), onClose });
+    if (menuEl && menuEl._anchor === b) { nameLines(menuEl, lines); intoDialog(menuEl, b); }
+  };
+  // A click on the button of an open menu closes it, as everywhere; the menu keys only open, and not while a run keeps
+  // the button disabled (Shift+F10 also reaches it from elsewhere in its row).
+  const openOnce = () => { if (!b.disabled && b.getAttribute('aria-expanded') !== 'true') open(); };
   b.addEventListener('click', open);
   b.addEventListener('keydown', e => { if (isMenuKey(e)) { e.preventDefault(); openOnce(); } });
   b.addEventListener('contextmenu', e => { e.preventDefault(); openOnce(); });
@@ -87,13 +114,15 @@ export function switchEl({ id, checked, label, describedBy, disabled, onChange }
 const option = o => Array.isArray(o) ? o : [o, String(o)];
 
 // A pick-one setting with five or more values or long names: a native select, in a wrapper that draws the chevron.
-// options: [value, label, disabled].
+// options: [value, label, disabled]. A value that is not among the options (a model no longer offered) shows no
+// choice, as a select given such a value does: the first option does not pose as the setting, and choosing it is a
+// change that is saved.
 export function selectEl({ id, value, options = [], label, onChange } = {}) {
   const wrap = el('span', 'select-wrap'), sel = el('select'), opts = options.map(option);
   if (id) sel.id = id;
   if (label) sel.setAttribute('aria-label', label);
   for (const [v, text, off] of opts) { const o = el('option'); o.value = String(v); o.textContent = text ?? String(v); o.disabled = !!off; sel.appendChild(o); }
-  const at = opts.findIndex(([v]) => String(v) === String(value)); if (at > -1) sel.selectedIndex = at;
+  sel.selectedIndex = opts.findIndex(([v]) => String(v) === String(value));
   if (onChange) sel.addEventListener('change', () => onChange(opts[sel.selectedIndex][0]));
   wrap.appendChild(sel);
   return wrap;
@@ -215,6 +244,10 @@ export function sectionHead(box, opts = {}) {
 
 // The search shows from this many rows on.
 const SEARCH_FROM = 8;
+// What the search leaves out is hidden twice: by the hidden attribute, which the Settings pages read to see whether a
+// box shows anything, and by its own style, because a rule of the page that sets display (.pn-row{display:flex}, the
+// grid of a list) wins over the attribute.
+const show = (node, on) => { node.hidden = !on; node.style.display = on ? '' : 'none'; };
 
 // The search above a long list. Esc in it first empties it, before it closes what the list is in.
 function listSearch(label, find) {
@@ -237,7 +270,8 @@ function listHead(columns, col) {
 
 // A row of a list: its name and a line of detail, its column, and its actions. At most two actions stand in the row
 // (a node a feature made, such as a switch or a badge, always stands there); the others join the row's ⋯ menu, which
-// Shift+F10 or the Menu key also opens from anywhere in the row.
+// Shift+F10 or the Menu key also opens from anywhere in the row. There an action keeps its name, its tooltip and its
+// red; a disabled one is left out (see menuButton), and its run gets the ⋯ button (see actionBtn).
 function listRow(r, col) {
   const row = el('div', 'pn-row'), main = el('div', 'pn-main'), acts = el('div', 'pn-acts');
   row.setAttribute('role', 'row'); main.setAttribute('role', 'cell'); acts.setAttribute('role', 'cell');
@@ -251,11 +285,12 @@ function listRow(r, col) {
   for (const a of r.actions || []) {
     if (!isAction(a)) acts.appendChild(asNode(a));
     else if (shown < 2) { acts.appendChild(actionBtn(a)); shown++; }
-    else extra.push({ label: a.label, danger: a.danger, run: () => { if (a.run) a.run(); } });
+    else if (!a.disabled) extra.push(a);
   }
   const more = r.menu;
-  if (extra.length || typeof more === 'function' || (more && more.length)) {
-    const m = rowMenu(r.name, typeof more === 'function' ? () => [...extra, ...more()] : [...extra, ...(more || [])]);
+  if (extra.length || typeof more === 'function' || (more || []).some(it => !it.disabled && !it.heading)) {
+    const line = a => ({ label: a.label, danger: a.danger, title: a.title, ariaLabel: a.ariaLabel, run: () => { if (a.run) a.run(m); } });
+    const m = rowMenu(r.name, () => [...extra.map(line), ...((typeof more === 'function' ? more() : more) || [])]);
     acts.appendChild(m);
     row.addEventListener('keydown', e => { if (isMenuKey(e) && !e.defaultPrevented) { e.preventDefault(); openers.get(m)(); } });
   }
@@ -271,7 +306,7 @@ function listRow(r, col) {
 // line there is nothing to show, and the wrapper is hidden, so that the box counts as empty.
 export function settingList({ id, columns = [], rows = [], empty = '', search = 'Search' } = {}) {
   const wrap = el('div', 'set-list-wrap'), none = el('p', 'list-empty');
-  if (!rows.length) { if (textOf(empty)) wrap.appendChild(put(none, empty)); else wrap.hidden = true; return wrap; }
+  if (!rows.length) { if (textOf(empty)) wrap.appendChild(put(none, empty)); else show(wrap, false); return wrap; }
   const col = columns.length > 1, list = el('div', 'set-list' + (col ? '' : ' no-col'));
   list.setAttribute('role', 'table');
   if (id) list.setAttribute('aria-labelledby', 'ss-' + id);
@@ -280,12 +315,12 @@ export function settingList({ id, columns = [], rows = [], empty = '', search = 
   list.append(...lines);
   const find = q => {
     const want = q.trim(), low = want.toLowerCase(); let shown = 0;
-    lines.forEach((l, i) => { l.hidden = !!low && !words[i].includes(low); if (!l.hidden) shown++; });
-    list.hidden = !shown; none.hidden = !!shown;
+    lines.forEach((l, i) => { const hit = !low || words[i].includes(low); show(l, hit); if (hit) shown++; });
+    show(list, shown > 0); show(none, !shown);
     if (!shown) none.textContent = `No match for “${want}”`;
   };
   if (search && rows.length >= SEARCH_FROM) wrap.appendChild(listSearch(search === true ? 'Search' : String(search), find));
-  none.hidden = true;
+  show(none, false);
   wrap.append(list, none);
   return wrap;
 }

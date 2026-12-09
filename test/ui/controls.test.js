@@ -11,6 +11,8 @@ before(async () => {
   app = await stack(); ui = await open(app); page = ui.page; box = page.locator('#partsBox');
   await page.evaluate(async () => {
     window.parts = await import('/app/ui/controls.js');
+    // The question the page asks before a destructive step, which a menu line opens.
+    window.confirmDialog = (await import('/app/ui/toast.js')).confirmDialog;
     // A fresh box over the page for the parts of one test, under the menus, which open above it. told keeps what the
     // parts told the test (onChange, run).
     window.partsBox = () => {
@@ -99,6 +101,23 @@ test('switchEl, selectEl and segEl: roles, labels, keyboard, and one onChange pe
 
   assert.deepEqual(await told(), [['links', true], ['links', false], ['speed', 1.25], ['speed', 0.8],
     ['theme', 'system'], ['theme', 'dark'], ['theme', 'system'], ['theme', 'dark'], ['theme', 'system'], ['theme', 'light'], ['accent', 'blue']]);
+});
+
+test('selectEl: a stored value that is not offered shows no choice, and picking the first option in the open list saves it', async () => {
+  // An image model that is no longer offered stays stored, and in use, until the person picks another one.
+  await page.evaluate(() => {
+    const { selectEl } = window.parts, b = window.partsBox(), told = window.told;
+    b.append(selectEl({ id: 'tImage', label: 'Image model', value: 'old-model', options: [['model-a', 'Model A'], ['model-b', 'Model B']],
+      onChange: v => told.push(v) }));
+  });
+  const image = box.getByRole('combobox', { name: 'Image model' });
+  assert.deepEqual(await image.evaluate(s => [s.selectedIndex, s.value]), [-1, '']);
+  // Alt+ArrowDown opens the list; Home goes to its first line and Enter picks it.
+  await image.focus(); await page.keyboard.press('Alt+ArrowDown'); await page.waitForTimeout(300);
+  await page.keyboard.press('Home'); await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.told.length > 0);
+  assert.deepEqual(await told(), ['model-a']);
+  assert.deepEqual(await image.evaluate(s => [s.selectedIndex, s.value]), [0, 'model-a']);
 });
 
 test('settingRow ties its name and description to its control', async () => {
@@ -234,7 +253,11 @@ test('settingList: header row, search from 8 rows with No match for “x”, the
       actions: [{ label: 'Run now', run: () => told.push(['run', name]) }],
       menu: [{ label: 'Delete', danger: true, run: () => told.push(['delete', name]) }, { label: 'Open chat', run: () => told.push(['open', name]) }, { label: 'Edit', run: () => told.push(['edit', name]) }] });
     const section = (id, title, list) => { const s = settingSection({ id, title, count: list.rows.length }); s.appendChild(settingList({ id, ...list })); return s; };
-    b.append(
+    // Rules of the page that set a display win over the hidden attribute: .pn-row{display:flex} today, and a grid for the
+    // list in the kit. What the search leaves out has to be out of sight all the same.
+    const kit = document.createElement('style');
+    kit.textContent = '#partsBox .set-list,#partsBox .set-list .pn-row{display:grid} #partsBox .list-empty,#partsBox .set-list-wrap{display:block}';
+    b.append(kit,
       section('tSeven', 'Seven tasks', { columns: ['Task', 'Next run'], rows: names.slice(0, 7).map(task), search: 'Search tasks', empty: 'No scheduled tasks yet.' }),
       section('tEight', 'Eight tasks', { columns: ['Task', 'Next run'], rows: names.map(task), search: 'Search tasks', empty: 'No scheduled tasks yet.' }),
       section('tNone', 'No tasks', { columns: ['Task', 'Next run'], rows: [], search: 'Search tasks', empty: 'No scheduled tasks yet.' }),
@@ -252,33 +275,45 @@ test('settingList: header row, search from 8 rows with No match for “x”, the
   assert.equal(await eight.getAttribute('class'), 'set-list');
 
   // The search shows from 8 rows on. It looks in the name, the detail and the column, and says when nothing matches.
+  // What counts is what is on screen; the hidden attribute is set too, because the Settings pages read it.
   assert.equal(await page.$eval('section[aria-labelledby="ss-tSeven"]', s => s.querySelectorAll('.list-search').length), 0);
-  const search = box.getByRole('searchbox', { name: 'Search tasks' }), shown = () => page.$$eval('section[aria-labelledby="ss-tEight"] .pn-row', l => l.filter(r => !r.hidden).map(r => r.querySelector('b').textContent));
-  const noMatch = page.locator('section[aria-labelledby="ss-tEight"] .list-empty');
+  const search = box.getByRole('searchbox', { name: 'Search tasks' });
+  const rows = 'section[aria-labelledby="ss-tEight"] .pn-row';
+  const shown = () => page.$$eval(rows, l => l.filter(r => r.checkVisibility()).map(r => r.querySelector('b').textContent));
+  const noMatch = page.locator('section[aria-labelledby="ss-tEight"] .list-empty'), table = page.locator('section[aria-labelledby="ss-tEight"] .set-list');
   assert.equal(await search.getAttribute('placeholder'), 'Search tasks');
+  assert.equal((await shown()).length, 8);
+  assert.equal(await table.isVisible(), true);
   assert.equal(await noMatch.isVisible(), false);
   await search.fill('zz');
   assert.deepEqual(await shown(), []);
-  assert.equal(await page.$eval('section[aria-labelledby="ss-tEight"] .set-list', l => l.hidden), true);
+  assert.equal(await table.isVisible(), false);
+  assert.equal(await table.evaluate(l => l.hidden), true);
   assert.equal(await noMatch.textContent(), 'No match for “zz”');
   assert.equal(await noMatch.isVisible(), true);
   await search.fill('report');
   assert.deepEqual(await shown(), ['Weekly report']);
+  assert.equal(await table.isVisible(), true);
   assert.equal(await noMatch.isVisible(), false);
+  assert.equal(await page.$$eval(rows + '[hidden]', l => l.length), 7);
   await search.fill('TOMORROW');
   assert.deepEqual(await shown(), ['Morning check']);
   await search.fill('haiku');
   assert.equal((await shown()).length, 8);
   await search.fill('digest');
+  assert.deepEqual(await shown(), ['News digest']);
   await search.press('Escape');
   assert.equal(await search.inputValue(), '');
   assert.equal((await shown()).length, 8);
+  assert.equal(await page.$$eval(rows + '[hidden]', l => l.length), 0);
 
   // With nothing in it, the empty line stands in the place of the list, without a search.
   assert.deepEqual(await page.$eval('section[aria-labelledby="ss-tNone"]', s => [s.querySelectorAll('.set-list, .list-search').length, s.querySelector('.list-empty').textContent]),
     [0, 'No scheduled tasks yet.']);
+  assert.equal(await page.locator('section[aria-labelledby="ss-tNone"] .list-empty').isVisible(), true);
   // Without rows and without an empty line there is nothing to show: the box holds only a hidden, empty wrapper.
-  assert.deepEqual(await page.$eval('section[aria-labelledby="ss-tNothing"] .set-list-wrap', w => [w.hidden, w.childNodes.length, w.textContent]), [true, 0, '']);
+  const nothing = page.locator('section[aria-labelledby="ss-tNothing"] .set-list-wrap');
+  assert.deepEqual(await nothing.evaluate(w => [w.hidden, w.checkVisibility(), w.childNodes.length, w.textContent]), [true, false, 0, '']);
 
   // The ⋯ of a row is named after the row; its destructive lines come last.
   const options = eight.getByRole('button', { name: 'Options for Morning check' });
@@ -303,6 +338,48 @@ test('settingList: header row, search from 8 rows with No match for “x”, the
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('.menu').count(), 0);
   assert.deepEqual(await told(), [['edit', 'Morning check'], ['open trip']]);
+});
+
+test('settingList: an action that goes into ⋯ keeps its name, tooltip and red there, a greyed one stays out, and its run gets the ⋯', async () => {
+  const errors = ui.errors.length;
+  await page.evaluate(() => {
+    const { settingList } = window.parts, b = window.partsBox(), told = window.told;
+    // Each run tells which button it got: its own, or the ⋯ it was picked from.
+    const act = (label, more) => ({ label, run: btn => told.push([label, btn.getAttribute('aria-label') || btn.textContent]), ...more });
+    const greyed = { danger: true, disabled: true, title: 'A task cannot be deleted while it runs' };
+    b.append(settingList({ id: 'tActs', columns: ['Task'], rows: [
+      { key: 'backup', name: 'Backup', actions: [act('Run now'), act('Edit'), act('Delete', greyed),
+        // A run that marks its button busy, as Run now does: picked from ⋯, it marks the ⋯.
+        { label: 'Stop', danger: true, title: 'Stop the run of this task', ariaLabel: 'Stop Backup',
+          run: btn => { btn.disabled = true; told.push(['Stop', btn.getAttribute('aria-label')]); } }] },
+      { key: 'news', name: 'News digest', actions: [act('Run now'), act('Edit'), act('Delete', greyed)] },
+      { key: 'plants', name: 'Plant watering', actions: [act('Run now')], menu: [act('Pause', { disabled: true }), act('Delete', greyed)] }] }));
+  });
+  const row = key => page.locator(`#partsBox .pn-row[data-key="${key}"]`);
+  const buttons = key => row(key).locator('.pn-acts > button').evaluateAll(l => l.map(b => b.getAttribute('aria-label') || b.textContent));
+
+  // Two actions stand in the row. Of the other two the greyed one is left out of ⋯, which cannot draw a greyed line; the
+  // other keeps its tooltip, its name and its red there.
+  assert.deepEqual(await buttons('backup'), ['Run now', 'Edit', 'Options for Backup']);
+  const options = row('backup').getByRole('button', { name: 'Options for Backup' });
+  await options.click();
+  assert.deepEqual(await menuLines(), ['Stop (red)']);
+  assert.deepEqual(await page.$eval('.menu [role=menuitem]', b => [b.title, b.getAttribute('aria-label')]), ['Stop the run of this task', 'Stop Backup']);
+  // Its run gets the ⋯, the button it was picked from, and disables it as it would its own; the ⋯ keeps its icon.
+  await page.getByRole('menuitem', { name: 'Stop Backup' }).click();
+  assert.deepEqual(await options.evaluate(b => [b.disabled, !!b.querySelector('svg')]), [true, true]);
+  // While the run keeps the ⋯ disabled, Shift+F10 from elsewhere in the row does not open its menu either.
+  await row('backup').getByRole('button', { name: 'Run now' }).focus(); await page.keyboard.press('Shift+F10');
+  assert.equal(await page.locator('.menu').count(), 0);
+  // An action in the row gets its own button.
+  await row('backup').getByRole('button', { name: 'Run now' }).click();
+
+  // A row whose only other action is greyed has no ⋯, and neither has a row whose menu lines are all greyed.
+  assert.deepEqual(await buttons('news'), ['Run now', 'Edit']);
+  assert.deepEqual(await buttons('plants'), ['Run now']);
+
+  assert.deepEqual(await told(), [['Stop', 'Options for Backup'], ['Run now', 'Run now']]);
+  assert.deepEqual(ui.errors.slice(errors).filter(e => e.startsWith('PAGE ERROR')), []);
 });
 
 test('rowMenu: opened with Enter, Space or Shift+F10, destructive lines last and red, aria-expanded while open', async () => {
@@ -339,19 +416,44 @@ test('rowMenu: opened with Enter, Space or Shift+F10, destructive lines last and
   assert.equal(await page.locator('.menu').count(), 0);
   assert.equal(await btn.getAttribute('aria-expanded'), 'false');
 
-  // A line is picked with the arrows and Enter.
+  // A line is picked with the arrows and Enter, or with a click. The line goes with its menu, and the focus comes back to
+  // the button, not to the top of the page.
   await btn.focus(); await page.keyboard.press('Enter'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
   assert.equal(await page.locator('.menu').count(), 0);
   assert.equal(await btn.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(await told(), ['Setup log']);
+  assert.equal(await focused(), 'Options for Default');
+  await btn.click(); await page.getByRole('menuitem', { name: 'Terminal' }).click();
+  assert.equal(await focused(), 'Options for Default');
+  assert.deepEqual(await told(), ['Setup log', 'Terminal']);
+
+  // A line that asks first: the question gives the focus back to the button when it closes.
+  await page.evaluate(() => {
+    const { rowMenu } = window.parts, b = window.partsBox(), told = window.told;
+    const ask = () => window.confirmDialog('Delete this task?', 'The chat with its results stays.', 'Delete task');
+    b.append(rowMenu('Backup', [{ label: 'Delete', danger: true, run: async () => told.push(await ask()) }]));
+  });
+  const ask = box.getByRole('button', { name: 'Options for Backup' }), cancel = page.locator('#confirm').getByRole('button', { name: 'Cancel' });
+  await ask.focus(); await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+  await cancel.waitFor();
+  assert.equal(await focused(), 'Cancel');
+  await cancel.click();
+  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.equal(await focused(), 'Options for Backup');
+  assert.deepEqual(await told(), [false]);
 });
 
 test('a menu of the parts in an open dialog, as in Settings, opens inside the dialog, and Esc closes only the menu', async () => {
   await page.evaluate(() => {
     const { rowMenu, settingSection } = window.parts, told = window.told = [];
     const d = document.createElement('dialog'); d.id = 'partsDialog';
+    // How many close listeners the dialog gets: one, however often a menu opens in it.
+    window.closeListeners = 0;
+    const add = d.addEventListener.bind(d);
+    d.addEventListener = (type, ...rest) => { if (type === 'close') window.closeListeners++; return add(type, ...rest); };
     const s = settingSection({ id: 'tDialog', title: 'Environments', action: { label: '+ New', ariaLabel: 'New environment', menu: [{ label: 'Import', run: () => told.push('import') }] } });
-    s.appendChild(rowMenu('ARTEX', [{ label: 'Terminal', run: () => told.push('terminal') }, { label: 'Delete', danger: true, run: () => told.push('delete') }]));
+    const size = label => ({ label, checked: label === 'Medium', run: () => told.push(label) });
+    s.append(rowMenu('ARTEX', [{ label: 'Terminal', run: () => told.push('terminal') }, { label: 'Delete', danger: true, run: () => told.push('delete') }]),
+      rowMenu('Text size', [size('Small'), size('Medium'), size('Large')]));
     d.appendChild(s); document.body.appendChild(d); d.showModal();
   });
   try {
@@ -367,15 +469,25 @@ test('a menu of the parts in an open dialog, as in Settings, opens inside the di
     await page.keyboard.press('Escape');
     assert.deepEqual(await page.evaluate(() => [document.querySelectorAll('.menu').length, document.getElementById('partsDialog').open, document.activeElement.getAttribute('aria-label')]),
       [0, true, 'Options for ARTEX']);
-    // Its lines can be clicked, and so can those of a section's action.
+    // Its lines can be clicked, and so can those of a section's action. The focus goes back to the button of the menu, so
+    // that Tab goes on from there and not from the top of the dialog.
     await btn.click(); await page.getByRole('menuitem', { name: 'Delete' }).click();
+    assert.equal(await focused(), 'Options for ARTEX');
     await dialog.getByRole('button', { name: 'New environment' }).click(); await page.getByRole('menuitem', { name: 'Import' }).click();
+    assert.equal(await focused(), 'New environment');
+    // A pick-one list opens on its current choice, in the dialog as in the page.
+    const sizes = dialog.getByRole('button', { name: 'Options for Text size' });
+    await sizes.focus(); await page.keyboard.press('Enter');
+    assert.equal(await focused(), 'Medium');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+    assert.equal(await focused(), 'Options for Text size');
     // A menu left open goes with its dialog.
     await btn.click();
     await page.evaluate(() => document.getElementById('partsDialog').close());
     await page.waitForFunction(() => !document.querySelector('.menu'));
     assert.equal(await page.$eval('#partsDialog .row-menu', b => b.getAttribute('aria-expanded')), 'false');
-    assert.deepEqual(await told(), ['delete', 'import']);
+    assert.deepEqual(await told(), ['delete', 'import', 'Large']);
+    assert.equal(await page.evaluate(() => window.closeListeners), 1);
   } finally {
     await page.evaluate(() => { const d = document.getElementById('partsDialog'); if (d) { if (d.open) d.close(); d.remove(); } });
   }
