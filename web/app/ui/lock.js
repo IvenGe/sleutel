@@ -91,6 +91,8 @@ export function showUnlock() {
   };
   $('ulGo').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
   d.oncancel = e => e.preventDefault();
+  // Unlocked, or the device forgotten: the passphrase does not stay in the field of the closed dialog.
+  d.onclose = () => { inp.value = ''; };
   $('ulWipe').onclick = (SYNC.on() || ACCT) ? async () => { if (!(await confirmDialog('Forget this device?', 'This browser forgets its encrypted copy and signs you out. Your encrypted chats stay on your Sleutel server: sign in and unlock with your passphrase to get them back.', 'Forget and sign out'))) return; SYNC.forgetDevice(); } : async () => { if (!(await confirmDialog('Forget everything?', 'The encrypted chats, projects and keys on this device will be deleted. Without the passphrase there is no other way in.', 'Delete everything'))) return; localStorage.removeItem(LS_VAULT); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll(); };
   d.showModal(); inp.focus();
 }

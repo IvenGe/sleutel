@@ -81,8 +81,13 @@ function wire(d) {
   // Other ways the browser closes a dialog (the back gesture of a phone) ask first as well, where they can be stopped.
   d.addEventListener('cancel', e => { if (cur && e.cancelable && (cur.busy || cur.changed())) { e.preventDefault(); cancel(); } });
   // The close of an earlier editor can come after the next one opened (the browser sends it a moment later): that
-  // one stays as it is.
-  d.addEventListener('close', () => { if (d.open) return; const ed = cur; cur = null; if (ed) followUp(ed.back, ed.opener); });
+  // one stays as it is. Closed, the editor keeps nothing that was typed in a password field (a passphrase, a password,
+  // a token): onSave had it already, and in the closed dialog it could be read, also while Sleutel is locked.
+  d.addEventListener('close', () => {
+    if (d.open) return;
+    $('edBody').querySelectorAll('.ed-pass input').forEach(f => { f.value = ''; });
+    const ed = cur; cur = null; if (ed) followUp(ed.back, ed.opener);
+  });
 }
 
 // A save that the server has to take keeps the editor open, and busy, until it is kept: what was typed is not lost

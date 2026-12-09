@@ -3,7 +3,7 @@
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
 // middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app.
+// check saves nothing into the locked app. No field keeps the passphrase.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -99,6 +99,8 @@ async function unlock(page) {
 const storageOf = u => u.sl(() => Object.keys(localStorage).map(k => k + '=' + localStorage.getItem(k)).join('\n'));
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const where = text => files(app.dataDir).filter(f => fs.readFileSync(f, 'utf8').includes(text)).map(f => path.relative(app.dataDir, f));
+// The ids of the fields of a page that hold text.
+const fieldsWith = (u, text) => u.sl(text => [...document.querySelectorAll('input, textarea')].filter(f => f.value.includes(text)).map(f => f.id), text);
 
 /* ================= encryption on, on A and B ================= */
 
@@ -224,6 +226,28 @@ async function chatsOnServer() {
   for (const c of r.chats) names.push(c.data.enc ? (await seal.unseal(c.data.enc, keys.get(salt))).title : c.data.title);
   return { titles: names.sort(), deleted: r.deleted };
 }
+
+test('no field of the page keeps the passphrase: not once it was chosen, typed to unlock or typed anew and discarded, nor while the app is locked', async () => {
+  // A chose it in the editor when encryption was turned on; B typed it to unlock, last after its reload. A dialog that
+  // closed sends its close a moment later: a short wait first.
+  const settled = () => sleep(300);
+  await settled();
+  assert.deepEqual([await fieldsWith(a, PASS), await fieldsWith(b, PASS)], [[], []], 'unlocked');
+  await lockNow(a);
+  assert.deepEqual(await fieldsWith(a, PASS), [], 'locked: someone at the device finds it nowhere in the page');
+  await unlock(a.page); await settled();
+  assert.deepEqual(await fieldsWith(a, PASS), [], 'unlocked again');
+  // Change passphrase, with a new one typed twice and then discarded: it is in no field either, and the passphrase stays.
+  const other = 'another made-up passphrase';
+  await a.sl(() => window.__sl.openSettingsTab('security'));
+  await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+  await a.page.fill('#ed-p1', other); await a.page.fill('#ed-p2', other);
+  await a.page.click('#edCancel'); await a.page.waitForSelector('#confirm[open]'); await a.page.click('#cfYes');
+  await a.page.waitForFunction(() => !document.getElementById('editor').open); await settled();
+  assert.deepEqual(await fieldsWith(a, other), [], 'discarded');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  assert.equal((await serverRecord()).data.lock.salt, await a.sl(() => window.__sl.S.lock.salt), 'the lock is the one of the account');
+});
 
 test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {
   for (const via of ['pull', 'push']) {
