@@ -405,7 +405,8 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
     steps.keepSame = { told: replaced.length - told, here: ids(S.passwords) };
 
     // 6. 'relock': the passphrase was changed on the other device, which added B4. This device cannot open that vault:
-    // it merges nothing, keeps what it has in memory, writes nothing readable and sends nothing until it is unlocked.
+    // it merges nothing, keeps what it has aside (the settings hold none of it while it is locked), writes nothing
+    // readable and sends nothing until it is unlocked.
     const other = await keyFor('another made-up passphrase');
     await otherSends({ items: [B1, { id: 'b4', kind: 'login', name: 'B4', pass: 'zq-fake-b4', updatedAt: clock }], gone: [] }, { lock: other.lock }, other.key);
     before = puts(); await SYNC.pull(); await SYNC.push();
@@ -435,7 +436,7 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
   assert.deepEqual([s.keep.b1, s.keep.spend, s.keep.told], ['zq-fake-b1-new', { total: 0.25 }, 1], 'keep: its change too, and this device\'s settings go up');
   assert.deepEqual([s.keep.server, s.keep.local], [['A1', 'B1', 'B2', 'B3'], ['A1', 'B1', 'B2', 'B3']], 'keep: on the server and in this browser\'s vault');
   assert.deepEqual(s.keepSame, { told: 0, here: ['A1', 'B1', 'B2', 'B3'] }, 'keep: nothing gained, nothing told');
-  assert.deepEqual(s.relock, { here: ['A1', 'B1', 'B2', 'B3'], paused: true, sent: 0, vault: false, local: false }, 'relock');
+  assert.deepEqual(s.relock, { here: [], paused: true, sent: 0, vault: false, local: false }, 'relock: none in the settings while locked');
   assert.deepEqual([s.unlocked.here, s.unlocked.server], [['A1', 'B1', 'B2', 'B3', 'B4'], ['A1', 'B1', 'B2', 'B3', 'B4']], 'unlocked: the items of both');
   assert.deepEqual([s.off.has, s.off.lock, s.off.key, s.off.vault], [false, false, false, false], 'encryption off: no saved passwords, lock, key or vault');
   for (const [where, text] of [['the browser storage', out.local], ['a push', s.off.push], ...out.readableBodies.map((b, i) => [`the readable part of request ${i + 1}`, b])]) {

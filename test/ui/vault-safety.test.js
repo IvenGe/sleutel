@@ -100,9 +100,9 @@ async function sentWith(n, ok) {
   });
 }
 // The passphrase is asked on a page (it is locked), and given.
-async function unlock(page) {
+async function unlock(page, pass = PASS) {
   await page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 20000 });
-  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.fill('#ulPass', pass); await page.click('#ulGo');
   await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
 }
 // Everything in a device's browser storage, and every file in the data folder of the server that holds this text.
@@ -648,6 +648,57 @@ test('a key typed for an added AI and not saved: Lock now says Key not saved, an
   await a.page.evaluate(() => document.getElementById('settings').close());
   await services(a, false); await inStep(a);
   assert.deepEqual(seen, expected);
+});
+
+test('a passphrase changed on another device closes the open Settings of this one: no key stays to be read while it is locked, and once unlocked it has its own keys back', async () => {
+  const other = 'another made-up passphrase', typed = 'sk-test-typed-at-relock', onlyHere = 'sk-test-only-on-b', shared = 'AIza-test-shared-relock';
+  // A new passphrase on A, through Settings › Security (the lock comes a moment after the editor closed), and up to the server.
+  const passphrase = async pass => {
+    const was = await a.sl(() => window.__sl.S.lock.salt);
+    await a.sl(() => window.__sl.openSettingsTab('security'));
+    await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+    await a.page.fill('#ed-p1', pass); await a.page.fill('#ed-p2', pass); await a.page.click('#edSave');
+    const salt = await until('the new lock on A', () => a.sl(was => window.__sl.S.lock.salt !== was && window.__sl.S.lock.salt, was));
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    await until('the new lock on the server', async () => { await push(a); return (await serverRecord()).data.lock.salt === salt; });
+  };
+  const keysOf = u => u.sl(() => ({ ...window.__sl.S.keys }));
+  // B has a key that A has too, and one of its own that has not gone up yet. Its Settings is open on Models & keys,
+  // with a key typed for Another AI and not saved.
+  await a.sl(k => { window.__sl.S.keys.gemini = k; window.__sl.saveSettings(); }, shared);
+  await inStep(a); await inStep(b);
+  assert.equal((await keysOf(b)).gemini, shared);
+  await b.sl(() => window.__sl.openSettingsTab('models'));
+  await b.page.fill('#svcOwnKey', typed);
+  await b.page.evaluate(() => {
+    const told = window.__toldAtRelock = [];
+    new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) told.push(t); })
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+  await passphrase(other);
+  await b.sl(k => { window.__sl.S.keys.openai = k; window.__sl.saveSettings(); }, onlyHere);
+  await pull(b);
+  await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+  await sleep(500);
+  const made = [shared, onlyHere, typed];
+  const fields = async () => (await Promise.all(made.map(k => fieldsWith(b, k)))).flat();
+  const locked = { settings: await b.sl(() => document.getElementById('settings').open), told: await b.sl(() => window.__toldAtRelock.slice()),
+    fields: await fields(), keys: await keysOf(b) };
+  await unlock(b.page, other);
+  await inStep(b); await inStep(a);
+  await b.sl(() => window.__sl.openSettingsTab('models'));
+  const unlocked = { fields: await fieldsWith(b, typed), b: await keysOf(b), a: await keysOf(a) };
+  await b.page.evaluate(() => document.getElementById('settings').close());
+  // The passphrase of the tests comes back, and the keys of this test go again.
+  await passphrase(PASS);
+  await pull(b); await unlock(b.page);
+  await b.sl(() => { const S = window.__sl.S; delete S.keys.openai; delete S.keys.gemini; window.__sl.saveSettings(); });
+  await inStep(b); await inStep(a);
+  assert.deepEqual(locked, { settings: false, told: ['Key not saved'], fields: [], keys: {} },
+    'locked: Settings closed, Key not saved told, and no key in a field or in the settings anyone at the device can read');
+  assert.deepEqual({ fields: unlocked.fields, b: [unlocked.b.gemini, unlocked.b.openai], a: [unlocked.a.gemini, unlocked.a.openai] },
+    { fields: [], b: [shared, onlyHere], a: [shared, onlyHere] },
+    'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
 });
 
 test('settings taken from a device that turned encryption off leave no password readable', async () => {
