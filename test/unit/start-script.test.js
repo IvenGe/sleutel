@@ -184,3 +184,35 @@ test('warnings have an amber of their own that reaches 4.5:1 on --bg, --side and
     }
   }
 });
+
+// The colours of More contrast: the blocks of the setting (data-contrast='more') and of the device's own setting while
+// Contrast is System (@media (prefers-contrast:more)), per theme.
+function moreContrast() {
+  const css = HTML.slice(HTML.indexOf('>', HTML.indexOf('<style')) + 1, HTML.indexOf('</style>'));
+  const block = selector => {
+    const m = new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]*)\\}').exec(css);
+    assert.ok(m, `index.html has ${selector}`);
+    return Object.fromEntries([...m[1].matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)].map(([, name, value]) => [name, value.trim()]));
+  };
+  return { dark: block(":root[data-contrast='more']"), light: block(":root[data-contrast='more'][data-theme='light']"),
+    deviceDark: block(':root:not([data-contrast])'), deviceLight: block(":root[data-theme='light']:not([data-contrast])") };
+}
+
+test('More contrast: the edges of fields reach 3:1 on --bg, --side, --surface and --surface-2 in both themes, the separators stay lighter', () => {
+  const T = tokens(), M = moreContrast();
+  // The device asking for more contrast gives the same colours as the setting.
+  assert.deepEqual(M.deviceDark, M.dark);
+  assert.deepEqual(M.deviceLight, M.light);
+  // In the light theme the light block comes on top of the one of both themes.
+  const more = { dark: { ...T.dark, ...M.dark }, light: { ...T.light, ...M.dark, ...M.light } };
+  for (const theme of ['dark', 'light']) {
+    const C = more[theme], on = (fg, bg) => ratio(colour(C, fg), colour(C, bg));
+    for (const bg of ['--bg', '--side', '--surface', '--surface-2']) {
+      assert.ok(on('--line', bg) >= 3, `${theme}: --line ${colour(C, '--line')} on ${bg} is ${on('--line', bg).toFixed(2)}:1`);
+    }
+    for (const bg of ['--bg', '--side', '--surface']) assert.ok(on('--muted', bg) >= 4.5, `${theme}: --muted on ${bg} is ${on('--muted', bg).toFixed(2)}:1`);
+    // A separator is lighter than the edge of a field, and stronger than without More contrast.
+    assert.ok(on('--line-soft', '--bg') < on('--line', '--bg'), `${theme}: --line-soft is lighter than --line`);
+    assert.ok(on('--line-soft', '--bg') > ratio(colour(T[theme], '--line-soft'), colour(T[theme], '--bg')), `${theme}: --line-soft is stronger than without More contrast`);
+  }
+});

@@ -27,7 +27,10 @@ export function planNote(p, i) {
 export async function makePlan(chat) {
   const controller = new AbortController();
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: S.provider, model: S.model, pending: true, steps: [{ t: 'route', label: 'Making a work plan', reason: '' }] };
-  chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; renderAll(); toBottom();
+  // As with a reply (chat/send.js): the thread is busy while the plan is made, and sending scrolls down to it unless
+  // Settings › Appearance says to keep the place in the chat.
+  chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; $('thread').setAttribute('aria-busy', 'true');
+  renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
   let plan = null;
   try {
     const raw = await askOnce(chat, chat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
@@ -35,7 +38,7 @@ export async function makePlan(chat) {
     const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo' })).filter(s => s.title).slice(0, 30);
     if (steps.length > 1) plan = { title: unmaskText(chat, String(j.title || 'Work plan')).slice(0, 80), steps, state: S.planReview ? 'draft' : 'paused', created: Date.now() };
   } catch (e) { if (e.name === 'AbortError') { msg.stopped = true; } }
-  app.streaming = null; delete msg.pending; delete msg.steps;
+  app.streaming = null; delete msg.pending; delete msg.steps; $('thread').setAttribute('aria-busy', 'false');
   if (msg.stopped) { msg.content[0].text = ''; saveChats(); renderAll(); return; }
   if (!plan) { chat.messages.pop(); renderAll(); await runAssistant(chat); return; }   // small request, or no usable plan: just answer
   msg.planMsg = true;

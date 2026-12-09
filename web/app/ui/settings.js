@@ -180,7 +180,7 @@ export function bindStaticFields() {
   bindField($('fSystem'), { label: 'Instructions for every chat', get: () => S.system, set: v => { S.system = v; } });
   bindField($('fMax'), { label: 'Longest Claude reply', get: () => S.maxTokens, set: v => { S.maxTokens = v; }, min: 256, max: 64000, step: 256 });
   bindField($('fTitles'), { label: 'Name chats automatically', get: () => S.autoTitle, set: v => { S.autoTitle = v; } });
-  bindField($('fFiles'), { label: 'Name the files in replies', get: () => S.fileHint, set: v => { S.fileHint = v; } });
+  bindField($('fFiles'), { label: 'Ask models to name the files they write', get: () => S.fileHint, set: v => { S.fileHint = v; } });
 }
 // X, Esc and Done close Settings. A key or an address that was typed and not saved is not lost without a question; Keep
 // editing goes back to it, also when it is on another page than the one shown.
