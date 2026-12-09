@@ -2,17 +2,20 @@
 // Settings › Scheduled tasks and the task editor. Repeat builds the schedule that the server keeps and plans with
 // (api/lib/tasks.js and api/lib/schedule.js, whose own sums these tests use), and the summary says it in words; a
 // schedule made before reads Custom and stays as it is; Delete asks first, in the list and in the editor; Run now, Open
-// chat, Pause and Resume; the states of the list; the checks of the editor; and the focus once an editor or a panel
-// closes. The page runs on an English clock of 24 hours, in Brussels.
+// chat, Pause and Resume; the states of the list; the checks of the editor; the focus once an editor or a panel
+// closes; and a change made here while another device changes the list, which only touches the task it is about. The
+// page runs on an English clock of 24 hours, in Brussels. The server's own round of the scheduler is off: a task runs
+// by Run now, and a run that is due stays due until a test is done with it.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { stack, open, done } = require('./lib');
 const { nextRun, zoned, fromZoned } = require('../../api/lib/schedule');
 
 const TZ = 'Europe/Brussels', CLOCK = { locale: 'en-GB', timezoneId: TZ };
 let app, ui, page;
 before(async () => {
-  app = await stack();
+  app = await stack({ env: { NO_SCHEDULER: '1' } });
   ui = await open(app, { context: CLOCK }); page = ui.page;
   await ui.use('anthropic', 'claude-haiku-5-5');
 });
@@ -69,6 +72,17 @@ async function menu(id, line) {
 async function question() {
   await page.waitForSelector('#confirm[open]');
   return page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent }));
+}
+// The list of tasks as the server keeps it on its disk (api/lib/accounts.js and api/lib/tasks.js). A test writes it
+// there for what the API never writes itself: a run that is due right now, and a repeat that only another version of
+// the server knows.
+const keep = list => fs.writeFileSync(path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'tasks.json'), JSON.stringify({ tasks: list }));
+// Holds the next request to url until the function this gives is called, as a slow network does.
+async function hold(url) {
+  let go;
+  const held = new Promise(r => { go = r; });
+  await page.route(url, async r => { await held; await r.continue(); }, { times: 1 });
+  return go;
 }
 // The server that does not take the list (a PUT of /api/tasks), or does not answer at all.
 const TASKS = /\/api\/tasks$/;
@@ -553,6 +567,155 @@ test('a Pause or Resume the server refuses leaves the task as it was, and says s
   assert.deepEqual(await menu('task-calm'), ['Open chat', 'Resume', 'Edit', '!Delete']);
   assert.equal((await tasks())[0].enabled, false);
   await focusOn('taskOpts-task-calm');
+});
+
+/* ================= another device, meanwhile ================= */
+
+// The list here was drawn before another device of the same person changed it: a change made here is made to the list
+// as the server has it now, to the task with that id, and to what was changed here only.
+
+test('a Save in the editor writes what was changed in it, to that task as the server has it now: what another device added or changed meanwhile stays', async () => {
+  await list([task('task-news', 'Morning news'), task('task-plants', 'Water the plants')]);
+  await menu('task-news', 'Edit'); await page.waitForSelector('#editor[open]');
+  // While the editor is open, another device pauses this task and moves it to 09:15, renames the other one, and adds one.
+  const now = await tasks(), one = id => now.find(t => t.id === id);
+  await api('PUT', '/tasks', { tasks: [{ ...one('task-news'), enabled: false, time: '09:15' }, { ...one('task-plants'), title: 'Water the roses' }, task('task-evening', 'Evening digest', { time: '19:00' })] });
+  await page.fill('#ed-prompt', 'say: the changed prompt');
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  assert.deepEqual((await tasks()).map(t => [t.id, t.title, t.prompt, t.time, t.enabled]), [['task-news', 'Morning news', 'say: the changed prompt', '09:15', false],
+    ['task-plants', 'Water the roses', 'say: Water the plants', '08:00', true], ['task-evening', 'Evening digest', 'say: Evening digest', '19:00', true]]);
+  await seen('the list as the server has it', () => document.querySelectorAll('#setTasks .pn-row').length === 3);
+  assert.deepEqual((await rows()).map(r => [r.name, r.next === 'Paused']), [['Morning news', true], ['Water the roses', false], ['Evening digest', false]]);
+  await focusOn('taskOpts-task-news');
+});
+
+test('Pause and Resume change that task only: what another device added, deleted or renamed meanwhile stays so', async () => {
+  await list([task('task-news', 'Morning news'), task('task-noon', 'Noon check', { time: '12:00', repeat: 'weekdays' })]);
+  // Another device renames this task and adds one; the row here still says what it said.
+  await api('PUT', '/tasks', { tasks: [{ ...(await tasks())[0], title: 'Morning headlines' }, (await tasks())[1], task('task-tea', 'Tea time', { time: '16:00' })] });
+  await menu('task-news', 'Pause'); await toast(/^Task paused$/);
+  assert.deepEqual((await tasks()).map(t => [t.title, t.enabled]), [['Morning headlines', false], ['Noon check', true], ['Tea time', true]]);
+  await seen('the list as the server has it', () => document.querySelectorAll('#setTasks .pn-row').length === 3);
+  assert.deepEqual((await rows()).map(r => [r.name, r.next === 'Paused']), [['Morning headlines', true], ['Noon check', false], ['Tea time', false]]);
+  // Another device deletes Noon check; Resume here does not bring it back.
+  await api('PUT', '/tasks', { tasks: (await tasks()).filter(t => t.id !== 'task-noon') });
+  await menu('task-news', 'Resume'); await toast(/^Task resumed$/);
+  assert.deepEqual((await tasks()).map(t => [t.title, t.enabled]), [['Morning headlines', true], ['Tea time', true]]);
+  await seen('the list without Noon check', () => !document.getElementById('taskOpts-task-noon'));
+  await focusOn('taskOpts-task-news');
+});
+
+test('Delete takes away that task only: a task another device added meanwhile stays, and one it deleted already counts as deleted', async () => {
+  await list([task('task-a', 'Alpha'), task('task-b', 'Beta')]);
+  await api('PUT', '/tasks', { tasks: [...await tasks(), task('task-c', 'Gamma')] });
+  await menu('task-a', 'Delete'); await question(); await page.click('#cfYes'); await toast(/^Task deleted$/);
+  assert.deepEqual((await tasks()).map(t => t.id), ['task-b', 'task-c']);
+  await seen('Gamma in the list', () => !!document.getElementById('taskOpts-task-c'));
+  // Beta is deleted by another device while its row is still here: Delete says it is done, and brings nothing back.
+  await api('PUT', '/tasks', { tasks: (await tasks()).filter(t => t.id !== 'task-b') });
+  await menu('task-b', 'Delete'); await question(); await page.click('#cfYes'); await toast(/^Task deleted$/);
+  assert.deepEqual((await tasks()).map(t => t.id), ['task-c']);
+  await seen('the list without Beta', () => !document.getElementById('taskOpts-task-b'));
+  await focusOn('taskOpts-task-c');
+});
+
+test('a Save or a Pause of a task that another device deleted meanwhile does not bring it back, and says so', async () => {
+  const GONE = /^This task was deleted in the meantime, so the change was not saved\.$/;
+  await list([task('task-gone', 'Gone soon'), task('task-stays', 'Stays')]);
+  await menu('task-gone', 'Edit'); await page.waitForSelector('#editor[open]');
+  await api('PUT', '/tasks', { tasks: (await tasks()).filter(t => t.id !== 'task-gone') });
+  await page.fill('#ed-prompt', 'say: a later change');
+  await page.click('#edSave'); await closed(); await toast(GONE);
+  assert.deepEqual((await tasks()).map(t => t.id), ['task-stays']);
+  await seen('the list without it', () => !document.getElementById('taskOpts-task-gone'));
+  await focusOn('taskOpts-task-stays');
+  // Pause in the row of a task that another device deleted after the list was drawn: the same.
+  await api('PUT', '/tasks', { tasks: [...await tasks(), task('task-later', 'Gone later')] });
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('its row', () => !!document.getElementById('taskOpts-task-later'));
+  await api('PUT', '/tasks', { tasks: (await tasks()).filter(t => t.id !== 'task-later') });
+  await menu('task-later', 'Pause'); await toast(GONE);
+  assert.deepEqual((await tasks()).map(t => [t.id, t.enabled]), [['task-stays', true]]);
+  await seen('the list without it', () => !document.getElementById('taskOpts-task-later'));
+  await focusOn('taskOpts-task-stays');
+});
+
+test('Run now that loads the list again behind an open editor: a Save keeps the change, and Delete there asks first and deletes the task', async () => {
+  await list([task('task-run', 'Morning news', { prompt: 'say: the first prompt', web: false })]);
+  // Run now, and the editor opened while the task runs (the server hears of the run once the editor is open); gives back
+  // once the run has ended and the list behind the editor has been loaded again with what the run left.
+  const editDuringRun = async () => {
+    const go = await hold(/\/api\/tasks\/task-run\/run$/);
+    await page.click('#taskRun-task-run');
+    await menu('task-run', 'Edit'); await page.waitForSelector('#editor[open]');
+    await go();
+    await toast(/^Done\. The result is in the chat of the task\.$/);
+    await seen('the list loaded again after the run', () => { const b = document.getElementById('taskRun-task-run'); return !!b && !b.disabled && /Last run: done/.test(document.getElementById('setTasks').textContent); });
+  };
+  await editDuringRun();
+  await page.fill('#ed-prompt', 'say: the changed prompt');
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  assert.deepEqual((await tasks()).map(t => [t.title, t.prompt, t.lastResult]), [['Morning news', 'say: the changed prompt', 'ok']]);
+  await editDuringRun();
+  await page.click('#edDelete');
+  assert.deepEqual(await question(), { title: 'Delete this task?', text: '“Morning news” and what it should do are removed from the server. The chat with its results stays.', yes: 'Delete task' });
+  await page.click('#cfNo');
+  assert.equal((await tasks()).length, 1);      // No keeps it
+  await page.click('#edDelete'); await question(); await page.click('#cfYes');
+  await closed(); await toast(/^Task deleted$/);
+  assert.deepEqual(await tasks(), []);
+  await seen('the empty list', () => /No scheduled tasks yet\./.test(document.getElementById('setTasks').textContent));
+});
+
+/* ================= a schedule the server keeps ================= */
+
+test('a schedule that only another version of the server knows reads Custom, and stays so through a save and a run', async () => {
+  await list([]);
+  const moon = task('task-moon', 'Moon report', { repeat: 'monthly', time: '06:45', prompt: 'say: The moon is full.', web: false });
+  keep([{ ...moon, nextRun: nextRun(moon, Date.now()) }]);
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('its row', () => !!document.getElementById('taskOpts-task-moon'));
+  const before = (await tasks())[0];
+  // The server runs it every day, and the row and the editor say so.
+  assert.equal((await rows())[0].lines[0], 'Every day at 06:45 · Claude Haiku 5.5');
+  const repeat = () => page.evaluate(() => { const s = document.getElementById('ed-repeat'); return [s.value, s.selectedOptions[0].textContent]; });
+  await menu('task-moon', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.deepEqual(await repeat(), ['custom', 'Custom: every day']);
+  await page.fill('#ed-title', 'Moon report, renamed');
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  let t = (await tasks())[0];
+  assert.deepEqual([t.title, t.repeat, t.days, t.time, t.nextRun], ['Moon report, renamed', 'monthly', [], '06:45', before.nextRun]);
+  // A run writes down how it went, and leaves the schedule as it is.
+  await seen('Run now', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.disabled; });
+  await page.click('#taskRun-task-moon'); await toast(/^Done\. The result is in the chat of the task\.$/);
+  t = (await tasks())[0];
+  assert.deepEqual([t.repeat, t.lastResult], ['monthly', 'ok']);
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.disabled; });
+  await menu('task-moon', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.deepEqual(await repeat(), ['custom', 'Custom: every day']);
+  await page.click('#edCancel'); await closed();
+});
+
+test('a run that is due is not skipped when a Save writes the same schedule another way', async () => {
+  // Both were due a minute ago, and the round of the scheduler would start them now. On these days, Monday to Friday,
+  // becomes Weekdays; and a Custom every day on Tue and Thu becomes On these days, Tue and Thu.
+  const due = Date.now() - 60e3;
+  await list([]);
+  keep([task('task-week', 'Workday check', { repeat: 'weekly', days: [1, 2, 3, 4, 5], time: '07:30', nextRun: due }),
+    task('task-two', 'Tuesday and Thursday', { repeat: 'daily', days: [4, 2], time: '18:00', nextRun: due })]);
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('their rows', () => document.querySelectorAll('#setTasks .pn-row').length === 2);
+  await menu('task-week', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.equal(await page.inputValue('#ed-repeat'), 'days');
+  await page.selectOption('#ed-repeat', 'weekdays');
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  await seen('the list drawn anew', () => /Every weekday at 07:30/.test(document.getElementById('setTasks').textContent));
+  await menu('task-two', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.equal(await page.inputValue('#ed-repeat'), 'custom');
+  await page.selectOption('#ed-repeat', 'days');
+  assert.deepEqual(await page.$$eval('#ed-days input:checked', cs => cs.map(c => c.parentElement.textContent)), ['Tue', 'Thu']);
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  assert.deepEqual((await tasks()).map(t => [t.repeat, t.days, t.nextRun]), [['weekdays', [], due], ['weekly', [2, 4], due]]);
 });
 
 /* ================= what a row says ================= */

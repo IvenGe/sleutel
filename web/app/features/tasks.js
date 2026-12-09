@@ -63,15 +63,26 @@ function dayTime(ms, now = Date.now()) {
 const atText = ms => { const [day, at] = dayTime(ms); return `${/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day} at ${at}`; };
 
 /* ---- the server ---- */
-// The server takes the whole list: a list it did not take leaves the one here as it was. One it has not answered for
-// within 20 seconds (a phone on a bad network) counts as not taken, and its request is stopped, so that it cannot come
-// in after a newer list.
+// The server keeps the whole list and takes it back whole. So every change is made to the list as the server has it
+// now, to the task with that id: the row or the editor it comes from may have been drawn from a list that was loaded
+// again since (Run now does that), and another device may have added, changed or deleted a task meanwhile.
+// change(list) changes that list in place, and gives false when there is nothing to send because the task it is about
+// is gone. Gives whether the list was sent. A list the server did not take leaves the one here as it was; a server that
+// has not answered within 20 seconds (a phone on a bad network) counts as one that did not take it, and the request is
+// stopped, so that it cannot come in after a newer list.
 const WAIT = 20000;
-async function saveList(list) {
+async function changeTasks(change) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
-  try { const j = await SYNC.api('PUT', '/tasks', { tasks: list }, stop.signal); taskList = j.tasks || []; }
-  finally { clearTimeout(timer); }
+  try {
+    const list = (await SYNC.api('GET', '/tasks', undefined, stop.signal)).tasks || [];
+    if (change(list) === false) return false;
+    taskList = (await SYNC.api('PUT', '/tasks', { tasks: list }, stop.signal)).tasks || [];
+    return true;
+  } finally { clearTimeout(timer); }
 }
+// The same for one task: change(task) changes it in place. Gives false when the task is gone.
+const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
+const GONE = 'This task was deleted in the meantime, so the change was not saved.';
 // Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew.
 const running = new Set();
 const isRunning = t => running.has(t.id) || t.lastResult === 'running';
@@ -187,18 +198,21 @@ const openTaskChat = t => {
   if (!c) { toast('The chat appears after the first run.'); return; }
   $('settings').close(); openChat(c.id);
 };
+// Pause and Resume do what the row said, whatever another device did with the task since the row was drawn.
 async function pauseTask(t) {
-  const on = !t.enabled;
-  try { await saveList(taskList.map(x => x.id === t.id ? { ...x, enabled: on } : x)); toast(on ? 'Task resumed' : 'Task paused'); }
+  const on = !t.enabled, next = nextTo(t.id);
+  let sent = true;
+  try { sent = await changeTask(t.id, x => { x.enabled = on; }); toast(!sent ? GONE : on ? 'Task resumed' : 'Task paused'); }
   catch { toast('The task could not be changed. Try again.'); }
-  again(optsId(t.id));
+  again(sent ? optsId(t.id) : next);
 }
 // Asks first. Then the list without it goes to the server; a list the server does not take leaves the one here as it
-// was (the task stays) and says so. Gives 'cancelled', 'deleted' or 'failed'.
+// was (the task stays) and says so. A task that is no longer there is deleted already. Gives 'cancelled', 'deleted'
+// or 'failed'.
 async function deleteTask(t) {
   if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task', { danger: true }))) return 'cancelled';
   const next = nextTo(t.id);
-  try { await saveList(taskList.filter(x => x.id !== t.id)); }
+  try { await changeTasks(list => { const i = list.findIndex(x => x.id === t.id); if (i < 0) return false; list.splice(i, 1); }); }
   catch { toast('The task could not be deleted. Try again.'); again(optsId(t.id)); return 'failed'; }
   toast('Task deleted'); again(next);
   return 'deleted';
@@ -236,6 +250,9 @@ function summaryOf(v, model, custom) {
   const s = v.repeat === 'custom' ? custom : scheduleOf(v.repeat, v.days);
   return `Runs ${whenText({ ...s, time: v.time })}${model ? ` with ${model}` : ''}, ${v.web ? 'with' : 'without'} web search. The result goes to the chat of this task.`;
 }
+// t: the task as its row showed it, or nothing for a new one. A Save writes what was changed in the editor to the task
+// with its id as the server has it then (changeTask); what was not changed stays as the server has it, also when
+// another device changed it meanwhile, and so do a Custom schedule, the days in their order and a time written '7:30'.
 function editTask(t) {
   const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
   const model = t ? modelName(t.provider, t.model) : prov ? modelName(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
@@ -243,9 +260,10 @@ function editTask(t) {
   // A new task has its id from the first Save on: a save whose answer did not come may have been kept all the same, and
   // the next one then takes its place instead of adding the task twice.
   const id = t ? t.id : uid();
-  openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
-    values: t ? { title: t.title, prompt: t.prompt, time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
-      : { time: '07:30', repeat: 'weekdays', days: [], web: true },
+  // What the editor shows at first, as it reads its fields back (their text without spaces around it).
+  const shown = t ? { title: String(t.title || '').trim(), prompt: String(t.prompt || '').trim(), time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
+    : { time: '07:30', repeat: 'weekdays', days: [], web: true };
+  openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task', values: { ...shown },
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
       { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
       { id: 'time', label: 'Time', type: 'time', half: true },
@@ -260,13 +278,24 @@ function editTask(t) {
       if (!/^\d{1,2}:\d{2}$/.test(v.time)) return ['time', 'Pick a time.'];
       if (v.repeat === 'days' && !v.days.length) return ['days', 'Pick at least one day.'];
       if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
-      // What was not changed is written as it was: a Custom schedule, the days in their order, the time as '7:30'.
-      const same = t && v.repeat === was && (was !== 'days' || String(daySet(t.days)) === String(daySet(v.days)));
-      const s = v.repeat === 'custom' || same ? { repeat: t.repeat, days: t.days } : scheduleOf(v.repeat, v.days);
-      const x = t ? { ...t } : { id, provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
-      Object.assign(x, { title: v.title, prompt: v.prompt, time: t && timeOf(t.time) === v.time ? t.time : v.time, repeat: s.repeat, days: s.days, web: v.web });
-      if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60);
-      try { await saveList(t ? taskList.map(y => y.id === t.id ? x : y) : [...taskList.filter(y => y.id !== id), x]); } catch { return 'The task could not be saved. Try again.'; }
+      // What was changed here (all of it, for a new task). Repeat and its days are one schedule; Custom is only ever
+      // the schedule the task had.
+      const edits = {}, changed = (key, now) => !t || now !== shown[key];
+      for (const key of ['title', 'prompt', 'time', 'web']) if (changed(key, v[key])) edits[key] = v[key];
+      if (changed('repeat', v.repeat) || (v.repeat === 'days' && String(v.days) !== String(shown.days))) Object.assign(edits, scheduleOf(v.repeat, v.days));
+      const chat = x => { if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60); return x; };
+      const next = t ? nextTo(t.id) : null;
+      let sent;
+      try {
+        sent = await (t ? changeTask(t.id, x => chat(Object.assign(x, edits)))
+          : changeTasks(list => {
+            const x = chat({ id, provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...edits });
+            const i = list.findIndex(y => y.id === id);
+            if (i < 0) list.push(x); else list[i] = x;
+          }));
+      } catch { return 'The task could not be saved. Try again.'; }
+      // Deleted on another device while the editor was open: it is not brought back, and the editor closes.
+      if (!sent) { toast(GONE); again(next); return; }
       toast('Task saved');
       again(t ? optsId(t.id) : 'taskNew');
     } });
