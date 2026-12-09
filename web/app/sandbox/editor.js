@@ -20,7 +20,7 @@ export async function editEnv(e, preset, title) {
   // The settings come back from the server as objects of their own after every change that went up. So the environment
   // is found again by its id, now and whenever the editor acts on it: the row it was opened from may have been drawn
   // before that, and the editor may stay open across it. null: deleted meanwhile.
-  const now = () => e && envById(e.id);
+  const now = () => e && envById(e.id), gone = 'This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.';
   if (e) e = now() || e;
   const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n), canPkgs = sbxHas('packages'), canDir = sbxHas('workdir'), maxPkgs = cap.packages || 40;
   const forForm = x => ({ ...x, hosts: (x.hosts || []).join('\n'), vars: Object.entries(x.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: x.storage === 'disk' ? 'disk' : 'ram',
@@ -75,7 +75,8 @@ export async function editEnv(e, preset, title) {
           help: 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.' },
       ] },
     ],
-    // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so.
+    // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so. Terminal
+    // of one that was deleted meanwhile says that, as Save does, and the editor stays open for Copy as JSON.
     actionsAt: 'top',
     actions: e ? [
       ['Duplicate', (close, ed) => {
@@ -84,7 +85,11 @@ export async function editEnv(e, preset, title) {
         S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`);
       }],
       ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(now() || e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
-      ['Terminal', (close, ed) => { if (ed.changed()) { ed.say('Save your changes first.'); return; } close(); openTerminal(now() || e); }],
+      ['Terminal', (close, ed) => {
+        if (ed.changed()) { ed.say('Save your changes first.'); return; }
+        if (!now()) { ed.say(gone); return; }
+        close(); openTerminal(now());
+      }],
     ] : null,
     // Cancel at the question keeps the editor open, with what was typed in it.
     onDelete: e ? async () => {
@@ -94,7 +99,7 @@ export async function editEnv(e, preset, title) {
       toast('Environment deleted');
     } : null,
     onSave: v => {
-      if (e && !now()) return 'This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.';
+      if (e && !now()) return gone;
       if (!v.name) return ['name', 'Give the environment a name.'];
       if (sbxEnvs().some(x => (!e || x.id !== e.id) && envName(x).toLowerCase() === v.name.toLowerCase())) return ['name', 'Another environment already has this name.'];
       if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return ['image', 'Pick an image that is installed on this server.'];

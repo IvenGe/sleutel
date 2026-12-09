@@ -5,7 +5,7 @@ import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
-import { envGone, envName, envOfChat, envSpec } from './envs.js';
+import { envById, envGone, envName, envOfChat, envSpec } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad } from './api.js';
 import { sandboxFilesEl, sbxPause } from './tool.js';
 
@@ -21,6 +21,12 @@ export const terminalCommand = { name: 'terminal', note: 'run commands yourself 
 export function openTerminal(e, chat) {
   if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
   if (chat && envGone(chat)) { toast('The environment of this chat no longer exists. Pick another one first.'); return; }
+  // The settings come back from the server as objects of their own after every sync, and another device can change or
+  // delete an environment while its terminal is open here. So the terminal knows its environment by its id: it opens
+  // on the environment as the settings hold it now, and each command goes with it as they hold it then.
+  const now = () => e ? envById(e.id) : null;
+  if (e && !now()) { toast(`“${envName(e)}” was deleted meanwhile.`); return; }
+  e = now();
   const session = chat ? chat.id : 'terminal', shared = !!e && e.scope === 'shared';
   let busy = null, at = termHistory.length, draft = '';
   openPanel(`Terminal · ${envName(e)}`, b => {
@@ -43,12 +49,14 @@ export function openTerminal(e, chat) {
     const print = t => { out.textContent = (out.textContent + t).slice(-200000); out.scrollTop = out.scrollHeight; };
     const line = t => print(`[${t}]\n`);
     async function runIt(command) {
+      const env = now();
+      if (e && !env) { print(`$ ${command}\n`); line(`“${envName(e)}” was deleted meanwhile, so the command was not run`); return; }
       const ctl = busy = new AbortController(), t0 = Date.now();
       go.textContent = 'Stop'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = ''; print(`$ ${command}\n`);
       try {
         let r;
         for (;;) {
-          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}), files: [] }, ctl.signal);
+          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(env ? { env: envSpec(env) } : {}), files: [] }, ctl.signal);
           if (r.setup !== 'running' && r.setup !== 'ready') break;
           state.textContent = r.setup !== 'running' ? 'Setup finished.' : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
           if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');

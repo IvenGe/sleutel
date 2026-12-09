@@ -107,9 +107,9 @@ function envPart() {
       menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(null) },
         { label: S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', run: toggleInternet }] },
     ...envs.map(e => ({ key: 'env:' + e.id, name: envName(e), detail: envSummary(e) + asks(e), actions: [use(e.id)],
-      // The environment as the settings hold it when the line is chosen (editEnv finds it by its id too): they come back
-      // from the server as objects of their own, and this list is not drawn again while the focus is in it.
-      menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(envById(e.id) || e) }, { label: 'Edit', dialog: true, run: () => editEnv(e) }] })),
+      // The terminal and the editor find the environment by its id when the line is chosen: the settings come back from
+      // the server as objects of their own, and this list is not drawn again while the focus is in it.
+      menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(e) }, { label: 'Edit', dialog: true, run: () => editEnv(e) }] })),
   ];
   const list = settingList({ id: 'sbxEnvs', columns: ['Environment'], rows, search: 'Search environments' });
   list.querySelectorAll('.pn-row').forEach((r, i) => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(i ? envs[i - 1].id : ''); });

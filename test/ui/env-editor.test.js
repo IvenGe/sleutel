@@ -420,4 +420,76 @@ test('Save of an environment that was deleted while the editor was open says so,
   await row('ARTEX').waitFor();
 });
 
+// An environment for the tests of a terminal that stays open while another device changes or deletes its environment.
+const GARDEN = { id: 'egarden', name: 'Garden', image: 'base', scope: 'chat', storage: 'ram', net: 'open', hosts: [], vars: {}, notes: '', approve: '', setup: '', start: '' };
+const deleteGarden = () => page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'egarden'); sl.saveSettings(); });
+async function gardenTerminal() {
+  await row('Garden').getByRole('button', { name: 'Options for Garden', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
+}
+// The commands of the terminal are answered here, in place of the server. Gives the list of what was sent, each command
+// with the environment that went with it.
+async function answerCommands() {
+  const sent = [];
+  await page.route('**/api/sandbox/run', r => { sent.push(r.request().postDataJSON()); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'ok\n', stderr: '' }) }); });
+  return sent;
+}
+// Types a command in the open terminal, and gives what the terminal printed under it.
+async function typeIn(command) {
+  const input = '#panel .term-in input', head = `$ ${command}\n`;
+  await page.waitForSelector(input); await page.fill(input, command); await page.press(input, 'Enter');
+  const under = h => { const t = document.querySelector('#pnBody .term-out').textContent, at = t.lastIndexOf(h); return at < 0 ? '' : t.slice(at + h.length); };
+  await page.waitForFunction(under, head);
+  return page.evaluate(under, head);
+}
+
+test('a terminal left open sends its next command with the environment as another device changed it meanwhile', { skip }, async () => {
+  const sent = await answerCommands();
+  try {
+    await seed(GARDEN); await computer(); await gardenTerminal();
+    assert.equal(await page.textContent('#pnTitle'), 'Terminal · Garden');
+    assert.equal(await typeIn('echo first'), 'ok\n');
+    assert.equal(sent.pop().env.net, 'open');
+    // Another device takes the network of Garden away while the terminal stays open here: the sync brings the settings
+    // back as objects of their own, with that change.
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'egarden').net = 'none'; sl.saveSettings(); });
+    assert.equal(await isOpen('panel'), true);
+    assert.equal(await typeIn('echo second'), 'ok\n');
+    assert.equal(sent.pop().env.net, 'none');
+    await page.click('#pnClose');
+  } finally { await page.unroute('**/api/sandbox/run'); await deleteGarden(); }
+});
+
+test('once another device deleted an environment, its open terminal, its row and its editor run nothing more in it and say so', { skip }, async () => {
+  const sent = await answerCommands();
+  try {
+    // The terminal is open when the environment is deleted: the next command is not sent.
+    await seed(GARDEN); await computer(); await gardenTerminal();
+    assert.equal(await typeIn('echo before'), 'ok\n');
+    assert.equal(sent.length, 1);
+    await deleteGarden();
+    assert.equal(await typeIn('echo after'), '[“Garden” was deleted meanwhile, so the command was not run]\n');
+    assert.equal(await page.textContent('#pnTitle'), 'Terminal · Garden');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true);
+    await page.click('#pnClose');
+    // Its row was drawn before: Terminal there opens nothing, and the focus stays on the row.
+    await seed(GARDEN); await computer();
+    await deleteGarden();
+    await gardenTerminal();
+    await toast(/^“Garden” was deleted meanwhile\.$/);
+    assert.equal(await isOpen('panel'), false);
+    assert.equal(await focusOn(), 'Options for Garden');
+    // Its editor is open: Terminal there says so, as Save does, and the editor stays open for Copy as JSON.
+    await seed(GARDEN); await computer(); await edit('Garden');
+    await deleteGarden();
+    await page.locator('#edBody .ed-acts button', { hasText: /^Terminal$/ }).click();
+    assert.deepEqual(await problems(), ['This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.']);
+    assert.deepEqual([await isOpen('editor'), await isOpen('panel')], [true, false]);
+    await page.click('#edCancel'); await closed();
+    await sleep(300);
+    assert.equal(sent.length, 1, 'nothing more was sent');
+  } finally { await page.unroute('**/api/sandbox/run'); await deleteGarden(); }
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors, []); });
