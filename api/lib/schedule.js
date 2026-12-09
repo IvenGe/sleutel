@@ -19,29 +19,39 @@ function zoneOf(task) {
   if (typeof task.tz === 'string' && task.tz) try { new Intl.DateTimeFormat('en', { timeZone: task.tz }); return task.tz; } catch {}
   return 'Europe/Brussels';
 }
-// The first moment after `after` (in milliseconds) at which the task runs. A task that was stored with a time or
-// days that make no sense is planned as well as it can be, so that it never stays without a next run.
-function nextRun(task, after) {
+// What the schedule of a task comes down to, however it is written: every hour at a minute, or on some days of the
+// week at a clock time, in a time zone. A task that was stored with a time or days that make no sense, or with a
+// repeat this server does not know, is read as well as it can be, so that it never stays without a next run.
+function plan(task) {
   const tz = zoneOf(task), [h = 0, mi = 0] = String(task.time || '08:00').split(':').map(n => Number(n) || 0), rep = task.repeat || 'daily';
-  if (rep === 'hourly') {
+  if (rep === 'hourly') return { hourly: true, mi: mi % 60, tz };
+  const chosen = Array.isArray(task.days) ? [...new Set(task.days.filter(d => Number.isInteger(d) && d >= 1 && d <= 7))].sort((a, b) => a - b) : [];
+  return { days: rep === 'weekdays' ? [1, 2, 3, 4, 5] : rep === 'weekend' ? [6, 7] : chosen.length ? chosen : [1, 2, 3, 4, 5, 6, 7], h, mi, tz };
+}
+// Whether two tasks run at the same moments, however their schedules are written: "weekly" on Monday to Friday is
+// "weekdays", the order of the days does not count, '8:00' is 08:00, and a task that runs once runs at the next of its
+// clock time, as a daily one does. A task saved again with its schedule written another way keeps the next run it has.
+const sameSchedule = (a, b) => JSON.stringify(plan(a)) === JSON.stringify(plan(b));
+// The first moment after `after` (in milliseconds) at which the task runs.
+function nextRun(task, after) {
+  const p = plan(task), { tz, mi } = p;
+  if (p.hourly) {
     // Every hour at the minute of the task, on the clock of its time zone: some zones are half an hour or three
     // quarters off, so that is not the same minute as in UTC.
     let t = Math.floor(after / 60000) * 60000;
-    t += ((mi % 60 - zoned(t, tz).mi + 60) % 60) * 60000;
+    t += ((mi - zoned(t, tz).mi + 60) % 60) * 60000;
     if (t <= after) t += 3600e3;
-    for (let k = 0; k < 120 && zoned(t, tz).mi !== mi % 60; k++) t += 60000;      // a clock that was moved by part of an hour in between
+    for (let k = 0; k < 120 && zoned(t, tz).mi !== mi; k++) t += 60000;      // a clock that was moved by part of an hour in between
     return t;
   }
-  const chosen = Array.isArray(task.days) ? task.days.filter(d => Number.isInteger(d) && d >= 1 && d <= 7) : [];
-  const days = rep === 'weekdays' ? [1, 2, 3, 4, 5] : rep === 'weekend' ? [6, 7] : chosen.length ? chosen : [1, 2, 3, 4, 5, 6, 7];
   // From today on, one calendar day of that time zone at a time. Not 24 hours at a time: the day the clocks go
   // forward has 23, and a step from late on the evening before would land on the day after it.
   const z = zoned(after, tz);
   for (let k = 0; k < 9; k++) {
-    const day = new Date(Date.UTC(z.y, z.mo - 1, z.d + k)), t = fromZoned(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), h, mi, tz);
-    if (t > after && days.includes(zoned(t, tz).wd)) return t;
+    const day = new Date(Date.UTC(z.y, z.mo - 1, z.d + k)), t = fromZoned(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), p.h, mi, tz);
+    if (t > after && p.days.includes(zoned(t, tz).wd)) return t;
   }
   return null;
 }
 
-module.exports = { zoned, fromZoned, dayOf, zoneOf, nextRun };
+module.exports = { zoned, fromZoned, dayOf, zoneOf, plan, sameSchedule, nextRun };

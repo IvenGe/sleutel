@@ -568,6 +568,80 @@ test('the index of the page still leads to its sections after the page was drawn
   } finally { await closeSettings(); }
 });
 
+// The terminal and the logs open in a panel over Settings; when it closes, the focus is back on the button that opened
+// it. Settings draws its page again while the panel is open (after a sync, say): that button is then a new one, with
+// the same name, at the same place: in Environments, Running now and Agent programs. A sandbox that has stopped by then
+// has no button left, and Refresh of Running now gets the focus.
+test('when the terminal or a log closes, the focus is back on what opened it, also after the page was drawn again', async () => {
+  // An environment that brings an agent program, so that Agent programs has a row with its own doors to the terminal.
+  await S(() => {
+    const sl = window.__sl, s = sl.S.sandbox; sl.seedEnvs();
+    s.envs = [...s.envs.filter(e => e.id !== 'agents'), { id: 'agents', name: 'Agents', image: 'base', npm: ['@anthropic-ai/claude-code@2'] }];
+    sl.saveSettings();
+  });
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+  await page.route('**/api/sandbox/log', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ log: 'set up\n', state: 'done' }) }));
+  const named = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : (a.getAttribute('aria-label') || a.textContent) + (a.dataset.old !== undefined ? ' (drawn before)' : ''); });
+  // The row of Claude Code in Agent programs, and the row that has the focus.
+  const claude = () => page.locator('#setAgents [data-harness="claude"]');
+  const focusedRow = () => page.evaluate(() => { const r = document.activeElement.closest('.pn-row'); return r ? r.dataset.key : null; });
+  // Opens the panel with open(), draws the page under it again (once meanwhile() is done, when given), closes it with
+  // Esc; gives what has the focus then.
+  const back = async (open, meanwhile) => {
+    await open();
+    await page.waitForSelector('#panel[open]');
+    if (meanwhile) await meanwhile();
+    await page.evaluate(() => document.querySelectorAll('#setSandbox .pn-row button, #setSandbox .pn-foot button, #setAgents button')
+      .forEach(b => { b.dataset.old = ''; }));
+    await S(() => window.__sl.refreshPart('setSandbox'));
+    await page.waitForFunction(() => !document.querySelector('#setSandbox button[data-old], #setAgents button[data-old], #setSandbox .sbx-running[aria-busy]'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('panel').open && !document.getElementById('panel').contains(document.activeElement));
+    await sleep(300);                                              // the focus has found its place
+    return named();
+  };
+  // Agent programs › Options for Claude Code › Edit environment, and then Terminal in the editor.
+  const viaEditor = async () => {
+    await button('Options for Claude Code', claude()).click();
+    await page.getByRole('menuitem', { name: 'Edit environment', exact: true }).click(); await page.waitForSelector('#editor[open]');
+    await button('Terminal', page.locator('#editor')).click();
+  };
+  // The sandbox has stopped meanwhile: the server no longer lists it.
+  const stopped = () => playStatus({ ...OFFERS, sandboxes: [] });
+  const runsAgain = async () => {
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+    await S(() => window.__sl.refreshPart('setSandbox')); await rowOf('sbx-one').waitFor();
+  };
+  try {
+    await computer(); await claude().waitFor();
+    assert.equal(await back(() => option('Default', 'Terminal')), 'Options for Default');
+    assert.equal(await back(() => option('ARTEX', 'Terminal')), 'Options for ARTEX');
+    assert.equal(await back(() => button('Activity log', running()).click()), 'Activity log');
+    assert.equal(await back(() => option('Default · sandbox of one chat', 'Setup log')), 'Options for Default · sandbox of one chat');
+    assert.equal(await back(() => button('Open terminal', claude()).click()), 'Open terminal');
+    assert.equal(await focusedRow(), 'claude:agents');
+    assert.equal(await back(viaEditor), 'Options for Claude Code');
+    assert.equal(await back(() => option('Default · sandbox of one chat', 'Setup log'), stopped), 'Refresh');
+    // On a phone as well.
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await back(() => button('Open terminal', claude()).click()), 'Open terminal');
+    assert.equal(await focusedRow(), 'claude:agents');
+    await runsAgain();
+    assert.equal(await back(() => option('Default · sandbox of one chat', 'Setup log'), stopped), 'Refresh');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    // Nothing drawn again: the same button as before.
+    await option('Default', 'Terminal'); await page.waitForSelector('#panel[open]');
+    await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+    assert.equal(await named(), 'Options for Default');
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.unroute('**/api/sandbox/log');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await S(() => { const s = window.__sl.S.sandbox; s.envs = s.envs.filter(e => e.id !== 'agents'); window.__sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
 test('Tools › Computer has the same switch, says where new chats run, and Manage leads to the Computer page', async () => {
   await S(() => { const sl = window.__sl; sl.seedEnvs(); Object.assign(sl.S.sandbox, { on: false, env: '' }); sl.saveSettings(); sl.renderModes(); });
   const part = page.locator('#setComputerTool'), on = page.locator('#computerToolOn');

@@ -456,6 +456,28 @@ test('PUT /tasks: what the server knows about a task is not taken from the brows
   assert.equal(other.chatId, 'another-chat');                       // the chat of a task may be chosen
 });
 
+test('PUT /tasks: a task saved again with its schedule written another way keeps its next run; a change of when it runs gives a new one', async () => {
+  const { tasks, store, account } = setup();
+  store([task({ repeat: 'weekly', days: [1, 2, 3, 4, 5], chatId: 'tasktask-1', nextRun: NOON - 1000 })]);      // due right now: the round has not picked it up yet
+  const put = async more => (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task(more)] } })).body.tasks[0].nextRun;
+  assert.equal(await put({ repeat: 'weekdays', days: [] }), NOON - 1000);              // how the editor writes Monday to Friday when Repeat is Weekdays: the run that is due is not skipped
+  assert.equal(await put({ repeat: 'weekly', days: [5, 4, 3, 2, 1] }), NOON - 1000);
+  assert.equal(await put({ repeat: 'weekly', days: [1, 2, 3, 4], time: '8:00' }), Date.UTC(2026, 0, 19, 7, 0));      // no Friday any more: next Monday at 08:00 in Brussels
+  assert.equal(await put({ repeat: 'weekly', days: [1, 2, 3, 4] }), Date.UTC(2026, 0, 19, 7, 0));
+});
+
+test('PUT /tasks: a repeat this server does not know is kept as it was stored, and runs every day; a new one becomes "daily"', async () => {
+  const { tasks, store, stored, account } = setup();
+  store([task({ repeat: 'monthly', nextRun: NOON + 3600e3, chatId: 'tasktask-1', lastRun: 111, lastResult: 'ok' })]);      // as no editor of Sleutel wrote it: by hand, or by a newer server
+  const put = async more => (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task(more)] } })).body.tasks[0];
+  const kept = await put({ repeat: 'monthly', title: 'Monthly report' });
+  assert.deepEqual([kept.repeat, kept.title, kept.nextRun, kept.chatId, kept.lastRun, kept.lastResult], ['monthly', 'Monthly report', NOON + 3600e3, 'tasktask-1', 111, 'ok']);
+  assert.equal(stored()[0].repeat, 'monthly');
+  assert.equal((await put({ repeat: 'yearly' })).repeat, 'daily');                  // not what was stored: put right
+  assert.equal((await put({ repeat: 'monthly' })).repeat, 'daily');                 // gone once it was put right
+  assert.equal((await put({ repeat: ['monthly'] })).repeat, 'daily');
+});
+
 test('POST /tasks/:id/run answers at once and the run goes on in the background', async () => {
   const { tasks, store, stored, account, hold, clock } = setup(), go = hold();
   store([task()]);
