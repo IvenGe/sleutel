@@ -1,0 +1,722 @@
+'use strict';
+// How Sleutel looks: Settings › Appearance with its Accessibility rows (theme, contrast, motion, popups, the scroll on
+// send), the selected and hovered rows of the light theme, small texts that can be read, General › Replies and This
+// app, the toast above whatever is open, and the question before a step that cannot be undone (ui/toast.js). With a
+// Sleutel of its own (see lib.js):
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/look.test.js
+const { test, before, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const { stack, open, done, sleep } = require('./lib');
+
+const COMPUTER = { width: 1280, height: 860 }, PHONE = { width: 390, height: 844 };
+let app, ui, page, phone;
+before(async () => { app = await stack(); ui = await open(app, { viewport: COMPUTER }); page = ui.page; });
+after(async () => { if (phone) await phone.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+// The settings this browser keeps for the signed-in account, as core/storage.js names them.
+const stored = (p = page) => p.evaluate(() => {
+  const acct = localStorage.getItem('sleutel.account'), key = acct ? `sleutel.u.${acct}.settings.v1` : 'sleutel.settings.v1';
+  return JSON.parse(localStorage.getItem(key));
+});
+// The settings the server keeps for this account.
+const serverSettings = () => new Promise((resolve, reject) => {
+  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
+    let s = ''; r.on('data', d => { s += d; });
+    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
+  }).on('error', reject);
+});
+async function until(what, fn, ms = 20000) {
+  for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(120); }
+}
+const openPage = (id, u = ui) => u.sl(t => window.__sl.openSettingsTab(t), id);
+const note = (p = page) => p.evaluate(() => document.getElementById('setFootNote').textContent);
+const attr = (name, p = page) => p.evaluate(n => document.documentElement.getAttribute(n), name);
+const barColour = (p = page) => p.evaluate(() => document.querySelector('meta[name=theme-color]').content);
+// A colour as the page draws it (a token resolves to rgb(...)).
+const drawn = (value, p = page) => p.evaluate(v => { const i = document.createElement('i'); i.style.color = v; document.body.appendChild(i); const c = getComputedStyle(i).color; i.remove(); return c; }, value);
+// A choice of a group of choices in Settings (group: the id of the group, name: the choice).
+const choose = (group, name, p = page) => p.locator('#' + group).getByRole('radio', { name, exact: true }).click();
+const focused = (p = page) => p.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
+// The toast of ui/toast.js, shown from the page.
+const toast = (text, p = page) => p.evaluate(async t => (await import('/app/ui/toast.js')).toast(t), text);
+// Where the toast is and whether it is seen: its box, what holds it, and whether the element at its centre is the
+// toast (elementFromPoint passes over an element without pointer events, so the toast takes them for the look). It
+// is measured once it has slid into its place.
+const toastSeen = async (p = page) => { await p.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0); return p.evaluate(() => {
+  const t = document.getElementById('toast'), r = t.getBoundingClientRect(), was = t.style.pointerEvents;
+  t.style.pointerEvents = 'auto';
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  t.style.pointerEvents = was;
+  return { on: t.classList.contains('is-on'), text: t.textContent, holder: t.parentElement.id || t.parentElement.tagName.toLowerCase(),
+    seen: !!hit && t.contains(hit), role: t.getAttribute('role'), top: r.top, bottom: r.bottom, left: r.left, right: r.right, centre: r.left + r.width / 2 };
+}); };
+const box = (sel, p = page) => p.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; }, sel);
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+// Closes what is open; the browser sends the close event of a dialog a moment later, and the focus goes back to what
+// opened it then, so this waits for that moment too.
+async function closeDialogs(u = ui) {
+  await u.page.evaluate(async () => {
+    const c = document.getElementById('confirm'); if (c.open) document.getElementById('cfNo').click();
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    document.getElementById('toast').classList.remove('is-on');
+    await new Promise(r => setTimeout(r, 30));
+  });
+  await u.page.waitForFunction(() => !document.querySelector('dialog[open]'));
+}
+// A chat with a reply is open (the message box stands at the bottom, not in the middle of the start screen).
+async function chatOpen(u = ui, text = 'hello') {
+  if (await u.page.evaluate(() => !document.getElementById('main').classList.contains('is-home') && document.querySelector('.msg-assistant'))) return;
+  await u.say('say: ' + text); await u.reply(new RegExp(text));
+}
+
+beforeEach(async () => { await closeDialogs(ui); if (phone) await closeDialogs(phone); });
+
+test('Theme, contrast and motion apply at once and are saved, and the foot says so', async () => {
+  await openPage('look');
+  // The rows of Appearance and its Accessibility section, in their order, each with its line of description.
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#setLook .set-row, #setAccess .set-row')]
+    .map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-desc').textContent]));
+  assert.deepEqual(rows, [
+    ['Theme', 'Dark, light, or the same as your device.'],
+    ['Accent colour', 'The colour of buttons, links and marks.'],
+    ['Font of replies', 'Serif reads like a book, sans-serif like a screen.'],
+    ['Text size', 'Replies and the message box.'],
+    ['Width of the chat', 'How wide the conversation runs on a large screen.'],
+    ['Spacing', 'Room between messages and lines.'],
+    ['Motion', 'Reduce animations and moving parts, or follow your device.'],
+    ['Contrast', 'Stronger text and lines, or follow your device.'],
+    ['Popups', 'Short messages at the edge of the screen go away by themselves, or stay until you close them.'],
+    ['Scroll to the bottom on send', 'Jump to your new message when you send it; off keeps your place in the chat.'],
+  ]);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#sec-look .set-section-title')].map(h => h.textContent)), ['Look', 'Accessibility']);
+  // The three themes with their icons (moon, sun, monitor), and the accent colours as swatches named for screen readers.
+  assert.deepEqual(await page.locator('#lookTheme [role=radio]').allTextContents(), ['Dark', 'Light', 'System']);
+  assert.equal(await page.locator('#lookTheme [role=radio] svg').count(), 3);
+  assert.deepEqual(await page.locator('#lookAccent [role=radio]').evaluateAll(b => b.map(x => x.getAttribute('aria-label'))), ['Gold', 'Blue', 'Green', 'Purple', 'Coral', 'Gray']);
+  assert.equal(await page.locator('#lookAccent .look-swatch').count(), 6);
+  assert.equal(await attr('data-theme'), 'dark');
+  assert.equal(await barColour(), '#1b1a18');
+
+  // Light: the page and the browser's bar change at once, the setting is kept here and on the server, the foot says so.
+  await choose('lookTheme', 'Light');
+  assert.equal(await attr('data-theme'), 'light');
+  assert.equal(await barColour(), '#f4f3f0');
+  assert.equal(await note(), 'Saved: Theme');
+  assert.equal((await stored()).theme, 'light');
+  await until('the server keeps the light theme', async () => (await serverSettings())?.theme === 'light');
+
+  // More contrast: stronger small texts and lines, at once.
+  const muted = await drawn('var(--muted)'), line = await drawn('var(--line)');
+  await choose('lookContrast', 'More');
+  assert.equal(await attr('data-contrast'), 'more');
+  assert.equal(await drawn('var(--muted)'), 'rgb(75, 71, 64)');
+  assert.notEqual(await drawn('var(--line)'), line);
+  assert.notEqual(muted, 'rgb(75, 71, 64)');
+  assert.equal(await note(), 'Saved: Contrast');
+  assert.equal((await stored()).look.contrast, 'more');
+
+  // Reduce motion: nothing moves (a switch no longer slides).
+  const slides = () => page.evaluate(() => getComputedStyle(document.getElementById('lookScroll')).transitionDuration);
+  assert.notEqual(await slides(), '0s');
+  await choose('lookMotion', 'Reduce');
+  assert.equal(await attr('data-motion'), 'reduce');
+  assert.equal(await slides(), '0s');
+  assert.equal(await note(), 'Saved: Motion');
+  assert.equal((await stored()).look.motion, 'reduce');
+  await until('the server keeps contrast and motion', async () => { const s = await serverSettings(); return s?.look?.contrast === 'more' && s.look.motion === 'reduce'; });
+
+  // Undo puts Motion back: the page moves again, and the focus is on the choice that is made now.
+  await page.click('#setUndo');
+  assert.equal(await attr('data-motion'), null);
+  assert.notEqual(await slides(), '0s');
+  assert.equal((await stored()).look.motion, undefined);
+  assert.equal(await focused(), 'lookMotion-on');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'System');
+
+  // System follows the device: More contrast where the device asks for it, without the attribute.
+  await choose('lookContrast', 'System');
+  assert.equal(await attr('data-contrast'), null);
+  assert.equal(await drawn('var(--muted)'), muted);
+  await page.emulateMedia({ contrast: 'more' });
+  assert.equal(await drawn('var(--muted)'), 'rgb(75, 71, 64)');
+  await page.emulateMedia({ contrast: 'no-preference' });
+
+  // Back to dark: nothing of the look is left in the settings that was not changed.
+  await choose('lookTheme', 'Dark');
+  assert.equal(await attr('data-theme'), 'dark');
+  assert.equal(await barColour(), '#1b1a18');
+  const s = await stored();
+  assert.equal(s.theme, 'dark');
+  assert.deepEqual(s.look || {}, {});
+
+  // A start with Light kept is light from its first paint (the start script), before the app's modules have run.
+  await choose('lookTheme', 'Light');
+  await until('the server keeps the light theme', async () => (await serverSettings())?.theme === 'light');
+  await closeDialogs();
+  const MAIN = /\/app\/main\.js(\?|$)/;
+  let release; const held = new Promise(r => { release = r; });
+  const hold = async r => { await held; await r.continue(); };
+  await page.route(MAIN, hold);
+  await page.reload({ waitUntil: 'commit' });
+  await page.waitForSelector('#app', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, bar: document.querySelector('meta[name=theme-color]').content, app: !!window.__sl })),
+    { theme: 'light', bar: '#f4f3f0', app: false });
+  release();
+  await ui.ready();
+  await page.unroute(MAIN, hold);
+  await openPage('look');
+  await choose('lookTheme', 'Dark');
+  assert.equal(await attr('data-theme'), 'dark');
+});
+
+test('the light theme marks the selected chat and page with a fill', async () => {
+  await chatOpen(ui, 'first');
+  await page.click('#newChat');
+  await ui.say('say: second'); await ui.reply(/second/);
+  await openPage('look'); await choose('lookTheme', 'Light'); await closeDialogs();
+  const fills = () => page.evaluate(() => {
+    const items = [...document.querySelectorAll('#chatList .chat-item')], active = items.find(i => i.classList.contains('is-active'));
+    const other = items.find(i => !i.classList.contains('is-active'));
+    return { active: getComputedStyle(active).backgroundColor, side: getComputedStyle(document.querySelector('.side')).backgroundColor,
+      other: other && getComputedStyle(other).backgroundColor, weight: getComputedStyle(active.querySelector('.chat-link')).fontWeight };
+  });
+  let f = await fills();
+  assert.equal(f.side, 'rgb(233, 232, 227)');
+  assert.equal(f.active, 'rgb(220, 218, 211)', 'the selected chat has the selection fill');
+  assert.equal(f.weight, '500');
+  assert.equal(f.other, 'rgba(0, 0, 0, 0)');
+  // A chat under the pointer gets a lighter fill than the selected one.
+  await page.locator('#chatList .chat-item:not(.is-active)').first().hover();
+  f = await fills();
+  assert.equal(f.other, 'rgba(0, 0, 0, 0.04)');
+  // The selected Settings page as well.
+  await openPage('general');
+  const tab = await page.evaluate(() => ({ on: getComputedStyle(document.querySelector('#setTabs .set-tab.is-on')).backgroundColor, dialog: getComputedStyle(document.getElementById('settings')).backgroundColor }));
+  assert.equal(tab.on, 'rgb(220, 218, 211)');
+  assert.equal(tab.dialog, 'rgb(244, 243, 240)');
+  // The dark theme keeps its look.
+  await openPage('look'); await choose('lookTheme', 'Dark'); await closeDialogs();
+  await page.mouse.move(700, 400);
+  f = await fills();
+  assert.equal(f.active, 'rgb(49, 47, 43)');
+  await page.locator('#chatList .chat-item:not(.is-active)').first().hover();
+  assert.equal((await fills()).other, 'rgb(38, 36, 33)');
+  await page.mouse.move(700, 400);
+});
+
+test('no text is drawn in the faint colour', async () => {
+  await chatOpen(ui);
+  // Every text on the screen that is drawn, with its colour; the greyed-out pill keeps the faint colour on purpose.
+  const faintTexts = () => page.evaluate(() => {
+    const i = document.createElement('i'); i.style.color = 'var(--faint)'; document.body.appendChild(i);
+    const faint = getComputedStyle(i).color; i.remove();
+    const out = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      const e = n.parentElement, text = n.textContent.trim();
+      if (!text || !e || e.closest('.pill.is-off, script, style')) continue;
+      if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      if (getComputedStyle(e).color === faint) out.push(`${e.tagName.toLowerCase()}.${[...e.classList].join('.')}: ${text.slice(0, 40)}`);
+    }
+    return { faint, out, count: document.body.innerText.length };
+  });
+  const look = async where => { const r = await faintTexts(); assert.deepEqual(r.out, [], `${where}: text in ${r.faint}`); };
+  for (const theme of ['Dark', 'Light']) {
+    await openPage('look'); await choose('lookTheme', theme); await closeDialogs();
+    // The sidebar (list heads, the line under your name, the hint of New chat), the reply with its usage line, the fine
+    // print under the message box.
+    assert.ok(await page.locator('.fineprint').isVisible());
+    assert.ok(await page.locator('.msg-actions .usage').first().isVisible());
+    await look(theme + ', the chat');
+    // The model menu (the services as headings, lines under the models) and the + menu (its keyboard hint).
+    await page.click('#modelBtn'); await page.waitForSelector('.menu');
+    await look(theme + ', the model menu');
+    await page.keyboard.press('Escape'); await page.waitForSelector('.menu', { state: 'detached' });
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await look(theme + ', the + menu');
+    await page.keyboard.press('Escape'); await page.waitForSelector('.menu', { state: 'detached' });
+    // Settings, on General and Appearance.
+    await openPage('general'); await look(theme + ', General');
+    await openPage('look'); await look(theme + ', Appearance');
+    // With More contrast the small texts are stronger still, and none is faint.
+    await choose('lookContrast', 'More'); await look(theme + ', Appearance with More contrast');
+    await choose('lookContrast', 'System');
+  }
+  await choose('lookTheme', 'Dark');
+});
+
+test('a toast shows inside an open dialog, and above the composer on a computer, at the top on a phone', async () => {
+  await chatOpen(ui);
+  // On a computer, with no dialog open: in the page, centred, just above the message box, clear of Send.
+  await toast('Saved to memory');
+  let t = await toastSeen();
+  const composer = await box('#composer');
+  assert.equal(t.holder, 'body');
+  assert.equal(t.role, 'status');
+  assert.ok(t.seen && t.on);
+  assert.ok(t.bottom <= composer.top - 6 && t.bottom >= composer.top - 30, `the toast (bottom ${t.bottom}) stands just above the message box (top ${composer.top})`);
+  assert.ok(Math.abs(t.centre - COMPUTER.width / 2) < 2);
+  assert.ok(!overlaps(t, await box('#send')));
+  // Settings opens while it shows: it goes along into the dialog, and stays in sight.
+  await openPage('general');
+  t = await toastSeen();
+  assert.equal(t.holder, 'settings');
+  assert.ok(t.seen, 'the toast is seen over Settings');
+  // One shown inside Settings: in the dialog, clear of its foot (Done, Undo and the note).
+  await toast('Gemini (Google AI Studio) added. Pick it with the model button below the message box.');
+  t = await toastSeen();
+  assert.equal(t.holder, 'settings');
+  assert.ok(t.seen);
+  assert.ok(!overlaps(t, await box('#settings .dlg-foot')), 'the toast leaves the foot of Settings free');
+  assert.equal(await page.locator('#toast').count(), 1);
+  // Settings closes while it shows: it is back in the page, still in sight, above the message box.
+  await closeDialogs().catch(() => {});
+  await page.evaluate(async () => { (await import('/app/ui/toast.js')).toast('Link copied'); document.getElementById('settings').close(); });
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  t = await toastSeen();
+  assert.equal(t.holder, 'body');
+  assert.ok(t.on && t.seen);
+  // The question before a step: a toast shown while it is open is seen above it.
+  await page.evaluate(async () => { (await import('/app/ui/toast.js')).confirmDialog('Delete this chat?', 'It is removed.', 'Delete chat'); });
+  await page.waitForFunction(() => document.getElementById('confirm').open);
+  await toast('Copied');
+  t = await toastSeen();
+  assert.equal(t.holder, 'confirm');
+  assert.ok(t.seen);
+  await page.click('#cfNo');
+  assert.equal((await toastSeen()).holder, 'body');
+
+  // On a phone: at the top of the screen, clear of the message box, its pills and Send. Inside Settings, which fills the
+  // screen, just under its head, so that Back, the name of the page and Close stay in sight; clear of its foot too.
+  if (!phone) phone = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  await chatOpen(phone, 'phone');
+  await toast('Saved to memory', phone.page);
+  t = await toastSeen(phone.page);
+  assert.equal(t.holder, 'body');
+  assert.ok(t.seen && t.top >= 0 && t.top <= 24, `at the top (top ${t.top})`);
+  assert.ok(t.right - t.left <= PHONE.width - 32 + 0.5);
+  for (const sel of ['#composer', '#send']) assert.ok(!overlaps(t, await box(sel, phone.page)), 'clear of ' + sel);
+  await openPage('look', phone);
+  await toast('Gemini (Google AI Studio) added. Pick it with the model button below the message box.', phone.page);
+  t = await toastSeen(phone.page);
+  assert.equal(t.holder, 'settings');
+  const head = await box('#settings .dlg-head', phone.page);
+  assert.ok(t.seen && t.top >= head.bottom && t.top <= head.bottom + 16, `just under the head of Settings (top ${t.top}, head ${head.top}-${head.bottom})`);
+  for (const sel of ['#setBack', '#setTitle', '#setClose', '#settings .dlg-foot']) assert.ok(!overlaps(t, await box(sel, phone.page)), 'clear of ' + sel);
+});
+
+test('a toast shown while Settings is open is seen, on a computer and on a phone', async () => {
+  if (!phone) phone = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  for (const u of [ui, phone]) {
+    await openPage('models', u);
+    await toast('Gemini (Google AI Studio) added. Pick it with the model button below the message box.', u.page);
+    const t = await toastSeen(u.page);
+    assert.ok(t.on, 'the toast shows');
+    assert.ok(t.seen, `the element at the centre of the toast is inside #toast (${u === ui ? 'computer' : 'phone'})`);
+    // It is read out: it keeps its id and role=status, and the rest of the page under Settings does not hide it.
+    assert.equal(t.role, 'status');
+    assert.equal(await u.page.evaluate(() => !!document.getElementById('toast').closest('[inert]')), false);
+    const ax = await u.page.locator('#toast').ariaSnapshot();
+    assert.match(ax, /status/);
+    assert.match(ax, /Gemini \(Google AI Studio\) added/);
+  }
+});
+
+test('Popups: Stay until closed keeps a toast with a close button', async () => {
+  await chatOpen(ui);
+  await openPage('look');
+  assert.equal(await page.locator('#lookPopups').inputValue(), 'auto');
+  assert.deepEqual(await page.locator('#lookPopups option').allTextContents(), ['Go away by themselves', 'Stay until closed']);
+  await page.selectOption('#lookPopups', 'stay');
+  assert.equal(await note(), 'Saved: Popups');
+  assert.equal((await stored()).look.popups, 'stay');
+  await closeDialogs();
+
+  // It stays, with a close button, until it is closed or replaced.
+  await page.focus('#input');
+  await toast('Link copied');
+  await sleep(5000);
+  let t = await toastSeen();
+  assert.ok(t.on, 'the toast stays');
+  assert.equal(t.text, 'Link copied');
+  const x = page.getByRole('button', { name: 'Close message' });
+  assert.equal(await x.count(), 1);
+  assert.equal(await page.evaluate(() => document.querySelector('#toast .toast-x').closest('#toast') !== null), true);
+  // Another one takes its place: one toast at a time.
+  await toast('Saved to memory');
+  assert.equal((await toastSeen()).text, 'Saved to memory');
+  assert.equal(await page.locator('.toast').count(), 1);
+  // Closed with the keyboard: the focus goes back to where it was.
+  await x.focus(); await page.keyboard.press('Enter');
+  t = await toastSeen();
+  assert.equal(t.on, false);
+  assert.equal(await focused(), 'input');
+  // In Settings, it can be closed there too.
+  await openPage('look');
+  await toast('Forgotten');
+  await page.getByRole('button', { name: 'Close message' }).click();
+  assert.equal((await toastSeen()).on, false);
+
+  // Go away by themselves: 3.2 s, or 4.5 s for a text over 60 characters; no close button.
+  await page.selectOption('#lookPopups', 'auto');
+  assert.equal((await stored()).look?.popups, undefined);
+  await closeDialogs();
+  await toast('Copied');
+  assert.equal(await page.getByRole('button', { name: 'Close message' }).count(), 0);
+  await sleep(2600); assert.ok((await toastSeen()).on, 'still there after 2.6 s');
+  await sleep(1100); assert.equal((await toastSeen()).on, false, 'gone after 3.2 s');
+  await toast('Gemini (Google AI Studio) added. Pick it with the model button below the message box.');
+  await sleep(3700); assert.ok((await toastSeen()).on, 'a long text is still there after 3.7 s');
+  await sleep(1100); assert.equal((await toastSeen()).on, false, 'and gone after 4.5 s');
+});
+
+test('Scroll to the bottom on send: off keeps the place in the chat', async () => {
+  // A chat longer than the screen.
+  await page.click('#newChat');
+  await ui.say('say: ' + 'A line of text that makes the chat long. '.repeat(260)); await ui.reply(/makes the chat long/);
+  const where = () => page.evaluate(() => { const s = document.getElementById('scroll'); return { top: s.scrollTop, fromEnd: s.scrollHeight - s.clientHeight - s.scrollTop, long: s.scrollHeight > s.clientHeight * 2 }; });
+  assert.ok((await where()).long);
+  await openPage('look');
+  const sw = page.getByRole('switch', { name: 'Scroll to the bottom on send' });
+  assert.equal(await sw.isChecked(), true);
+  await sw.click();
+  assert.equal(await note(), 'Saved: Scroll to the bottom on send');
+  assert.equal((await stored()).look.scrollOnSend, false);
+  await closeDialogs();
+
+  // Off: reading higher up in the chat and sending keeps that place. While the reply is written the thread is busy.
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+  await ui.say('slow: one two three four five six seven eight');
+  await page.waitForFunction(() => document.getElementById('thread').getAttribute('aria-busy') === 'true');
+  await ui.reply(/eight/);
+  assert.equal(await page.evaluate(() => document.getElementById('thread').getAttribute('aria-busy')), 'false');
+  assert.ok((await where()).top < 40, 'the place in the chat is kept');
+
+  // On (the default): sending goes down to the new message.
+  await openPage('look');
+  await sw.click();
+  assert.equal((await stored()).look?.scrollOnSend, undefined);
+  await closeDialogs();
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+  await ui.say('say: down'); await ui.reply(/down/);
+  assert.ok((await where()).fromEnd < 80, 'sending scrolls to the bottom');
+});
+
+test('General › Replies: three rows that save as they change', async () => {
+  await openPage('general');
+  const rows = await page.evaluate(() => [...document.getElementById('ss-fMax').closest('.set-section').querySelectorAll('.set-row')]
+    .map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-desc').textContent, r.querySelector('input').id]));
+  assert.deepEqual(rows, [
+    ['Name chats automatically', 'One small extra request names each new chat after its first reply.', 'fTitles'],
+    ['Longest Claude reply, in tokens', 'Room for Claude to think and answer; other models use their own limit.', 'fMax'],
+    ['Ask models to name the files they write', 'Files in a reply get their own Download button: Word, PDF, PowerPoint, Excel.', 'fFiles'],
+  ]);
+  assert.equal(await page.evaluate(() => document.getElementById('ss-fMax').textContent), 'Replies');
+  // Each control is named by its row and described by its line.
+  const titles = page.getByRole('switch', { name: 'Name chats automatically' }), files = page.getByRole('switch', { name: 'Ask models to name the files they write' });
+  const max = page.getByRole('spinbutton', { name: 'Longest Claude reply, in tokens' });
+  assert.equal(await titles.getAttribute('id'), 'fTitles');
+  assert.equal(await files.getAttribute('id'), 'fFiles');
+  assert.equal(await max.getAttribute('id'), 'fMax');
+  assert.equal(await titles.getAttribute('aria-describedby'), 'fTitles-d');
+  // A switch saves when it changes, a number when typing stops or Enter is pressed.
+  const was = await stored();
+  await titles.click();
+  assert.equal(await note(), 'Saved: Name chats automatically');
+  assert.equal((await stored()).autoTitle, !was.autoTitle);
+  await max.fill('4096'); await max.press('Enter');
+  assert.equal(await note(), 'Saved: Longest Claude reply');
+  assert.equal((await stored()).maxTokens, 4096);
+  await files.click();
+  assert.equal(await note(), 'Saved: Ask models to name the files they write');
+  assert.equal((await stored()).fileHint, !was.fileHint);
+  await until('the server keeps the three', async () => { const s = await serverSettings(); return s && s.maxTokens === 4096 && s.autoTitle === !was.autoTitle && s.fileHint === !was.fileHint; });
+  // As they were.
+  await titles.click(); await files.click(); await max.fill(String(was.maxTokens)); await max.press('Enter');
+  const now = await stored();
+  assert.deepEqual([now.autoTitle, now.fileHint, now.maxTokens], [was.autoTitle, was.fileHint, was.maxTokens]);
+});
+
+test('Install is on General only while Sleutel is not installed', async () => {
+  await openPage('general');
+  const section = () => page.evaluate(() => { const b = document.getElementById('setInstall'), s = b && b.closest('.set-section'); return s && !s.hidden && s.getClientRects().length ? [s.querySelector('.set-section-title').textContent, ...[...s.querySelectorAll('.set-row')].map(r => r.innerText.replace(/\s+/g, ' ').trim())] : null; });
+  assert.deepEqual(await section(), ['This app', 'Install as an app Sleutel opens in its own window and also works without a connection. Install']);
+  assert.equal(await page.getByRole('button', { name: 'Install', exact: true }).getAttribute('id'), 'installApp');
+  // Not on Appearance any more.
+  await openPage('look');
+  assert.equal(await page.locator('#sec-look').getByRole('button', { name: /Install/ }).count(), 0);
+  // Once installed (from this tab), the row goes, and with it the section.
+  await openPage('general');
+  await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+  await until('the toast says so', async () => (await toastSeen()).text === 'Sleutel is installed');
+  assert.equal(await section(), null);
+  assert.equal(await page.locator('#installApp').count(), 0);
+  // Sleutel opened as an installed app has no Install either.
+  const installed = await open(app, { viewport: COMPUTER });
+  try {
+    await installed.page.addInitScript(() => { const mm = window.matchMedia.bind(window); window.matchMedia = q => (/display-mode:\s*standalone/.test(q) ? Object.assign(mm('(min-width:0px)'), { media: q }) : mm(q)); });
+    await installed.reload();
+    await openPage('general', installed);
+    assert.equal(await installed.page.locator('#installApp').count(), 0);
+    assert.equal(await installed.page.evaluate(() => !!document.getElementById('setInstall').closest('.set-section').hidden), true);
+  } finally { await installed.close(); }
+  await ui.reload();
+});
+
+test('confirmDialog: danger makes the button red, alt resolves alt, Esc resolves false and the focus starts on Cancel', async () => {
+  // Asks through ui/toast.js; the answer lands in window.__answer.
+  const ask = (...args) => page.evaluate(a => { window.__answer = undefined; import('/app/ui/toast.js').then(m => m.confirmDialog(...a)).then(v => { window.__answer = v; }); }, args);
+  const asked = () => page.waitForFunction(() => document.getElementById('confirm').open);
+  const answer = async () => { await page.waitForFunction(() => window.__answer !== undefined); return page.evaluate(() => window.__answer); };
+  const state = () => page.evaluate(() => {
+    const y = document.getElementById('cfYes'), a = document.getElementById('cfAlt'), n = document.getElementById('cfNo'), d = document.getElementById('confirm');
+    return { red: y.classList.contains('btn-danger-solid'), primary: y.classList.contains('btn-primary'), yes: y.textContent, no: n.textContent,
+      alt: a.hidden ? null : a.textContent, modal: d.matches(':modal'), focus: document.activeElement.id, order: [...d.querySelectorAll('.dlg-foot button')].filter(b => !b.hidden).map(b => b.id) };
+  });
+
+  // A step that cannot be undone: a red button, the focus on Cancel, and Esc is Cancel. The focus goes back to what asked.
+  await page.focus('#input');
+  await ask('Delete this chat?', 'It is removed from this browser.', 'Delete chat'); await asked();
+  assert.deepEqual(await state(), { red: true, primary: false, yes: 'Delete chat', no: 'Cancel', alt: null, modal: true, focus: 'cfNo', order: ['cfNo', 'cfYes'] });
+  await page.keyboard.press('Escape');
+  assert.equal(await answer(), false);
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+  assert.equal(await focused(), 'input');
+  // Enter on the focused Cancel does nothing harmful.
+  await ask('Delete this chat?', 'It is removed.', 'Delete chat'); await asked();
+  await page.keyboard.press('Enter');
+  assert.equal(await answer(), false);
+
+  // A step that can be undone keeps the accent; its button says yes.
+  await ask('Share this chat?', 'Anyone with the link can read it.', 'Share'); await asked();
+  assert.equal((await state()).red, false); assert.equal((await state()).primary, true);
+  await page.click('#cfYes');
+  assert.equal(await answer(), true);
+
+  // The first verb decides, unless danger is given.
+  for (const [action, red, opts] of [['Remove', true], ['Forget everything', true], ['Reset workspace', true], ['Sign out', true], ['Stop all', true],
+    ['Clear', true], ['Turn encryption off', true], ['Turn off', true], ['Discard', true], ['Delete', false, { danger: false }], ['Remove agent', true, { danger: true }],
+    ['Save', false], ['Turn on', false], ['Restore', false], ['Share', false]]) {
+    await ask('Sure?', 'A line.', action, opts); await asked();
+    assert.equal((await state()).red, red, action);
+    await page.click('#cfNo');
+    assert.equal(await answer(), false);
+  }
+
+  // alt: a second way out, before Cancel, which answers 'alt'; gone again afterwards.
+  await ask('Replace the file?', 'A file with this name is already there.', 'Replace', { alt: 'Keep both' }); await asked();
+  let s = await state();
+  assert.equal(s.alt, 'Keep both'); assert.deepEqual(s.order, ['cfAlt', 'cfNo', 'cfYes']); assert.equal(s.focus, 'cfNo');
+  await page.click('#cfAlt');
+  assert.equal(await answer(), 'alt');
+  assert.equal(await page.evaluate(() => document.getElementById('cfAlt').hidden), true);
+
+  // cancel: another name for Cancel, while the question is open.
+  await ask('Discard your changes?', 'What you typed is lost.', 'Discard', { cancel: 'Keep editing' }); await asked();
+  s = await state();
+  assert.equal(s.no, 'Keep editing'); assert.equal(s.red, true);
+  await page.keyboard.press('Escape');
+  assert.equal(await answer(), false);
+  assert.equal(await page.evaluate(() => document.getElementById('cfNo').textContent), 'Cancel');
+
+  // Over Settings: Esc answers the question and leaves Settings open.
+  await openPage('general');
+  await ask('Remove this file?', 'It is no longer searched.', 'Remove'); await asked();
+  await page.keyboard.press('Escape');
+  assert.equal(await answer(), false);
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('confirm').open, document.getElementById('settings').open]), [false, true]);
+  await closeDialogs();
+
+  // A question that comes while another is open ends that one as Cancel.
+  await ask('Delete this chat?', 'It is removed.', 'Delete chat'); await asked();
+  const first = page.evaluate(() => new Promise(r => { const t = setInterval(() => { if (window.__answer !== undefined) { clearInterval(t); r(window.__answer); } }, 20); }));
+  await page.evaluate(() => { window.__second = undefined; import('/app/ui/toast.js').then(m => m.confirmDialog('Sign out?', 'A line.', 'Sign out')).then(v => { window.__second = v; }); });
+  assert.equal(await first, false);
+  await asked();
+  assert.equal((await state()).yes, 'Sign out');
+  await page.click('#cfYes');
+  await page.waitForFunction(() => window.__second === true);
+
+  // The chat menu's Delete asks with a red button, and Cancel keeps the chat.
+  await chatOpen(ui);
+  const title = await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent);
+  await page.locator('#chatList .chat-item.is-active .chat-more').click();
+  await page.getByRole('menuitem', { name: /^Delete/ }).click();
+  await asked();
+  s = await state();
+  assert.deepEqual([s.yes, s.red, s.focus], ['Delete chat', true, 'cfNo']);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.equal(await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent), title);
+});
+
+test('on a phone an open Settings page shows its name once, and keyboard hints are left out', async () => {
+  if (!phone) phone = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  const p = phone.page;
+  await openPage('look', phone);
+  const head = await p.evaluate(() => {
+    const h = document.getElementById('h-look'), r = h.getBoundingClientRect();
+    return { title: document.getElementById('setTitle').textContent, h3: h.textContent, w: r.width, h: r.height, labelled: document.getElementById('sec-look').getAttribute('aria-labelledby') };
+  });
+  assert.equal(head.title, 'Appearance');
+  assert.equal(head.h3, 'Appearance');
+  assert.ok(head.w <= 1 && head.h <= 1, 'the page heading is there for screen readers only');
+  assert.equal(head.labelled, 'h-look');
+  assert.equal(await p.getByRole('heading', { name: 'Appearance', level: 3 }).count(), 1);
+  // On a computer the page keeps its heading.
+  await openPage('look');
+  assert.ok(await page.evaluate(() => document.getElementById('h-look').getBoundingClientRect().height) > 20);
+  // Touch without a keyboard: no hints of keys next to New chat or in the + menu.
+  await closeDialogs(phone);
+  assert.equal(await p.evaluate(() => getComputedStyle(document.getElementById('kbdNew')).display), 'none');
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.getElementById('kbdNew')).display), 'none');
+});
+
+test('a menu that scrolls fades into its own background', async () => {
+  // A low window makes the model menu scroll.
+  await page.setViewportSize({ width: 1280, height: 420 });
+  try {
+    await chatOpen(ui);
+    await page.click('#modelBtn'); await page.waitForSelector('.menu');
+    await page.waitForFunction(() => document.querySelector('.menu').classList.contains('can-scroll'));
+    const fade = await page.evaluate(() => {
+      const m = document.querySelector('.menu'), a = getComputedStyle(m, '::after');
+      return { mask: getComputedStyle(m).maskImage, bg: a.backgroundImage, surface: getComputedStyle(m).backgroundColor, position: a.position };
+    });
+    assert.equal(fade.mask, 'none', 'what is under the menu does not show through');
+    assert.equal(fade.position, 'sticky');
+    assert.ok(fade.bg.includes(fade.surface), `the fade ends in the menu's own colour (${fade.bg})`);
+    await page.keyboard.press('Escape');
+  } finally { await page.setViewportSize(COMPUTER); }
+});
+
+test('on a phone a toast leaves the head of Settings free: Back, the name of the page and Close are seen and can be tapped', async () => {
+  if (!phone) phone = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  const p = phone.page, long = 'Gemini (Google AI Studio) added. Pick it with the model button below the message box.';
+  // The toast is seen (the element at its centre is in it) and touches nothing of the head of Settings.
+  const headFree = async where => {
+    const t = await toastSeen(p);
+    assert.ok(t.on && t.seen, `${where}: the toast is seen`);
+    assert.equal(t.holder, 'settings');
+    for (const sel of ['#setBack', '#setTitle', '#setClose']) {
+      const b = await box(sel, p);
+      assert.ok(!overlaps(t, b), `${where}: the toast (${Math.round(t.top)}-${Math.round(t.bottom)}) leaves ${sel} (${Math.round(b.top)}-${Math.round(b.bottom)}) free`);
+    }
+  };
+  // A toast that shows when Settings opens goes along, under the head; one shown on a page and on the list of pages too.
+  await chatOpen(phone, 'phone');
+  await toast(long, p);
+  assert.ok((await toastSeen(p)).top <= 24, 'over the chat it stands at the top');
+  await openPage('models', phone);
+  await headFree('a toast that was showing when Settings opened');
+  await toast(long, p);
+  await headFree('Settings › Models & keys');
+  await p.locator('#setBack').tap();
+  await p.waitForFunction(() => document.getElementById('settings').classList.contains('is-index'));
+  await toast(long, p);
+  await headFree('the list of pages');
+  await closeDialogs(phone);
+
+  // With 'Stay until closed' the message stays, and a tap on the Close of Settings closes Settings, not the message.
+  await phone.sl(() => { const S = window.__sl.S; (S.look || (S.look = {})).popups = 'stay'; window.__sl.saveSettings(); });
+  try {
+    await openPage('models', phone);
+    await toast(long, p);
+    await headFree('Stay until closed');
+    const c = await box('#setClose', p);
+    await p.touchscreen.tap((c.left + c.right) / 2, (c.top + c.bottom) / 2);
+    await p.waitForFunction(() => !document.getElementById('settings').open);
+    const t = await toastSeen(p);
+    assert.ok(t.on && t.seen && t.holder === 'body', 'the message stays until it is closed, back at the top');
+    assert.ok(t.top <= 24);
+    await p.getByRole('button', { name: 'Close message' }).tap();
+    assert.equal((await toastSeen(p)).on, false);
+  } finally { await phone.sl(() => { const S = window.__sl.S; if (S.look) delete S.look.popups; window.__sl.saveSettings(); }); }
+});
+
+// The requests to a pretend model, and holding one back until a test lets it go (b: the body of the request).
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+async function holdBack(pick, p = page) {
+  const waiting = []; let open = false;
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (open || !b || !pick(b)) return route.fallback(); waiting.push(route); };
+  await p.route(MODEL, handler);
+  const end = how => async () => { open = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await p.unroute(MODEL, handler); };
+  return { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
+}
+
+test('Scroll to the bottom on send: off also keeps the place with Work plan on, and the thread is busy while the plan is made', async () => {
+  await page.click('#newChat');
+  await ui.say('say: ' + 'A line of text that makes the chat long. '.repeat(260)); await ui.reply(/makes the chat long/);
+  const where = () => page.evaluate(() => { const s = document.getElementById('scroll'); return { top: s.scrollTop, fromEnd: s.scrollHeight - s.clientHeight - s.scrollTop }; });
+  const busy = () => page.evaluate(() => document.getElementById('thread').getAttribute('aria-busy'));
+  // The plan has two steps; the request for it waits until the test lets it go.
+  const planning = b => /You plan work for a chat assistant/.test(JSON.stringify(b));
+  app.model.script(r => planning(r.body) ? { text: JSON.stringify({ title: 'Greetings', steps: [{ title: 'Say hello' }, { title: 'Say goodbye' }] }) } : null);
+  const gate = await holdBack(planning);
+  await ui.sl(() => { const S = window.__sl.S; (S.look || (S.look = {})).scrollOnSend = false; S.planMode = true; window.__sl.saveSettings(); });
+  try {
+    await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+    await ui.say('Greet me, in two steps.');
+    await until('the request for the plan', async () => gate.count() === 1);
+    assert.equal(await busy(), 'true', 'the thread is busy while the plan is made');
+    assert.ok((await where()).top < 40, 'the place in the chat is kept while the plan is made');
+    await gate.release();
+    await until('the plan to be done', () => ui.sl(() => { const c = window.__sl.current(); return !!(c && c.plan && c.plan.state === 'done'); }));
+    await ui.reply();
+    assert.equal(await page.locator('.msg-user.is-step').count(), 2);
+    assert.equal(await busy(), 'false');
+    assert.ok((await where()).top < 40, 'the place in the chat is kept while the steps are done');
+  } finally {
+    await gate.drop(); app.model.script(null);
+    await ui.sl(() => { const S = window.__sl.S; if (S.look) delete S.look.scrollOnSend; S.planMode = false; window.__sl.saveSettings(); });
+  }
+  // On (the default): the plan is made where it can be seen.
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+  await ui.sl(() => { window.__sl.S.planMode = true; window.__sl.saveSettings(); });
+  try {
+    await ui.say('say: down');
+    await ui.reply(/down/);
+    assert.ok((await where()).fromEnd < 80, 'sending scrolls to the bottom');
+  } finally { await ui.sl(() => { window.__sl.S.planMode = false; window.__sl.saveSettings(); }); }
+});
+
+test('Reduce motion: the button to the latest message goes there at once', { todo: 'needs the line for the merge in ui/events.js (a file of the data package this wave): the jump down scrolls without smoothing when motion is reduced' }, async () => {
+  await page.click('#newChat');
+  await ui.say('say: ' + 'A line of text that makes the chat long. '.repeat(260)); await ui.reply(/makes the chat long/);
+  // Up in the chat, the button shows; how far from the end the chat is right after the click.
+  const jump = async () => {
+    await page.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = 0; s.dispatchEvent(new Event('scroll')); });
+    await page.waitForSelector('#jumpDown:not([hidden])');
+    return page.evaluate(() => { const s = document.getElementById('scroll'); document.getElementById('jumpDown').click(); return Math.round(s.scrollHeight - s.clientHeight - s.scrollTop); });
+  };
+  try {
+    await openPage('look'); await choose('lookMotion', 'Reduce'); await closeDialogs();
+    assert.equal(await jump(), 0, 'Motion Reduce: at the end at once');
+    await openPage('look'); await choose('lookMotion', 'System'); await closeDialogs();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await jump(), 0, 'Motion System on a device that asks for less motion: at the end at once');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.ok(await jump() > 200, 'otherwise it glides down as before');
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+    await ui.sl(() => { const S = window.__sl.S; if (S.look) delete S.look.motion; window.__sl.saveSettings(); });
+    await page.evaluate(async () => (await import('/app/ui/theme.js')).applyTheme());
+  }
+});
+
+test('a warning in a menu is amber, apart from the accent, in both themes', async () => {
+  await chatOpen(ui);
+  for (const theme of ['Dark', 'Light']) {
+    await openPage('look'); await choose('lookTheme', theme); await closeDialogs();
+    await page.click('#modelBtn'); await page.locator('.menu button', { hasText: /^Effort/ }).click();
+    const badge = page.locator('.menu .badge.warn');
+    assert.equal(await badge.textContent(), 'Uses the most tokens');
+    const drawnAs = await badge.evaluate(b => ({ color: getComputedStyle(b).color, ground: getComputedStyle(b).backgroundColor }));
+    assert.equal(drawnAs.color, await drawn('var(--warn)'), theme);
+    assert.notEqual(drawnAs.color, await drawn('var(--accent)'), theme);
+    const i = await page.evaluate(() => { const x = document.createElement('i'); x.style.backgroundColor = 'var(--warn-soft)'; document.body.appendChild(x); const c = getComputedStyle(x).backgroundColor; x.remove(); return c; });
+    assert.equal(drawnAs.ground, i, theme);
+    await page.keyboard.press('Escape'); await page.waitForSelector('.menu', { state: 'detached' });
+  }
+  await openPage('look'); await choose('lookTheme', 'Dark'); await closeDialogs();
+});

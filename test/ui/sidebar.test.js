@@ -946,7 +946,7 @@ test('Download as PDF gives the conversation as a .pdf file', async t => {
   const errors = ui.errors.length, got = ui.page.waitForEvent('download', { timeout: 45000 }); got.catch(() => {});
   await menu('Zucchini', 'Download as PDF');
   // The PDF converter is fetched from a CDN the first time. Without it the page says so, as soon as the connection has given up.
-  const gaveUp = ui.page.waitForFunction(() => /^The PDF converter could not load/.test(document.getElementById('toast').textContent), null, { timeout: 40000, polling: 250 });
+  const gaveUp = ui.page.waitForFunction(() => /^The PDF converter could not load/.test((document.getElementById('toast') || {}).textContent), null, { timeout: 40000, polling: 250 });
   const made = await Promise.race([got.then(() => true), gaveUp.then(() => false, () => new Promise(() => {}))]);
   if (!made) { ui.errors.splice(errors); return t.skip('the PDF converter is a library from a CDN, and that could not be loaded here'); }
   const file = await got;
