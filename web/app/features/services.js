@@ -96,9 +96,13 @@ function keep(input, name) {
   return input;
 }
 const forget = (...names) => names.forEach(n => typed.delete(n));
-// Lock now empties the key fields and says Key not saved (ui/settings.js emptyKeyFields): a key typed here and not saved
-// is forgotten as well, so that no fill puts it back in its field, while the app is locked or once it is unlocked.
-on('keys-emptied', () => forget(...[...typed.keys()].filter(n => /^key-|^own-(key|edit)$/.test(n))));
+// Locking empties the key fields and says Key not saved (ui/settings.js emptyKeyFields): a key typed here and not saved
+// is forgotten as well, so that no fill puts it back in its field, while the app is locked or once it is unlocked. Every
+// lock is counted (locks): a question to a service that was on its way across one saves nothing when it is answered,
+// also when the app was unlocked again by then.
+let locks = 0;
+on('keys-emptied', () => { locks++; forget(...[...typed.keys()].filter(n => /^key-|^own-(key|edit)$/.test(n))); });
+const lockedSince = lock => SYNC.paused() || locks !== lock;
 const count = n => `${n} model${n === 1 ? '' : 's'}`;
 
 // What a row of Your AI services says under it (a check, an add, a model of OpenRouter), by service: [kind, text,
@@ -214,13 +218,13 @@ function turnOff() {
   turnOffLocal(); toast('Local model turned off.');
   repaintModels(then);
 }
-// Locked while a service was asked: what it answered is not saved into the locked app, and nothing is said about it (a
-// check of a key on ui/settings.js does the same).
-const lockedMeanwhile = p => { if (!SYNC.paused()) return false; note(p, '', ''); return true; };
+// Locked while a service was asked (lock: the count of locks when it was): what it answered is not saved, and nothing
+// is said about it (a check of a key on ui/settings.js does the same).
+const lockedMeanwhile = (p, lock) => { if (!lockedSince(lock)) return false; note(p, '', ''); return true; };
 // Check on a row: the service is asked again with what is kept (its key, the key this site includes, or the address),
 // and the row says what it answered, with the number of models it gives, which the menu then has.
 async function checkService(p) {
-  const P = PROVIDERS[p], run = (runs.get(p) || 0) + 1; runs.set(p, run);
+  const P = PROVIDERS[p], run = (runs.get(p) || 0) + 1, lock = locks; runs.set(p, run);
   note(p, 'busy', 'Checking');
   let list, text;
   try {
@@ -232,11 +236,11 @@ async function checkService(p) {
     } else if (P.own) { list = await fetchModels(p, S.keys[p] || '', P.base); text = `Connected. ${count(list.length)} available.`; }
     else { list = await tryKey(p, S.keys[p], P.base); text = `Key works. ${modelsOf(p, list.length)}.`; }
   } catch (e) {
-    if (runs.get(p) !== run || !ready(p) || lockedMeanwhile(p)) return;
+    if (runs.get(p) !== run || !ready(p) || lockedMeanwhile(p, lock)) return;
     note(p, 'bad', p === 'local' ? (e.name === 'TypeError' ? `Could not connect to ${S.localUrl}.` : explain(e, 'local')) : P.own ? ownProblem(e, new URL(P.base).host, S.keys[p]) : keyProblem(e, p));
     return;
   }
-  if (runs.get(p) !== run || !ready(p) || lockedMeanwhile(p)) return;
+  if (runs.get(p) !== run || !ready(p) || lockedMeanwhile(p, lock)) return;
   if (list.length || p === 'local') S.models[p] = list;
   saveSettings(); ensureModel();
   note(p, 'ok', text);
@@ -367,15 +371,16 @@ async function addOwn(asked) {
     return;
   }
   if (adding) return;
-  const host = new URL(base).host;
+  const host = new URL(base).host, lock = locks;
   ownSay('busy', 'Connecting'); adding = true;
   let list;
   try { list = await fetchModels('local', key, base); }
-  catch (e) { if (SYNC.paused()) ownSay('', ''); else ownSay('bad', ownProblem(e, host, key)); return; }
+  catch (e) { if (lockedSince(lock)) ownSay('', ''); else ownSay('bad', ownProblem(e, host, key)); return; }
   finally { adding = false; }
-  // Locked meanwhile: the AI is not added to the locked app, where its key could not be sealed (unlocking would leave it
-  // without one). Lock now said Key not saved when a key was typed; the address and the name stay in the form.
-  if (SYNC.paused()) { ownSay('', ''); return; }
+  // Locked meanwhile: the AI is not added, also not once the app was unlocked again: in the locked app its key could not
+  // be sealed (unlocking would leave it without one), and the lock said Key not saved when a key was typed. The address
+  // and the name stay in the form.
+  if (lockedSince(lock)) { ownSay('', ''); return; }
   if (!list.length) { ownSay('bad', `${host} answered, but lists no models.`); return; }
   const id = 'own-' + Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   S.services = [...(Array.isArray(S.services) ? S.services : []), { id, name: String(name || '').trim().slice(0, 60) || host, base }];
@@ -445,15 +450,15 @@ async function saveEdit(p) {
   if (!base) { note(p, 'bad', 'Write the address of the service, for example https://api.example.com/v1. A key goes in its own field.'); return; }
   if (base !== P.base && PIDS.some(q => PROVIDERS[q].base === base)) { note(p, 'bad', 'That service is in Sleutel already.'); return; }
   note(p, 'busy', 'Connecting'); mine.busy = true;
-  const host = new URL(base).host;
+  const host = new URL(base).host, lock = locks;
   let list = [], problem = '';
   try { list = await fetchModels('local', key, base); if (!list.length) problem = `${host} answered, but lists no models.`; }
   catch (e) { problem = ownProblem(e, host, key); }
   mine.busy = false;
   if (mine.ended || !PROVIDERS[p]) return;                                   // the edit ended meanwhile: nothing changes
-  // Locked meanwhile: nothing changes either. A new key could not be sealed, and unlocking would put the saved one back,
-  // under a notice that said it was saved.
-  if (SYNC.paused()) { if (editing === mine) editing = null; note(p, '', 'Not changed.'); return; }
+  // Locked meanwhile, also when unlocked again by now: nothing changes either. A new key could not be sealed, unlocking
+  // would put the saved one back under a notice that said it was saved, and the lock said Key not saved.
+  if (lockedSince(lock)) { if (editing === mine) editing = null; note(p, '', 'Not changed.'); return; }
   const open = editing === mine, field = $('svcEdit'), named = what === 'address' ? `The new address of ${P.name}` : `The new API key of ${P.name}`;
   if (open && field && field.value !== typedNow) { note(p, '', `The ${what} changed while it was checked. Save it again.`); return; }
   if (problem) { note(p, 'bad', problem); if (!rowShown(p)) toast(`${named} was not saved. ${problem}`); return; }

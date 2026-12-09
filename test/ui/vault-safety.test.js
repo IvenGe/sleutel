@@ -522,7 +522,7 @@ test('a check of a key that ends after Lock now saves nothing: no false notice i
   }
 });
 
-test('Lock now while an added AI is checked or asked about a new key, a new address or itself saves nothing: no false notice is shown, and what was saved stays', async () => {
+test('Lock now while an added AI is checked or asked about a new key, a new address or itself saves nothing, also when the app is unlocked again before the answer: no false notice is shown, and what was saved stays', async () => {
   // The added AIs are the pretend model of this stack, at made-up addresses. A question of A is held until the test
   // lets it go, and answered then.
   const waiting = []; let holdIf = () => false, body = null;
@@ -564,16 +564,26 @@ test('Lock now while an added AI is checked or asked about a new key, a new addr
     }],
   };
   const seen = {}, expected = {};
-  for (const [what, [hold, ask, answer = null]] of Object.entries(asks)) {
+  // The answer comes while the app is locked, or once it was unlocked again (the models of the AI are then asked for
+  // anew, with the saved key, and answered at once).
+  for (const [what, [hold, ask, answer = null]] of Object.entries(asks)) for (const unlockedFirst of [false, true]) {
     await a.sl(() => window.__sl.openSettingsTab('models'));
     holdIf = hold; body = answer; await ask();
     await until('the question on its way', async () => waiting.length === 1);
+    holdIf = () => false;
     await a.sl(() => { window.__notices.length = 0; });
     await lockNow(a);
-    holdIf = () => false; for (const go of waiting.splice(0)) await go();
+    if (unlockedFirst) { await unlock(a.page); await sleep(1500); }
+    for (const go of waiting.splice(0)) await go();
     await sleep(1500);
-    // Lock now may say Key not saved; nothing else is told, and the locked app holds none of the answer.
-    const locked = { notices: await a.sl(() => window.__notices.filter(t => t !== 'Key not saved')), ...await saved() };
+    // Lock now may say Key not saved; nothing else is told, and the app holds none of the answer.
+    const told = await a.sl(() => window.__notices.filter(t => t !== 'Key not saved'));
+    if (unlockedFirst) {
+      seen[what + ', unlocked before the answer'] = { notices: told, ...await saved() };
+      expected[what + ', unlocked before the answer'] = { notices: [], ...was };
+      continue;
+    }
+    const locked = { notices: told, ...await saved() };
     await unlock(a.page);
     seen[what] = { locked, unlocked: await saved() };
     expected[what] = { locked: { notices: [], services: was.services, key: '', models: was.models }, unlocked: was };
