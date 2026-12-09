@@ -295,6 +295,7 @@ test('taking the settings: a secret that secrets.js names is taken from the vaul
     const real = pathToFileURL(path.join(CORE, 'secrets.js')).href;
     fs.writeFileSync(path.join(dir, 'secrets.js'), [
       `import * as real from '${real}';`,
+      `export * from '${real}';`,
       'export const secretsIn = s => ({ ...real.secretsIn(s), token: s.token });',
       "export const emptySecrets = s => ({ ...real.emptySecrets(s), token: '' });",
       "export const secretsFrom = vault => ({ ...real.secretsFrom(vault), token: vault.token || '' });",
@@ -337,7 +338,8 @@ test('taking the settings with encryption on: the addresses the keys go to come 
   same(take(vault), here, 'the vault was opened here: its addresses');
   same(take(vault, true), here);
   same(take(null), here, 'the vault could not be opened here: the addresses of this device stay');
-  same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' })), changed, 'a vault sealed by an older version has none: the readable ones, as before');
+  same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' })), here, 'a vault sealed by an older version has none: those of this device stay');
+  same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' }), true), here);
 });
 
 test('taking the settings: used as core/sync.js uses them, the rules leave the settings exactly as the old code did', async () => {

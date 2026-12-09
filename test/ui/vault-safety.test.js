@@ -58,13 +58,15 @@ async function vaultIn(rec) {
   return { items: p.items.map(x => x.name), gone: p.gone.length };
 }
 // Everything the vault of the server's settings (rec) holds, opened with the passphrase. null when there is no vault.
+// sealWith: x sealed with the passphrase and the salt of a lock, as a device seals it (with the app's own sealing).
+const sealing = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+async function keyOf(salt) { if (!keys.has(salt)) keys.set(salt, await (await sealing()).deriveKey(PASS, salt)); return keys.get(salt); }
 async function openVault(rec) {
   const d = rec && rec.data;
   if (!d || !d.lock || !d.vault) return null;
-  const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
-  if (!keys.has(d.lock.salt)) keys.set(d.lock.salt, await seal.deriveKey(PASS, d.lock.salt));
-  return seal.unseal(d.vault, keys.get(d.lock.salt));
+  return (await sealing()).unseal(d.vault, await keyOf(d.lock.salt));
 }
+const sealWith = async (x, salt) => (await sealing()).seal(x, await keyOf(salt));
 const onServer = async () => vaultIn(await serverRecord());
 // The names of the saved passwords a device holds, and how many deletions it keeps.
 const held = u => u.sl(async () => { const P = await import('/app/core/passwords.js'), S = window.__sl.S;
@@ -227,21 +229,25 @@ test('a device that missed encryption being turned on takes the lock instead of 
   assert.deepEqual((await onServer()).items.sort(), items);
 });
 
+// The local model and an added AI at made-up addresses, with their keys, put on A (add), or gone again; and the addresses
+// a device holds of them.
+const ours = add => a.sl(async add => {
+  const { S, placeServices } = await import('/app/core/settings.js');
+  S.services = (S.services || []).filter(s => s.id !== 'own-mine1'); delete S.keys['own-mine1']; delete S.models['own-mine1']; delete S.models.local;
+  S.localUrl = add ? 'https://local.example.test/v1' : ''; S.localKey = add ? 'sk-test-local-key' : '';
+  if (add) { S.services.push({ id: 'own-mine1', name: 'My AI', base: 'https://mine.example.test/v1' }); S.keys['own-mine1'] = 'sk-test-mine-key'; }
+  placeServices(); window.__sl.saveSettings();
+}, add);
+const addresses = u => u.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
+const OURS = { local: 'https://local.example.test/v1', added: ['https://mine.example.test/v1'] };
+
 test('addresses changed in the readable settings on the server, without the passphrase, send no key elsewhere: the devices keep those of the vault', async () => {
   // Someone who can write the readable settings of the account (with a stolen session, or in the data files of the
   // server) but has no passphrase points the local model and an added AI at an address of theirs. The local model and
   // the AI are the pretend model of this stack at made-up addresses; every request to them and to the other address is noted.
   const asked = [];
   await pretendAIs(/^https:\/\/(local|mine|elsewhere)\.example\.test\//, (u, req, url) => { asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
-  const ours = add => a.sl(async add => {
-    const { S, placeServices } = await import('/app/core/settings.js');
-    S.services = (S.services || []).filter(s => s.id !== 'own-mine1'); delete S.keys['own-mine1']; delete S.models['own-mine1']; delete S.models.local;
-    S.localUrl = add ? 'https://local.example.test/v1' : ''; S.localKey = add ? 'sk-test-local-key' : '';
-    if (add) { S.services.push({ id: 'own-mine1', name: 'My AI', base: 'https://mine.example.test/v1' }); S.keys['own-mine1'] = 'sk-test-mine-key'; }
-    placeServices(); window.__sl.saveSettings();
-  }, add);
-  const addresses = u => u.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
-  const kept = { local: 'https://local.example.test/v1', added: ['https://mine.example.test/v1'] };
+  const kept = OURS;
   await ours(true);
   await inStep(a); await inStep(b);
   assert.deepEqual([await addresses(a), await addresses(b)], [kept, kept], 'both devices have them');
@@ -261,6 +267,27 @@ test('addresses changed in the readable settings on the server, without the pass
   assert.deepEqual(seen, { a: kept, b: kept, asked: ['local.example.test Bearer sk-test-local-key', 'mine.example.test Bearer sk-test-mine-key'] });
   const none = { local: '', added: [] };
   assert.deepEqual([await addresses(a), await addresses(b)], [none, none], 'the AIs of this test are gone again');
+});
+
+test('a vault sealed by an older version holds no addresses: those changed where the server can read them take no key elsewhere either, and the vault gets them again', async () => {
+  // As above, but the vault next to the changed addresses is one that an older version sealed, without them: after an
+  // update, or put back by someone who kept the server's data from before.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(local|mine|elsewhere)\.example\.test\//, (u, req, url) => { asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  await ours(true);
+  await inStep(a); await inStep(b);
+  const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1', { localUrl, services, ...older } = await openVault(rec);
+  assert.ok(localUrl && services, 'the vault of this version holds the addresses');
+  const vault = await sealWith(older, rec.data.lock.salt);
+  await api('PUT', '/settings', { data: { ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  await inStep(a); await inStep(b);
+  asked.length = 0;
+  for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
+  const v = await openVault(await serverRecord());
+  const seen = { a: await addresses(a), b: await addresses(b), asked: [...new Set(asked)].sort(), vault: { local: v.localUrl, added: (v.services || []).map(s => s.base) } };
+  await inStep(a); await inStep(b); await inStep(a);
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { a: OURS, b: OURS, asked: ['local.example.test Bearer sk-test-local-key', 'mine.example.test Bearer sk-test-mine-key'], vault: OURS });
 });
 
 /* ================= Lock now while work is on its way ================= */

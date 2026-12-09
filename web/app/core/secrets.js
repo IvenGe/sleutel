@@ -12,10 +12,13 @@
 // the app read them there. But they are sealed with the keys as well, where the settings have them, and a device that
 // opens the vault takes them from there. So whoever can change the readable settings on the server without the
 // passphrase cannot have the keys, or what only goes to the local model, sent to an address of theirs. A vault without
-// them (sealed by an older version) leaves the addresses of the readable settings.
-const addressesIn = s => ({ ...('localUrl' in s ? { localUrl: s.localUrl } : {}), ...('services' in s ? { services: s.services } : {}) });
+// them (sealed by an older version) leaves the addresses as they are: sync keeps those of this device, and sends the
+// settings up again so that the vault on the server gets them (core/sync-merge.js, core/sync.js).
+export const addressesIn = s => ({ ...('localUrl' in s ? { localUrl: s.localUrl } : {}), ...('services' in s ? { services: s.services } : {}) });
 const addressesFrom = vault => ({ ...(typeof vault.localUrl === 'string' ? { localUrl: vault.localUrl } : {}),
   ...(Array.isArray(vault.services) ? { services: vault.services } : {}) });
+// Was the vault sealed with the addresses? One that an older version sealed was not.
+export const hasAddresses = vault => Object.keys(addressesFrom(Object(vault))).length > 0;
 
 // The secrets of the settings s, as they are, and the addresses they are sent to.
 export const secretsIn = s => ({ keys: s.keys, localKey: s.localKey, connectors: s.connectors, memory: s.memory,

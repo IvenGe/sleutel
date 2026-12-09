@@ -354,8 +354,9 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
     const key = await lockOn();
     const mine = P.putItems([{ kind: 'login', name: 'A1', pass: 'zq-fake-a1' }, { kind: 'note', name: 'A2', note: 'zq-fake-a2' }]);
     const [A1, A2] = mine.map(x => x.id);
-    // What another device sends: the readable settings, and its saved passwords sealed in the vault next to them.
-    const vaultOf = (passwords, k = key) => seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, passwords }, k);
+    // What another device sends: the readable settings, and its saved passwords sealed in the vault next to them (with
+    // the address of the local model, as this version seals it: a vault without one is sealed again, see core/sync.js).
+    const vaultOf = (passwords, k = key) => seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, passwords, localUrl: '' }, k);
     const readable = () => { const { vault, ...rest } = server.blobs.settings ? server.blobs.settings.data : withoutSecrets(syncedSettings(S)); return rest; };
     const otherSends = async (passwords, more = {}, k = key) => {
       server.blobs.settings = { rev: ++server.rev, data: { ...readable(), ...more, vault: await vaultOf(passwords, k) } };
@@ -444,8 +445,9 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
   assert.ok(out.bodies.length >= 6, 'the device sent its settings several times');
 });
 
-// What another device sends with encryption on: its saved passwords, sealed with key k in the vault next to the settings.
-const VAULT_OF = `const vaultOf = (passwords, k) => seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, passwords }, k);
+// What another device sends with encryption on: its saved passwords, sealed with key k in the vault next to the settings
+// (with the address of the local model, as this version seals it).
+const VAULT_OF = `const vaultOf = (passwords, k) => seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, passwords, localUrl: '' }, k);
   const later = () => new Promise(done => setTimeout(done, 2500));      // the push that saveSettings schedules has gone
   const puts = () => server.bodies.filter(b => b.where === '/settings').map(b => JSON.parse(b.body).data);`;
 
@@ -558,6 +560,24 @@ test('the app locked while the answer of a pull or of a push is on its way: none
   const push = run('push');
   assert.deepEqual(push.locked, { since: true, sent: 0, state: 'locked' }, 'push: locked on the way, nothing taken and nothing sent');
   assert.deepEqual(push.unlocked.projects, ['Mine', 'Theirs'], 'push: once unlocked, the other device\'s project is here');
+});
+
+test('a device that joins an account whose vault an older version sealed, without the addresses, keeps those of the account: it sends no empty ones, and the vault gets them', LIMIT, () => {
+  const out = device(`
+    const { key, lock } = await keyFor('a made-up passphrase'), at = l => [l.localUrl, (l.services || []).map(s => s.base)];
+    const empty = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };
+    const services = [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }];
+    server.blobs.settings = { rev: ++server.rev, data: { ...empty, theme: 'light', localUrl: 'http://127.0.0.1:11434/v1', services, lock,
+      vault: await seal.seal({ ...empty, keys: { 'own-a1': 'sk-test-own' } }, key) } };
+    await SYNC.init();                                                  // the lock is taken, and the passphrase asked
+    out.locked = { paused: SYNC.paused(), here: at(S) };
+    app.vaultKey = key; await SYNC.pull(); await SYNC.push();           // unlocked (ui/lock.js), and in step
+    const d = server.blobs.settings.data;
+    out.unlocked = { here: at(S), key: S.keys['own-a1'], readable: at(d), vault: at(await seal.unseal(d.vault, key)) };
+  `, { 'sleutel.account': 'me@example.com' });
+  const account = ['http://127.0.0.1:11434/v1', ['https://ai.example.test/v1']];
+  assert.deepEqual(out.locked, { paused: true, here: account }, 'locked: the addresses of the account, as the server sent them');
+  assert.deepEqual(out.unlocked, { here: account, key: 'sk-test-own', readable: account, vault: account }, 'unlocked: here, on the server, and sealed in its vault');
 });
 
 test('the account\'s lock wins over settings changed here: a device that missed encryption being turned on, changed or off follows it, and a lock changed here still goes up', LIMIT, () => {

@@ -12,6 +12,7 @@ import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
+import { addressesIn, hasAddresses } from './secrets.js';
 import { carriedBack, deleteApplies, deletedHere, hasPasswords, isChat, keysOfBoth, localChatWins, lockTag, mergePasswords, mergesOnKeep, projectsAfterPull,
   secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-merge.js';
 
@@ -91,7 +92,8 @@ async function takeSettings(theirs, mix) {
   Object.assign(S, values);
   if (S.lock) {
     Object.assign(S, allButPasswords(secretsToUse(opened, mine)));
-    if (opened) sendBack = mergeSaved(opened).sendBack;
+    // A vault sealed by an older version, without the addresses, is sealed again with them by the push after this pull.
+    if (opened) sendBack = mergeSaved(opened).sendBack || !hasAddresses(opened);
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
@@ -150,6 +152,9 @@ function takeCarried() {
 async function relock(theirs, first) {
   if (first) carry = app.chats.filter(syncable);
   await takeSettings(theirs, false);
+  // A device that never synced has no addresses of its own: those the server sent stand in until the vault is opened,
+  // and stay when it holds none (sealed by an older version), so that it does not send its own empty ones to every device.
+  if (first) Object.assign(S, addressesIn(theirs));
   forgetKey(); app.chats = []; app.projects = []; app.currentId = null;
   dropLocalCopy();
   Object.assign(meta, { since: 0, sig: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();

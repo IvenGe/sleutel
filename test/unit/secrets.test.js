@@ -200,4 +200,9 @@ test('the addresses the keys are sent to are sealed with the secrets and stay re
   }
   // An empty address and an empty list are kept: the local model was turned off, the added AIs removed.
   same(addressesIn(s.secretsFrom(frozen({ localUrl: '', services: [] }))), { localUrl: '', services: [] });
+  // Sync asks whether a vault was sealed with them (one sealed before there were addresses in it is sealed again), and
+  // what the settings here have of them.
+  for (const v of [...VAULTS, { localUrl: null, services: 'x' }, null]) is(s.hasAddresses(v && frozen(copy(v))), false, JSON.stringify(v));
+  for (const v of [ADDRESSES(), { localUrl: '' }, { services: [] }]) is(s.hasAddresses(frozen(v)), true, JSON.stringify(v));
+  same(s.addressesIn(frozen({ ...SETTINGS[0](), ...ADDRESSES() })), ADDRESSES());
 });
