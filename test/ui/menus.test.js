@@ -146,7 +146,7 @@ test('picking a line of the / list: a command, the start of a request, a saved p
   } finally { await page.fill('#input', ''); await closeAll(); }
 });
 
-test('Settings: the pages in their groups and what stands on each', { todo: 'look: General gets At a glance, the rows of Replies and This app, and Appearance its Accessibility section; the new pin is in the Lines for the merge of the look report' }, async () => {
+test('Settings: the pages in their groups and what stands on each', async () => {
   await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   const pages = [];
   for (const id of await page.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].map(b => b.id))) {
@@ -172,9 +172,11 @@ test('Settings: the pages in their groups and what stands on each', { todo: 'loo
   // The sections whose part is not there yet (a box that nothing fills) are left out, so a page can show only its foot.
   const foot = 'Done — Changes are saved as you make them.';
   assert.deepEqual(pages, [
-    ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## Replies: .two #fMax #fTitles, .field #fFiles', foot],
+    ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## At a glance: #setGlance',
+      '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## This app: #setInstall', foot],
     ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .field #fName, .field #fSystem', '## Memory: #setMemory', foot],
-    ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook', foot],
+    ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook',
+      '## Accessibility: #setAccess', foot],
     ['App › {speaker} Voice', 'Voice: Reading replies aloud, and speaking instead of typing.', '#setVoice', foot],
     ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', foot],
     ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
@@ -188,8 +190,8 @@ test('Settings: the pages in their groups and what stands on each', { todo: 'loo
     ['Automation › {clock} Scheduled tasks', 'Scheduled tasks: What Sleutel does on the server at a set time, also when your devices are off.', '## Tasks: #setTasks', foot],
     ['Data & privacy › {shield} Security', 'Security: Encryption with your passphrase, and locking Sleutel.', '## Encryption: .field #lockRow #lockHelp', foot],
     ['Data & privacy › {lock} Passwords & keys', 'Passwords & keys: Every key and password Sleutel keeps, in one place. Never sent to an AI service.', foot],
-    ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, backups and deleting your chats.', '## Shared links: #setShares', '## Your chats: .field #exportBtn #importBtn', foot],
-    ['Data & privacy › {storage} Storage', 'Storage: How much this browser keeps for Sleutel, and what takes the space.', foot],
+    ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, backups and deleting your chats.', '## Shared links: #setShares', '## Archived chats: #setArchived', '## Your chats: .set-rows #exportBtn-n #exportBtn-d', foot],
+    ['Data & privacy › {storage} Storage', 'Storage: How much this browser keeps for Sleutel, and what takes the space.', '#setStorage', foot],
     ['Data & privacy › {globe} Account', 'Account: Your account and sync between devices.', '## Account: #acctField', foot],
   ]);
 });

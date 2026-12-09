@@ -214,7 +214,7 @@ import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
 import { setChatMenu, setListTop } from './ui/sidebar.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
 import { projectsPart } from './features/projects.js';
-import { shareEntries } from './features/shares.js';
+import { linksNote, shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
 setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
@@ -228,7 +228,7 @@ setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart
 // the answers of Compare models.
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
-setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();

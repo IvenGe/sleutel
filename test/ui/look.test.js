@@ -680,7 +680,7 @@ test('Scroll to the bottom on send: off also keeps the place with Work plan on, 
   } finally { await ui.sl(() => { window.__sl.S.planMode = false; window.__sl.saveSettings(); }); }
 });
 
-test('Reduce motion: the button to the latest message goes there at once', { todo: 'needs the line for the merge in ui/events.js (a file of the data package this wave): the jump down scrolls without smoothing when motion is reduced' }, async () => {
+test('Reduce motion: the button to the latest message goes there at once', async () => {
   await page.click('#newChat');
   await ui.say('say: ' + 'A line of text that makes the chat long. '.repeat(260)); await ui.reply(/makes the chat long/);
   // Up in the chat, the button shows; how far from the end the chat is right after the click.

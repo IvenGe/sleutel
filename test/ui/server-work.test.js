@@ -85,7 +85,9 @@ test('a chat that another device deleted: sharing it says so, and stopping its l
   // Another device deletes both chats, and with them the link. This one has not heard of it yet.
   await api('POST', '/batch', { del: ['chat-peonies', 'chat-tulips'] });
   assert.equal((await fetch(app.url + 'share/' + link.id)).status, 404);
-  await menu('Tulips', 'Stop sharing'); await toast(/^Sharing stopped\. The link no longer works\.$/);
+  await menu('Tulips', 'Stop sharing');
+  assert.deepEqual(await question(), { title: 'Stop sharing “Tulips”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
+  await ui.page.click('#cfYes'); await toast(/^Sharing stopped\. The link no longer works\.$/);
   assert.ok(!(await menu('Tulips')).includes('Stop sharing'));      // this device no longer counts the link either
   await menu('Peonies', 'Share link'); await question(); await ui.page.click('#cfYes');
   await toast(/^This chat was deleted on another device, so it cannot be shared\.$/);

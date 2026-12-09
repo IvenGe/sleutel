@@ -159,7 +159,7 @@ test('Computer and Scheduled tasks are two pages, and Shared links is on Data co
     await page.click('#tab-tasks');
     assert.deepEqual(await shown(), ['Automation', 'Scheduled tasks', 'Tasks: setTasks']);
     await page.click('#tab-data');
-    assert.deepEqual(await shown(), ['Data & privacy', 'Data controls', 'Shared links: setShares', 'Your chats: exportBtn']);
+    assert.deepEqual(await shown(), ['Data & privacy', 'Data controls', 'Shared links: setShares', 'Archived chats: setArchived', 'Your chats: exportBtn']);
   } finally { await closeSettings(); }
 });
 

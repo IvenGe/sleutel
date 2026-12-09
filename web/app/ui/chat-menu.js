@@ -18,7 +18,7 @@ export const archiveEntry = c => ({ label: c.archived ? 'Move out of archive' : 
 // An archived chat is not pinned and not open: it is only found under Archived chats or by searching.
 function toggleArchive(c) {
   c.archived = !c.archived;
-  if (c.archived) { c.pinned = false; if (app.currentId === c.id) app.currentId = null; }
+  if (c.archived) { c.pinned = false; c.archivedAt = Date.now(); if (app.currentId === c.id) app.currentId = null; } else delete c.archivedAt;
   saveChats(); renderAll(); toast(c.archived ? 'Chat archived. Find it under Archived chats or by searching.' : 'Chat back in the list');
 }
 export const downloadEntries = c => [
@@ -26,9 +26,10 @@ export const downloadEntries = c => [
   { label: 'Download as PDF', icon: I.doc, run: () => saveAs('pdf', slug(c.title), chatToMarkdown(c), c.title) },
   { label: 'Download as Markdown', icon: I.down, run: () => { saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); } },
 ];
-export const deleteEntry = c => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c) });
-async function deleteChat(c) {
-  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}. This can't be undone.`, 'Delete chat'))) return;
+// note: one sentence more for the question, from a part that knows more of the chat (its shared links, say).
+export const deleteEntry = (c, note = '') => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c, note) });
+async function deleteChat(c, note) {
+  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}.${note ? ' ' + note : ''} This can't be undone.`, 'Delete chat'))) return;
   if (app.streaming && app.streaming.chatId === c.id) app.streaming.controller.abort();
   app.chats = app.chats.filter(x => x.id !== c.id);
   if (app.currentId === c.id) app.currentId = null;

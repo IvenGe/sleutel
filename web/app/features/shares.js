@@ -1,20 +1,39 @@
 // Shared links: a read-only copy of a chat that anyone with the link can open.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
+import { emit, on } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { pbtn } from '../ui/panel.js';
+import { sectionHead, settingList } from '../ui/controls.js';
 import { modelName } from '../chat/models.js';
 import { copyText } from '../files/save.js';
 import { stripMemory } from './memory.js';
-import { openSettingsAt, refreshTab } from '../ui/settings-pages.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 
 export let shares = [];
 export const sharesOf = id => shares.filter(x => x.chatId === id);
-async function loadShares() { if (!SYNC.on()) return; try { shares = (await SYNC.api('GET', '/shares')).shares || []; } catch {} }
+// The list changes only here, and says so: Delete all (ui/events.js) counts the links it takes along.
+function keep(list) { shares = list; emit('shares-changed', list); }
+// The chats deleted here. Their links went with them, also while the server has not heard of the delete yet (it hears
+// with the next push, which waits a moment).
+const deletedChats = new Set();
+// The server's list of links, also those made on another device. A list that cannot be had leaves the last one.
+export async function loadShares() { if (!SYNC.on()) return; try { keep(((await SYNC.api('GET', '/shares')).shares || []).filter(x => !deletedChats.has(x.chatId))); } catch {} }
 setTimeout(loadShares, 4000);
+// A deleted chat takes its links along (the server takes them back), so the question of a delete says so.
+export const linksNote = id => { const n = sharesOf(id).length; return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : ''; };
+// Chats were deleted here (from a list in Settings, or all at once): the server takes their links back once the delete
+// reaches it, and the list of links follows at once, also where it shows in Settings (unless the focus is in it).
+export function chatsDeleted(ids) {
+  for (const id of ids) deletedChats.add(id);
+  if (!shares.some(x => deletedChats.has(x.chatId))) return;
+  keep(shares.filter(x => !deletedChats.has(x.chatId)));
+  const box = document.getElementById(sharesSettings.box);
+  if (box && !box.contains(document.activeElement)) drawShares(box);
+}
+on('chats-deleted', chatsDeleted);                    // Delete all chats (ui/events.js)
 const shareUrl = x => location.origin + '/share/' + x.id;
 export async function shareChat(c) {
   if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
@@ -22,7 +41,7 @@ export async function shareChat(c) {
   const snap = { id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
     ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
     : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) };
-  try { const j = await SYNC.api('POST', '/share', { chat: snap }); shares.push({ id: j.id, title: c.title, chatId: c.id, at: Date.now() }); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
+  try { const j = await SYNC.api('POST', '/share', { chat: snap }); keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now() }]); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
   catch (e) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
     if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return; }
@@ -32,30 +51,75 @@ export async function shareChat(c) {
 // The / command that shares the open chat. A private chat is never shared.
 export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
+// Says whether every link stopped working: false when the server could not be reached.
 export async function unshare(list) {
   for (const x of list) {
     // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
-    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return; } }
-    shares = shares.filter(y => y.id !== x.id);
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return false; } }
+    keep(shares.filter(y => y.id !== x.id));
   }
   toast('Sharing stopped. The link no longer works.');
+  return true;
+}
+// Stopping is asked first, from the menu of the chat and from Settings alike: whoever has the link loses it at once.
+async function stopSharing(title, list) {
+  const text = list.length > 1 ? `Its ${list.length} links stop working. The chat stays.` : 'The link stops working. The chat stays.';
+  return (await confirmDialog(`Stop sharing “${title || 'Chat'}”?`, text, 'Stop sharing')) && unshare(list);
 }
 // For the menu of a chat in the list (a list that main.js gives to ui/sidebar.js): share the chat with a link, and
 // stop sharing it once it has one. A private chat is never shared.
 export const shareEntries = c => [...(c.private ? [] : [{ label: 'Share link', icon: I.share, run: () => shareChat(c) }]),
-  ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => unshare(sharesOf(c.id)) }] : [])];
+  ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => stopSharing(c.title, sharesOf(c.id)) }] : [])];
 export function openShares() { openSettingsAt(sharesSettings.box); }
 // What this feature has in Settings (Data controls › Shared links): a box filled by fillShares every time its page is shown.
 export const sharesSettings = { box: 'setShares', fill: fillShares };
-export async function fillShares(body) {
-  body.textContent = '';
-  if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }
-  await loadShares(); body.textContent = '';
-  const p = el('p', 'pn-note'); p.textContent = shares.length ? 'Anyone with one of these links can read that chat. Stop sharing to make a link stop working.' : 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).'; body.appendChild(p);
-  shares.slice().reverse().forEach(x => {
-    const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
-    b.textContent = x.title || 'Chat'; s.textContent = `${new Date(x.at).toLocaleDateString()} · ${shareUrl(x)}`; main.append(b, s);
-    acts.append(pbtn('Copy link', () => { copyText(shareUrl(x), null); toast('Link copied'); }), pbtn('Stop sharing', async () => { await unshare([x]); refreshTab(); }, 'btn btn-danger'));
-    row.append(main, acts); body.appendChild(row);
-  });
+// The day a link was made, as '3 March' (with the year when it is not this year).
+export const dayOf = t => { const d = new Date(t); return d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+// A link opens the public page in a tab of its own, to see what others see.
+function detailOf(x) {
+  const s = el('span'), a = el('a'); a.href = shareUrl(x); a.target = '_blank'; a.rel = 'noopener'; a.textContent = shareUrl(x);
+  s.append(`shared on ${dayOf(x.at)} · `, a);
+  return s;
+}
+// The rows a list in Settings shows (a search hides the others), and the place of the row of key among them.
+const shownRows = box => [...box.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]'));
+export const placeIn = (box, key) => shownRows(box).findIndex(r => r.dataset.key === key);
+// A list of Data controls or Storage drawn anew after a row left it (draw(box) draws it), and only that list: the
+// focus does not wait for the rest of the page, such as the shared links, which the server is asked for. What was
+// typed in its search stays. The focus goes to the row that took the place at of the row that left, or the last row;
+// to the search when it hides every row; and else, or when at is null, to what fallback() gives.
+export async function drawAgain(box, draw, at, fallback) {
+  const typed = (box.querySelector('.list-search input') || {}).value || '';
+  await draw(box);
+  const search = box.querySelector('.list-search input');
+  if (search && typed) { search.value = typed; search.dispatchEvent(new Event('input')); }
+  const rows = at == null ? [] : shownRows(box);
+  const to = rows.length ? rows[Math.min(Math.max(at, 0), rows.length - 1)].querySelector('.btn') : search && typed && at != null ? search : fallback();
+  if (!to) return;
+  if (!to.matches('button, input')) to.tabIndex = -1;
+  to.focus();
+}
+// The list waits for the server's list of links, so that a link made on another device is in it too. Meanwhile the
+// list that was drawn last stays.
+export async function fillShares(box) {
+  if (SYNC.on()) await loadShares();
+  drawShares(box);
+}
+function drawShares(box) {
+  box.textContent = '';
+  sectionHead(box, { count: SYNC.on() && shares.length ? shares.length : null });
+  if (!SYNC.on()) { box.appendChild(settingList({ id: 'setShares', empty: 'Sharing needs the Sleutel server: open Sleutel through its own web address.' })); return; }
+  if (shares.length) { const p = el('p', 'data-note'); p.textContent = 'Anyone with one of these links can read that chat.'; box.appendChild(p); }
+  const rows = shares.slice().reverse().map(x => ({ key: x.id, name: x.title || 'Chat', detail: detailOf(x), actions: [
+    { label: 'Copy link', run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
+    { label: 'Stop sharing', danger: true, run: () => stopFromList(x, box) },
+  ] }));
+  box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
+    empty: 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' }));
+}
+// After Stop sharing the row is gone, from the list this device keeps: the focus goes to the row that took its place,
+// or to the heading of the section.
+async function stopFromList(x, box) {
+  const at = placeIn(box, x.id);
+  if (await stopSharing(x.title, [x])) await drawAgain(box, drawShares, at, () => document.getElementById('ss-setShares'));
 }
