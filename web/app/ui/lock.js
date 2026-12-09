@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
+import { dropAllPasswords, itemCount } from '../core/passwords.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
@@ -50,8 +51,15 @@ async function enableLock(pass) {
     saveSettings(); paintLock(); toast('Encryption is on');
   } catch (e) { console.error(e); toast('Encryption could not be turned on in this browser.'); }
 }
+// Saved passwords are only kept encrypted (core/passwords.js): turning encryption off deletes them, here at once and, through
+// the settings without a lock, on the other devices. The question says how many go; none is ever written readable.
 async function turnLockOff() {
-  if (!(await confirmDialog('Turn encryption off?', 'Your chats and keys will be stored readable again on this device.', 'Turn off'))) return;
+  const n = itemCount(), all = SYNC.on() || ACCT ? ' on all your devices' : '';
+  const gone = !n ? '' : n === 1 ? `Your saved password is deleted${all}, because it is only kept encrypted. `
+    : `Your ${n} saved passwords are deleted${all}, because they are only kept encrypted. `;
+  const text = gone + 'Your chats and keys will be stored readable again on this device.';
+  if (!(await confirmDialog('Turn encryption off?', text, n ? 'Delete passwords and turn off' : 'Turn off', { danger: true }))) return;
+  dropAllPasswords();
   delete S.lock; app.vaultKey = null; localStorage.removeItem(LS_VAULT);
   try { localStorage.setItem(LS_CHATS, JSON.stringify(app.chats)); localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {}
   saveSettings(); paintLock(); toast('Encryption is off');
