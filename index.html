@@ -788,6 +788,43 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .chat-item.is-waiting .chat-link::after{display:none}
 @media (pointer:coarse){.list-exit{height:40px}}
 /* ==== models-keys ==== */
+/* Models & keys. The rows of the built-in keys go on into the rows that fills draw under them, with a line between. */
+.set-rows{min-width:0}
+#keyBlocks > .set-row:last-child{border-bottom:1px solid var(--line-soft)}
+/* A key row: the badge Saved next to the name (outside its label), and Get a key after what the service brings. */
+.key-name{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.key-get{color:var(--accent);white-space:nowrap;text-underline-offset:3px}
+.key-get[hidden]{display:none}
+.input.is-key{font-family:var(--mono)}
+.set-row.is-stacked .set-row-ctl > .key-field{flex:1 1 auto}
+.set-row-ctl > .preset-row{flex:1 1 100%;margin:0}
+.set-row.is-stacked .set-row-ctl:has(> .preset-row){flex-wrap:wrap}
+#keyBlocks .key-field > .btn,#setServices .key-field > .btn{min-width:92px}
+.key-field #svcRouterModel{font-family:var(--sans)}
+.set-rows > .set-more{margin:4px 0 6px}
+.set-more code{font-family:var(--mono);font-size:12.5px}
+/* Your AI services: OpenRouter's models as chips, with Kimi K3.1 Pro to add back and a field for another one; the
+   field to change the address or key of an added AI; the lines that say how a check went. */
+.set-row > .svc-more{flex:1 1 100%;margin:0;padding:2px 0 0;border:0;display:flex;flex-direction:column;gap:8px}
+.svc-more .svc-chips{margin:0}
+.svc-chip.is-add{gap:4px;padding:0 11px 0 8px;border-style:dashed;color:var(--accent);background:none;cursor:pointer}
+.svc-chip.is-add:hover{border-color:var(--accent)}
+.svc-chip.is-add svg{width:14px;height:14px}
+.set-row > .set-row.is-sub{flex:1 1 100%;min-height:0;padding:4px 0 0 24px;border-bottom:0}
+#setMine .key-status:empty,#setFound .key-status:empty{display:none}
+#setFound > .key-status{margin:12px 0 0}
+/* On this computer: Detect stays at the end of the head, beside its help. */
+.set-section-head:has(#svcDetectHelp) > div{flex:1 1 280px;min-width:0}
+#setFound > .set-section-desc{margin:12px 0 0}
+#setFound > .set-sub{font-size:14px;margin:18px 0 0}
+/* Another AI by its address: three labelled fields and Add. */
+#setServices .svc-form{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:520px;align-items:end}
+.svc-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.svc-field:first-child{grid-column:1/-1}
+.svc-field label{font-size:13px;color:var(--muted)}
+#setServices .svc-form > .btn{justify-self:start}
+.key-status > .btn + .btn{margin-left:6px}
+@media (max-width:560px){#setServices .svc-form{grid-template-columns:1fr}}
 
 
 /* ==== computer ==== */
@@ -908,24 +945,20 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         <p class="help">Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Sign in with the same e-mail address on another device and everything is there.</p>
         <div class="btn-row"><button class="btn" id="syncNow" type="button">Sync now</button><button class="btn" id="signOut" type="button">Sign out</button></div>
       </div>
-      <div class="field" data-part="keyBlocks">
-        <span class="label">API keys</span>
-        <div id="keyBlocks"></div>
-        <button class="btn" id="keyShow" type="button">Show keys</button>
-        <p class="help" id="keysHelp">Add a key for each service you want to use. Keys are kept in this browser on this device and each one is sent only to its own service. Anyone who can use this browser profile can read them.</p>
-      </div>
-      <div class="field" data-part="fLocal">
-        <label for="fLocal">Local model on your own computer</label>
-        <div class="key-row"><input class="input" id="fLocal" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-local">Check connection</button></div>
+      <!-- Models & keys: the key fields of the built-in services (ui/settings.js buildKeyBlocks) and the controls of the local
+           model, which ui/settings.js wireKeyFields draws as rows of the page. -->
+      <div class="set-rows" data-part="keyBlocks"><div id="keyBlocks"></div></div>
+      <div class="set-rows" data-part="fLocal">
+        <input class="input" id="fLocal" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
+        <button class="btn btn-small" type="button" id="check-local">Check connection</button>
         <div class="preset-row">
           <button class="btn btn-small" type="button" data-preset="http://localhost:11434/v1">Ollama</button>
           <button class="btn btn-small" type="button" data-preset="http://localhost:1234/v1">LM Studio</button>
           <button class="btn btn-small" type="button" data-preset="http://localhost:8080/v1">llama.cpp</button>
-          <button class="btn btn-small" type="button" data-preset="">Turn off</button>
+          <button class="btn btn-small" type="button" data-preset="" hidden>Turn off</button>
         </div>
-        <p class="key-status" id="status-local" role="status"></p>
-        <input class="input" id="fLocalKey" type="password" placeholder="API key, only if your server asks for one" autocomplete="off" spellcheck="false" style="margin-top:8px">
-        <p class="help">Works with any server that speaks the OpenAI format. Your messages go only to that address. The server must allow this page to connect: start Ollama with <code>OLLAMA_ORIGINS=*</code>, or turn on “Enable CORS” in LM Studio's server settings.</p>
+        <input class="input is-key" id="fLocalKey" type="password" autocomplete="off" spellcheck="false">
+        <p id="localHelp">Works with any server that speaks the OpenAI format. Your messages go only to that address. The server must allow this page to connect: start Ollama with <code>OLLAMA_ORIGINS=*</code>, or turn on “Enable CORS” in LM Studio's server settings.</p>
       </div>
       <div class="field" data-part="fName"><label for="fName">Your name</label><input class="input" id="fName" type="text" autocomplete="off" placeholder="Used in the greeting"></div>
       <div class="field" data-part="fSystem">

@@ -1,9 +1,10 @@
 'use strict';
-// The services besides the three with a key field (features/services.js): the cards under "Found on this computer"
-// (Gemini with a key from Google AI Studio, Kimi K3.1 Pro through OpenRouter), Detect (model servers on this computer)
-// and an AI added by its address. The agent programs on the sandbox computer are in computer-page.test.js. Gemini and
-// OpenRouter are the pretend ones of test/mock/server.js; this computer and the address of the added AI are played with
-// page.route. No real service is reached and no real key is used.
+// The three sections of Models & keys (features/services.js, ui/settings.js): Your AI services (a row per service that
+// can be used, with Check and 'Options for <name>'), Add a service (a key field per service, Gemini and OpenRouter among
+// them, and another AI by its address) and On this computer (the local model, Detect and what it finds). The agent
+// programs on the sandbox computer are in computer-page.test.js. Gemini and OpenRouter are the pretend ones of
+// test/mock/server.js; this computer and the address of the added AI are played with page.route. No real service is
+// reached and no real key is used.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -19,11 +20,27 @@ const S = (fn, arg) => ui.sl(fn, arg);
 const sent = () => app.model.requests.filter(r => r.stream).pop();
 async function openModels() {
   if (!await page.evaluate(() => document.querySelector('#settings').open)) { await page.click('#attach'); await page.waitForSelector('.menu'); await page.locator('.menu button', { hasText: /^Settings/ }).first().click(); }
-  await page.click('#tab-models'); await page.waitForSelector('#setServices .svc-card');
+  await page.click('#tab-models'); await page.waitForSelector('#setServices [data-card]');
 }
 const closeSettings = () => page.evaluate(() => { const d = document.querySelector('#settings'); if (d.open) d.close(); });
+// A row of Add a service, and the row of a service in Your AI services.
 const card = id => page.locator(`#setServices [data-card="${id}"]`);
-const statusOf = async loc => (await loc.locator('.key-status').first().textContent()).trim();
+const mine = p => page.locator(`#setMine [data-svc="${p}"]`);
+const field = name => page.getByLabel(name, { exact: true });
+// What a status line says, without the buttons it offers.
+const words = sel => page.locator(sel).evaluate(l => [...l.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim());
+// A line of the menu behind 'Options for <name>', and the question it asks.
+async function fromMenu(name, line) {
+  await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
+  await page.getByRole('menuitem', { name: line, exact: true }).click();
+}
+async function menuOf(name) {
+  await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
+  const lines = await page.locator('.menu [role^=menuitem]').allInnerTexts();
+  await page.keyboard.press('Escape');
+  return lines;
+}
+const question = async () => { await page.waitForSelector('#confirm[open]'); return [await page.locator('#cfTitle').innerText(), await page.locator('#cfText').innerText()]; };
 // The text of the model menu, as it reads.
 async function modelMenu(p = page) {
   await p.click('#modelBtn'); await p.waitForSelector('.menu');
@@ -32,42 +49,54 @@ async function modelMenu(p = page) {
   return text;
 }
 
-test('Found on this computer: two cards with a key field, and the menu names neither service before it is added', async () => {
+test('Add a service: Gemini and OpenRouter rows with a key field, and the menu names neither before it is added', async () => {
   await openModels();
-  assert.deepEqual(await page.$$eval('#setServices .svc-card .svc-title', t => t.map(x => x.textContent)), ['Gemini (Google AI Studio)', 'Kimi K3.1 Pro (OpenRouter)']);
-  assert.match(await card('gemini').locator('.svc-text').textContent(), /Gemini: paste a free key from Google AI Studio \(aistudio\.google\.com\/apikey\)/);
-  assert.equal(await card('gemini').locator('a').getAttribute('href'), 'https://aistudio.google.com/apikey');
-  assert.match(await card('kimi').locator('.svc-text').textContent(), /Kimi K3\.1 Pro through OpenRouter: paste your OpenRouter key/);
-  assert.equal(await card('kimi').locator('input').getAttribute('placeholder'), 'API key (stored with your other keys)');
+  assert.deepEqual(await page.$$eval('#setServices [data-card]', r => r.map(x => x.dataset.card)), ['gemini', 'openrouter']);
+  assert.equal(await field('Gemini API key').getAttribute('id'), 'key-gemini');
+  assert.equal(await field('OpenRouter API key').getAttribute('id'), 'key-openrouter');
+  assert.match(await card('gemini').innerText(), /Gemini API key\s+A free key from Google AI Studio\. Get a key/);
+  assert.equal(await card('gemini').getByRole('link', { name: 'Get a key' }).getAttribute('href'), 'https://aistudio.google.com/apikey');
+  assert.match(await card('openrouter').innerText(), /OpenRouter API key\s+Kimi K3\.1 Pro and hundreds of other models with one key\. Get a key/);
+  assert.equal(await card('openrouter').getByRole('link', { name: 'Get a key' }).getAttribute('href'), 'https://openrouter.ai/settings/keys');
+  assert.deepEqual([await card('gemini').locator('button').allInnerTexts(), await card('openrouter').locator('button').allInnerTexts()], [['Add'], ['Add']]);
+  assert.deepEqual(await page.$$eval('#setMine [data-svc]', r => r.map(x => x.dataset.svc)), ['anthropic'], 'Your AI services: Claude, which this site includes');
   await closeSettings();
   assert.doesNotMatch(await modelMenu(), /Gemini|OpenRouter|Kimi/);
 });
 
 test('Gemini: a key Google refuses says so; a good key adds its chat models, newest first, and a message goes to Gemini', async () => {
   await openModels();
-  await card('gemini').locator('input').fill('AIza-bad-key');
-  await card('gemini').locator('button', { hasText: 'Add' }).click();
-  await page.waitForFunction(() => /rejected/.test(document.querySelector('[data-card="gemini"] .key-status').textContent));
-  assert.equal(await statusOf(card('gemini')), 'The Gemini key was rejected. Check the key in Settings.');
+  // Settings says what Google said where it happened; a chat error keeps 'The Gemini key was rejected. Check the key in
+  // Settings.' (chat/api.js).
+  await field('Gemini API key').fill('AIza-bad-key');
+  await card('gemini').getByRole('button', { name: 'Add', exact: true }).click();
+  await page.waitForFunction(() => /refused/.test(document.querySelector('#status-gemini').textContent));
+  assert.equal(await words('#status-gemini'), 'Google refused this key. Check that you copied all of it.');
+  assert.deepEqual(await page.locator('#status-gemini button').allInnerTexts(), ['Save anyway']);
   assert.equal(await S(() => window.__sl.S.keys.gemini), undefined);
 
-  await card('gemini').locator('input').fill('AIza-test-key');
-  await card('gemini').locator('button', { hasText: 'Add' }).click();
-  await card('gemini').locator('.svc-state').waitFor();
-  assert.match(await card('gemini').locator('.svc-state').textContent(), /Added/);
+  await field('Gemini API key').fill('AIza-test-key');
+  await card('gemini').getByRole('button', { name: 'Add', exact: true }).click();
+  await mine('gemini').waitFor();
+  assert.equal(await words('#status-gemini'), 'Key works and is saved. 5 models available.');
+  assert.deepEqual(await card('gemini').locator('button').allInnerTexts(), ['Check key'], 'Add only while it is not added');
+  assert.ok(await card('gemini').locator('.badge', { hasText: 'Saved' }).isVisible());
+  // Your AI services has it now, and says where to pick it.
+  assert.match(await mine('gemini').innerText(), /^Gemini\s+Key saved · 5 models/);
+  assert.equal(await words('#setMine [data-svc="gemini"] > .key-status'), 'Added. Pick it with the model button below the message box.');
   const got = await S(() => ({ key: window.__sl.S.keys.gemini, models: window.__sl.S.models.gemini }));
   assert.equal(got.key, 'AIza-test-key');
   // "models/" taken off, only models that write a chat, newest version first, a name made from the id.
   assert.deepEqual(got.models.map(m => m.id), ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview']);
   assert.equal(got.models[1].name, 'Gemini 3.8 Flash');
 
-  // Done closes Settings and does not touch a key that has no field in it.
-  await page.click('#setSave');
-  await page.waitForFunction(() => !document.querySelector('#settings').open);
+  // Choose a model closes Settings, which keeps every saved key, and opens the model menu. The older generation of a
+  // family and the preview wait behind "Show older and dated models".
+  await page.locator('#setMine [data-svc="gemini"] > .key-status').getByRole('button', { name: 'Choose a model' }).click();
+  await page.waitForFunction(() => !document.querySelector('#settings').open && document.querySelector('.menu'));
   assert.equal(await S(() => window.__sl.S.keys.gemini), 'AIza-test-key');
-
-  // The older generation of a family and the preview wait behind "Show older and dated models".
-  const menu = await modelMenu();
+  const menu = await page.evaluate(() => [...document.querySelectorAll('.menu')].pop().innerText);
+  await page.keyboard.press('Escape');
   assert.match(menu, /Gemini\s+Gemini 4 Hydrogen[\s\S]*Gemini 3\.8 Flash[\s\S]*Gemini 3\.5 Flash Lite[\s\S]*Show 2 older and dated models/);
   assert.doesNotMatch(menu, /Gemini 3\.6 Flash|preview|embedding|gemma|image/i);
 
@@ -80,26 +109,35 @@ test('Gemini: a key Google refuses says so; a good key adds its chat models, new
   assert.equal(r.path, '/gemini/v1beta/openai/chat/completions'); assert.equal(r.headers.authorization, 'Bearer AIza-test-key');
 });
 
-test('Kimi K3.1 Pro: OpenRouter checks the key itself; the model comes with its name and price, and a message goes to it', async () => {
+test('OpenRouter: it checks the key itself; Kimi K3.1 Pro comes with its name and price as a chip, Add model adds another, and a message goes to it', async () => {
   await openModels();
-  await card('kimi').locator('input').fill('sk-or-bad');
-  await card('kimi').locator('button', { hasText: 'Add' }).click();
-  await page.waitForFunction(() => /rejected/.test(document.querySelector('[data-card="kimi"] .key-status').textContent));
-  assert.equal(await statusOf(card('kimi')), 'The OpenRouter key was rejected. Check the key in Settings.');
+  await field('OpenRouter API key').fill('sk-or-bad');
+  await card('openrouter').getByRole('button', { name: 'Add', exact: true }).click();
+  await page.waitForFunction(() => /refused/.test(document.querySelector('#status-openrouter').textContent));
+  assert.equal(await words('#status-openrouter'), 'OpenRouter refused this key. Check that you copied all of it.');
 
-  await card('kimi').locator('input').fill('sk-or-test');
-  await card('kimi').locator('button', { hasText: 'Add' }).click();
-  await card('kimi').locator('.svc-state').waitFor();
+  await field('OpenRouter API key').fill('sk-or-test');
+  await card('openrouter').getByRole('button', { name: 'Add', exact: true }).click();
+  await mine('openrouter').waitFor();
+  // What a check says counts the models in the menu, as the row does, not the hundreds OpenRouter has.
+  assert.equal(await words('#status-openrouter'), 'Key works and is saved. 1 model in your menu.');
   assert.deepEqual(await S(() => window.__sl.S.models.openrouter), [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }]);
-  assert.deepEqual(await card('kimi').locator('.svc-chip').allTextContents(), ['Kimi K3.1 Pro']);
+  assert.deepEqual(await mine('openrouter').locator('.svc-chip').allInnerTexts(), ['Kimi K3.1 Pro']);
+  assert.equal(await mine('openrouter').locator('.svc-chip button').count(), 0, 'the last model has no ×');
+  await mine('openrouter').getByRole('button', { name: 'Check', exact: true }).click();
+  await page.waitForFunction(() => /^Key works\./.test(document.querySelector('#setMine [data-svc="openrouter"] > .key-status').textContent));
+  assert.equal(await words('#setMine [data-svc="openrouter"] > .key-status'), 'Key works. 1 model in your menu.');
 
-  // Another model of OpenRouter, from its list; an id it does not have is refused.
-  const field = card('kimi').locator('.svc-more input');
-  await field.fill('nobody/nothing-1'); await card('kimi').locator('button', { hasText: 'Add model' }).click();
-  await page.waitForFunction(() => /no model with that id/.test(document.querySelector('[data-card="kimi"] .svc-more .key-status').textContent));
-  await card('kimi').locator('.svc-more input').fill('deepseek/deepseek-v4-pro'); await card('kimi').locator('button', { hasText: 'Add model' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('[data-card="kimi"] .svc-chip').length === 2);
-  assert.deepEqual(await card('kimi').locator('.svc-chip').allTextContents(), ['Kimi K3.1 Pro', 'DeepSeek V4 Pro']);
+  // Another model of OpenRouter, from its list; an id it does not have is refused. What was added leaves the field.
+  const other = field('Another model of OpenRouter'), status = '#setMine [data-svc="openrouter"] > .key-status';
+  await other.fill('nobody/nothing-1'); await mine('openrouter').getByRole('button', { name: 'Add model' }).click();
+  await page.waitForFunction(s => /no model with that id/.test(document.querySelector(s).textContent), status);
+  await other.fill('deepseek/deepseek-v4-pro'); await mine('openrouter').getByRole('button', { name: 'Add model' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#setMine [data-svc="openrouter"] .svc-chip').length === 2);
+  assert.deepEqual(await mine('openrouter').locator('.svc-chip').allInnerTexts(), ['Kimi K3.1 Pro', 'DeepSeek V4 Pro']);
+  assert.equal(await words(status), 'DeepSeek V4 Pro added to your menu.');
+  assert.equal(await other.inputValue(), '');
+  assert.match(await mine('openrouter').innerText(), /^OpenRouter\s+Key saved · 2 models in your menu/);
   await closeSettings();
 
   await ui.use('openrouter', 'moonshotai/kimi-k3.1-pro');
@@ -113,9 +151,9 @@ test('Kimi K3.1 Pro: OpenRouter checks the key itself; the model comes with its 
 
   // A model taken out leaves the menu; the last one cannot be taken out, only OpenRouter as a whole.
   await openModels();
-  await card('kimi').locator('.svc-chip', { hasText: 'DeepSeek V4 Pro' }).locator('button').click();
-  await page.waitForFunction(() => document.querySelectorAll('[data-card="kimi"] .svc-chip').length === 1);
-  assert.equal(await card('kimi').locator('.svc-chip button').count(), 0);
+  await mine('openrouter').getByRole('button', { name: 'Take DeepSeek V4 Pro out of the menu' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#setMine [data-svc="openrouter"] .svc-chip').length === 1);
+  assert.equal(await mine('openrouter').locator('.svc-chip button').count(), 0);
   assert.deepEqual(await S(() => window.__sl.S.models.openrouter.map(m => m.id)), ['moonshotai/kimi-k3.1-pro']);
 });
 
@@ -127,7 +165,7 @@ test('what a reply of OpenRouter costs is counted with the price its list gives:
   await closeSettings();
 });
 
-test('Add an AI by its address: what it lists is offered, its key goes only with its requests, and it can be removed', async () => {
+test('Add an AI by its address: one on this computer is asked about first; what it lists is offered, its key goes only with its requests, and it can be removed', async () => {
   // The added AI is at an address of the internet; here it is the pretend local model server, reached through page.route.
   const seen = [];
   await page.route('https://ai.example.test/**', async route => {
@@ -136,19 +174,37 @@ test('Add an AI by its address: what it lists is offered, its key goes only with
     await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
   });
   await openModels();
-  const own = page.locator('#setServices .svc-form');
-  await own.locator('input[type=url]').fill('http://x.test/?key=1'); await page.click('#svcOwnAdd');
+  // The three fields are found by the names they always had, and say Address, Name and API key above them.
+  const address = field('Address of the service'), named = field('Name of the service'), key = field('API key of the service');
+  assert.deepEqual(await page.$$eval('#setServices .svc-form label', l => l.map(x => x.textContent)), ['Address', 'Name', 'API key']);
+  await address.fill('http://x.test/?key=1'); await page.click('#svcOwnAdd');
   await page.waitForFunction(() => /Write the address/.test(document.querySelector('#svcOwnStatus').textContent));
-  await own.locator('input[type=url]').fill('ai.example.test');
-  await own.locator('input[type=text]').fill('Example AI');
-  await own.locator('input[type=password]').fill('sk-own-test');
+  // An address on this computer: as the local model it is free and private, so that is asked first.
+  await address.fill('localhost:11434'); await page.click('#svcOwnAdd');
+  await page.waitForFunction(() => /on your computer/.test(document.querySelector('#svcOwnStatus').textContent));
+  assert.equal(await words('#svcOwnStatus'), 'This address is on your computer. Use it as your local model? Then it is free, private, used by Save tokens and left alone by the privacy mask.');
+  assert.deepEqual(await page.locator('#svcOwnStatus button').allInnerTexts(), ['Use as local model', 'Add as another AI']);
+  // Answered by keyboard: the answer goes with the question, and the focus goes to the address, where it is put right.
+  await page.locator('#svcOwnStatus').getByRole('button', { name: 'Add as another AI' }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => /Could not reach localhost:11434/.test(document.querySelector('#svcOwnStatus').textContent));    // nothing listens there in this test
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'svcOwnAddress', 'the focus is not lost with the question');
+  await address.fill('ai.example.test');
+  await named.fill('Example AI');
+  await key.fill('sk-own-test');
   await page.click('#svcOwnAdd');
-  await page.locator('#setServices [data-own]').waitFor();
-  assert.match(await page.locator('#setServices [data-own]').textContent(), /Example AI\s*https:\/\/ai\.example\.test\/v1 · 1 model · with a key/);
+  await page.locator('#setMine [data-own]').waitFor();
+  assert.match(await page.locator('#setMine [data-own]').innerText(), /^Example AI\s+https:\/\/ai\.example\.test\/v1 · 1 model · with a key/);
+  assert.equal(await words('#svcOwnStatus'), 'Example AI added: 1 model.');
+  assert.deepEqual([await address.inputValue(), await named.inputValue(), await key.inputValue()], ['', '', ''], 'the form is empty for the next one');
   assert.deepEqual(seen.pop(), { path: '/v1/models', auth: 'Bearer sk-own-test' });
   const id = await S(() => window.__sl.S.services[0].id);
   assert.match(id, /^own-[a-z0-9]{6}$/);
   assert.equal(await S(i => window.__sl.S.keys[i], id), 'sk-own-test');
+  await closeSettings();
+  // A way to its key (openKeyFor, as Multi-agent has) lands on its row.
+  await S(i => window.__sl.openKeyFor(i), id);
+  await page.waitForFunction(i => document.activeElement && document.activeElement.closest(`[data-own="${i}"]`), id);
   await closeSettings();
 
   await ui.use(id, 'local-test-model');
@@ -166,10 +222,30 @@ test('Add an AI by its address: what it lists is offered, its key goes only with
     assert.match(await modelMenu(other.page), /Example AI\s+local-test-model/);
   } finally { await other.close(); }
 
+  // Change address and Replace key: a field under its row, checked with the service before it is saved; Esc leaves it.
   await openModels();
-  await page.locator('#setServices [data-own] button', { hasText: 'Remove' }).click();
+  assert.deepEqual(await menuOf('Example AI'), ['Change address', 'Replace key', 'Remove']);
+  await fromMenu('Example AI', 'Change address');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
+  assert.equal(await page.inputValue('#svcEdit'), 'https://ai.example.test/v1');
+  await page.fill('#svcEdit', 'ai.example.test/v2'); await page.press('#svcEdit', 'Enter');
+  await page.waitForFunction(() => /no list of models/.test(document.querySelector('#setMine [data-own] > .key-status').textContent));
+  assert.equal(await S(() => window.__sl.S.services[0].base), 'https://ai.example.test/v1', 'an address that lists no models is not saved');
+  await page.press('#svcEdit', 'Escape');
+  await page.waitForFunction(() => !document.getElementById('svcEdit'));
+  assert.deepEqual([await page.evaluate(() => document.getElementById('settings').open), await page.evaluate(() => document.activeElement.getAttribute('aria-label'))],
+    [true, 'Options for Example AI'], 'Esc leaves the field, not Settings');
+  await fromMenu('Example AI', 'Replace key');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
+  await page.fill('#svcEdit', 'sk-own-new'); await page.press('#svcEdit', 'Enter');
+  await page.waitForFunction(() => !document.getElementById('svcEdit'));
+  assert.equal(await words('#setMine [data-own] > .key-status'), 'Saved. 1 model available.');
+  assert.equal(await S(i => window.__sl.S.keys[i], id), 'sk-own-new');
+  assert.deepEqual(seen.pop(), { path: '/v1/models', auth: 'Bearer sk-own-new' });
+  await fromMenu('Example AI', 'Remove');
+  assert.deepEqual(await question(), ['Remove Example AI?', 'It is removed from Sleutel with its key. Your chats stay as they are.']);
   await page.click('#cfYes');
-  await page.waitForFunction(() => !document.querySelector('#setServices [data-own]'));
+  await page.waitForFunction(() => !document.querySelector('#setMine [data-own]'));
   assert.deepEqual(await S(i => [window.__sl.S.services, window.__sl.S.keys[i], window.__sl.S.provider], id), [[], undefined, 'anthropic']);
   await closeSettings();
 });
@@ -191,12 +267,14 @@ test('Detect: a model server that lets this page in can be used as the local mod
     await page.click('#svcDetect');
     await page.waitForFunction(() => /^Found/.test(document.querySelector('#svcFound').textContent));
     assert.match(await page.locator('#svcFound').textContent(), /^Found 1 model server on this computer \(and 1 that does not let this page connect\)/);
-    const ollama = page.locator('#setServices [data-server="11434"]'), lms = page.locator('#setServices [data-server="1234"]');
-    assert.match(await ollama.textContent(), /Ollama on this computer.*http:\/\/localhost:11434\/v1 · 2 models: llama3\.3, qwen3/);
-    assert.match(await lms.textContent(), /LM Studio on this computer.*does not let this page connect.*Enable CORS/);
-    await ollama.locator('button', { hasText: 'Use' }).click();
-    await ollama.locator('.svc-state').waitFor();
-    assert.match(await ollama.locator('.svc-state').textContent(), /In use/);
+    assert.match(await page.locator('#setFound').innerText(), /Found on this computer \(2\)/);
+    const ollama = page.locator('#setFound [data-server="11434"]'), lms = page.locator('#setFound [data-server="1234"]');
+    assert.match(await ollama.innerText(), /^Ollama on this computer\s+http:\/\/localhost:11434\/v1 · 2 models: llama3\.3, qwen3/);
+    assert.match(await lms.innerText(), /^LM Studio on this computer\s+Something answers at http:\/\/localhost:1234\/v1, but it does not let this page connect\..*Enable CORS/);
+    assert.equal(await lms.locator('button').count(), 0);
+    await ollama.getByRole('button', { name: 'Use', exact: true }).click();
+    await ollama.locator('.badge', { hasText: 'In use' }).waitFor();
+    assert.equal(await ollama.getByRole('button', { name: 'Use', exact: true }).count(), 0);
     assert.deepEqual(await S(() => [window.__sl.S.localUrl, window.__sl.S.models.local.map(m => m.id)]), ['http://localhost:11434/v1', ['llama3.3', 'qwen3']]);
     assert.equal(await page.inputValue('#fLocal'), 'http://localhost:11434/v1');
   } finally {
@@ -205,16 +283,251 @@ test('Detect: a model server that lets this page in can be used as the local mod
   }
 });
 
-test('removing Gemini takes its key and models away, and the menu no longer names it', async () => {
+test('removing Gemini through Options for Gemini takes its key and models away, and the menu no longer names it', async () => {
   await openModels();
-  await card('gemini').locator('button', { hasText: 'Remove' }).click();
+  await fromMenu('Gemini', 'Remove');
+  assert.deepEqual(await question(), ['Remove Gemini?', 'Its key is removed from Sleutel. Your chats stay as they are.']);
   await page.click('#cfYes');
-  await card('gemini').locator('input').waitFor();
+  await page.waitForFunction(() => !document.querySelector('#setMine [data-svc="gemini"]'));
   assert.deepEqual(await S(() => [window.__sl.S.keys.gemini, window.__sl.S.models.gemini]), [undefined, undefined]);
+  assert.deepEqual([await field('Gemini API key').inputValue(), await card('gemini').locator('button').allInnerTexts()], ['', ['Add']]);
+  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label')), 'Options for OpenRouter', 'the focus goes to the row that took its place');
   await closeSettings();
   assert.doesNotMatch(await modelMenu(), /Gemini/);
 });
 
-// The browser itself logs every request that fails: the keys refused on purpose here, and each port of LOCAL_SERVERS
-// that Detect asks where nothing listens. Nothing else may be logged.
-test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[01] )/.test(e)), []); });
+test('OpenRouter can be removed after its last model is taken out', async () => {
+  await openModels();
+  const other = field('Another model of OpenRouter');
+  await other.fill('deepseek/deepseek-v4-pro'); await mine('openrouter').getByRole('button', { name: 'Add model' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#setMine [data-svc="openrouter"] .svc-chip').length === 2);
+  // Kimi K3.1 Pro taken out: it is offered back as a suggestion, and the one model left has no ×.
+  await mine('openrouter').getByRole('button', { name: 'Take Kimi K3.1 Pro out of the menu' }).click();
+  const back = mine('openrouter').getByRole('button', { name: 'Add Kimi K3.1 Pro to the menu' });
+  await back.waitFor();
+  assert.deepEqual(await mine('openrouter').locator('.svc-chip').allInnerTexts(), ['DeepSeek V4 Pro', 'Kimi K3.1 Pro']);
+  assert.equal(await mine('openrouter').locator('.svc-chip:not(.is-add) button').count(), 0);
+  assert.deepEqual(await S(() => window.__sl.S.models.openrouter.map(m => m.id)), ['deepseek/deepseek-v4-pro']);
+  await back.click();
+  await page.waitForFunction(() => document.querySelectorAll('#setMine [data-svc="openrouter"] .svc-chip:not(.is-add)').length === 2);
+  await mine('openrouter').getByRole('button', { name: 'Take Kimi K3.1 Pro out of the menu' }).click();
+  await back.waitFor();
+  // OpenRouter as a whole still goes, with what goes with it.
+  assert.deepEqual(await menuOf('OpenRouter'), ['Replace key', 'Show key', 'Remove']);
+  await fromMenu('OpenRouter', 'Remove');
+  assert.deepEqual(await question(), ['Remove OpenRouter?', 'Its key and the OpenRouter model in your menu are removed from Sleutel. Your chats stay as they are.']);
+  await page.click('#cfYes');
+  await page.waitForFunction(() => !document.querySelector('#setMine [data-svc="openrouter"]'));
+  assert.deepEqual(await S(() => [window.__sl.S.keys.openrouter, window.__sl.S.models.openrouter]), [undefined, undefined]);
+  assert.deepEqual(await card('openrouter').locator('button').allInnerTexts(), ['Add']);
+  await closeSettings();
+  assert.doesNotMatch(await modelMenu(), /OpenRouter|DeepSeek V4 Pro/);
+});
+
+test('Your AI services lists every ready service with its state, and each one can be removed from its menu', async () => {
+  await S(u => { const s = window.__sl.S; s.keys.openai = 'sk-test-openai'; s.keys.gemini = 'AIza-test-key'; s.keys.openrouter = 'sk-or-test';
+    s.models.openrouter = [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }]; s.localUrl = u + 'local/v1'; window.__sl.saveSettings(); return window.__sl.refreshModels(); }, app.url);
+  await page.route('https://ai.example.test/**', async route => {
+    const res = await page.context().request.fetch(app.url + 'local' + new URL(route.request().url()).pathname, { method: route.request().method(), headers: route.request().headers() });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+  });
+  try {
+    await openModels();
+    await field('Address of the service').fill('ai.example.test'); await field('Name of the service').fill('Example AI'); await page.click('#svcOwnAdd');
+    await page.locator('#setMine [data-own]').waitFor();
+    // One row per service, in the order of the model menu, with its state, Check and its menu.
+    const rows = await page.$$eval('#setMine [data-svc]', r => r.map(x => [x.querySelector('.set-row-name').textContent, x.querySelector('.set-row-desc').textContent]));
+    assert.deepEqual(rows.map(r => r[0]), ['Anthropic', 'OpenAI', 'Gemini', 'OpenRouter', 'Example AI', 'Local model']);
+    assert.match(rows[0][1], /^Included on this site · \d+ models?$/);
+    assert.match(rows[1][1], /^Key saved · \d+ models?$/);
+    assert.match(rows[3][1], /^Key saved · 1 model in your menu$/);
+    assert.equal(rows[4][1], 'https://ai.example.test/v1 · 1 model');
+    assert.match(rows[5][1], /^Connected · http:\/\/127\.0\.0\.1:\d+\/local\/v1 · 1 model · free$/);
+    assert.deepEqual(await page.$$eval('#setMine [data-svc] .set-row-ctl', c => c.map(x => [...x.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent))),
+      [['Check', 'Options for Anthropic'], ['Check', 'Options for OpenAI'], ['Check', 'Options for Gemini'], ['Check', 'Options for OpenRouter'], ['Check', 'Options for Example AI'], ['Check', 'Options for Local model']]);
+    assert.deepEqual(await menuOf('Anthropic'), ['Use my own key'], 'the key this site includes is not removed from here');
+    assert.deepEqual(await menuOf('Local model'), ['Change address', 'Turn off']);
+    // Check asks again and says so in the row; Replace key brings the focus to the key field with the key selected.
+    await mine('openai').getByRole('button', { name: 'Check', exact: true }).click();
+    await page.waitForFunction(() => /^Key works\./.test(document.querySelector('#setMine [data-svc="openai"] > .key-status').textContent));
+    assert.match(await words('#setMine [data-svc="openai"] > .key-status'), /^Key works\. \d+ models? available\.$/);
+    await fromMenu('OpenAI', 'Replace key');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'key-openai');
+    assert.deepEqual(await page.evaluate(() => { const f = document.activeElement; return [f.selectionStart, f.selectionEnd, f.value.length]; }), [0, 14, 14]);
+    await fromMenu('OpenAI', 'Show key');
+    await page.waitForFunction(() => document.getElementById('key-openai').type === 'text');
+    // Each one goes through its menu, after a question that ends 'Your chats stay as they are.'
+    for (const [name, line] of [['OpenAI', 'Remove'], ['Gemini', 'Remove'], ['OpenRouter', 'Remove'], ['Example AI', 'Remove']]) {
+      await fromMenu(name, line);
+      const [, text] = await question();
+      assert.match(text, /Your chats stay as they are\.$/, name);
+      await page.click('#cfYes');
+      await page.waitForFunction(n => ![...document.querySelectorAll('#setMine [data-svc] .set-row-name')].some(x => x.textContent === n), name);
+    }
+    await fromMenu('Local model', 'Turn off');
+    await page.waitForFunction(() => !document.querySelector('#setMine [data-svc="local"]'));
+    assert.deepEqual(await page.$$eval('#setMine [data-svc]', r => r.map(x => x.dataset.svc)), ['anthropic']);
+    assert.deepEqual(await S(() => { const s = window.__sl.S; return [s.keys.openai, s.keys.gemini, s.keys.openrouter, s.services, s.localUrl]; }), [undefined, undefined, undefined, [], '']);
+    assert.equal(await page.locator('#key-openai').getAttribute('type'), 'password', 'Show key ends with the key');
+  } finally {
+    await page.unroute('https://ai.example.test/**');
+    await closeSettings();
+  }
+});
+
+test('the Turn off preset is in the page and shows only while a local model is connected', async () => {
+  const off = page.locator('button[data-preset=""]'), cors = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
+  await page.unroute(/^http:\/\/localhost:\d+\//);
+  await page.route(/^http:\/\/localhost:\d+\//, route => new URL(route.request().url()).port === '11434'
+    ? route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ object: 'list', data: [{ id: 'llama3.3' }] }) }) : route.abort('connectionrefused'));
+  try {
+    await openModels();
+    assert.deepEqual([await off.count(), await off.textContent(), await off.isVisible()], [1, 'Turn off', false], 'in the page, hidden');
+    // An address on this computer, typed to add another AI, becomes the local model in one click: checked, then saved.
+    await field('Address of the service').fill('localhost:11434'); await page.click('#svcOwnAdd');
+    await page.locator('#svcOwnStatus').getByRole('button', { name: 'Use as local model' }).click();
+    await page.waitForFunction(() => /^Connected and saved/.test(document.querySelector('#status-local').textContent));
+    assert.equal(await S(() => window.__sl.S.localUrl), 'http://localhost:11434/v1');
+    assert.deepEqual([await page.inputValue('#fLocal'), await field('Address of the service').inputValue()], ['http://localhost:11434/v1', '']);
+    assert.ok(await off.isVisible(), 'Turn off shows while a local model is connected');
+    assert.match(await mine('local').innerText(), /^Local model\s+Connected · http:\/\/localhost:11434\/v1 · 1 model · free/);
+    // Its own address is not added a second time.
+    await field('Address of the service').fill('http://localhost:11434/v1'); await page.click('#svcOwnAdd');
+    await page.waitForFunction(() => /This is your local model already\./.test(document.querySelector('#svcOwnStatus').textContent));
+    await field('Address of the service').fill('');
+    await closeSettings();
+    // A way to the local model (Multi-agent's 'Connect a local model') lands on its address.
+    await S(() => window.__sl.openKeyFor('local'));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'fLocal');
+    // Turn off applies at once; the preset hides again and the focus stays on the address.
+    await off.click();
+    await page.waitForFunction(() => /Local model turned off\./.test(document.querySelector('#status-local').textContent));
+    assert.deepEqual([await S(() => window.__sl.S.localUrl), await off.isVisible(), await page.evaluate(() => document.activeElement.id)], ['', false, 'fLocal']);
+  } finally {
+    await page.unroute(/^http:\/\/localhost:\d+\//);
+    await page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+    await S(() => { window.__sl.S.localUrl = ''; delete window.__sl.S.models.local; window.__sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
+// The sections of Models & keys are drawn anew when a check ends and when another device's settings arrive. What had the
+// focus keeps it, and a fold that is open stays open.
+test('what has the focus, or is open, stays so when Models & keys is drawn again: Choose a model, a question, Save anyway and the fold', async () => {
+  const focus = () => page.evaluate(() => { const a = document.activeElement; return a && a !== document.body ? a.id : 'nothing'; });
+  // A check of OpenAI's row that ends while the focus is elsewhere (it was clicked, then the person tabbed on), and a sync.
+  const checkEnds = async () => {
+    await page.evaluate(() => document.querySelector('#setMine [data-svc="openai"] .set-row-ctl button').click());
+    await page.waitForFunction(() => /^Key works/.test(document.querySelector('#setMine [data-svc="openai"] > .key-status').textContent));
+  };
+  const sync = () => page.evaluate(async () => (await import('/app/ui/settings-pages.js')).repaintOpenPage());
+  await S(() => { window.__sl.S.keys.openai = 'sk-test-openai'; window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+  try {
+    await openModels();
+    // Choose a model in the head of Your AI services.
+    const head = page.locator('section:has(> #setMine) > .set-section-head').getByRole('button', { name: 'Choose a model', exact: true });
+    await head.focus(); const id = await focus();
+    await sync(); assert.equal(await focus(), id, 'after a sync');
+    await checkEnds(); assert.equal(await focus(), id, 'after a check that ends');
+    // The one in the note of a service that was just added.
+    await field('Gemini API key').fill('AIza-test-key'); await card('gemini').getByRole('button', { name: 'Add', exact: true }).click();
+    const note = mine('gemini').locator('.key-status').getByRole('button', { name: 'Choose a model', exact: true });
+    await note.focus(); const noted = await focus();
+    await checkEnds(); assert.equal(await focus(), noted, 'the note of Gemini, after a check that ends');
+    // Save anyway, after a key that is refused.
+    await field('OpenRouter API key').fill('sk-or-bad'); await card('openrouter').getByRole('button', { name: 'Add', exact: true }).click();
+    const anyway = page.locator('#status-openrouter').getByRole('button', { name: 'Save anyway' });
+    await anyway.focus(); const saving = await focus();
+    await checkEnds(); assert.equal(await focus(), saving, 'Save anyway, after a check that ends');
+    // The question about an address on this computer.
+    await field('Address of the service').fill('localhost:11434'); await page.click('#svcOwnAdd');
+    const local = page.locator('#svcOwnStatus').getByRole('button', { name: 'Use as local model' });
+    await local.focus(); const asked = await focus();
+    await checkEnds(); assert.equal(await focus(), asked, 'the question, after a check that ends');
+    // The fold with the help on where keys are kept, opened by keyboard, so with the focus.
+    await page.locator('#setServices summary', { hasText: 'Where your keys are kept' }).focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#keysHelp').isVisible(), true);
+    await checkEnds(); await sync();
+    assert.equal(await page.locator('#keysHelp').isVisible(), true, 'the fold stays open');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Where your keys are kept', 'and keeps the focus');
+  } finally {
+    await field('Address of the service').fill('').catch(() => {}); await field('OpenRouter API key').fill('').catch(() => {});
+    await S(() => { const s = window.__sl.S; delete s.keys.openai; delete s.keys.gemini; delete s.models.gemini;
+      window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+    await closeSettings();
+  }
+});
+
+test('an edit of an added AI that ends while its save asks the service changes nothing; a save that has started goes on when Settings closes', async () => {
+  // The added AI answers at /v1 at once; at /v2 it answers when the test lets it (the same list of models).
+  let wait = null, release = () => {}, answered = 0;
+  const hold = () => { wait = new Promise(r => { release = () => { wait = null; r(); }; }); };
+  await page.route('https://ai.example.test/**', async route => {
+    const u = new URL(route.request().url());
+    if (u.pathname.startsWith('/v2') && wait) await wait;
+    const to = app.url + 'local' + u.pathname.replace(/^\/v2/, '/v1');
+    const res = await page.context().request.fetch(to, { method: route.request().method(), headers: route.request().headers() });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+    answered++;
+  });
+  // Lets the held answer go, and gives the page a moment to do what it does with it.
+  const answer = async () => {
+    const was = answered; release();
+    for (let i = 0; i < 100 && answered === was; i++) await page.waitForTimeout(50);
+    await page.waitForTimeout(300);
+  };
+  const line = '#setMine [data-own] > .key-status', base = () => S(() => window.__sl.S.services.map(s => s.base));
+  const save = async address => {
+    await fromMenu('Edit AI', 'Change address');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
+    hold(); await page.fill('#svcEdit', address); await page.press('#svcEdit', 'Enter');
+    await page.waitForFunction(s => /^Connecting/.test(document.querySelector(s).textContent), line);
+  };
+  try {
+    await openModels();
+    await field('Address of the service').fill('ai.example.test'); await field('Name of the service').fill('Edit AI'); await page.click('#svcOwnAdd');
+    await page.locator('#setMine [data-own]').waitFor();
+    // Esc while the new address is asked: it is not saved, also when the answer comes.
+    await save('https://ai.example.test/v2');
+    await page.press('#svcEdit', 'Escape');
+    await page.waitForFunction(() => !document.getElementById('svcEdit'));
+    assert.equal(await words(line), 'Not changed.');
+    await answer();
+    assert.deepEqual([await base(), await words(line)], [['https://ai.example.test/v1'], 'Not changed.']);
+    // Another edit of the row while the address is asked: that edit stays open, with what is typed in it.
+    await save('https://ai.example.test/v2');
+    await fromMenu('Edit AI', 'Add a key');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit' && document.activeElement.value === '');
+    await page.fill('#svcEdit', 'sk-typed-meanwhile');
+    await answer();
+    assert.deepEqual([await base(), await page.inputValue('#svcEdit'), await page.locator('#setMine [data-own] .set-row.is-sub .set-row-name').textContent()],
+      [['https://ai.example.test/v1'], 'sk-typed-meanwhile', 'New API key of Edit AI']);
+    await page.press('#svcEdit', 'Escape');
+    // Typed again while it was asked: what was asked is not saved, and the field keeps what is typed now.
+    await save('https://ai.example.test/v2');
+    await page.fill('#svcEdit', 'https://ai.example.test/v3');
+    await answer();
+    assert.deepEqual([await base(), await page.inputValue('#svcEdit'), await words(line)],
+      [['https://ai.example.test/v1'], 'https://ai.example.test/v3', 'The address changed while it was checked. Save it again.']);
+    // Saved, then Settings closed before the answer: it is saved all the same, and a toast says so.
+    await page.fill('#svcEdit', 'https://ai.example.test/v2'); hold(); await page.press('#svcEdit', 'Enter');
+    await page.waitForFunction(s => /^Connecting/.test(document.querySelector(s).textContent), line);
+    await closeSettings();
+    await answer();
+    assert.deepEqual(await base(), ['https://ai.example.test/v2']);
+    assert.equal(await page.locator('#toast').textContent(), 'The new address of Edit AI is saved.');
+    await openModels();
+    assert.match(await page.locator('#setMine [data-own]').innerText(), /^Edit AI\s+https:\/\/ai\.example\.test\/v2 · 1 model$/m);
+    assert.equal(await page.locator('#svcEdit').count(), 0, 'the edit ended with Settings');
+    await fromMenu('Edit AI', 'Remove'); await question(); await page.click('#cfYes');
+    await page.waitForFunction(() => !document.querySelector('#setMine [data-own]'));
+  } finally {
+    release();
+    await page.unroute('https://ai.example.test/**');
+    await closeSettings();
+  }
+});
+
+// The browser itself logs every request that fails: the keys refused on purpose here, the address of an added AI that
+// lists no models (404), and each port of LOCAL_SERVERS that Detect asks where nothing listens. Nothing else may be logged.
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[014] )/.test(e)), []); });

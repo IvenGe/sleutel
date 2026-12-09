@@ -107,13 +107,14 @@ test('a door to a field that a fill creates (Gemini, OpenRouter) waits for the f
 });
 
 test('a door whose target is absent falls back to its section, then to the top of its page', async () => {
-  // An added AI that is gone: its row is not there, so its section (Add a service) is shown and its first field focused.
+  // An added AI that is gone: its row is not there, so its section (Add a service) is shown and its first control
+  // focused: Show keys, the action in its head.
   await ui.sl(() => window.__sl.openSettingsAt('key-gone-service'));
   const sec = await page.evaluate(() => {
     const a = document.activeElement, s = a && a.closest('.set-section');
     return { title: s && s.querySelector('.set-section-title').textContent, marked: !!s && s.classList.contains('is-flash'), focus: a && a.id };
   });
-  assert.deepEqual(sec, { title: 'Add a service', marked: true, focus: 'key-anthropic' });
+  assert.deepEqual(sec, { title: 'Add a service', marked: true, focus: 'keyShow' });
   assert.equal((await where()).page, 'models');
   await closeSettings();
   // The import of passwords is not drawn yet and its section is left out: the page opens at its top, with the focus on

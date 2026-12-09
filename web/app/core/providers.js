@@ -19,8 +19,10 @@
 //   keyCheck       the path that is asked whether a key works, where the list of models is given without one
 //   catalog        its list of models is too long to ask for every time the page loads: the models the person took
 //                  from it are kept with the settings, and the list is asked for only when they take another
-//   extra          set up from its card under "Found on this computer" (features/services.js) rather than from a key
-//                  field of its own, and named in the menus only once it can be used
+//   about          what the service brings, in a few words: the line under its key field in Settings
+//   keyOwner       who checks its keys, when that is not the service itself: 'Google refused this key.'
+//   extra          added under "Add a service" with its key (features/services.js) rather than from a key field that is
+//                  always there, and named in the menus only once it can be used
 //   own            added by the person by its address (S.services): it can be used for as long as it is there, with
 //                  the key it was given, if any (S.keys[its id])
 
@@ -44,21 +46,24 @@ export const fromCatalog = m => {
 };
 export const PROVIDERS = {
   // Claude without a key of one's own goes through this site, when the site offers that: core/claude-route.js.
-  anthropic: { name: 'Anthropic', host: 'api.anthropic.com', base: 'https://api.anthropic.com/v1', hint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys', prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
+  anthropic: { name: 'Anthropic', about: 'Claude models.', host: 'api.anthropic.com', base: 'https://api.anthropic.com/v1', hint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys',
+    prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
     fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }],
     format: 'anthropic', serverTools: 'anthropic', lengthSetting: 'Longest Claude reply', listQuery: '?limit=100',
     headers: key => ({ ...JSON_BODY, 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }) },
-  openai: { name: 'OpenAI', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys', prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
+  openai: { name: 'OpenAI', about: 'GPT models, pictures and speech to text.', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys',
+    prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
     fallback: [{ id: 'gpt-6-sol', name: 'gpt-6-sol' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }, { id: 'gpt-5.6-terra', name: 'gpt-5.6-terra' }, { id: 'gpt-6-astra', name: 'gpt-6-astra' }],
     format: 'chat', serverTools: 'responses', headers: bearer,
     models: list => list.filter(m => OPENAI_CHAT.test(m.id) && !OPENAI_SKIP.test(m.id)).sort((a, b) => (b.created || 0) - (a.created || 0)).map(named),
     generations: /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/, older: /-\d{4}-\d{2}-\d{2}$|live|realtime|preview|^gpt-\d+(\.\d+)?-chat-latest$/ },
-  deepseek: { name: 'DeepSeek', host: 'api.deepseek.com', base: 'https://api.deepseek.com', hint: 'sk-…', keyUrl: 'https://platform.deepseek.com/api_keys', prefer: /flash/, small: /flash/,
+  deepseek: { name: 'DeepSeek', about: 'Capable models at low prices.', host: 'api.deepseek.com', base: 'https://api.deepseek.com', hint: 'sk-…', keyUrl: 'https://platform.deepseek.com/api_keys',
+    prefer: /flash/, small: /flash/,
     fallback: [{ id: 'deepseek-flash', name: 'deepseek-flash' }, { id: 'deepseek-v4-pro', name: 'deepseek-v4-pro' }],
     format: 'chat', headers: bearer, reasoningBack: true, quick: { thinking: { type: 'disabled' }, max_tokens: 40 } },
   // Gemini through its OpenAI-compatible address, with a free key from Google AI Studio. A PDF does not go along that way.
-  gemini: { name: 'Gemini', long: 'Gemini (Google AI Studio)', host: 'generativelanguage.googleapis.com', base: 'https://generativelanguage.googleapis.com/v1beta/openai', hint: 'AIza…', keyUrl: 'https://aistudio.google.com/apikey',
-    prefer: /^gemini-[\d.]+-flash$/, small: /lite/,
+  gemini: { name: 'Gemini', about: 'A free key from Google AI Studio.', keyOwner: 'Google', host: 'generativelanguage.googleapis.com', base: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    hint: 'AIza…', keyUrl: 'https://aistudio.google.com/apikey', prefer: /^gemini-[\d.]+-flash$/, small: /lite/,
     fallback: [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }, { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite' }, { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }, { id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
     format: 'chat', headers: bearer, extra: true,
     noPdf: name => `[The user attached the PDF "${name}", but PDF files cannot be sent to Gemini this way.]`,
@@ -67,12 +72,15 @@ export const PROVIDERS = {
     generations: /^gemini-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/, older: /preview|exp|-\d{2}-\d{2}$|-\d{3}$/ },
   // OpenRouter: one key for the models of many companies, Kimi K3.1 Pro of Moonshot AI first. The list of models needs
   // no key, so a key is checked by asking about the key itself.
-  openrouter: { name: 'OpenRouter', host: 'openrouter.ai', base: 'https://openrouter.ai/api/v1', hint: 'sk-or-…', keyUrl: 'https://openrouter.ai/settings/keys', keyCheck: '/key',
+  openrouter: { name: 'OpenRouter', about: 'Kimi K3.1 Pro and hundreds of other models with one key.', host: 'openrouter.ai', base: 'https://openrouter.ai/api/v1', hint: 'sk-or-…',
+    keyUrl: 'https://openrouter.ai/settings/keys', keyCheck: '/key',
     prefer: /kimi-k3\.1-pro$/, small: /flash|lite|mini|nano|haiku|small/, fallback: OPENROUTER_FIRST,
     format: 'chat', headers: bearer, extra: true, catalog: true,
     models: (list, had) => (had && had.length ? had : OPENROUTER_FIRST).map(h => { const m = list.find(x => x.id === h.id); return m ? fromCatalog(m) : h; }) },
 };
 const BUILT_IN = Object.keys(PROVIDERS);
+// What Settings says when a service refuses a key while it is checked (a chat says it its own way, chat/api.js explain).
+export const keyRefused = p => `${(PROVIDERS[p] && (PROVIDERS[p].keyOwner || PROVIDERS[p].name)) || 'The service'} refused this key. Check that you copied all of it.`;
 // The services on the internet: the ones above, then the ones the person added by their address (setOwnServices).
 export const PIDS = [...BUILT_IN];
 PROVIDERS.local = { name: 'Local model', host: 'your local server', base: '', prefer: /./, small: /$^/, fallback: [],

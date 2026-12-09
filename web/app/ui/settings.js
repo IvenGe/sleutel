@@ -3,54 +3,117 @@
 import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { ACCT } from '../core/storage.js';
-import { PIDS, PROVIDERS } from '../core/providers.js';
+import { keyRefused, PIDS, PROVIDERS } from '../core/providers.js';
 import { app } from '../core/app.js';
-import { S, hasAnyKey } from '../core/settings.js';
+import { S, hasAnyKey, ready } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
 import { paintUser, setSide } from './theme.js';
-import { ensureModel, fetchModels, refreshModels } from '../chat/models.js';
+import { ensureModel, fetchModels, refreshModels, tryKey } from '../chat/models.js';
 import { explain } from '../chat/api.js';
-import { openSettingsAt, showHome, showTab } from './settings-pages.js';
+import { openSettingsAt, pageWith, refreshTab, setTab, showHome, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
 import { showModal } from './dialog.js';
+import { badge, moreFold, sectionHead, setStatus, settingRow } from './controls.js';
 import { bindField, clearUnsaved, discardUnsaved, flushFields, isUnsaved, markUnsaved, noteKept, paintFields, resetFoot, unsavedIds, unsavedNames } from './settings-save.js';
 
-// The services with a key field of their own here. The others are set up from their card (features/services.js), and
-// this form leaves their keys alone.
+// The services with a key field that is always there, under Add a service. Gemini and OpenRouter get theirs from
+// features/services.js, which draws it with keyRow as well.
 const fields = () => PIDS.filter(p => !PROVIDERS[p].extra);
+const count = n => `${n} model${n === 1 ? '' : 's'}`;
+// How many models a check of a key found. A service with a catalog (OpenRouter) gives the ones taken into the menu, of
+// the hundreds it has, so its line says so, as its row does.
+export const modelsOf = (p, n) => `${count(n)} ${PROVIDERS[p] && PROVIDERS[p].catalog ? 'in your menu' : 'available'}`;
+
+/* ---------------- what the lines under the keys say ---------------- */
+
+// What the status lines under the keys and under the local model say, by id: a line that a fill draws anew says it
+// again, and the line of a key that is typed and not saved yet still says it when Settings opens again.
+const said = new Map();
+export function say(id, kind, text, action) {
+  if (text || action || kind === 'busy') said.set(id, [kind, text, action]); else said.delete(id);
+  const line = $(id); if (line) setStatus(line, kind, text, action);
+}
+function forgetLines() {
+  [...said.keys()].forEach(id => {
+    if ((id === 'status-local' ? ['fLocal', 'fLocalKey'] : [id.replace(/^status-/, 'key-')]).some(isUnsaved)) return;
+    said.delete(id); const line = $(id); if (line) setStatus(line, '', '');
+  });
+}
+
+/* ---------------- the key fields ---------------- */
+
+// Show keys shows every key field on the page as text, also the ones a fill draws later; Show key (in the menu of a
+// service) shows one. Both end when Settings opens again.
+let keysShown = false;
+const shownKeys = new Set();
+export const keyType = id => keysShown || shownKeys.has(id) ? 'text' : 'password';
+function showKeys(on) {
+  keysShown = on; shownKeys.clear();
+  document.querySelectorAll('#settings input.is-key').forEach(f => { f.type = keyType(f.id); });
+  const b = $('keyShow'); if (b) b.textContent = on ? 'Hide keys' : 'Show keys';
+}
+// Show key: the key of one service as text in its field, which is brought into view.
+export function showKey(p) {
+  shownKeys.add('key-' + p); const f = $('key-' + p); if (f) f.type = 'text';
+  return openSettingsAt('key-' + p);
+}
+
+// A key field as a row: '<Name> API key', what the service brings and Get a key (outside the label, so that the field
+// is called '<Name> API key'), the field with its button, the badge Saved while a key is kept, and the status line
+// #status-<p>. button: its label; run: what it does (Check key, or Add for Gemini and OpenRouter before they are added).
+// Typing marks the key as not saved; Enter does what the button does.
+export function keyRow(p, button, run) {
+  const P = PROVIDERS[p], f = el('input', 'input is-key'), b = el('button', 'btn btn-small'), field = el('div', 'key-field');
+  f.id = 'key-' + p; f.type = keyType(f.id); f.placeholder = P.hint; f.autocomplete = 'off'; f.spellcheck = false;
+  b.type = 'button'; b.id = 'check-' + p; b.textContent = button;
+  field.append(f, b);
+  const get = el('a', 'key-get'); get.href = P.keyUrl; get.target = '_blank'; get.rel = 'noopener'; get.textContent = 'Get a key';
+  const desc = document.createDocumentFragment(); desc.append(P.about + ' ', get);
+  const { row, status } = settingRow({ name: `${P.name} API key`, desc, control: field, stacked: true, status: 'status-' + p });
+  const name = row.querySelector('.set-row-name'), head = el('div', 'key-name'), saved = badge('Saved', 'ok');
+  saved.id = 'saved-' + p; saved.hidden = !S.keys[p];
+  name.replaceWith(head); head.append(name, saved);
+  b.addEventListener('click', () => run());
+  f.addEventListener('input', () => typedKey(p));
+  f.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); run(); } });
+  const was = said.get(status.id); if (was) setStatus(status, ...was);
+  return row;
+}
+const paintBadge = p => { const b = $('saved-' + p); if (b) b.hidden = !S.keys[p]; };
+
 export function buildKeyBlocks() {
   const box = $('keyBlocks'); box.textContent = '';
-  fields().forEach(p => {
-    const P = PROVIDERS[p], blk = el('div', 'key-block');
-    const label = `<label for="key-${p}">${P.name} <a href="${P.keyUrl}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:6px">Get a key</a></label>`;
-    const extra = p === 'anthropic' ? `<p class="key-status" id="included-anthropic" hidden>Included for everyone on this site. Leave this empty unless you want your own key.</p>` : '';
-    blk.innerHTML = `${label}
-      <div class="key-row"><input class="input" id="key-${p}" type="password" placeholder="${P.hint}" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="check-${p}">Check key</button></div>
-      ${extra}
-      <p class="key-status" id="status-${p}" role="status"></p>`;
-    box.appendChild(blk);
-    blk.querySelector('button').addEventListener('click', () => checkKey(p));
-    const k = blk.querySelector('input');
-    k.addEventListener('input', () => typedKey(p));
-    k.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); checkKey(p); } });
-  });
+  fields().forEach(p => box.appendChild(keyRow(p, 'Check key', () => checkKey(p))));
+  // With Claude included by this site, the Anthropic field is for a key of one's own (paintClaudeKey).
+  const note = el('p', 'set-row-desc'); note.id = 'included-anthropic'; note.hidden = true;
+  note.textContent = 'Included for everyone on this site. Leave this empty unless you want your own key.';
+  $('key-anthropic').closest('.set-row').querySelector('.set-row-text').appendChild(note);
+  sectionHead(box, { action: { label: 'Show keys', id: 'keyShow', run: () => showKeys(!keysShown) } });
   paintClaudeKey();
 }
-// The Anthropic block as this site offers Claude (core/claude-route.js): with a key included for everyone, the field
-// is for a key of one's own and may stay empty; otherwise it is a service like the others.
+// The Anthropic row as this site offers Claude (core/claude-route.js): with a key included for everyone, the field is
+// for a key of one's own and may stay empty; otherwise it is a service like the others.
 export function paintClaudeKey() {
-  const included = claude.state === 'found', label = $('key-anthropic').closest('.key-block').querySelector('label a');
-  label.hidden = included; $('included-anthropic').hidden = !included;
-  $('key-anthropic').placeholder = included ? 'optional — a key is already included' : PROVIDERS.anthropic.hint;
+  const f = $('key-anthropic'); if (!f) return;
+  const included = claude.state === 'found', ids = (f.getAttribute('aria-describedby') || '').split(/\s+/).filter(x => x && x !== 'included-anthropic');
+  f.closest('.set-row').querySelector('.key-get').hidden = included; $('included-anthropic').hidden = !included;
+  f.setAttribute('aria-describedby', [...ids, ...(included ? ['included-anthropic'] : [])].join(' '));
+  f.placeholder = included ? 'optional — a key is already included' : PROVIDERS.anthropic.hint;
   $('check-anthropic').textContent = included ? 'Check' : 'Check key';
+  repaintModels();                    // Your AI services shows Claude as included, or not, now that it is known
 }
+// The help on where keys are kept, in the fold at the end of Add a service (features/services.js puts it there). The
+// fold is made once, so that it stays open while the section is drawn again.
+const keysHelp = el('p'); keysHelp.id = 'keysHelp';
+let keysFold = null;
+export const keysHelpFold = () => keysFold || (keysFold = moreFold(keysHelp, 'Where your keys are kept'));
 export function paintAcctHelp() {
   const synced = SYNC.on() || !!ACCT;
   $('acctField').hidden = !synced; $('acctMail').textContent = ACCT;
-  $('keysHelp').textContent = synced ? (S.lock ? 'Add a key for each service you want to use. Keys are encrypted with your passphrase and stored with your account on your Sleutel server, so they work on every device where you sign in and unlock. Each key is sent only to its own service.' : 'Add a key for each service you want to use. Keys are stored with your account on your Sleutel server, so they work on every device where you sign in. Each key is sent only to its own service.')
+  keysHelp.textContent = synced ? (S.lock ? 'Add a key for each service you want to use. Keys are encrypted with your passphrase and stored with your account on your Sleutel server, so they work on every device where you sign in and unlock. Each key is sent only to its own service.' : 'Add a key for each service you want to use. Keys are stored with your account on your Sleutel server, so they work on every device where you sign in. Each key is sent only to its own service.')
     : 'Add a key for each service you want to use. Keys are kept in this browser on this device and each one is sent only to its own service. Anyone who can use this browser profile can read them.';
   $('chatsHelp').textContent = synced ? (S.lock ? 'Chats sync with your account on your Sleutel server, encrypted with your passphrase: the server cannot read them. Private chats are never saved or exported.' : 'Chats sync with your account on your Sleutel server. Turn on encryption if the server should only see encrypted data. Private chats are never saved or exported.')
     : 'Chats are stored only in this browser. Export them to keep a backup or move to another device.';
@@ -60,9 +123,7 @@ export function paintAcctHelp() {
 }
 export function openSettings() {
   if (isSmall()) setSide(true);                                                     // on a phone the sidebar makes room for the dialog
-  fields().forEach(p => { $('key-' + p).type = 'password'; if (!isUnsaved('key-' + p)) say($('status-' + p), ''); });
-  $('keyShow').textContent = 'Show keys'; $('fLocalKey').type = 'password';
-  if (!isUnsaved('fLocal') && !isUnsaved('fLocalKey')) say($('status-local'), '');
+  showKeys(false); forgetLines();
   paintStaticFields(); resetFoot();
   paintAcctHelp(); SYNC.pull();
   showModal($('settings'));
@@ -75,7 +136,7 @@ export { openSettingsAt };
 // long as no service is ready, so that a first visit starts where Sleutel gets what it needs.
 export const openSettingsHome = () => hasAnyKey() ? openSettings() : openKeyFor('anthropic');
 // Opens Settings where a service gets what it needs to be used: the address of the local model, the key field of a
-// service, or the row of an added AI, where its key is kept (the form to add one, when it is gone). Says when it is there.
+// service, or the row of an added AI under Your AI services (the form to add one, when it is gone). Says when it is there.
 export function openKeyFor(p) {
   const P = PROVIDERS[p];
   return openSettingsAt(p === 'local' ? 'fLocal' : P ? 'key-' + p : 'svcOwnAddress');
@@ -85,17 +146,33 @@ export function openKeyFor(p) {
 // which another device may have set or removed.
 export function paintStaticFields() {
   const show = (id, v) => { const f = $(id); if (f && !isUnsaved(id) && f !== document.activeElement) f.value = v; };
-  fields().forEach(p => show('key-' + p, S.keys[p] || ''));
+  fields().forEach(p => { show('key-' + p, S.keys[p] || ''); paintBadge(p); });
   show('fLocal', S.localUrl); show('fLocalKey', S.localKey);
+  paintTurnOff();
   paintFields(); paintLock();
 }
 // Locked: the keys leave the fields as they left the settings, also a key that was typed and not saved, here or on the
 // card of a service, as it cannot be kept sealed, which is said. Unlocked, Settings shows the saved keys again when it opens.
 export function emptyKeyFields() {
   const typed = unsavedIds().length > 0;
-  discardUnsaved(); paintStaticFields();
-  document.querySelectorAll('#settings input[type=password]').forEach(f => { f.value = ''; });
+  discardUnsaved(); showKeys(false); paintStaticFields();
+  document.querySelectorAll('#settings input.is-key, #settings input[type=password]').forEach(f => { f.value = ''; });
   if (typed) toast('Key not saved');
+}
+// Models & keys shows what a key, an address or a service changed, where Settings shows that page: its boxes are filled
+// again, and the control that had the focus keeps it (found again by its id, with the cursor where it stood), or else
+// instead gets it (an id, or a function that finds the element after the fill).
+export async function repaintModels(instead) {
+  if (!$('settings').open || pageWith('setMine') !== setTab) return;
+  const a = document.activeElement, id = a && a !== document.body ? a.id : '';
+  let at = null; try { if (a && a.tagName === 'INPUT') at = [a.selectionStart, a.selectionEnd]; } catch {}
+  await refreshTab();
+  const now = document.activeElement;
+  if (now && now !== document.body && now.isConnected) return;
+  const back = id && $(id), to = back || (typeof instead === 'function' ? instead() : instead && $(instead));
+  if (!to) return;
+  to.focus({ preventScroll: true });
+  if (back && at && at[0] != null) try { to.setSelectionRange(at[0], at[1]); } catch {}
 }
 // The fields of the dialog that stand for one setting each save themselves (ui/settings-save.js).
 export function bindStaticFields() {
@@ -128,10 +205,6 @@ export function settingsClosed() { flushFields(); if (unsavedIds().length && !SY
 // The last line of the + menu.
 export const settingsEntry = () => ({ label: 'Settings', sub: 'Models and keys, memory, appearance, privacy', icon: I.gear, run: () => openSettingsHome() });
 const cleanLocal = v => { v = v.trim().replace(/\/+$/, ''); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = 'http://' + v; try { const u = new URL(v); if (u.pathname === '/' || u.pathname === '') v = u.origin + '/v1'; } catch {} return v; };
-// A status line under a key or the address: its text and its kind ('ok', 'bad' or nothing).
-const say = (st, text, kind) => { st.textContent = text; st.className = 'key-status' + (kind ? ' ' + kind : ''); };
-// After a failed check the line offers to keep what was typed all the same.
-function offerAnyway(st, keep) { const b = el('button', 'btn btn-small'); b.type = 'button'; b.textContent = 'Save anyway'; b.addEventListener('click', keep); st.append(' ', b); }
 // A check takes a while, and the field can change meanwhile. Every check of a key ('key-openai') or of the local model
 // ('local') gets a number, and so does every step that saves or discards what was typed there: a check that ends after
 // such a step changes nothing. One that ends after the field was typed in again saves nothing either, and says so.
@@ -139,29 +212,49 @@ const checks = new Map();
 const nextCheck = id => { const n = (checks.get(id) || 0) + 1; checks.set(id, n); return n; };
 // A check that ends after Lock now saves nothing: unlocking puts the saved keys back over the locked app. What was typed
 // is not kept either (Lock now empties the key fields, and said Key not saved), and its line no longer says Checking.
-const lockedMeanwhile = st => { if (!SYNC.paused()) return false; say(st, ''); return true; };
+const lockedMeanwhile = line => { if (!SYNC.paused()) return false; say(line, '', ''); return true; };
 
-// The local model: the address (and a key, when its server asks for one) is checked with its server, then saved.
+/* ---------------- the local model ---------------- */
+
+// The local model's block of the dialog: index.html holds its controls, so that the page data finds it by #fLocal, and
+// here they become rows. The address with Check connection, the presets and the status line; the key with its own
+// label; how to let this page connect, in a fold.
+function localRows() {
+  const block = $('fLocal').closest('[data-part]'), presets = block.querySelector('.preset-row'), help = $('localHelp');
+  const address = el('div', 'key-field'), key = el('div', 'key-field');
+  address.append($('fLocal'), $('check-local')); key.append($('fLocalKey'));
+  const { row } = settingRow({ name: 'Local model', desc: 'The address of a model server on this computer, such as Ollama or LM Studio.', control: [address, presets], stacked: true, status: 'status-local' });
+  const { row: keyRow2 } = settingRow({ name: 'API key, only if your server asks for one', control: key, stacked: true });
+  block.textContent = ''; block.append(row, keyRow2, moreFold(help, 'If it does not connect'));
+}
+// Turn off (the preset without an address) is there only while a local model is connected.
+function paintTurnOff() { const b = document.querySelector('[data-preset=""]'); if (b) b.hidden = !S.localUrl; }
+
+// The local model: the address (and a key, when its server asks for one) is checked with its server, then saved. Says
+// whether it was saved.
 export async function checkLocal() {
-  const ks = $('status-local'), url = cleanLocal($('fLocal').value), key = $('fLocalKey').value.trim();
-  if (!url) { say(ks, 'Fill in the address of your local server first.', 'bad'); return; }
-  $('fLocal').value = url; say(ks, 'Connecting…');
-  const run = nextCheck('local'), over = () => checks.get('local') !== run || lockedMeanwhile(ks) || localChanged(url, key);
+  const url = cleanLocal($('fLocal').value), key = $('fLocalKey').value.trim();
+  if (!url) { say('status-local', 'bad', 'Fill in the address of your local server first.'); return false; }
+  $('fLocal').value = url; say('status-local', 'busy', 'Connecting');
+  const run = nextCheck('local'), over = () => checks.get('local') !== run || lockedMeanwhile('status-local') || localChanged(url, key);
   try {
     const list = await fetchModels('local', key, url);
-    if (over()) return;
+    if (over()) return false;
     keepLocal(url, key, list);
-    say(ks, list.length ? `Connected and saved. ${list.length} model${list.length === 1 ? '' : 's'} found: ${list.slice(0, 4).map(m => m.id).join(', ')}${list.length > 4 ? '…' : ''}` : 'Connected and saved, but no models are loaded on the server yet.', list.length ? 'ok' : 'bad');
+    say('status-local', list.length ? 'ok' : 'warn', list.length ? `Connected and saved. ${count(list.length)} found: ${list.slice(0, 4).map(m => m.id).join(', ')}${list.length > 4 ? '…' : ''}` : 'Connected and saved, but no models are loaded on the server yet.');
+    return true;
   } catch (e) {
-    if (over()) return;
-    const was = S.localUrl; S.localUrl = url; say(ks, explain(e, 'local'), 'bad'); S.localUrl = was;
-    offerAnyway(ks, () => { if (localChanged(url, key)) return; keepLocal(url, key); say(ks, 'Address saved without a check.'); });
+    if (over()) return false;
+    // That the server does not let this page connect is the most likely cause: the fold under the key says what to do.
+    const was = S.localUrl; S.localUrl = url; const why = e.name === 'TypeError' ? `Could not connect to ${url}.` : explain(e, 'local'); S.localUrl = was;
+    say('status-local', 'bad', why, { label: 'Save anyway', run: () => { if (localChanged(url, key)) return; keepLocal(url, key); say('status-local', '', 'Address saved without a check.'); } });
+    return false;
   }
 }
 // The address or its key is not what was checked any more: the line says so, and the fields stay marked as not saved.
 function localChanged(url, key) {
   const now = $('fLocal').value.trim(); if (now === url && $('fLocalKey').value.trim() === key) return false;
-  say($('status-local'), `The ${now === url ? 'key' : 'address'} changed since you checked it. Check it again.`);
+  say('status-local', '', `The ${now === url ? 'key' : 'address'} changed since you checked it. Check it again.`);
   typedLocal('fLocal'); typedLocal('fLocalKey');
   return true;
 }
@@ -169,7 +262,8 @@ function keepLocal(url, key, list) {
   nextCheck('local');
   S.localUrl = url; S.localKey = key; if (list) S.models.local = list; else if (!url) delete S.models.local;
   noteKept(saveSettings()); clearUnsaved('fLocal'); clearUnsaved('fLocalKey');
-  paintUser(); ensureModel(); refreshModels();
+  paintTurnOff(); paintUser(); ensureModel(); refreshModels();
+  repaintModels();
 }
 // What is typed in the address or its key is not saved until it is checked (or Turn off empties it). Save key in the
 // foot keeps it without a check.
@@ -177,71 +271,119 @@ function typedLocal(id) {
   const f = $(id), saved = () => (id === 'fLocal' ? S.localUrl : S.localKey) || '';
   if (f.value.trim() === saved()) { clearUnsaved(id); return; }
   markUnsaved(id, id === 'fLocal' ? 'local model address' : 'local model key',
-    { discard: () => { nextCheck('local'); f.value = saved(); say($('status-local'), ''); }, save: saveLocalAsTyped });
+    { discard: () => { nextCheck('local'); f.value = saved(); say('status-local', '', ''); }, save: saveLocalAsTyped });
 }
 function saveLocalAsTyped() {
   const url = cleanLocal($('fLocal').value); $('fLocal').value = url;
-  keepLocal(url, $('fLocalKey').value.trim()); say($('status-local'), url ? 'Address saved without a check.' : 'Local model turned off.');
+  keepLocal(url, $('fLocalKey').value.trim()); say('status-local', '', url ? 'Address saved without a check.' : 'Local model turned off.');
 }
-// The buttons around the key fields: Show keys, and the Check button and the presets of the local model. A preset fills
-// in the address, checks it and saves it; Turn off empties it at once.
+// Turn off: there is no local model from now on (its key stays in its field, for the next address).
+export function turnOffLocal() { $('fLocal').value = ''; keepLocal('', S.localKey); say('status-local', '', 'Local model turned off.'); }
+// A model server Detect found becomes the local model at once, with the models it listed. It answered without a key,
+// so the key of the server that was the local model before is not sent to it.
+export function useLocal(url, list, name) {
+  $('fLocal').value = url; $('fLocalKey').value = '';
+  keepLocal(url, '', list);
+  say('status-local', 'ok', `${name} is your local model now.`);
+}
+// An address on this computer, given under Another AI by its address, becomes the local model: it is filled in here,
+// checked and saved, as a preset is, and the local model comes into view. Says whether it was saved.
+export function useAsLocal(url, key) {
+  $('fLocal').value = url; $('fLocalKey').value = key;
+  typedLocal('fLocal'); typedLocal('fLocalKey');
+  const done = checkLocal();
+  openSettingsAt('fLocal');
+  return done;
+}
+// The buttons around the local model: Check connection, Enter in its fields, and the presets. A preset fills in the
+// address, checks it and saves it; Turn off empties it at once.
 export function wireKeyFields() {
-  $('keyShow').addEventListener('click', () => { const show = $('key-anthropic').type === 'password'; fields().forEach(p => { $('key-' + p).type = show ? 'text' : 'password'; }); $('fLocalKey').type = show ? 'text' : 'password'; $('keyShow').textContent = show ? 'Hide keys' : 'Show keys'; });
+  localRows();
   $('check-local').addEventListener('click', checkLocal);
   ['fLocal', 'fLocalKey'].forEach(id => {
     $(id).addEventListener('input', () => typedLocal(id));
     $(id).addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); checkLocal(); } });
   });
   document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
-    $('fLocal').value = b.dataset.preset;
-    if (b.dataset.preset) { checkLocal(); return; }
-    keepLocal('', S.localKey); say($('status-local'), 'Local model turned off.');
+    if (!b.dataset.preset) { turnOffLocal(); $('fLocal').focus(); return; }          // the button hides: the address keeps the focus
+    $('fLocal').value = b.dataset.preset; checkLocal();
   }));
+  paintTurnOff();
+}
+
+/* ---------------- keys ---------------- */
+
+// Why a key did not pass its check, said where it was typed: the service refused it (a chat says that its own way,
+// chat/api.js explain), the service could not be reached, or what explain makes of the rest.
+export function keyProblem(e, p) {
+  if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return keyRefused(p);
+  if (e.name === 'TypeError') return `Could not reach ${PROVIDERS[p].name}. Try again in a moment.`;
+  return explain(e, p);
 }
 // A key is saved by checking it with its service. A failed check says why and offers to save it all the same; an emptied
 // field asks before the key is removed. With Claude included by this site, an empty Anthropic field checks that key.
-async function checkKey(p) {
-  const id = 'key-' + p, key = $(id).value.trim(), ks = $('status-' + p);
+export async function checkKey(p) {
+  const id = 'key-' + p, line = 'status-' + p, key = $(id).value.trim();
   if (!key && S.keys[p]) { removeKey(p); return; }
-  if (!key && p !== 'anthropic') { say(ks, 'Paste a key first.', 'bad'); return; }
-  const run = nextCheck(id), over = () => checks.get(id) !== run || lockedMeanwhile(ks) || keyChanged(p, key);
-  say(ks, 'Checking…');
+  if (!key && p !== 'anthropic') { say(line, 'bad', 'Paste a key first.'); return; }
+  const run = nextCheck(id), over = () => checks.get(id) !== run || lockedMeanwhile(line) || keyChanged(p, key);
+  say(line, 'busy', 'Checking');
   // An empty Anthropic field checks the key this site includes, when the site has a road to Claude (core/claude-route.js).
   const site = key ? null : await claude.find().then(() => claude.road(''));
   if (over()) return;
-  if (!key && !site) { say(ks, 'Paste a key first.', 'bad'); return; }
+  if (!key && !site) { say(line, 'bad', 'Paste a key first.'); return; }
   try {
-    const list = await fetchModels(p, key || site.key, site ? site.base : PROVIDERS[p].base);
+    const list = site ? await fetchModels(p, site.key, site.base) : await tryKey(p, key, PROVIDERS[p].base);
     if (over()) return;
-    S.models[p] = list;
-    if (site) { say(ks, 'Included key works.', 'ok'); return; }
-    keepKey(p, key); say(ks, `Key works and is saved. ${list.length} models available.`, 'ok');
+    if (site) { S.models[p] = list; say(line, 'ok', 'Included key works.'); return; }
+    keepKey(p, key, list); say(line, 'ok', `Key works and is saved. ${modelsOf(p, list.length)}.`);
   } catch (e) {
     if (over()) return;
-    say(ks, explain(e, p), 'bad');
-    if (key) offerAnyway(ks, () => { if (keyChanged(p, key)) return; keepKey(p, key); say(ks, 'Key saved without a check.'); });
+    // Save anyway has an id, so that it keeps the focus when the row of Gemini or OpenRouter is drawn anew.
+    const anyway = () => { if (keyChanged(p, key)) return; keepKey(p, key); say(line, '', 'Key saved without a check.'); };
+    say(line, 'bad', keyProblem(e, p), key && { label: 'Save anyway', id: 'anyway-' + p, run: anyway });
   }
 }
 // The key in the field is not the one that was checked any more: the line says so, and the field stays marked.
 function keyChanged(p, key) {
-  if ($('key-' + p).value.trim() === key) return false;
-  say($('status-' + p), 'The key changed since you checked it. Check it again.'); typedKey(p);
+  const f = $('key-' + p); if (!f || f.value.trim() === key) return false;
+  say('status-' + p, '', 'The key changed since you checked it. Check it again.'); typedKey(p);
   return true;
 }
-function keepKey(p, key) { nextCheck('key-' + p); S.keys[p] = key; noteKept(saveSettings()); clearUnsaved('key-' + p); paintUser(); ensureModel(); refreshModels(); }
-async function removeKey(p) {
-  const P = PROVIDERS[p], ks = $('status-' + p);
-  if (!(await confirmDialog(`Remove the ${P.name} key?`, 'Its key is removed from Sleutel. Your chats stay as they are.', 'Remove'))) return;
-  nextCheck('key-' + p); delete S.keys[p]; if (p !== 'anthropic') delete S.models[p];
-  noteKept(saveSettings()); clearUnsaved('key-' + p); say(ks, 'Key removed.');
+// Keeps a key, with the models it gives when they are known. A service that was not ready before is added by it, which
+// a toast repeats, as the person may close Settings before reading it.
+function keepKey(p, key, list) {
+  const added = !ready(p);
+  nextCheck('key-' + p); S.keys[p] = key; if (list) S.models[p] = list;
+  noteKept(saveSettings()); clearUnsaved('key-' + p); paintBadge(p);
   paintUser(); ensureModel(); refreshModels();
+  if (added) toast(`${PROVIDERS[p].name} added. Pick it with the model button below the message box.`);
+  repaintModels();
+}
+async function removeKey(p) {
+  const own = p === 'anthropic' && claude.state === 'found';            // Claude stays, with the key this site includes
+  if (!(await confirmDialog(own ? 'Remove your Anthropic key?' : `Remove the ${PROVIDERS[p].name} key?`,
+    own ? 'Your own key is removed from Sleutel; Claude stays included on this site. Your chats stay as they are.' : 'Its key is removed from Sleutel. Your chats stay as they are.', 'Remove'))) return;
+  forgetKey(p);
+}
+// Takes a key away, with the models it gave (the list of Claude stays while this site includes it). instead: where the
+// focus goes when the control that had it is gone (see repaintModels).
+export function forgetKey(p, instead) {
+  nextCheck('key-' + p); delete S.keys[p]; if (p !== 'anthropic') delete S.models[p];
+  noteKept(saveSettings()); clearUnsaved('key-' + p); paintBadge(p);
+  shownKeys.delete('key-' + p);                                       // Show key showed that key; the next one is hidden again
+  const f = $('key-' + p); if (f) { f.value = ''; f.type = keyType(f.id); }
+  say('status-' + p, '', 'Key removed.');
+  paintUser(); ensureModel(); refreshModels();
+  repaintModels(instead);
 }
 // A key that is typed is not saved yet: its page gets a dot and the foot says so, until it is checked, saved with Save key
-// in the foot (without a check; an emptied field asks before the key is removed) or discarded.
+// in the foot (without a check; an emptied field asks before the key is removed) or discarded. The field may have been
+// drawn anew since (Gemini and OpenRouter), so it is looked up each time.
 function typedKey(p) {
-  const f = $('key-' + p), saved = () => S.keys[p] || '';
-  if (f.value.trim() === saved()) { clearUnsaved(f.id); return; }
-  markUnsaved(f.id, `${PROVIDERS[p].name} key`, {
-    discard: () => { nextCheck(f.id); f.value = saved(); say($('status-' + p), ''); },
-    save: () => { const key = f.value.trim(); if (!key) { removeKey(p); return; } keepKey(p, key); say($('status-' + p), 'Key saved without a check.'); } });
+  const id = 'key-' + p, f = () => $(id), saved = () => S.keys[p] || '';
+  if (!f() || f().value.trim() === saved()) { clearUnsaved(id); return; }
+  markUnsaved(id, `${PROVIDERS[p].name} key`, {
+    discard: () => { nextCheck(id); if (f()) f().value = saved(); say('status-' + p, '', ''); },
+    save: () => { const key = f() ? f().value.trim() : ''; if (!key) { removeKey(p); return; } keepKey(p, key); say('status-' + p, '', 'Key saved without a check.'); } });
 }

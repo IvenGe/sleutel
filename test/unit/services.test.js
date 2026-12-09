@@ -1,7 +1,7 @@
 'use strict';
 // The services besides the three with a key field, checked without a browser: what core/providers.js makes of the
 // models Gemini and OpenRouter list and of an address a person types, the services they add by it, and what
-// features/findable.js knows about model servers and agent programs.
+// features/findable.js knows about model servers, addresses on this computer and agent programs.
 //   node --test test/unit/*.test.js
 // test/ui/services.test.js checks the same in the page, against the pretend services of test/mock/server.js.
 const test = require('node:test'), assert = require('node:assert/strict');
@@ -114,20 +114,39 @@ test('of OpenRouter, the models the person took, with the name and price its lis
   assert.deepEqual(['gemini-3.5-flash-lite', 'moonshotai/kimi-k3.1-pro', 'gemini-4-neon'].map(nameOfId), ['Gemini 3.5 Flash Lite', 'Kimi K3.1 Pro', 'Gemini 4 Neon']);
 });
 
-test('the cards and the model servers Detect looks for', async () => {
+test('the services added with one key, and the model servers Detect looks for', async () => {
   const { CARDS, LOCAL_SERVERS, modelIdsOf } = await load('features/findable.js');
-  const { PROVIDERS } = await load('core/providers.js');
+  const { PROVIDERS, keyRefused } = await load('core/providers.js');
   for (const c of CARDS) {
-    assert.ok(PROVIDERS[c.service] && PROVIDERS[c.service].extra, `${c.id}: a service that is set up from its card`);
-    assert.match(c.link, /^https:\/\//);
+    assert.ok(PROVIDERS[c.service] && PROVIDERS[c.service].extra, `${c.id}: a service that is set up from its row`);
+    assert.match(PROVIDERS[c.service].keyUrl, /^https:\/\//, `${c.id}: Get a key`);
+    assert.ok(PROVIDERS[c.service].about, `${c.id}: what it brings`);
   }
-  assert.deepEqual(CARDS.map(c => c.title), ['Gemini (Google AI Studio)', 'Kimi K3.1 Pro (OpenRouter)']);
+  // One name per service, the one core/providers.js gives it; what it brings is said under it.
+  assert.deepEqual(CARDS.map(c => [c.id, PROVIDERS[c.service].name]), [['gemini', 'Gemini'], ['openrouter', 'OpenRouter']]);
+  assert.deepEqual(CARDS.find(c => c.service === 'openrouter').model, { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' });
+  assert.deepEqual(['gemini', 'openrouter', 'openai'].map(keyRefused), ['Google refused this key. Check that you copied all of it.',
+    'OpenRouter refused this key. Check that you copied all of it.', 'OpenAI refused this key. Check that you copied all of it.']);
   const ports = LOCAL_SERVERS.map(s => s.port);
   assert.equal(new Set(ports).size, ports.length, 'one server per port');
   assert.deepEqual(LOCAL_SERVERS.filter(s => s.sure).map(s => s.name), ['Ollama', 'LM Studio', 'Jan', 'GPT4All', 'KoboldCpp']);
   assert.ok(LOCAL_SERVERS.filter(s => s.sure).every(s => s.opening), 'a server that does not let the page in says how to open it');
   assert.deepEqual(modelIdsOf({ object: 'list', data: [{ id: 'llama3.3' }, { id: 2 }, null, { id: '' }, { id: 'qwen3:8b' }] }), ['llama3.3', 'qwen3:8b']);
   assert.deepEqual([modelIdsOf(null), modelIdsOf({}), modelIdsOf({ data: 'x' }), modelIdsOf([{ id: 'a' }])], [[], [], [], []]);
+});
+
+test('an address on this computer is told apart from one on the network', async () => {
+  const { onThisComputer } = await load('features/findable.js');
+  const { addressOf } = await load('core/providers.js');
+  const here = ['localhost:11434', 'http://localhost:1234/v1', 'LOCALHOST', 'ollama.localhost', '127.0.0.1:8080', 'http://127.1.2.3/v1',
+    'http://[::1]:11434/v1', '0.0.0.0:8000', 'studio.local:1234'];
+  const there = ['192.168.1.20:8080/v1', '10.0.0.5:5000', 'gpu-box:8000', 'local:1234', 'api.together.xyz/v1', 'https://openrouter.ai/api/v1',
+    'http://localhost.example.com/v1', 'http://127.0.0.1.nip.io/v1', 'http://[::2]/v1', '', '   ', 'not an address at all', null, undefined];
+  for (const a of here) {
+    assert.equal(onThisComputer(a), true, a);
+    assert.equal(onThisComputer(addressOf(a)), true, `${a}, as the address it becomes`);
+  }
+  for (const a of there) assert.equal(onThisComputer(a), false, String(a));
 });
 
 test('the agent programs an environment brings by its packages', async () => {

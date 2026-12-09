@@ -38,6 +38,8 @@ const settings = ui => ui.sl(() => window.__sl.openSettingsTab('models'));
 const closeSettings = ui => ui.sl(() => document.getElementById('settings').close());
 const check = async (ui, p) => { await ui.page.click('#check-' + p); await ui.page.waitForFunction(id => !/^Checking/.test(document.getElementById(id).textContent) && document.getElementById(id).textContent, 'status-' + p, { timeout: 20000 }); return ui.page.locator('#status-' + p).innerText(); };
 const answer = async ui => ui.reply(null, 30000);
+// A key field of Models & keys, by the label it shows.
+const keyField = (ui, name) => ui.page.getByLabel(`${name} API key`, { exact: true });
 const lastSent = app => app.model.requests.filter(r => r.stream).pop();
 
 test('a server with the hand-made /anthropic/ block: Claude is included through that block, as before', async () => {
@@ -52,7 +54,7 @@ test('a server with the hand-made /anthropic/ block: Claude is included through 
   assert.equal(r.path, '/anthropic/v1/messages'); assert.equal(r.headers['x-api-key'], 'included');
   assert.ok(seen.includes('POST /anthropic/v1/messages'));
   await settings(ui);
-  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'optional — a key is already included');
+  assert.equal(await keyField(ui, 'Anthropic').getAttribute('placeholder'), 'optional — a key is already included');
   assert.match(await ui.page.locator('#keyBlocks').innerText(), /Included for everyone on this site\. Leave this empty unless you want your own key\./);
   assert.equal(await check(ui, 'anthropic'), 'Included key works.');
   await closeSettings(ui);
@@ -71,7 +73,7 @@ test('a person with a key of their own: Claude is called at api.anthropic.com it
   const seen = watch(ui);
   // The key is typed into Settings and checked there, which saves it; Done closes Settings.
   await settings(ui);
-  await ui.page.fill('#key-anthropic', 'sk-ant-own-key-for-tests');
+  await keyField(ui, 'Anthropic').fill('sk-ant-own-key-for-tests');
   assert.equal(await check(ui, 'anthropic'), 'Key works and is saved. 2 models available.');
   await ui.page.waitForFunction(() => window.__sl.S.keys.anthropic === 'sk-ant-own-key-for-tests');
   await ui.page.click('#setSave');
@@ -136,7 +138,11 @@ test('a server with neither road: Claude needs a key like every other service, a
   assert.doesNotMatch(await readable(ui), /included/i);
   await settings(ui);
   assert.doesNotMatch(await readable(ui), /included/i);
-  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'sk-ant-…');
+  // Your AI services has nothing yet: it says so, and Choose a model in its head is not there until it has.
+  const choose = ui.page.locator('section:has(> #setMine) > .set-section-head').getByRole('button', { name: 'Choose a model', exact: true });
+  assert.equal(await ui.page.locator('#setMine').innerText(), 'No AI service yet. Add one below; Gemini has a free key.');
+  assert.equal(await choose.count(), 0);
+  assert.equal(await keyField(ui, 'Anthropic').getAttribute('placeholder'), 'sk-ant-…');
   assert.equal(await ui.page.locator('#check-anthropic').innerText(), 'Check key');
   assert.equal(await check(ui, 'anthropic'), 'Paste a key first.');
   await closeSettings(ui);
@@ -148,9 +154,10 @@ test('a server with neither road: Claude needs a key like every other service, a
   assert.deepEqual(app.model.requests, []);
   // With a key of another service, that service is chosen, not Claude; the model menu offers to add an Anthropic key.
   await settings(ui);
-  await ui.page.fill('#key-openai', 'sk-test-openai');
-  await ui.page.press('#key-openai', 'Enter');                      // Enter checks the key, then saves it
+  await keyField(ui, 'OpenAI').fill('sk-test-openai');
+  await keyField(ui, 'OpenAI').press('Enter');                      // Enter checks the key, then saves it
   await ui.page.waitForFunction(() => window.__sl.S.provider === 'openai', null, { timeout: 15000 });
+  await choose.waitFor();
   await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'OpenAI key saved');
   await ui.page.click('#modelBtn');
@@ -158,6 +165,15 @@ test('a server with neither road: Claude needs a key like every other service, a
   await ui.page.keyboard.press('Escape');
   await reload(ui);
   assert.equal(await ui.sl(() => window.__sl.S.provider), 'openai', 'and it stays chosen when the page loads again');
+  // Without its last service, Your AI services is empty again, and Choose a model goes with it.
+  await settings(ui);
+  await choose.waitFor();
+  await ui.page.getByRole('button', { name: 'Options for OpenAI', exact: true }).click();
+  await ui.page.getByRole('menuitem', { name: 'Remove', exact: true }).click();
+  await ui.page.waitForSelector('#confirm[open]'); await ui.page.click('#cfYes');
+  await ui.page.waitForFunction(() => /^No AI service yet/.test(document.getElementById('setMine').innerText));
+  assert.equal(await choose.count(), 0);
+  await closeSettings(ui);
   // The API's road answers 404 ("not included"): the browser notes that failed request, and nothing else went wrong.
   assert.deepEqual(ui.errors.filter(e => !/status of 404/.test(e)), []);
 });
