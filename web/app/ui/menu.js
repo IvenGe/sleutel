@@ -5,7 +5,8 @@ import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 
 export let menuEl = null, menuCleanup = null;
-// The button of the menu whose line was picked last: a dialog that line opened gives the focus back to it.
+// Where the line picked last gives the focus back to: the button of its menu, or the returnTo that menu was opened with.
+// A dialog that line opened gives the focus back there too.
 let picked = null;
 export const lastAnchor = () => picked;
 // The line being picked, while it runs. A line that switches something draws its menu again, and that menu keeps this
@@ -17,14 +18,14 @@ const watched = new WeakSet();
 const isButton = n => n.matches('button, [role=button]');
 const canFocus = n => n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
 
-// back: the focus goes back to the button of the menu when the menu had it. The line that had the focus goes with the
-// menu, and the focus would fall to the top of the page; from the button, Tab goes on where it was, and what a picked
-// line opens (a dialog, another menu) takes the focus from there. A dialog gives it back to the button when it closes.
+// back: the focus goes back to the button of the menu (or to its returnTo) when the menu had it. The line that had the
+// focus goes with the menu, and the focus would fall to the top of the page; from the button, Tab goes on where it was,
+// and what a picked line opens (a dialog, another menu) takes the focus from there. A dialog gives it back when it closes.
 function shut(back) {
   if (!menuEl) return;
-  const m = menuEl, anchor = m._anchor;
+  const m = menuEl, anchor = m._anchor, to = m._returnTo;
   menuEl = null;
-  if (back && m.contains(document.activeElement) && canFocus(anchor)) anchor.focus({ preventScroll: true });
+  if (back && m.contains(document.activeElement) && canFocus(to)) to.focus({ preventScroll: true });
   m.remove();
   if (isButton(anchor)) anchor.setAttribute('aria-expanded', 'false');
   menuCleanup && menuCleanup(); menuCleanup = null;
@@ -62,17 +63,20 @@ function lineOf(it, pick) {
 }
 
 // Under its button, or above it when there is no room under it. With room on neither side the menu stands next to its
-// button at the height of the window, so that the button stays free for the click that closes the menu; only when there
-// is no room next to it either does the menu cover it. A menu in a dialog is fixed in that dialog, which the browser
-// draws in its top layer, so it is placed in the window all the same.
+// button at the height of the window, so that the button stays free for the click that closes the menu. With no room
+// next to it either (a phone) it takes the larger room, under or above the button, and scrolls there; only a room too
+// small for a few lines makes it cover the button. A menu in a dialog is fixed in that dialog, which the browser draws
+// in its top layer, so it is placed in the window all the same.
 function place(m, anchor, alignRight) {
-  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect(), gap = 6, edge = 8;
+  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect(), gap = 6, edge = 8, fewLines = 130;
   let left = alignRight ? r.right - mr.width : r.left, top = r.bottom + gap;
   if (top + mr.height > innerHeight - edge) {
     const sides = [r.right + gap, r.left - gap - mr.width];
     const side = (alignRight ? sides.reverse() : sides).find(x => x >= edge && x + mr.width <= innerWidth - edge);
-    if (r.top - gap - mr.height >= edge) top = r.top - gap - mr.height;
+    const under = innerHeight - edge - top, above = r.top - gap - edge;
+    if (above >= mr.height) top = r.top - gap - mr.height;
     else if (side !== undefined) { left = side; top = Math.max(edge, Math.min(r.top, innerHeight - edge - mr.height)); }
+    else if (Math.max(under, above) >= fewLines) { m.style.maxHeight = Math.max(under, above) + 'px'; if (above > under) top = edge; }
     else top = Math.max(edge, r.top - mr.height - gap);
   }
   left = Math.max(edge, Math.min(left, innerWidth - mr.width - edge));
@@ -87,20 +91,21 @@ function inSight(m, b) {
 
 // opts: intro and note (text above and under the lines), alignRight, onOpen and onClose, pick (the lines with checked
 // are the choices of a pick-one list) and focus: 'checked' (the default) opens the menu on its checked line, the current
-// choice; 'first' opens it on its first line, scrolled to the top, whatever is switched on further down.
+// choice; 'first' opens it on its first line, scrolled to the top, whatever is switched on further down. returnTo: where
+// a picked line and Esc give the focus back to, when that is not the button: a menu opened with a key on another element.
 export function openMenu(anchor, items, opts = {}) {
   if (menuEl && menuEl._anchor === anchor) { closeMenu(); return; }
   closeMenu();
   // Under a modal dialog the rest of the page is inert: a menu there would be seen, but could not be clicked or focused.
   const host = anchor.closest('dialog[open]');
-  const m = el('div', 'menu'); m.setAttribute('role', 'menu'); m._anchor = anchor;
+  const m = el('div', 'menu'); m.setAttribute('role', 'menu'); m._anchor = anchor; m._returnTo = opts.returnTo || anchor;
   if (opts.intro) { const n = el('div', 'menu-intro'); n.textContent = opts.intro; m.appendChild(n); }
   const lines = [], kept = [];
   items.forEach(it => {
     if (it.heading) { const h = el('div', 'menu-head'); h.textContent = it.heading; m.appendChild(h); return; }
     const b = lineOf(it, opts.pick), at = lines.length;
     b.addEventListener('click', () => {
-      picked = anchor;
+      picked = m._returnTo;
       const now = picking = { anchor, at, label: it.label, top: m.scrollTop };
       try { if (!it.keep) closeMenu(); it.run(); } finally { if (picking === now) picking = null; }
     });
@@ -124,7 +129,7 @@ export function openMenu(anchor, items, opts = {}) {
   // A click elsewhere puts the focus where it was clicked.
   const onDown = e => { if (!m.contains(e.target) && !anchor.contains(e.target)) shut(false); };
   const onKey = e => {
-    if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); anchor.focus(); }
+    if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); m._returnTo.focus(); }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && lines.length) {
       e.preventDefault();
       const i = lines.indexOf(document.activeElement), down = e.key === 'ArrowDown';

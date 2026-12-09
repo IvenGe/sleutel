@@ -1,8 +1,9 @@
 'use strict';
 // Menus open where they should and say what each line does (ui/menu.js, ui/plusmenu.js). The + menu and its menus open
 // on their first line, pick-one lists on the current choice; a line shows an arrow, a switch or a check mark by what it
-// does; the button of an open menu says so; a menu opened in a dialog is drawn in that dialog; and after a pick the focus
-// goes back to the button of the menu, or on to what the line opened.
+// does; the button of an open menu says so, and stays free for the click that closes it; a menu opened in a dialog is
+// drawn in that dialog; and after a pick the focus goes back to the button of the menu (or to where the menu was opened
+// from), or on to what the line opened.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -51,6 +52,11 @@ const free = sel => page.$eval(sel, b => {
   const r = b.getBoundingClientRect();
   return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 });
+// Whether the open menu lies inside the window, 8px from its edges, and clear of the element (no part of it over it).
+const placed = sel => page.$eval(sel, b => {
+  const m = document.querySelector('.menu').getBoundingClientRect(), r = b.getBoundingClientRect();
+  return { inWindow: m.top >= 8 && m.bottom <= innerHeight - 8, clear: m.bottom <= r.top || m.top >= r.bottom || m.right <= r.left || m.left >= r.right };
+});
 // Every switch of the + menu and its menus on, or back off (Read links is on by default and stays on).
 const everything = on => ui.sl(on => {
   const sl = window.__sl, S = sl.S;
@@ -89,6 +95,7 @@ test('the + menu opens on its first line, scrolled to the top, with every switch
       const m = document.querySelector('.menu'); return m.querySelector('button').getBoundingClientRect().top >= m.getBoundingClientRect().top;
     }), true);
     // It stands next to the + button, which stays free: a second click on it closes the menu, and the focus is on it.
+    assert.deepEqual(await placed('#attach'), { inWindow: true, clear: true });
     assert.equal(await free('#attach'), true);
     await page.click('#attach');
     assert.equal(await menu(), null); assert.equal(await focused(), 'attach');
@@ -97,13 +104,20 @@ test('the + menu opens on its first line, scrolled to the top, with every switch
     await page.evaluate(() => { const m = document.querySelector('.menu'); m.scrollTop = m.scrollHeight; });
     await page.waitForFunction(() => !document.querySelector('.menu').classList.contains('can-scroll'));
     await closeAll();
-    // On a phone, on the start screen and in a chat (where the menu opens above the + button, which stays free).
+    // On a phone, on the start screen and in a chat. Next to the + button there is no room: on the start screen the menu
+    // takes the larger room, above or under the button, and scrolls there; in a chat it opens above it. The button stays
+    // free in both, so a second tap on it closes the menu.
     await page.setViewportSize({ width: 390, height: 844 }); await ui.reload();
     await plus();
     assert.deepEqual(await menu(), { focus: 'Add files or photos', scrollTop: 0, more: true, in: 'body' });
+    assert.deepEqual(await placed('#attach'), { inWindow: true, clear: true });
+    assert.equal(await free('#attach'), true);
+    await page.click('#attach');
+    assert.equal(await menu(), null); assert.equal(await focused(), 'attach');
     await chat('Pebbles');
     await plus();
     assert.deepEqual(await menu(), { focus: 'Add files or photos', scrollTop: 0, more: true, in: 'body' });
+    assert.deepEqual(await placed('#attach'), { inWindow: true, clear: true });
     assert.equal(await free('#attach'), true);
     await page.click('#attach'); assert.equal(await menu(), null);
   } finally {
@@ -196,6 +210,57 @@ test('the model menu and Effort open on the current choice', async () => {
     await closeAll(); await page.click('#modelBtn'); await pick(was);
   }
 });
+
+// + › Computer and + › Add to project are the pick-one lists among the menus of the + menu: they open on the current
+// choice, not on Back, also when that is far down the list.
+test('the pick-one lists of the + menu open on the current choice: the environments under Computer', async () => {
+  await closeAll();
+  // Two environments of one's own, the second one used for new chats; the computer is off, so its switch line is not on.
+  await ui.sl(() => {
+    const S = window.__sl.S; window.sandboxWas = { envs: S.sandbox.envs, env: S.sandbox.env, on: S.sandbox.on, seeded: S.sandbox.seeded };
+    S.sandbox.envs = [...(S.sandbox.envs || []), { id: 'quiet', name: 'Quiet room', net: 'none' }, { id: 'loud', name: 'Loud room', net: 'open' }];
+    S.sandbox.env = 'loud'; S.sandbox.on = false; window.__sl.saveSettings(); window.__sl.renderModes();
+  });
+  try {
+    await plus(); await pick('Computer');
+    assert.equal((await labels())[0], 'Back');
+    assert.equal((await menu()).focus, 'Loud room');
+  } finally {
+    await closeAll();
+    await ui.sl(() => { const S = window.__sl.S; Object.assign(S.sandbox, window.sandboxWas); window.__sl.saveSettings(); window.__sl.renderModes(); });
+  }
+});
+
+// features/projects.js belongs to the package approval-sidebar in this wave, so its list cannot say pick here. At the
+// merge openProjectMenu passes pick: true to subMenu (one line), and this test loses its todo.
+test('the pick-one lists of the + menu open on the current choice: the projects under Add to project',
+  { todo: 'features/projects.js: openProjectMenu passes pick: true to subMenu, at the merge with approval-sidebar' }, async () => {
+    await closeAll();
+    // Thirty projects, with the open chat (or the next one) in the 28th: far down a list that scrolls.
+    await ui.sl(() => {
+      const sl = window.__sl, c = sl.current();
+      for (let i = 1; i <= 30; i++) sl.app.projects.push({ id: 'mo' + i, name: `Project ${i}`, instructions: '', kb: [] });
+      if (c) c.projectId = 'mo28'; else sl.app.draftProject = 'mo28';
+      sl.saveProjects(); sl.saveChats(); sl.renderAll();
+    });
+    try {
+      await plus(); await pick('Add to project');
+      assert.equal((await labels())[0], 'Back');
+      assert.equal((await menu()).focus, 'Project 28');
+      assert.equal(await page.evaluate(() => {
+        const m = document.querySelector('.menu').getBoundingClientRect(), b = document.activeElement.getBoundingClientRect();
+        return b.top >= m.top && b.bottom <= m.bottom;
+      }), true, 'the chosen project is in sight');
+    } finally {
+      await closeAll();
+      await ui.sl(() => {
+        const sl = window.__sl, c = sl.current(), ours = id => /^mo\d+$/.test(id || '');
+        sl.app.projects = sl.app.projects.filter(p => !ours(p.id));
+        if (c && ours(c.projectId)) delete c.projectId;
+        sl.app.draftProject = null; sl.saveProjects(); sl.saveChats(); sl.renderAll();
+      });
+    }
+  });
 
 test('line kinds: a submenu has an arrow, a switch is a menuitemcheckbox, a pick-one line a menuitemradio with ✓, a dialog line has no mark', async () => {
   await closeAll();
@@ -347,6 +412,28 @@ test('after a pick the focus goes back to the button of the menu, or on to what 
     assert.equal(await focused(), 'works');
     assert.equal(await page.evaluate(async () => (await import('/app/ui/menu.js')).lastAnchor().id), 'works');
   } finally { await page.evaluate(() => { document.getElementById('works')?.remove(); window.told = []; }); }
+  // A menu drawn at the ⋯ of a row but opened with Shift+F10 on the name of that row (returnTo): Esc and a picked line
+  // give the focus back to the name, the line runs with the focus there, and lastAnchor() names it.
+  await page.evaluate(async () => {
+    const { openMenu } = await import('/app/ui/menu.js'), told = window.told = [];
+    const row = document.createElement('div'), name = document.createElement('button'), more = document.createElement('button');
+    row.id = 'testRow'; row.style.cssText = 'position:fixed;left:620px;top:140px;z-index:45;display:flex;gap:8px';
+    name.id = 'rowName'; name.textContent = 'Row name'; more.id = 'rowMore'; more.textContent = 'More';
+    name.addEventListener('keydown', e => {
+      if (e.key !== 'F10' || !e.shiftKey) return;
+      e.preventDefault(); openMenu(more, [{ label: 'Pin', run: () => told.push('Pin, focus on ' + document.activeElement.id) }], { returnTo: name });
+    });
+    row.append(name, more); document.body.append(row);
+  });
+  try {
+    await page.focus('#rowName'); await page.keyboard.press('Shift+F10');
+    assert.deepEqual([await focused(), await expanded('#rowMore')], ['Pin', ['menu', 'true']]);
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menu(), await focused()], [null, 'rowName']);
+    await page.keyboard.press('Shift+F10'); await page.keyboard.press('Enter');
+    assert.deepEqual([await menu(), await focused(), await page.evaluate(() => window.told)], [null, 'rowName', ['Pin, focus on rowName']]);
+    assert.equal(await page.evaluate(async () => (await import('/app/ui/menu.js')).lastAnchor().id), 'rowName');
+  } finally { await page.evaluate(() => { document.getElementById('testRow')?.remove(); window.told = []; }); }
   // A line that opens another menu: that menu has the focus.
   await plus(); await pick('Work plan');
   assert.equal(await focused(), 'Back');
