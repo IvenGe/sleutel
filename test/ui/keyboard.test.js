@@ -154,6 +154,25 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   assert.deepEqual(await files(), before);
 });
 
+// A line picked in a menu opened on the name of a row gives the focus back to that name, and so does what the line
+// opened when it closes (here the Delete question, answered with Esc); opened from the ⋯, it all comes back to the ⋯.
+test('a line picked from the menu of a row gives the focus back to where that menu was opened', async () => {
+  const id = await chat('Rowan');
+  const asked = async () => {
+    for (const key of ['ArrowUp', 'Enter']) await page.keyboard.press(key);          // from Pin up to the last line, Delete
+    await page.waitForFunction(() => document.getElementById('confirm').open);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('confirm').open);
+  };
+  await link('Rowan').focus(); await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
+  await asked();
+  assert.equal(await focused(), 'chat:' + id, 'back on the name of the chat');
+  await row('Rowan').locator('.chat-more').focus(); await page.keyboard.press('Enter'); assert.equal(await focused(), 'menu: Pin');
+  await asked();
+  assert.equal(await focused(), 'chat-more:' + id, 'back on the ⋯');
+  assert.equal(await row('Rowan').count(), 1, 'the chat is still there');
+});
+
 test('the open chat is marked as the current page', async () => {
   const a = await chat('Quince'), b = await chat('Medlar');
   const current = () => page.locator('#chatList .chat-link[aria-current]').evaluateAll(ls => ls.map(l => [l.dataset.key, l.getAttribute('aria-current')]));

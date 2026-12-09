@@ -162,6 +162,7 @@ export function menuOnRow(row, more, items) {
 function openRowMenu(more, from) {
   const back = from.dataset.key, home = () => { const to = keyed(back); if (to) to.focus(); };
   openMenu(more, more._row.items(more), {
+    returnTo: from,                                                 // a picked line and Esc give the focus back to the name or the ⋯
     onOpen: () => { more._row.row.classList.add('is-menu'); more.setAttribute('aria-expanded', 'true'); },
     onClose: () => {
       more._row.row.classList.remove('is-menu'); more.setAttribute('aria-expanded', 'false');

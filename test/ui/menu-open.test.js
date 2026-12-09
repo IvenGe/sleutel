@@ -231,36 +231,34 @@ test('the pick-one lists of the + menu open on the current choice: the environme
   }
 });
 
-// features/projects.js belongs to the package approval-sidebar in this wave, so its list cannot say pick here. At the
-// merge openProjectMenu passes pick: true to subMenu (one line), and this test loses its todo.
-test('the pick-one lists of the + menu open on the current choice: the projects under Add to project',
-  { todo: 'features/projects.js: openProjectMenu passes pick: true to subMenu, at the merge with approval-sidebar' }, async () => {
-    await closeAll();
-    // Thirty projects, with the open chat (or the next one) in the 28th: far down a list that scrolls.
-    await ui.sl(() => {
-      const sl = window.__sl, c = sl.current();
-      for (let i = 1; i <= 30; i++) sl.app.projects.push({ id: 'mo' + i, name: `Project ${i}`, instructions: '', kb: [] });
-      if (c) c.projectId = 'mo28'; else sl.app.draftProject = 'mo28';
-      sl.saveProjects(); sl.saveChats(); sl.renderAll();
-    });
-    try {
-      await plus(); await pick('Add to project');
-      assert.equal((await labels())[0], 'Back');
-      assert.equal((await menu()).focus, 'Project 28');
-      assert.equal(await page.evaluate(() => {
-        const m = document.querySelector('.menu').getBoundingClientRect(), b = document.activeElement.getBoundingClientRect();
-        return b.top >= m.top && b.bottom <= m.bottom;
-      }), true, 'the chosen project is in sight');
-    } finally {
-      await closeAll();
-      await ui.sl(() => {
-        const sl = window.__sl, c = sl.current(), ours = id => /^mo\d+$/.test(id || '');
-        sl.app.projects = sl.app.projects.filter(p => !ours(p.id));
-        if (c && ours(c.projectId)) delete c.projectId;
-        sl.app.draftProject = null; sl.saveProjects(); sl.saveChats(); sl.renderAll();
-      });
-    }
+// openProjectMenu (features/projects.js) passes pick: true to subMenu, so the list opens on the current project.
+test('the pick-one lists of the + menu open on the current choice: the projects under Add to project', async () => {
+  await closeAll();
+  // Thirty projects, with the open chat (or the next one) in the 28th: far down a list that scrolls.
+  await ui.sl(() => {
+    const sl = window.__sl, c = sl.current();
+    for (let i = 1; i <= 30; i++) sl.app.projects.push({ id: 'mo' + i, name: `Project ${i}`, instructions: '', kb: [] });
+    if (c) c.projectId = 'mo28'; else sl.app.draftProject = 'mo28';
+    sl.saveProjects(); sl.saveChats(); sl.renderAll();
   });
+  try {
+    await plus(); await pick('Add to project');
+    assert.equal((await labels())[0], 'Back');
+    assert.equal((await menu()).focus, 'Project 28');
+    assert.equal(await page.evaluate(() => {
+      const m = document.querySelector('.menu').getBoundingClientRect(), b = document.activeElement.getBoundingClientRect();
+      return b.top >= m.top && b.bottom <= m.bottom;
+    }), true, 'the chosen project is in sight');
+  } finally {
+    await closeAll();
+    await ui.sl(() => {
+      const sl = window.__sl, c = sl.current(), ours = id => /^mo\d+$/.test(id || '');
+      sl.app.projects = sl.app.projects.filter(p => !ours(p.id));
+      if (c && ours(c.projectId)) delete c.projectId;
+      sl.app.draftProject = null; sl.saveProjects(); sl.saveChats(); sl.renderAll();
+    });
+  }
+});
 
 test('line kinds: a submenu has an arrow, a switch is a menuitemcheckbox, a pick-one line a menuitemradio with ✓, a dialog line has no mark', async () => {
   await closeAll();

@@ -65,5 +65,5 @@ export function openProjectMenu() {
     ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { assign(pr.id); toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
     ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(null) }] : []),
     { label: 'New project', icon: I.plus, run: () => editProject(null, pr => assign(pr.id)) },
-  ], { note: 'Chats in a project share the project’s instructions.' });
+  ], { note: 'Chats in a project share the project’s instructions.', pick: true });
 }
