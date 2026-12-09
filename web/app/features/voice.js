@@ -23,8 +23,11 @@ export function speak(m, auto) {
   speechSynthesis.cancel();
   if (speaking === m && !auto) { speaking = null; renderThread(); return; }
   const text = speechText(m); if (!text) return;
-  const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+  // Some voices of a browser send the text to a service to be spoken (in Chrome the Google voices do). Under the privacy
+  // mask a reply is read aloud only by a voice on this device, and not at all when there is none.
+  const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()) && (!S.mask.on || v.localService));
   const voice = voices.find(v => v.lang.replace('_', '-') === lang && /natural|neural|premium|enhanced|google|siri/i.test(v.name)) || voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => /natural|neural|premium|enhanced|google/i.test(v.name)) || voices[0];
+  if (S.mask.on && !voice) { toast('Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.'); return; }
   const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
   speaking = m; renderThread();
   parts.forEach((p, k) => { const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1; if (k === parts.length - 1) u.onend = () => { if (speaking === m) { speaking = null; renderThread(); } }; speechSynthesis.speak(u); });
@@ -82,5 +85,5 @@ export function fillVoice(box) {
   sel('Reading speed', S.voice.rate || 1, [[0.8, 'Slow'], [1, 'Normal'], [1.15, 'A bit faster'], [1.3, 'Fast'], [1.5, 'Very fast']], v => { S.voice.rate = +v; });
   sel('Speech to text', S.voice.engine || 'auto', [['auto', 'Automatic'], ['browser', 'Browser'], ['openai', 'OpenAI (your key)']], v => { S.voice.engine = v; });
   box.appendChild(grid);
-  const p = el('p', 'help'); p.textContent = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud happens on your device.'; box.appendChild(p);
+  const p = el('p', 'help'); p.textContent = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud uses the voices of your browser, and some of them send the text to a service (in Chrome the Google voices do); under the privacy mask only a voice on this device reads aloud.'; box.appendChild(p);
 }

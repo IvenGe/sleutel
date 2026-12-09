@@ -2,7 +2,8 @@
 // The privacy mask beyond the message box: what else goes to a service along with a message, or on its own, is read
 // for names by the local model first. Your own instructions and what Sleutel remembers, the instructions of a project,
 // the canvas, the passages of project files, the description of a picture, what a command printed, and a branch of a
-// chat. Each test has a local model that finds names, and shows that none of them reaches a service.
+// chat. Each test has a local model that finds names, and shows that none of them reaches a service. Where the mask
+// cannot go, the screen says so: reading aloud.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -283,6 +284,38 @@ test('while the local model reads what a command printed, a step says so', { ski
   await reading.release();
   await ui.reply(/Result:/, 90000);
   assert.deepEqual((await steps()).filter(s => /command printed/.test(s)), ['Looked for names in what the command printed']);
+});
+
+/* ---- reading aloud ---- */
+
+test('under the mask a reply is read aloud only by a voice on this device', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : r.stream ? { text: 'Dear ⟦NAME-1⟧, thank you for the tulips.' } : null);
+  // the voices of a browser: Chrome lists its Google voices as voices that are not on this device, which send the text to Google
+  await ui.sl(() => {
+    window.__voices = { speak: speechSynthesis.speak, getVoices: speechSynthesis.getVoices, Utterance: window.SpeechSynthesisUtterance };
+    window.__spoken = []; window.__voiceList = [{ name: 'Google US English', lang: 'en-US', localService: false }, { name: 'Samantha', lang: 'en-US', localService: true }];
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    speechSynthesis.getVoices = () => window.__voiceList;
+    speechSynthesis.speak = u => { window.__spoken.push(u.voice ? u.voice.name : 'the voice the browser picks'); if (u.onend) setTimeout(u.onend); };
+  });
+  try {
+    await ui.say('Write a thank-you note to my neighbour Sofie Janssens.');
+    await ui.reply(/thank you for the tulips/);
+    await answer().hover();
+    await answer().locator('[aria-label="Read aloud"]').click();
+    await until(() => ui.sl(() => window.__spoken.length > 0), 'reading aloud');
+    assert.deepEqual([...new Set(await ui.sl(() => window.__spoken))], ['Samantha']);
+    // with only voices that send the text over the internet, nothing is read aloud, and the screen says why
+    await ui.sl(() => { window.__spoken.length = 0; window.__voiceList = [{ name: 'Google US English', lang: 'en-US', localService: false }]; });
+    await answer().hover();
+    await answer().locator('[aria-label="Read aloud"]').click();
+    await until(async () => /voice on this device/.test(await toast()), 'the note about the voices');
+    assert.equal(await toast(), 'Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.');
+    assert.deepEqual(await ui.sl(() => window.__spoken), []);
+  } finally {
+    await ui.sl(() => { const was = window.__voices; speechSynthesis.speak = was.speak; speechSynthesis.getVoices = was.getVoices; window.SpeechSynthesisUtterance = was.Utterance; });
+  }
 });
 
 /* ---- a branch ---- */
