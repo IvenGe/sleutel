@@ -199,9 +199,9 @@ test('after an environment edit or a task\'s Run, its rows repaint on their new 
   await ui.sl(() => window.__sl.openTasks());
   const task = page.locator('#setTasks .pn-row').filter({ hasText: 'Water the roses' });
   await task.waitFor();
-  assert.ok(!/last:/.test(await task.innerText()), 'not run yet');
+  assert.ok(!/Last run/.test(await task.innerText()), 'not run yet');
   await task.locator('button', { hasText: 'Run now' }).click();
-  await page.waitForFunction(() => { const r = [...document.querySelectorAll('#setTasks .pn-row')].find(x => /Water the roses/.test(x.textContent)); return !!r && /last: done/.test(r.textContent) && /Run now/.test(r.textContent); }, null, { timeout: 30000 });
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll('#setTasks .pn-row')].find(x => /Water the roses/.test(x.textContent)); return !!r && /Last run: done/.test(r.textContent) && /Run now/.test(r.textContent); }, null, { timeout: 30000 });
   assert.equal((await where()).page, 'tasks');
   await closeSettings();
   await sleep(100);

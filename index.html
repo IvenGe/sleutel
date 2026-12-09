@@ -260,7 +260,7 @@ svg{display:block;flex:none}
 .pn-main b{display:block;font-weight:600}
 .pn-main span{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .pn-acts{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
-.pn-acts .btn{height:30px;padding:0 10px;font-size:13px}
+.pn-acts .btn{height:var(--h-s);padding:0 10px;font-size:13px}
 .pn-note{color:var(--muted);font-size:13px;margin:0 0 10px}
 .pn-big{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:14px}
 .pn-big div{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
@@ -855,7 +855,6 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 #setSandbox .set-row-ctl > .select-wrap select{text-overflow:ellipsis}
 /* On a touch screen the buttons of a row and the folds of the page are as high as the other touch targets of Settings. */
 @media (pointer:coarse){
-  :is(#setSandbox,#setAgents) .pn-acts .btn{height:var(--h-s)}
   #setSandbox .set-more > summary{display:flex;align-items:center;min-height:40px}
 }
 
@@ -930,7 +929,39 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 
 /* ==== tasks ==== */
-
+/* The sizes of the editor dialog (ui/editor.js, size 's', 'm' or 'l'). */
+.dlg-s{width:min(420px,calc(100vw - 32px))}
+.dlg-m{width:min(560px,calc(100vw - 32px))}
+.dlg-l{width:min(880px,calc(100vw - 32px))}
+/* A switch in the editor (type 'switch'): its name at the left, the switch at the right. */
+.field.ed-switch{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
+.field.ed-switch label{margin:0;flex:1;min-width:0}
+.field.ed-switch .help{flex-basis:100%}
+/* Two fields that share a row (half) stand as far from the fields around them, and on a phone from each other, as
+   single fields do: the margins of grid items do not fold into those next to them. */
+.ed-two{margin:14px 0}
+.ed-two > .field{margin:0}
+/* While a save waits for the server, Save says Saving… and the buttons of the editor take no click (aria-disabled). */
+#editor :is(.btn,.icon-btn)[aria-disabled='true']{opacity:.6;cursor:default}
+#editor #edSave[aria-disabled='true']{cursor:progress}
+/* On a phone the seven days share one row. */
+@media (max-width:560px){
+  #editor .ed-days{flex-wrap:nowrap}
+  #editor .ed-days label{flex:1 1 0;min-width:0;padding:0}
+}
+/* Settings › Scheduled tasks: the columns Task, Next run (as wide as its longest day) and Run now with the ⋯. A failed
+   last run is red. On a phone the name and its lines take the whole row, and the next run and the buttons share the
+   line under them; the column has no head there, so its cell says what it is. */
+#setTasks .set-list{grid-template-columns:minmax(0,1fr) minmax(7.5em,max-content) auto}
+#setTasks .pn-col{white-space:nowrap}
+#setTasks .pn-main .task-bad{color:var(--danger)}
+#setTasks .task-col-name{display:none}
+#setTasks .task-note{margin:10px 0 0}
+@media (max-width:560px){
+  #setTasks .set-list .pn-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'main main' 'col acts';row-gap:6px}
+  #setTasks .pn-col{align-self:center;white-space:normal}
+  #setTasks .task-col-name{display:inline}
+}
 
 /* ==== look ==== */
 /* More contrast (Appearance › Accessibility, or the device asks for it while Contrast is System): stronger small texts
@@ -1168,7 +1199,7 @@ body:has(.vis.is-max) .toast{z-index:61}
   </div>
 </dialog>
 
-<dialog id="editor" aria-labelledby="edTitle" style="width:min(500px,calc(100vw - 32px))">
+<dialog id="editor" aria-labelledby="edTitle">
   <div class="dlg">
     <div class="dlg-head"><h2 id="edTitle"></h2><button class="icon-btn" id="edClose" aria-label="Close"></button></div>
     <div class="dlg-body" id="edBody"></div>

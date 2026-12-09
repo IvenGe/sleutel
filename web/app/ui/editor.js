@@ -2,36 +2,42 @@
 // something was changed), and a check that fails says so under the field it is about.
 import { $, el, isSmall } from '../core/dom.js';
 import { pbtn } from './panel.js';
-import { showModal } from './dialog.js';
+import { openerNow, showModal } from './dialog.js';
 import { confirmDialog } from './toast.js';
 
 // A field is a line of text by default. Other kinds: type 'textarea' (mono: for scripts), 'select' (options: [value,
-// label, unavailable]), 'checkbox', 'days' (Mon to Sun; its value is a list of day numbers, 1 for Monday), 'password'
-// (hidden, with a button that shows it), or an input type such as 'number'. half: two fields share a row. show(values)
-// decides whether a field is there, given what the other fields say now. Between the fields: type 'heading' starts a
-// group, type 'note' is a line of explanation (link: { label, to } ends it with a link to the field with id to), and
-// type 'fold' is a group of fields (fields) that opens on a click, and by itself when one of them has a value or a
-// message.
+// label, unavailable]), 'checkbox', 'switch' (on or off, its name at the left), 'days' (Mon to Sun; its value is a list
+// of day numbers, 1 for Monday), 'password' (hidden, with a button that shows it), or an input type such as 'number'.
+// half: two fields share a row. show(values) decides whether a field is there, given what the other fields say now.
+// Between the fields: type 'heading' starts a group, type 'note' is a line of explanation (link: { label, to } ends it
+// with a link to the field with id to; a label that is a function of the values is a line that follows every change,
+// such as a summary), and type 'fold' is a group of fields (fields) that opens on a click, and by itself when one of
+// them has a value or a message.
 // onSave(values) checks what was typed and keeps it. It gives nothing when all is well, otherwise a message: under its
-// field when it is [fieldId, text], in the line under the form when it is a text. onDelete may ask first: the editor
-// waits for it, and stays open when it gives false. actions: [label, fn(close, editor)] are extra buttons under the
-// fields, or under the title with actionsAt 'top'; editor.changed() tells whether anything was changed since the
-// editor opened, and editor.say(text) shows a message in the line.
+// field when it is [fieldId, text], in the line under the form when it is a text. It may give a promise of that, for a
+// save the server has to take: the editor stays open, and busy (Save says Saving…), until it is kept, and with its
+// message when it was not; that promise should end, also when the server does not answer. onDelete may ask first: the
+// editor waits for it, stays open when it gives false, and shows a message it gives. actions: [label, fn(close,
+// editor)] are extra buttons under the fields, or under the title with actionsAt 'top'; editor.changed() tells whether
+// anything was changed since the editor opened, and editor.say(text) shows a message in the line. size: 's', 'm' (the
+// default) or 'l'; the width of before (a number) still works: 660 and wider is 'l'.
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const SIZES = ['s', 'm', 'l'];
 const plain = f => f.type === 'heading' || f.type === 'note' || f.type === 'fold';
 const TYPED = 'textarea, select, input:not([type=checkbox]):not([type=radio]):not([type=button])';
 let cur = null;          // the editor that is open: its fields, its callbacks and its state
 let follow = null;       // for a moment after an editor closed: { address, stop }, see followUp
 let wired = false;
 
-export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, actionsAt, width = 500, opener = document.activeElement }) {
+export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, actionsAt, size, width, opener = openerNow() }) {
   const d = $('editor'), body = $('edBody'), save = $('edSave');
   // A form that opens right after another one closed (From a Git repository, then the environment) goes back to what
   // opened the first one.
   const back = follow && (!usable(opener) || d.contains(opener)) ? follow.address : addressOf(opener);
   if (follow) follow.stop();
   $('edTitle').textContent = title; save.textContent = saveLabel; body.textContent = '';
-  d.style.width = `min(${width}px,calc(100vw - 32px))`;
+  ['edSave', 'edCancel', 'edClose', 'edDelete'].forEach(id => $(id).removeAttribute('aria-disabled'));      // an earlier save may have left them so
+  d.classList.remove(...SIZES.map(x => 'dlg-' + x)); d.classList.add('dlg-' + (SIZES.includes(size) ? size : width >= 660 ? 'l' : 'm'));
   const every = fields.flatMap(f => f.type === 'fold' ? [f, ...f.fields] : [f]), list = every.filter(f => !plain(f));
   const form = el('form'); form.id = 'edForm'; form.method = 'dialog'; form.noValidate = true;
   addFields(form, fields, values);
@@ -39,7 +45,7 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   const acts = actions && actions.length ? el('div', 'ed-acts') : null;
   if (acts && actionsAt === 'top') body.append(acts, err, form); else body.append(form, ...(acts ? [acts] : []), err);
 
-  const ed = cur = { list, onSave, onDelete, err, back, opener, busy: false, last: null };
+  const ed = cur = { list, onSave, onDelete, err, form, back, opener, busy: false, last: null };
   ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f)]));
   const start = JSON.stringify(ed.values());
   ed.changed = () => JSON.stringify(ed.values()) !== start;
@@ -49,6 +55,10 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   const fit = () => { const v = ed.values(); every.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
   if (every.some(f => f.show)) form.addEventListener('change', fit);
   fit();
+  // Lines that follow what the fields say: after every key and every pick.
+  const live = every.filter(f => f.type === 'note' && typeof f.label === 'function');
+  const tell = () => { const v = ed.values(); live.forEach(f => { const n = $('edf-' + f.id), text = f.label(v); if (n.textContent !== text) n.textContent = text; }); };
+  if (live.length) { form.addEventListener('input', tell); form.addEventListener('change', tell); tell(); }
   form.addEventListener('submit', e => { e.preventDefault(); submit(ed); });
   form.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); form.requestSubmit(save); } });
   form.addEventListener('input', e => unmark(e.target));            // a message under a field goes once the field is changed
@@ -75,12 +85,33 @@ function wire(d) {
   d.addEventListener('close', () => { if (d.open) return; const ed = cur; cur = null; if (ed) followUp(ed.back, ed.opener); });
 }
 
-function submit(ed) {
+// A save that the server has to take keeps the editor open, and busy, until it is kept: what was typed is not lost
+// when it is not.
+async function submit(ed) {
   if (cur !== ed || ed.busy) return;
   clear(ed);
-  const problem = ed.onSave(ed.values());
+  let problem = ed.onSave(ed.values());
+  if (problem && typeof problem.then === 'function') {
+    const done = working(ed);
+    try { problem = await problem; } catch { problem = 'It could not be saved. Try again.'; } finally { done(); }
+  }
+  if (cur !== ed) return;
   if (problem) { show(ed, problem); return; }
-  if (cur === ed && $('editor').open) $('editor').close();
+  if ($('editor').open) $('editor').close();
+}
+// While a save waits for the server, Save says 'Saving…' and the form is busy (aria-busy). The buttons of the dialog take
+// no click meanwhile, Esc neither, so that what was typed is not lost while it may still be kept; they say so with
+// aria-disabled, which leaves the focus where it is. The feature gives its save an end (features/tasks.js stops waiting
+// after 20 seconds). Gives what puts it all back.
+function working(ed) {
+  const save = $('edSave'), label = save.textContent, buttons = [save, $('edCancel'), $('edClose'), $('edDelete')];
+  ed.busy = true; ed.form.setAttribute('aria-busy', 'true'); save.textContent = 'Saving…';
+  buttons.forEach(b => b.setAttribute('aria-disabled', 'true'));
+  return () => {
+    ed.busy = false; ed.form.removeAttribute('aria-busy');
+    if (cur !== ed) return;      // another editor has the dialog now, with buttons of its own
+    save.textContent = label; buttons.forEach(b => b.removeAttribute('aria-disabled'));
+  };
 }
 async function cancel() {
   const ed = cur;
@@ -105,14 +136,16 @@ async function askDiscard() {
   finally { no.textContent = was; q.removeEventListener('keydown', esc); }
 }
 // Delete may ask first; the editor closes once that is done, unless the answer was no (false), and then what was typed
-// is still there.
+// is still there. A delete that did not work says so (a text) and leaves the editor open as well.
 async function remove() {
   const ed = cur;
   if (!ed || ed.busy || !ed.onDelete) return;
   ed.busy = true;
   let result;
   try { result = await ed.onDelete(); } finally { ed.busy = false; }
-  if (cur === ed && result !== false && $('editor').open) $('editor').close();
+  if (cur !== ed) return;
+  if (typeof result === 'string') { clear(ed); say(ed, result); return; }
+  if (result !== false && $('editor').open) $('editor').close();
 }
 
 // A message from a check: [fieldId, text] under that field, which gets the focus; a text, or a field that is not
@@ -145,12 +178,14 @@ function addFields(box, fields, values) {
   fields.forEach(f => {
     const n = f.type === 'fold' ? foldNode(f, values) : plain(f) ? textNode(f) : fieldNode(f, values);
     if (!f.half || plain(f)) { pair = null; box.appendChild(n); return; }
-    if (!pair || pair.children.length > 1) { pair = el('div', 'two'); box.appendChild(pair); }
+    if (!pair || pair.children.length > 1) { pair = el('div', 'two ed-two'); box.appendChild(pair); }
     pair.appendChild(n);
   });
 }
 function textNode(f) {
-  const t = el(f.type === 'heading' ? 'div' : 'p', f.type === 'heading' ? 'ed-sub' : 'pn-note'); t.id = 'edf-' + f.id; t.textContent = f.label;
+  const t = el(f.type === 'heading' ? 'div' : 'p', f.type === 'heading' ? 'ed-sub' : 'pn-note'); t.id = 'edf-' + f.id;
+  // A line that follows the fields is written once they are there (see openEditor), and read out when it changes.
+  if (typeof f.label === 'function') t.setAttribute('aria-live', 'polite'); else t.textContent = f.label;
   if (f.type === 'heading') { t.setAttribute('role', 'heading'); t.setAttribute('aria-level', '3'); }
   if (f.link) {
     const a = el('a'); a.href = '#ed-' + f.link.to; a.textContent = f.link.label;
@@ -182,6 +217,11 @@ function fieldNode(f, values) {
   if (f.type === 'checkbox') {
     const l = el('label', 'checkline'); l.style.fontWeight = '400'; inp = el('input'); inp.type = 'checkbox'; inp.checked = !!v;
     l.append(inp, document.createTextNode(' ' + f.label)); w.appendChild(l);
+  } else if (f.type === 'switch') {
+    // The switch of the Settings rows (ui/controls.js), with its name at the left of it.
+    const l = el('label'); l.htmlFor = 'ed-' + f.id; l.textContent = f.label;
+    inp = el('input', 'switch'); inp.type = 'checkbox'; inp.setAttribute('role', 'switch'); inp.checked = !!v;
+    w.classList.add('ed-switch'); w.append(l, inp);
   } else if (f.type === 'days') {
     const lab = el('div', 'label'); lab.id = 'edl-' + f.id; lab.textContent = f.label;
     inp = el('div', 'ed-days'); inp.setAttribute('role', 'group'); inp.setAttribute('aria-labelledby', lab.id);
@@ -219,7 +259,7 @@ function hidden(inp, id) {
 }
 function valueOf(f) {
   const n = $('ed-' + f.id);
-  if (f.type === 'checkbox') return n.checked;
+  if (f.type === 'checkbox' || f.type === 'switch') return n.checked;
   if (f.type === 'days') return [...n.querySelectorAll('input:checked')].map(c => Number(c.value));
   return n.value.trim();
 }
