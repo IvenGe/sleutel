@@ -1,8 +1,8 @@
 // Passwords & keys (Settings): every key and password Sleutel keeps, in one place. Its two boxes, from top to bottom:
 //   setVault       the search over the page (#vaultSearch), and Keys Sleutel uses: the keys of the AI services, of the
 //                  local model and of the connectors, each with where it is used, Copy, and Show, Replace and Remove
-//   setPasswords   Saved passwords (logins and notes, kept only encrypted with the passphrase), and Safety: three
-//                  switches (S.vaultOpts) and where the passwords are kept
+//   setPasswords   Saved passwords (logins and notes, kept only encrypted with the passphrase), and Safety: the
+//                  switches of S.vaultOpts and where the passwords are kept
 // A key is replaced and removed where Models & keys does it (features/services.js), a token in the editor of its
 // connector: nothing about a key is done in two ways. Saved passwords are read and changed only through
 // core/passwords.js. Between them stands the sandbox secrets section (sandbox/secrets.js), and under them the move to
@@ -23,7 +23,7 @@ import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { editConnector } from './connectors.js';
-import { removeService, replaceKey } from './services.js';
+import { removeLabel, removeService, replaceKey } from './services.js';
 
 const SHOW_MS = 20000;                    // Show shows a key or a password this long
 const CLEAR_MS = 30000;                   // a copy is cleared from the clipboard after this long, when that is on
@@ -35,6 +35,8 @@ const synced = () => SYNC.on() || !!ACCT;
 /* ---------------- the safety settings ---------------- */
 
 // S.vaultOpts holds only what was switched; the rest is the default. It is made the first time a switch is used.
+// warnSend has no switch on the page yet: the warning before a password is sent in a message comes later, with
+// chat/send.js, and until a message is checked no switch may say that it is (see safetySection).
 const DEFAULTS = { askPassphrase: false, clearClipboard: false, warnSend: true };
 const opt = k => { const o = S.vaultOpts; return o && typeof o[k] === 'boolean' ? o[k] : DEFAULTS[k]; };
 // What saveSetting writes and undoes, one per switch, so that Undo in the foot knows it (and its switch, by el.id).
@@ -101,16 +103,20 @@ function askPassphrase(verb) {
 /* ---------------- copying, and showing for a moment ---------------- */
 
 // Copies text and says so. Where the browser has no clipboard for the page (an address without https), the old way
-// of copying is tried. With Clear the clipboard on, it is emptied after 30 seconds, unless something was copied here
-// since (that copy is cleared in its turn); a browser that is not in front then empties it once it is.
+// of copying is tried, and the clipboard cannot be emptied later: with Clear the clipboard on, the toast says so. Else,
+// with that switch on, it is emptied after 30 seconds, unless something was copied here since (with the switch on or
+// off: a later copy is never emptied by the timer of an earlier one); a browser that is not in front empties it once
+// it is.
+const NO_CLEAR = 'On this address the clipboard cannot be cleared.';
 let copies = 0;
 async function copy(text, said) {
   let ok = false;
   try { await navigator.clipboard.writeText(text); ok = true; } catch { ok = copyByHand(text); }
   if (!ok) { toast('Could not copy: the browser did not allow it.'); return; }
-  toast(said);
-  if (!opt('clearClipboard')) return;
   const n = ++copies;
+  if (!opt('clearClipboard')) { toast(said); return; }
+  if (!navigator.clipboard) { toast(`${said}. ${NO_CLEAR}`); return; }
+  toast(said);
   setTimeout(() => {
     if (n !== copies) return;
     const wipe = () => n === copies && navigator.clipboard ? navigator.clipboard.writeText('') : Promise.resolve();
@@ -126,7 +132,8 @@ function copyByHand(text) {
 }
 
 // What Show shows, by the id of its row, and for how long: a list drawn anew shows it again until its time is up. All
-// of it goes when Settings closes.
+// of it goes when Settings closes. The value stands in its row as plain text, not in a live region, which a screen
+// reader would read out again each time the row is drawn anew: that it shows, and for how long, a toast says once.
 const shown = new Map();                  // row id -> timer
 const secrets = new Map();                // row id -> the key or password the row stands for, as the last fill drew it
 function paintShown(row) {
@@ -134,16 +141,32 @@ function paintShown(row) {
   let code = main.querySelector('.vault-shown');
   const value = shown.has(row.id) ? secrets.get(row.id) : '';
   if (!value) { if (code) code.remove(); return; }
-  if (!code) { code = el('code', 'vault-shown'); code.setAttribute('role', 'status'); main.appendChild(code); }
+  if (!code) { code = el('code', 'vault-shown'); main.appendChild(code); }
   code.textContent = value;
 }
 function hide(id) { clearTimeout(shown.get(id)); shown.delete(id); paintShown($(id)); }
-function showFor(id) {
+// what: 'Key', 'Token' or 'Password', for the toast.
+function showFor(id, what) {
   clearTimeout(shown.get(id));
   shown.set(id, setTimeout(() => hide(id), SHOW_MS));
   paintShown($(id));
+  toast(`${what} shown for 20 seconds`);
 }
-const toggle = id => shown.has(id) ? hide(id) : showFor(id);
+const toggle = (id, what) => shown.has(id) ? hide(id) : showFor(id, what);
+
+// The editor keeps nothing of what it showed once it closed (saved, cancelled or deleted): its fields are emptied, so
+// that no password, note or token stays in the page, also not after Lock now, which empties the fields of Settings
+// only. Called right after the editor opened. The close of an earlier editor can come after this one opened (the
+// browser sends it a moment later): it leaves these fields alone while they are still the ones on screen.
+function forgetOnClose() {
+  const d = $('editor'), fields = [...$('edBody').querySelectorAll('input, textarea')];
+  const wipe = () => {
+    if (d.open && fields.some(f => f.isConnected)) return;
+    d.removeEventListener('close', wipe);
+    for (const f of fields) f.value = '';
+  };
+  d.addEventListener('close', wipe);
+}
 
 /* ---------------- the search ---------------- */
 
@@ -240,6 +263,7 @@ function masked(value, hint) {
 const USED = { anthropic: 'chats with Claude models', openai: 'chats with OpenAI models, pictures, speech to text' };
 const usedBy = p => 'Used by: ' + (USED[p] || (PROVIDERS[p].own ? `chats with the models of ${PROVIDERS[p].name}` : `chats with ${PROVIDERS[p].name} models`));
 // The keys Sleutel keeps: of the services (in the order of the model menu), of the local model, and of the connectors.
+// A connector is found again by its id, or by its place when it has none (cid '').
 function keysKept() {
   const out = [];
   for (const p of PIDS) {
@@ -251,18 +275,23 @@ function keysKept() {
   }
   (Array.isArray(S.connectors) ? S.connectors : []).forEach((c, i) => {
     if (c && typeof c.token === 'string' && c.token) {
-      out.push({ key: 'connector-' + (c.id || i), c, name: `${c.name} connector`, value: c.token, used: c.on ? 'Used by: chats, while the connector is on' : 'Not in use: the connector is off', what: 'token' });
+      out.push({ key: 'connector-' + (c.id || i), cid: c.id || '', at: i, cname: c.name, name: `${c.name} connector`, value: c.token,
+        used: c.on ? 'Used by: chats, while the connector is on' : 'Not in use: the connector is off', what: 'token' });
     }
   });
   return out;
 }
+const connectorOf = k => (Array.isArray(S.connectors) ? S.connectors : []).find((x, i) => !!x && (k.cid ? x.id === k.cid : i === k.at)) || null;
+// The key a row stands for, as it is kept now: a row holds no key itself (see keyRow).
+const keyOf = k => k.p ? S.keys && S.keys[k.p] : k.what === 'token' ? (connectorOf(k) || {}).token : S.localKey;
 // Replace goes where the key is typed: the key field of the service on Models & keys (features/services.js), the key of
 // the local model there, or the editor of the connector, with the token selected, so that what is pasted takes its place.
 async function replace(k) {
   if (k.p) { await replaceKey(k.p); return; }
-  if (k.c) {
-    const c = (S.connectors || []).find(x => x === k.c || (k.c.id && x && x.id === k.c.id)); if (!c) return;
-    editConnector(c); const f = $('ed-token'); if (f) { f.focus(); f.select(); }
+  if (k.what === 'token') {
+    const c = connectorOf(k); if (!c) return;
+    editConnector(c); forgetOnClose();
+    const f = $('ed-token'); if (f) { f.focus(); f.select(); }
     return;
   }
   await openSettingsAt('fLocalKey');
@@ -276,16 +305,24 @@ async function remove(k) {
   if (PROVIDERS[k.p] && S.keys[k.p]) return;                        // the answer was no
   await repaint(() => menuAt('vault-key-', at) || $('vaultSearch'));
 }
-function keyRow(k) {
-  const id = 'vault-key-' + k.key, said = k.what === 'token' ? 'Token copied' : 'Key copied';
-  secrets.set(id, k.value);
+// Copy takes the key as it is kept when it is clicked; one that went meanwhile is not copied, and the page is drawn anew.
+function copyKey(k) {
+  const v = keyOf(k);
+  if (typeof v !== 'string' || !v) { toast('It is no longer saved.'); repaint('vaultSearch'); return; }
+  copy(v, k.what === 'token' ? 'Token copied' : 'Key copied');
+}
+// A row and its buttons hold no key (value goes only into its line, masked, and into what Show shows), so that a row
+// left in the page, with Settings closed or Sleutel locked, keeps none. Remove has the name Models & keys gives it.
+function keyRow({ value, ...k }) {
+  const id = 'vault-key-' + k.key, what = k.what === 'token' ? 'Token' : 'Key';
+  secrets.set(id, value);
   return {
-    key: k.key, name: k.name, detail: `${masked(k.value, k.hint)} · ${k.used}`, data: { words: wordsOf(k.name, k.used) },
-    actions: [{ label: 'Copy', ariaLabel: k.what === 'token' ? `Copy the token of the ${k.c.name} connector` : `Copy the ${k.name} key`, run: () => copy(k.value, said) }],
+    key: k.key, name: k.name, detail: `${masked(value, k.hint)} · ${k.used}`, data: { words: wordsOf(k.name, k.used) },
+    actions: [{ label: 'Copy', ariaLabel: k.what === 'token' ? `Copy the token of the ${k.cname} connector` : `Copy the ${k.name} key`, run: () => copyKey(k) }],
     menu: () => [
-      { label: shown.has(id) ? 'Hide' : 'Show', run: () => toggle(id) },
+      { label: shown.has(id) ? 'Hide' : 'Show', run: () => toggle(id, what) },
       { label: 'Replace', run: () => replace(k) },
-      ...(k.p ? [{ label: 'Remove', danger: true, run: () => remove(k) }] : []),
+      ...(k.p ? [{ label: removeLabel(k.p), danger: true, run: () => remove(k) }] : []),
     ],
   };
 }
@@ -337,18 +374,20 @@ const LOGIN = [
 const NOTE = [{ id: 'name', label: 'Title', placeholder: 'Wi-Fi at home' }, { id: 'note', label: 'Note', type: 'textarea', height: 160 }];
 // Add and Edit: the editor with the fields of the kind of item. An item that is edited keeps what the editor does not
 // show (a one-time code, what an import brought). opener: what the focus goes back to (the ⋯ of the row, also when the
-// passphrase was asked in between).
+// passphrase was asked in between). The editor trims what is typed; a password is kept as it was typed, because a
+// space at either end is part of it. Once the editor closed, its fields are emptied (forgetOnClose).
 function editItem(kind, was, opener = document.activeElement) {
   const note = kind === 'note';
   openEditor({ opener,
     title: was ? (note ? 'Edit note' : 'Edit password') : (note ? 'Add a note' : 'Add a password'), saveLabel: note ? 'Save note' : 'Save password',
     fields: note ? NOTE : LOGIN, values: was || {},
     onSave: v => {
+      const pass = note ? '' : $('ed-pass').value;
       if (note && !v.name && !v.note) return ['note', 'Write the note, or give it a title.'];
       if (!note && !v.name && !v.url) return ['name', 'Give it a name, or the address of its website.'];
-      if (!note && !v.pass) return ['pass', 'Fill in the password.'];
+      if (!note && !pass.trim()) return ['pass', 'Fill in the password.'];
       if (!canKeep()) return 'It could not be saved: encryption is off or Sleutel is locked.';
-      if (!putItem({ ...(was || {}), ...v, kind, name: v.name || hostOf(v.url) || v.url })) return 'It could not be saved.';
+      if (!putItem({ ...(was || {}), ...v, ...(note ? {} : { pass }), kind, name: v.name || hostOf(v.url) || v.url })) return 'It could not be saved.';
       toast(note ? 'Note saved' : 'Password saved');
     },
     onDelete: was ? async () => {
@@ -358,6 +397,7 @@ function editItem(kind, was, opener = document.activeElement) {
       return true;
     } : null,
   });
+  forgetOnClose();
 }
 // Delete asks first. Says whether the item was deleted.
 async function deleteItem(x) {
@@ -380,22 +420,24 @@ async function showItem(x) {
   const id = 'vault-item-' + x.id;
   if (shown.has(id)) { hide(id); return; }
   const y = now(x); if (!y || !await askFirst('Show')) return;
-  secrets.set(id, y.pass || ''); showFor(id);
+  secrets.set(id, y.pass || ''); showFor(id, 'Password');
 }
 async function editRow(x) { const opener = document.activeElement, y = now(x); if (y && await askFirst('Edit')) editItem(y.kind, y, opener); }
-function itemRow(x) {
-  const id = 'vault-item-' + x.id, name = nameOf(x);
-  secrets.set(id, x.kind === 'note' ? '' : x.pass || '');
+// A row and its buttons hold no password, note or code of the item (they go only into what Show shows): Copy, Show and
+// Edit take the item as it is kept when they are used (now), so that a row left in the page keeps no secret.
+function itemRow({ pass, note, totp, ...x }) {
+  const id = 'vault-item-' + x.id, name = nameOf(x), hasPass = !!pass;
+  secrets.set(id, x.kind === 'note' ? '' : pass || '');
   if (x.kind === 'note') {
     return { key: x.id, name, detail: 'Note', data: { words: wordsOf(name, 'note') },
-      actions: [{ label: 'Copy', ariaLabel: `Copy the note ${name}`, disabled: !x.note, run: () => copyItem(x) }],
+      actions: [{ label: 'Copy', ariaLabel: `Copy the note ${name}`, disabled: !note, run: () => copyItem(x) }],
       menu: () => [{ label: 'Edit', run: () => editRow(x) }, { label: 'Delete', danger: true, run: () => deleteRow(x) }] };
   }
   return { key: x.id, name, detail: x.user || 'No username', data: { words: wordsOf(name, x.user, hostOf(x.url)) },
-    actions: [{ label: 'Copy password', ariaLabel: `Copy password of ${name}`, disabled: !x.pass, run: () => copyItem(x) }],
+    actions: [{ label: 'Copy password', ariaLabel: `Copy password of ${name}`, disabled: !hasPass, run: () => copyItem(x) }],
     menu: () => [
       ...(x.user ? [{ label: 'Copy username', run: () => copy(x.user, 'Username copied') }] : []),
-      ...(x.pass ? [{ label: shown.has(id) ? 'Hide password' : 'Show password', run: () => showItem(x) }] : []),
+      ...(hasPass ? [{ label: shown.has(id) ? 'Hide password' : 'Show password', run: () => showItem(x) }] : []),
       { label: 'Edit', run: () => editRow(x) },
       ...(siteOf(x.url) ? [{ label: 'Open website', run: () => openSite(x.url) }] : []),
       { label: 'Delete', danger: true, run: () => deleteRow(x) },
@@ -443,12 +485,12 @@ function switchRow(k, desc, off) {
   const s = SETTING[k], sw = switchEl({ id: s.el.id, checked: opt(k), disabled: off, onChange: v => saveSetting(s, v) });
   return settingRow({ name: s.label, desc, control: sw }).row;
 }
+// The switch of the warning before a password is sent (warnSend) joins these once a message is checked for one.
 function safetySection() {
   const sec = settingSection({ id: 'vaultSafety', title: 'Safety' });
   sec.append(
     switchRow('askPassphrase', S.lock ? 'Once typed, it is not asked again for 5 minutes.' : 'Once encryption is on. Once typed, it is not asked again for 5 minutes.', !S.lock),
-    switchRow('clearClipboard', 'After 30 seconds.'),
-    switchRow('warnSend', ''),
+    switchRow('clearClipboard', navigator.clipboard ? 'After 30 seconds.' : `After 30 seconds, on an https address. ${NO_CLEAR}`),
     settingRow({ name: 'Where they are kept', desc: whereText(), control: { label: 'Security', id: 'vaultWhere', run: () => openSettingsAt('lockRow') } }).row);
   return sec;
 }
@@ -464,4 +506,4 @@ function fillPasswords(box) {
 // a way to a key, a password or a switch finds the page before it is drawn.
 export const vaultSettings = { box: 'setVault', holds: [/^vault-key-/, 'vaultSearch', 'ss-vaultKeys'], fill: fillKeys };
 export const passwordsSettings = { box: 'setPasswords', fill: fillPasswords,
-  holds: [/^vault-item-/, 'vaultAdd', 'vaultEncrypt', 'vaultAskPass', 'vaultClearClip', 'vaultWarnSend', 'vaultWhere', 'ss-vaultItems', 'ss-vaultSafety'] };
+  holds: [/^vault-item-/, 'vaultAdd', 'vaultEncrypt', 'vaultAskPass', 'vaultClearClip', 'vaultWhere', 'ss-vaultItems', 'ss-vaultSafety'] };

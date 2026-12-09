@@ -160,6 +160,9 @@ function mineRow(p) {
   const n = notes.get(p); if (n) setStatus(status, ...n);
   return row;
 }
+// What Remove of a service is called: with Claude included on this site, Remove of the Anthropic key leaves Claude in
+// use, so it says that only the key goes. Passwords & keys calls it the same.
+export const removeLabel = p => p === 'anthropic' && claude.state === 'found' ? 'Remove my key' : 'Remove';
 // The lines of a service's menu. A destructive line comes last and asks first (ui/controls.js rowMenu). A service whose
 // key Sleutel keeps has a row in Passwords & keys as well, where the key can be copied: Show in Passwords & keys goes
 // there (a service without a key of its own has no row there).
@@ -168,10 +171,10 @@ function menuOf(p) {
   const inVault = (p === 'local' ? S.localKey : S.keys[p]) ? [{ label: 'Show in Passwords & keys', run: () => openSettingsAt('vault-key-' + p) }] : [];
   if (p === 'local') return [{ label: 'Change address', run: () => openSettingsAt('fLocal') }, ...inVault, { label: 'Turn off', danger: true, run: turnOff }];
   if (P.own) return [{ label: 'Change address', run: () => editOwn(p, 'address') }, { label: S.keys[p] ? 'Replace key' : 'Add a key', run: () => editOwn(p, 'key') },
-    ...inVault, { label: 'Remove', danger: true, run: () => removeOwn(p) }];
+    ...inVault, { label: removeLabel(p), danger: true, run: () => removeOwn(p) }];
   if (included && !S.keys.anthropic) return [{ label: 'Use my own key', run: () => replaceKey(p) }];
   return [{ label: 'Replace key', run: () => replaceKey(p) }, { label: 'Show key', run: () => showKey(p) }, ...inVault,
-    { label: included ? 'Remove my key' : 'Remove', danger: true, run: () => removeService(p) }];
+    { label: removeLabel(p), danger: true, run: () => removeService(p) }];
 }
 // Replace key: where the key of the service is typed, focused, so that what is pasted takes its place: its key field
 // with the key selected, or the field under the row of an added AI. Passwords & keys replaces a key this way too.

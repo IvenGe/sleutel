@@ -1,8 +1,10 @@
 'use strict';
 // Settings › Passwords & keys (features/vault.js): the keys Sleutel uses, with where each is used, Copy, Show for 20
 // seconds, and Replace and Remove as Models & keys does them; the saved passwords and notes, which exist only with
-// encryption on; the search over the page; the passphrase asked before a password shows, when that is switched on; and
-// a password that reaches another device of the same person. With a Sleutel of its own (see lib.js):
+// encryption on, are kept as typed and left in no field once their editor closed or Sleutel is locked; the search over
+// the page; the passphrase asked before a password shows, when that is switched on, and the clipboard emptied after a
+// copy; a password that reaches another device of the same person; and the passwords deleted everywhere when
+// encryption is turned off. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/vault.test.js
 // The tests build on each other in this order: the first finds encryption off, the second turns it on. Device A keeps
 // the clock of its page in the test's hand (20 seconds, 30 seconds and 5 minutes go by at once); device B stays in the
@@ -77,7 +79,14 @@ async function addFromMenu(line) {
 const items = (u = ui) => u.sl(async () => (await import('/app/core/passwords.js')).listItems().map(({ updatedAt, ...x }) => x));
 const put = item => S(async item => { const P = await import('/app/core/passwords.js'), kept = P.putItem(item); if (!kept) throw new Error('not kept'); return kept.id; }, item);
 const switches = () => page.$$eval('#setPasswords .switch', s => s.map(x => [x.id, x.checked, x.disabled]));
-const whereKept = () => page.evaluate(() => document.getElementById('vaultWhere').closest('.set-row').querySelector('.set-row-desc').textContent);
+// The line under the row of a control, by the control's id.
+const descOf = id => page.evaluate(i => document.getElementById(i).closest('.set-row').querySelector('.set-row-desc').textContent, id);
+const whereKept = () => descOf('vaultWhere');
+// The fields of a page that hold text (by id), and whether its markup holds it.
+const holding = (text, p = page) => p.evaluate(t => ({ fields: [...document.querySelectorAll('input, textarea')].filter(f => f.value.includes(t)).map(f => f.id || f.tagName),
+  markup: document.documentElement.outerHTML.includes(t) }), text);
+// All this browser keeps of the page, as one text.
+const kept = (u = ui) => u.sl(() => Object.keys(localStorage).map(k => localStorage.getItem(k)).join('\n'));
 
 /* ================= the tests ================= */
 
@@ -89,8 +98,10 @@ test('without encryption the page asks for it and keeps no password', async () =
   assert.equal(await page.locator('#vaultEncrypt').innerText(), 'Encrypt with a passphrase');
   assert.equal(await page.locator('#vaultAdd').count(), 0, 'there is no way to add a password');
   assert.equal(await head('vaultItems'), 'Saved passwords');
-  // Safety: the passphrase switch waits for encryption; the warning is on, as it comes.
-  assert.deepEqual(await switches(), [['vaultAskPass', false, true], ['vaultClearClip', false, false], ['vaultWarnSend', true, false]]);
+  // Safety: the passphrase switch waits for encryption. No switch promises a warning before a password is sent while no
+  // message is checked for one.
+  assert.deepEqual(await switches(), [['vaultAskPass', false, true], ['vaultClearClip', false, false]]);
+  assert.ok(!(await page.evaluate(() => document.getElementById('setPasswords').innerText)).includes('Warn before sending'));
   assert.equal(await whereKept(), 'Nowhere yet: once encryption is on, in this browser and on your Sleutel server, encrypted with your passphrase. Never sent to an AI service.');
   assert.equal(await S(() => window.__sl.S.vaultOpts), undefined, 'the switches are only kept once one is used');
   // Nothing keeps a password without encryption, also when it is asked of core/passwords.js itself.
@@ -150,9 +161,12 @@ test('with encryption on: add a password, copy it (toast), show it for 20 s, edi
   await toastAfter('Username copied', () => fromMenu('example.com', 'Copy username'));
   assert.deepEqual((await copied()).pop(), 'alex@example.com');
 
-  // Show password: in its row for 20 seconds, or until Hide password.
-  await fromMenu('example.com', 'Show password');
+  // Show password: in its row for 20 seconds, or until Hide password. A toast says so once; the password itself is no
+  // live region, which a screen reader would read out again each time the row is drawn anew.
+  await toastAfter('Password shown for 20 seconds', () => fromMenu('example.com', 'Show password'));
   assert.equal(await shownIn(row), 'zq-made-up-pass-1');
+  assert.deepEqual(await page.$eval(`#${row} .vault-shown`, c => [c.getAttribute('role'), c.getAttribute('aria-live'), !!c.closest('[aria-live], [role=status], [role=alert]')]),
+    [null, null, false]);
   assert.ok((await menuOf('example.com')).includes('Hide password'));
   await ui.ctx.clock.fastForward(15000);
   assert.equal(await shownIn(row), 'zq-made-up-pass-1', 'still there after 15 seconds');
@@ -223,6 +237,57 @@ test('with encryption on: add a password, copy it (toast), show it for 20 s, edi
   await closeSettings();
 });
 
+test('a password is kept as it was typed, and no field holds it once its editor closed or Sleutel is locked', async () => {
+  const spaced = '  zq-made-up spaced pass  ', inner = spaced.trim(), copyBtn = () => page.getByRole('button', { name: 'Copy password of spaces.example.com', exact: true });
+  const noField = () => page.waitForFunction(t => ![...document.querySelectorAll('input, textarea')].some(f => f.value.includes(t)), inner);
+  const editorClosed = () => page.waitForFunction(() => !document.getElementById('editor').open);
+  await openVault();
+  // Spaces at either end are part of a password: it is saved and copied with them.
+  await addFromMenu('Add a password');
+  await page.fill('#ed-name', 'spaces.example.com'); await page.fill('#ed-user', 'alex@example.com'); await page.fill('#ed-pass', spaced);
+  await toastAfter('Password saved', () => page.click('#edSave'));
+  const [x] = await items();
+  assert.deepEqual([x.name, x.user, x.pass], ['spaces.example.com', 'alex@example.com', spaced]);
+  await noField();                                     // the editor closed with it, and keeps none of it
+  await toastAfter('Password copied', () => copyBtn().click());
+  assert.equal((await copied()).pop(), spaced);
+  // A password of spaces only is none; the editor cancelled keeps nothing either.
+  await fromMenu('spaces.example.com', 'Edit'); await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-pass', '   ');
+  await page.click('#edSave');
+  assert.equal(await page.textContent('#ed-pass-err'), 'Fill in the password.');
+  await page.click('#edCancel');
+  assert.deepEqual(await question(), ['Discard your changes?', 'What you typed in this dialog is lost.']);
+  await page.click('#cfYes');
+  await editorClosed();
+  assert.equal((await items())[0].pass, spaced, 'nothing was saved');
+  // Edit of the username alone: the password stays as it was, spaces and all.
+  await fromMenu('spaces.example.com', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.equal(await page.inputValue('#ed-pass'), spaced);
+  await page.fill('#ed-user', 'sam@example.com');
+  await toastAfter('Password saved', () => page.click('#edSave'));
+  assert.deepEqual((await items()).map(i => [i.user, i.pass]), [['sam@example.com', spaced]]);
+  await noField();
+  await toastAfter('Password copied', () => copyBtn().click());
+  assert.equal((await copied()).pop(), spaced);
+  // Opened and closed without a change, the editor leaves nothing behind; then Lock now leaves no trace of it in the
+  // page, in a field or in its text. Unlocked, it is there as it was.
+  await fromMenu('spaces.example.com', 'Edit'); await page.waitForSelector('#editor[open]');
+  assert.equal(await page.inputValue('#ed-pass'), spaced);
+  await page.click('#edCancel');
+  await editorClosed();
+  await noField();
+  await page.evaluate(() => window.__sl.openSettingsTab('security'));
+  await page.getByRole('button', { name: 'Lock now', exact: true }).click();
+  await page.waitForSelector('#unlock[open]');
+  assert.deepEqual(await holding(inner), { fields: [], markup: false });
+  assert.ok(!(await kept()).includes(inner), 'nor readable in this browser');
+  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+  assert.deepEqual((await items()).map(i => i.pass), [spaced]);
+  assert.equal(await S(async id => (await import('/app/core/passwords.js')).dropItem(id), x.id), true);
+});
+
 test('the keys Sleutel uses are listed with where they are used, and Replace opens Models & keys at the field', async () => {
   await S(() => {
     const s = window.__sl.S; s.keys.openai = 'sk-test-openai-made-up-a1b2'; s.keys.deepseek = 'sk-test-deepseek-made-up-c3d4'; s.localKey = 'local-made-up-key-e5f6';
@@ -248,8 +313,8 @@ test('the keys Sleutel uses are listed with where they are used, and Replace ope
   assert.deepEqual(await menuOf('Local model'), ['Show', 'Replace']);
   assert.deepEqual(await menuOf('github connector'), ['Show', 'Replace']);
 
-  // Show: the whole key in its row, for 20 seconds.
-  await fromMenu('OpenAI', 'Show');
+  // Show: the whole key in its row, for 20 seconds, as a toast says.
+  await toastAfter('Key shown for 20 seconds', () => fromMenu('OpenAI', 'Show'));
   assert.equal(await shownIn('vault-key-openai'), 'sk-test-openai-made-up-a1b2');
   assert.equal((await menuOf('OpenAI'))[0], 'Hide');
   await ui.ctx.clock.fastForward(21000);
@@ -273,6 +338,8 @@ test('the keys Sleutel uses are listed with where they are used, and Replace ope
   assert.deepEqual(await page.evaluate(() => { const f = document.activeElement; return [f.selectionStart, f.selectionEnd]; }), [0, 22]);
   await page.click('#edCancel');
   await focusOn('#vault-key-connector-gh1-more');
+  // Closed, the editor keeps no token in its field (Lock now empties only the fields of Settings).
+  await page.waitForFunction(t => ![...document.querySelectorAll('input, textarea')].some(f => f.value.includes(t)), 'tok-made-up-1234567890');
 
   // Remove asks what Models & keys asks; the focus goes to the row that took its place.
   await fromMenu('DeepSeek', 'Remove');
@@ -282,6 +349,19 @@ test('the keys Sleutel uses are listed with where they are used, and Replace ope
   await focusOn('#vault-key-local-more');
   assert.equal(await head('vaultKeys'), 'Keys Sleutel uses (3)');
   assert.equal(await S(() => window.__sl.S.keys.deepseek), undefined);
+
+  // With Claude included on this site, Remove of the Anthropic key has the name Models & keys gives it: only the key
+  // goes, Claude stays.
+  await page.waitForFunction(() => window.__sl.claude.state !== 'asking', null, { timeout: 20000 });
+  assert.equal(await S(() => window.__sl.claude.state), 'found');
+  await S(() => { window.__sl.S.keys.anthropic = 'sk-ant-test-made-up-key-9z8y'; window.__sl.saveSettings(); return window.__sl.refreshPart('setVault'); });
+  await page.waitForSelector('#vault-key-anthropic');
+  assert.deepEqual(await menuOf('Anthropic'), ['Show', 'Replace', 'Remove my key']);
+  await fromMenu('Anthropic', 'Remove my key');
+  assert.deepEqual(await question(), ['Remove your Anthropic key?', 'Your own key is removed from Sleutel; Claude stays included on this site. Your chats stay as they are.']);
+  await toastAfter('Anthropic key removed', () => page.click('#cfYes'));
+  await page.waitForFunction(() => !document.getElementById('vault-key-anthropic'));
+  assert.equal(await head('vaultKeys'), 'Keys Sleutel uses (3)');
   await closeSettings();
 });
 
@@ -354,6 +434,22 @@ test('the passphrase is asked before showing when that is on', async () => {
   await ui.ctx.clock.fastForward(2000);
   await page.waitForFunction(() => window.__copied[window.__copied.length - 1] === '');
   assert.deepEqual(await S(() => window.__sl.S.vaultOpts), { askPassphrase: true, clearClipboard: true });
+  // A copy made after the switch went off is not emptied by the timer of a copy made before.
+  await toastAfter('Password copied', () => copy.click());
+  await page.uncheck('#vaultClearClip');
+  await toastAfter('Username copied', () => fromMenu('shop.example.com', 'Copy username'));
+  await ui.ctx.clock.fastForward(31000);
+  assert.deepEqual((await copied()).slice(-2), ['zq-made-up-pass-2', 'alex@example.com'], 'the later copy stays');
+  // On an address without https the browser gives the page no clipboard: Copy still works, the old way, and the switch
+  // and the toast say that the clipboard cannot be emptied there.
+  await page.check('#vaultClearClip');
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }));
+  await S(() => window.__sl.refreshPart('setPasswords'));
+  assert.equal(await descOf('vaultClearClip'), 'After 30 seconds, on an https address. On this address the clipboard cannot be cleared.');
+  await toastAfter('Password copied. On this address the clipboard cannot be cleared.', () => copy.click());
+  await page.evaluate(() => { delete navigator.clipboard; });
+  await S(() => window.__sl.refreshPart('setPasswords'));
+  assert.equal(await descOf('vaultClearClip'), 'After 30 seconds.');
   await page.uncheck('#vaultAskPass'); await page.uncheck('#vaultClearClip');
   await closeSettings();
 });
@@ -406,6 +502,37 @@ test('a password added on one device shows on the other after a pull', async () 
   assert.equal(await b.page.evaluate(() => document.getElementById('ss-vaultItems').textContent), 'Saved passwords (2)');
   assert.deepEqual((await items(b)).map(x => x.pass).sort(), ['zq-made-up-pass-2', 'zq-made-up-pass-3']);
   await closeSettings(b.page); await closeSettings();
+});
+
+// Saved passwords are only kept encrypted, so turning encryption off deletes them: here at once, and on the other device
+// when it takes the settings without a lock. This needs two lines in ui/lock.js (turnLockOff), which this package does
+// not own: they are in its report under "Lines for the merge".
+test('turning encryption off with saved passwords says how many go, and deletes them here and on the other device', {
+  todo: 'needs the lines for turnLockOff in ui/lock.js (report of vault-page, "Lines for the merge"): until then the passwords stay in memory here',
+}, async () => {
+  assert.deepEqual([(await items()).length, (await items(b)).length], [2, 2]);
+  await S(() => window.__sl.openSettingsTab('security'));
+  await page.getByRole('button', { name: 'Turn encryption off', exact: true }).click();
+  assert.deepEqual(await question(), ['Turn encryption off?',
+    'Your 2 saved passwords are deleted on all your devices, because they are only kept encrypted. Your chats and keys will be stored readable again on this device.']);
+  assert.equal(await page.textContent('#cfYes'), 'Delete passwords and turn off');
+  await toastAfter('Encryption is off', () => page.click('#cfYes'));
+  // Gone at once, from memory and from this browser.
+  assert.equal(await S(() => 'passwords' in window.__sl.S), false);
+  assert.ok(!(await kept()).includes('zq-made-up'));
+  // B takes the settings without a lock at its pull, and its passwords go with them.
+  await S(() => window.__sl.sync.push());
+  await until('encryption off on B', async () => { await b.sl(() => window.__sl.sync.pull()); return !(await b.sl(() => !!window.__sl.S.lock)); });
+  assert.deepEqual([await items(b), await b.sl(() => 'passwords' in window.__sl.S)], [[], false]);
+  assert.ok(!(await kept(b)).includes('zq-made-up'));
+  // Encryption turned on again here brings none of them back.
+  await openVault();
+  await page.click('#vaultEncrypt'); await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+  await toastAfter('Encryption is on', () => page.click('#edSave'));
+  await focusOn('#vaultAdd');
+  assert.deepEqual([await items(), await head('vaultItems')], [[], 'Saved passwords (0)']);
+  await closeSettings();
 });
 
 test('the pages logged no errors', () => {
