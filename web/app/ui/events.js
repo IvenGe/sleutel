@@ -15,6 +15,7 @@ import { autosize } from './composer.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
 import { bindStaticFields, closeSettingsDialog, openKeyFor, openSettingsHome, settingsClosed } from './settings.js';
+import { moreFold, settingRow } from './controls.js';
 
 export const input = $('input');
 // The buttons and boxes of the page itself, part by part. A feature wires its own controls (the plan button, the
@@ -46,12 +47,33 @@ function wireChatData() {
   $('importBtn').addEventListener('click', () => $('importFile').click());
   $('importFile').addEventListener('change', e => { if (e.target.files[0]) importChats(e.target.files[0]); e.target.value = ''; });
   $('wipeBtn').addEventListener('click', async () => {
-    const saved = app.chats.filter(c => !c.private);
-    if (!saved.length) { toast('There are no chats to delete'); return; }
-    if (!(await confirmDialog('Delete all chats?', `All ${saved.length} chats will be removed ${SYNC.on() ? 'from all your devices' : 'from this browser'}. This can't be undone. Export them first if you want a copy.`, 'Delete all chats'))) return;
+    const n = app.chats.filter(c => !c.private).length;
+    if (!n) { toast('There are no chats to delete'); return; }
+    if (!(await confirmDialog('Delete all chats?', `${wipeText(n)} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
     if (app.streaming) app.streaming.controller.abort();
     app.chats = []; app.currentId = null; saveChats(); renderAll(); toast('All chats deleted');
   });
+  chatRows();
+}
+// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices. This can't be undone.'
+const wipeText = n => `Removes ${n === 1 ? 'your one chat' : n ? `all ${n} chats` : 'all your chats'} ${SYNC.on() ? 'from all your devices' : 'from this browser'}. This can't be undone.`;
+// Settings › Data controls › Your chats. index.html holds the buttons, so that the page data finds the block by
+// #exportBtn and the listeners above stay; here they become rows, with the help in a fold.
+function chatRows() {
+  const block = $('exportBtn').closest('[data-part]');
+  const rows = [
+    settingRow({ name: 'Export chats', desc: 'A .json file with your projects and saved chats; private chats are left out.', control: $('exportBtn') }),
+    settingRow({ name: 'Import chats', desc: 'Adds the chats and projects of an export that are not here yet.', control: $('importBtn') }),
+    settingRow({ name: 'Delete all chats', desc: wipeText(0), control: $('wipeBtn'), danger: true }),
+  ].map(r => r.row);
+  rows[1].querySelector('.set-row-ctl').appendChild($('importFile'));       // the file picker of Import: out of sight, and named by its id
+  const help = moreFold($('chatsHelp'));
+  block.textContent = ''; block.append(...rows, help);
+  // The line of Delete all says how many chats it removes. Whatever changes the chats (a sync, an import, a chat
+  // deleted from a list in Settings) draws the list in the sidebar again, and the line follows that list.
+  const paint = () => { $('wipeBtn-d').textContent = wipeText(app.chats.filter(c => !c.private).length); };
+  new MutationObserver(paint).observe($('chatList'), { childList: true });
+  paint();
 }
 function wirePanel() { $('pnClose').addEventListener('click', () => $('panel').close()); }
 // The account: sync now, and signing out.
@@ -61,6 +83,18 @@ function wireAccount() {
     if (!(await confirmDialog('Sign out?', 'Your chats stay on your Sleutel server. This browser forgets its copy and your API keys, and you sign in again with your e-mail next time.', 'Sign out'))) return;
     SYNC.signOut();
   });
+  accountRows();
+}
+// Settings › Account. index.html holds the controls, so that the page data finds the block by #acctField; here they
+// become rows: the e-mail with the state of sync (ui/syncstate.js) and Sync now, and Sign out. ui/settings.js writes
+// the e-mail and the help, which goes in a fold.
+function accountRows() {
+  const block = $('acctField');
+  const rows = [
+    settingRow({ name: $('acctMail'), desc: $('syncState'), control: $('syncNow') }),
+    settingRow({ name: 'Sign out', desc: 'This browser forgets its copy and your keys; your chats stay on the server.', control: $('signOut'), danger: true }),
+  ].map(r => r.row), help = moreFold($('acctHelp'));
+  block.textContent = ''; block.append(...rows, help);
 }
 // The message box and the buttons next to it.
 function wireComposer() {

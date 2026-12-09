@@ -122,7 +122,7 @@ test('groupChats: a search gives one group with a count, archived chats among th
   const { groupChats } = await load();
   const a = chat('a', 'A', 1, [], { pinned: true }), c = chat('c', 'C', 3, [], { archived: true });
   const r = groupChats([c, a], { searching: true, labelFilter: null, showArchived: false, inProject: { name: 'Trip' } });
-  assert.deepStrictEqual(r.groups.map(([name, items]) => [name, items.map(x => x.id)]), [['2 results', ['c', 'a']]]);
+  assert.deepStrictEqual(r.groups.map(([name, items]) => [name, items.map(x => x.id)]), [['2 results in Trip', ['c', 'a']]], 'a search in a project says so');
   assert.deepStrictEqual(groupChats([a], { searching: true, labelFilter: null, showArchived: true, inProject: null }).groups[0][0], '1 result');
   assert.deepStrictEqual(groupChats([], { searching: true, labelFilter: null, showArchived: true, inProject: null }).groups, []);
 });

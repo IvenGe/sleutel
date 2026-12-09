@@ -5,11 +5,11 @@ import { S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { pbtn } from '../ui/panel.js';
+import { sectionHead, settingList } from '../ui/controls.js';
 import { modelName } from '../chat/models.js';
 import { copyText } from '../files/save.js';
 import { stripMemory } from './memory.js';
-import { openSettingsAt, refreshTab } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 
 export let shares = [];
 export const sharesOf = id => shares.filter(x => x.chatId === id);
@@ -32,30 +32,55 @@ export async function shareChat(c) {
 // The / command that shares the open chat. A private chat is never shared.
 export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
+// Says whether every link stopped working: false when the server could not be reached.
 export async function unshare(list) {
   for (const x of list) {
     // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
-    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return; } }
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return false; } }
     shares = shares.filter(y => y.id !== x.id);
   }
   toast('Sharing stopped. The link no longer works.');
+  return true;
+}
+// Stopping is asked first, from the menu of the chat and from Settings alike: whoever has the link loses it at once.
+async function stopSharing(title, list) {
+  const text = list.length > 1 ? `Its ${list.length} links stop working. The chat stays.` : 'The link stops working. The chat stays.';
+  return (await confirmDialog(`Stop sharing “${title || 'Chat'}”?`, text, 'Stop sharing')) && unshare(list);
 }
 // For the menu of a chat in the list (a list that main.js gives to ui/sidebar.js): share the chat with a link, and
 // stop sharing it once it has one. A private chat is never shared.
 export const shareEntries = c => [...(c.private ? [] : [{ label: 'Share link', icon: I.share, run: () => shareChat(c) }]),
-  ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => unshare(sharesOf(c.id)) }] : [])];
+  ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => stopSharing(c.title, sharesOf(c.id)) }] : [])];
 export function openShares() { openSettingsAt(sharesSettings.box); }
 // What this feature has in Settings (Data controls › Shared links): a box filled by fillShares every time its page is shown.
 export const sharesSettings = { box: 'setShares', fill: fillShares };
-export async function fillShares(body) {
-  body.textContent = '';
-  if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }
-  await loadShares(); body.textContent = '';
-  const p = el('p', 'pn-note'); p.textContent = shares.length ? 'Anyone with one of these links can read that chat. Stop sharing to make a link stop working.' : 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).'; body.appendChild(p);
-  shares.slice().reverse().forEach(x => {
-    const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
-    b.textContent = x.title || 'Chat'; s.textContent = `${new Date(x.at).toLocaleDateString()} · ${shareUrl(x)}`; main.append(b, s);
-    acts.append(pbtn('Copy link', () => { copyText(shareUrl(x), null); toast('Link copied'); }), pbtn('Stop sharing', async () => { await unshare([x]); refreshTab(); }, 'btn btn-danger'));
-    row.append(main, acts); body.appendChild(row);
-  });
+// The day a link was made, as '3 March' (with the year when it is not this year).
+export const dayOf = t => { const d = new Date(t); return d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+// A link opens the public page in a tab of its own, to see what others see.
+function detailOf(x) {
+  const s = el('span'), a = el('a'); a.href = shareUrl(x); a.target = '_blank'; a.rel = 'noopener'; a.textContent = shareUrl(x);
+  s.append(`shared on ${dayOf(x.at)} · `, a);
+  return s;
+}
+// After Stop sharing its row is gone: the focus goes to the row that took its place, or to the heading of the section.
+function focusAfter(box) {
+  const to = box.querySelector('.pn-row .btn') || document.getElementById('ss-setShares');
+  if (!to) return;
+  if (!to.matches('button')) to.tabIndex = -1;
+  to.focus();
+}
+// The list waits for the server's list of links, so that a link made on another device is in it too. Meanwhile the
+// list that was drawn last stays.
+export async function fillShares(box) {
+  if (SYNC.on()) await loadShares();
+  box.textContent = '';
+  sectionHead(box, { count: SYNC.on() && shares.length ? shares.length : null });
+  if (!SYNC.on()) { box.appendChild(settingList({ id: 'setShares', empty: 'Sharing needs the Sleutel server: open Sleutel through its own web address.' })); return; }
+  if (shares.length) { const p = el('p', 'data-note'); p.textContent = 'Anyone with one of these links can read that chat.'; box.appendChild(p); }
+  const rows = shares.slice().reverse().map(x => ({ key: x.id, name: x.title || 'Chat', detail: detailOf(x), actions: [
+    { label: 'Copy link', run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
+    { label: 'Stop sharing', danger: true, run: async () => { if (await stopSharing(x.title, [x])) { await refreshPart(sharesSettings.box); focusAfter(box); } } },
+  ] }));
+  box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
+    empty: 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' }));
 }

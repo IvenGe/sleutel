@@ -905,7 +905,18 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 
 /* ==== data ==== */
-
+/* Account: the state of sync is the line under the e-mail, in the size of a row's line and its colour (a problem keeps
+   its own colour). Data controls: the line above the shared links, and the address of a link. */
+#acctField .sync-state{font-size:inherit}
+#acctField .sync-state:not(.bad){color:inherit}
+.data-note{margin:10px 0 0;font-size:13px;line-height:1.45;color:var(--muted);max-width:62ch}
+#setShares .pn-main a{color:var(--accent);text-underline-offset:3px;overflow-wrap:anywhere}
+/* On a phone a shared link takes two lines, as the lists of the computer do: the chat and its address over the whole
+   width, Copy link and Stop sharing under it, so that the buttons do not squeeze the address. */
+@media (max-width:560px){
+  #setShares .set-list .pn-row{grid-template-columns:minmax(0,1fr);grid-template-areas:'main' 'acts';row-gap:6px}
+  #setShares .set-list .pn-acts{justify-content:flex-start}
+}
 
 /* ==== replies ==== */
 
@@ -992,11 +1003,12 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
     <div class="set-wrap">
     <nav id="setTabs" class="set-tabs" aria-label="Settings pages"></nav>
     <div class="set-body" id="setBody">
-      <div class="field" id="acctField" data-part="acctField" hidden>
-        <span class="label">Account</span>
-        <div class="acct-row"><span class="acct-mail" id="acctMail"></span><span class="sync-state" id="syncState"></span></div>
-        <p class="help">Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Sign in with the same e-mail address on another device and everything is there.</p>
-        <div class="btn-row"><button class="btn" id="syncNow" type="button">Sync now</button><button class="btn" id="signOut" type="button">Sign out</button></div>
+      <!-- Account: the e-mail with the state of sync, Sync now, Sign out and the help, which ui/events.js draws as rows. -->
+      <div class="set-rows" id="acctField" data-part="acctField" hidden>
+        <span class="acct-mail" id="acctMail"></span><span class="sync-state" id="syncState"></span>
+        <button class="btn btn-small" id="syncNow" type="button">Sync now</button>
+        <button class="btn btn-small btn-danger" id="signOut" type="button">Sign out</button>
+        <p id="acctHelp">Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Sign in with the same e-mail address on another device and everything is there.</p>
       </div>
       <!-- Models & keys: the key fields of the built-in services (ui/settings.js buildKeyBlocks) and the controls of the local
            model, which ui/settings.js wireKeyFields draws as rows of the page. -->
@@ -1036,15 +1048,14 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         <div class="btn-row" id="lockRow"></div>
         <p class="help" id="lockHelp"></p>
       </div>
-      <div class="field" data-part="exportBtn">
-        <span class="label">Your chats</span>
-        <div class="btn-row">
-          <button class="btn" id="exportBtn" type="button">Export chats</button>
-          <button class="btn" id="importBtn" type="button">Import chats</button>
-          <button class="btn btn-danger" id="wipeBtn" type="button">Delete all chats</button>
-        </div>
+      <!-- Data controls › Your chats: Export, Import (with its file picker), Delete all and the help, which ui/events.js
+           draws as rows. -->
+      <div class="set-rows" data-part="exportBtn">
+        <button class="btn btn-small" id="exportBtn" type="button" aria-label="Export chats">Export</button>
+        <button class="btn btn-small" id="importBtn" type="button" aria-label="Import chats">Import</button>
         <input type="file" id="importFile" accept="application/json,.json" hidden>
-        <p class="help" id="chatsHelp">Chats are stored only in this browser. Export them to keep a backup or move to another device.</p>
+        <button class="btn btn-small btn-danger" id="wipeBtn" type="button" aria-label="Delete all chats">Delete all</button>
+        <p id="chatsHelp">Chats are stored only in this browser. Export them to keep a backup or move to another device.</p>
       </div>
     </div>
     </div>

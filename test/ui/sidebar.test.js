@@ -583,7 +583,7 @@ test('names and messages are shown as text in the results, never as HTML', async
   assert.equal(await found.locator('i, b, u').count(), 0);
 });
 
-test('search marks the word that was found, also in Korean and when an accent is a character of its own', { todo: 'the place of the word is looked up in the text without accents, which is longer or shorter than the text itself' }, async () => {
+test('search marks the word that was found, also in Korean and when an accent is a character of its own', async () => {
   await say('say: Answer for Seoul, 서울 여행 계획 for next year'); await titled('Seoul');
   await ui.page.click('#newChat'); await say('say: Answer for Cafe, we met Ame\u0301lie at the station'); await titled('Cafe');
   await ui.page.fill('#search', '여행');
@@ -631,8 +631,8 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
   await chat('Roses');
   assert.deepEqual((await sidebar())['Chats in Garden'], ['Roses']);
   assert.equal(await top(), 'Garden / Roses');
-  await ui.page.fill('#search', 'answer');                          // the search looks in this project only
-  assert.deepEqual((await sidebar())['1 result'], ['Roses']);
+  await ui.page.fill('#search', 'answer');                          // the search looks in this project only, and says so
+  assert.deepEqual((await sidebar())['1 result in Garden'], ['Roses']);
   await ui.page.fill('#search', '');
   await link('Garden').click();                                     // the project once more: all chats again
   const names = await listed();
@@ -957,8 +957,17 @@ test('Share link gives a public page with the chat, until sharing is stopped', a
   const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
   assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
   await menu('Zinnias'); assert.deepEqual((await entries()).slice(4, 6), ['Share link', 'Stop sharing']);
-  await choose('Stop sharing'); await toast(/^Sharing stopped\. The link no longer works\.$/);
+  await ui.page.keyboard.press('Escape');
+  // Settings › Data controls lists the link, with its address; Stop sharing there asks first, as in the menu of the chat.
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-data');
+  const link = ui.page.locator('#setShares .pn-row').filter({ hasText: 'Zinnias' });
+  assert.equal(await link.locator('a').getAttribute('href'), new URL('share/' + mine.id, app.url).href);
+  await link.locator('button', { hasText: /^Stop sharing$/ }).click();
+  assert.deepEqual(await question(), { title: 'Stop sharing “Zinnias”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
+  await ui.page.click('#cfYes'); await toast(/^Sharing stopped\. The link no longer works\.$/);
   assert.equal((await fetch(app.url + 'share/' + mine.id)).status, 404);
+  await seen(ui, 'the link to leave the list', () => ![...document.querySelectorAll('#setShares .pn-row')].some(r => /Zinnias/.test(r.textContent)));
+  await ui.page.keyboard.press('Escape');
   await menu('Zinnias'); assert.ok(!(await entries()).includes('Stop sharing'));
 });
 
