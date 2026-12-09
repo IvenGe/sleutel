@@ -6,7 +6,7 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/computer-page.test.js
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
 // The sandbox computer as the server describes it: what it offers, its limits, and the sandboxes of this person.
@@ -377,6 +377,61 @@ test('Running now keeps its list while the page is drawn again with Settings ope
     assert.equal(await running().locator('.list-empty').innerText(), 'No sandboxes right now. One is made when a command runs.');
   } finally {
     release();
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
+test('a log whose answer comes late stays closed when it was closed, and leaves the terminal opened in its place alone', async () => {
+  // The server answers the log once release() is called; answered: that answer is in the page.
+  let release = () => {}, answered = Promise.resolve();
+  const hold = async (path, answer) => {
+    const held = new Promise(r => { release = r; });
+    await page.unroute(path);
+    await page.route(path, async r => { await held; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) }); });
+    answered = page.waitForResponse(r => r.url().includes(path.replace('**', '')));
+  };
+  const panel = () => page.evaluate(() => ({ open: document.getElementById('panel').open, title: document.getElementById('pnTitle').textContent }));
+  const input = '#panel .term-in input';
+  try {
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+    await computer();
+    // Activity log, closed before the server answered.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    assert.deepEqual(await panel(), { open: true, title: 'Sandbox activity' });
+    assert.equal(await page.locator('#pnBody .pn-note').innerText(), 'Loading…');
+    await page.keyboard.press('Escape');
+    release(); await answered; await sleep(300);
+    assert.deepEqual(await panel(), { open: false, title: 'Sandbox activity' });
+    // The setup log of a sandbox, the same.
+    await hold('**/api/sandbox/log', { log: 'set up\n', state: 'done' });
+    await option('Default · sandbox of one chat', 'Setup log');
+    assert.deepEqual(await panel(), { open: true, title: 'Setup log' });
+    await page.keyboard.press('Escape');
+    release(); await answered; await sleep(300);
+    assert.equal((await panel()).open, false);
+    // Activity log closed, and the terminal in its place before the answer: the terminal keeps what was typed and the focus.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    await page.keyboard.press('Escape');
+    await option('Default', 'Terminal');
+    await page.fill(input, 'echo typed before the log answered');
+    release(); await answered; await sleep(300);
+    assert.deepEqual(await panel(), { open: true, title: 'Terminal · Default' });
+    assert.equal(await page.inputValue(input), 'echo typed before the log answered');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true);
+    await page.click('#pnClose');
+    // A log that is still open when the answer comes shows it.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    release(); await answered;
+    await page.locator('#pnBody .pn-note', { hasText: 'Nothing yet.' }).waitFor();
+    assert.deepEqual(await panel(), { open: true, title: 'Sandbox activity' });
+    await page.click('#pnClose');
+  } finally {
+    release();
+    await page.unroute('**/api/sandbox/audit'); await page.unroute('**/api/sandbox/log');
     await playStatus({ ...OFFERS, sandboxes: [] });
     await closeSettings();
   }
