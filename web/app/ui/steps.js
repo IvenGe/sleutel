@@ -5,7 +5,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { reasoningOf } from '../core/chats.js';
-import { liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
+import { holding, liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -54,9 +54,10 @@ function drawAgent(st, { isLive, steps }) {
   return { label: st.who, sub: `${st.model} · ${st.place}`, dot: st.idx, state, says: w[state],
     body: st.text ? textBody(st.text) : st.failed ? textBody(w.note(st)) : null, head: st.rounds > 1 && here[0] === st ? w.round(st.round, here) : '' };
 }
-// The model that writes the final answer once the agents are done.
-function drawFinal(st, { isLive, stopped }) {
-  const w = rowWords('agent-final'), state = isLive ? 'writing' : stopped ? 'stopped' : '';
+// The model that writes the final answer once the agents are done. While a step holds the reply up (a command that
+// waits for an OK) it waits too, as the line above the steps says.
+function drawFinal(st, { isLive, stopped, steps }) {
+  const w = rowWords('agent-final'), state = isLive ? (holding(steps) ? 'waiting' : 'writing') : stopped ? 'stopped' : '';
   return { label: w.label, sub: `${st.model} · ${st.place}`, state, says: state ? w[state] : '' };
 }
 // How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the

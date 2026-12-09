@@ -237,6 +237,19 @@ test('Stop in the head works when it is held down a moment, with the mouse or wi
   }
 });
 
+test('while a command of the final answer waits for an OK, the row of the final answer says it waits too', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 }, sandbox: { on: true, approve: 'always' } } });
+  app.model.script(r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : null);      // the model of the final answer asks to run it
+  await ui.say('run: echo hi');
+  await answer().locator('.cmd-ask').waitFor();
+  assert.match(await head(), /^Waiting for your OK… \d:\d\d$/);
+  assert.deepEqual((await steps()).slice(-2), ['Final answer | Claude Sonnet 5 · Anthropic', 'Wants to run a command | echo hi']);
+  assert.deepEqual((await states()).slice(-2), ['Waiting…', ''], 'not Writing… under Waiting for your OK…');
+  await answer().locator('.steps-head .step-stop').click();
+  await ui.reply(/You stopped this reply/);
+  assert.deepEqual((await states()).slice(-2), ['Stopped', '']);
+});
+
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {
   // without a local model, the agent's menu leads to connecting one
   await fresh({ set: { council: { on: true, rounds: 1 } } });
