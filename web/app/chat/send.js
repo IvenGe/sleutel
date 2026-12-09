@@ -44,7 +44,10 @@ export async function submit() {
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
   const content = app.pendingFiles.map(f => f.block);
   if (text) content.push({ type: 'text', text });
-  chat.messages.push({ role: 'user', content });
+  // A message that was dictated says where the sound went (features/voice.js: 'browser' or 'openai'), for the step of
+  // the privacy mask.
+  const said = text && input.dataset.dictated; delete input.dataset.dictated;
+  chat.messages.push({ role: 'user', content, ...(said ? { dictated: said } : {}) });
   input.value = ''; autosize(); app.pendingFiles = [];
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
@@ -151,8 +154,11 @@ export async function runAssistant(chat, opts = {}) {
       sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }); });
       const now = maskCount(chat);
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
+      // What cannot be masked is said in one line: a connector answers the service directly, dictation went out as sound.
+      const dictated = { browser: "your browser's speech service", openai: 'OpenAI' }[(history[history.length - 1] || {}).dictated];
       st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note].filter(Boolean).join(', ');
+      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note,
+        conns.length ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
       st.done = true; queue();
     }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';

@@ -41,7 +41,7 @@ export function toggleDictation() {
     const r = new SR(), start = inp.value ? inp.value.replace(/\s*$/, ' ') : '';
     r.lang = S.voice.lang || navigator.language || 'nl-BE'; r.interimResults = true; r.continuous = true;
     let done = '';
-    r.onresult = e => { let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; } inp.value = start + done + live; autosize(); };
+    r.onresult = e => { let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; } inp.value = start + done + live; inp.dataset.dictated = 'browser'; autosize(); };
     r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Allow the microphone for this site to speak.' : `Speech recognition stopped (${e.error}).`); };
     r.onend = () => { dictation = null; $('mic').classList.remove('is-on'); inp.focus(); };
     try { r.start(); dictation = r; $('mic').classList.add('is-on'); toast('Listening… tap the microphone again to stop'); } catch { toast('Speech recognition could not start.'); }
@@ -59,7 +59,7 @@ export function toggleDictation() {
         fd.set('model', model);
         try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
           if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
-          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); autosize(); inp.focus(); return;
+          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); inp.dataset.dictated = 'openai'; autosize(); inp.focus(); return;
         } catch (e) { toast(explain(e, 'openai')); return; }
       }
       toast('No speech-to-text model is available on your OpenAI account.');

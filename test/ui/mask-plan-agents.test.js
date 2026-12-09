@@ -1799,4 +1799,27 @@ test('under the mask, while the local model reads what an agent on your computer
     ['Looked for names in what was said | your local model could not be reached, so only the built-in patterns were used', 'Looked for names in what was said']);
 });
 
+test('under the mask, the step says that what your connectors return is not masked', async () => {
+  await fresh({ set: { mask: { on: true }, connectors: [{ id: 'c1', name: 'Files', url: 'https://mcp.example.com/sse', on: true }] } });
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  assert.deepEqual(await steps(), ['Nothing private found to mask | what your connectors return is not masked']);
+});
+
+test('under the mask, the step says that a dictated message went to a speech service as sound', async () => {
+  await fresh({ set: { mask: { on: true } } });
+  // the speech recognition of the browser, as it hands over what it heard
+  await ui.sl(() => { window.SpeechRecognition = class { start() { setTimeout(() => { const heard = [{ transcript: 'say: Hello from my voice.' }]; heard.isFinal = true; this.onresult({ resultIndex: 0, results: [heard] }); this.onend(); }); } stop() {} }; });
+  try {
+    await ui.page.click('#mic');
+    await until(async () => (await ui.page.inputValue('#input')) === 'say: Hello from my voice.', 'the dictated text in the message box');
+    await ui.page.click('#send');
+    await ui.reply(/Hello from my voice\./);
+    assert.deepEqual(await steps(), ["Nothing private found to mask | what you dictated went to your browser's speech service as sound and was not masked"]);
+    await ui.say('say: Typed this time.');
+    await ui.reply(/Typed this time\./);
+    assert.deepEqual(await steps(), ['Nothing private found to mask']);
+  } finally { await ui.sl(() => { delete window.SpeechRecognition; }); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
