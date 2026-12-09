@@ -24,8 +24,11 @@ const KBDB = (() => {
     get: async id => { if (mem.has(id)) return mem.get(id); try { return await tx('readonly', s => s.get(id)); } catch { return undefined; } },
     put: async (id, v) => { try { await tx('readwrite', s => s.put(v, id)); mem.delete(id); } catch { mem.set(id, v); } },
     del: async id => { mem.delete(id); try { await tx('readwrite', s => s.delete(id)); } catch {} },
+    ids: async () => { try { return await tx('readonly', s => s.getAllKeys()); } catch { return null; } },
   };
 })();
+// The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
+export const kbHeld = () => KBDB.ids();
 async function kbUpload(doc) {
   if (!SYNC.on() || SYNC.paused()) return false;
   try { await SYNC.api('PUT', '/kb/' + doc.id, { data: await SYNC.wrap(doc) }); return true; } catch { return false; }

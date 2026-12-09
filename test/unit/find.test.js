@@ -38,6 +38,15 @@ test('markHtml: no more than forty marks', async () => {
   assert.strictEqual((markHtml('a '.repeat(60), ['a']).match(/<mark>/g) || []).length, 40);
 });
 
+test('a Greek word that ends in ς is found and marked, also when it is written in capitals', async () => {
+  const { fold, markHtml, findChats } = await load();
+  assert.strictEqual(fold('ΟΔΟΣ'), fold('οδος'), 'a word-final sigma folds as every other sigma');
+  assert.strictEqual(markHtml('ΟΔΟΣ ΚΑΙ ΣΟΦΙΑ', [fold('οδος')]), '<mark>ΟΔΟΣ</mark> ΚΑΙ ΣΟΦΙΑ');
+  assert.strictEqual(markHtml('η οδός', [fold('ΟΔΟΣ')]), 'η <mark>οδός</mark>');
+  const found = findChats([chat('g', 'Athens', 1, ['ΟΔΟΣ ΚΑΙ ΣΟΦΙΑ'])], 'οδος', textOf);
+  assert.deepStrictEqual([ids(found), found.snips.get('g')], [['g'], '<mark>ΟΔΟΣ</mark> ΚΑΙ ΣΟΦΙΑ']);
+});
+
 test('parseQuery: words to find, and labels written as #label', async () => {
   const { parseQuery } = await load();
   assert.deepStrictEqual(parseQuery('  Nginx  #Work  setup '), { tags: ['work'], terms: ['nginx', 'setup'] });

@@ -63,6 +63,20 @@ async function options(box, name, line) {
 }
 const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? (a.id || a.getAttribute('aria-label') || a.textContent.trim()) : null; });
 const today = () => page.evaluate(() => new Date().toLocaleDateString([], { day: 'numeric', month: 'long' }));
+// Where the focus is in a list of Settings: [the name of its row, the button], or the search with what it says.
+const focusIn = box => page.evaluate(box => {
+  const a = document.activeElement, r = a && a.closest(`#${box} .pn-row`);
+  return r ? [r.querySelector('.pn-main > b').textContent, a.textContent] : a && a.matches(`#${box} .list-search input`) ? ['search', a.value] : [a && (a.id || a.tagName)];
+}, box);
+// A shared link to a chat, made as its menu makes one (the server keeps the copy and the list of links); the page
+// learns of it when it asks the server for the list (Data controls does that when it is shown).
+const share = (id, title) => ui.sl(async ([id, title]) => (await window.__sl.sync.api('POST', '/share', { chat: { id, title, messages: [{ role: 'user', text: 'About ' + title }] } })).id, [id, title]);
+const opens = async link => (await fetch(app.url + 'share/' + link)).status === 200;
+// A deleted chat takes its links along once the delete has reached the server.
+async function gone(link) {
+  for (let i = 0; i < 60; i++) { if (!(await opens(link))) return; await new Promise(ok => setTimeout(ok, 250)); }
+  throw new Error(`the link ${link} still opens`);
+}
 
 /* ================= archived chats ================= */
 
@@ -104,6 +118,38 @@ test('Archived chats: open one, move it out, delete one after a question', async
   assert.equal(await heading('ss-setArchived'), 'Archived chats');
   assert.equal(await focused(), 'archiveAll');
   assert.deepEqual((await kept()).map(c => c.title), ['Trip plan', 'Kept going']);
+  await page.keyboard.press('Escape'); await closed();
+});
+
+test('Archived chats: after a row leaves, the focus goes at once to the row in its place, and the search stays', async () => {
+  const names = ['Plum one', 'Fig', 'Plum two', 'Kiwi', 'Plum three', 'Lime', 'Date', 'Grape', 'Pear', 'Melon', 'Lemon'];
+  await chats(names.map((name, i) => chat('c-arc-' + i, name, { archived: true, archivedAt: MARCH_3 - i * 864e5 })));
+  await settings('data');
+  await page.fill('#setArchived .list-search input', 'plum');
+  assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Plum one', 'Plum two', 'Plum three']);
+  // Only the list is drawn anew: the focus does not wait for the shared links of the page, which the server is slow
+  // to give here (it gives them once the test is done).
+  let release; const held = new Promise(ok => { release = ok; });
+  await page.route(/\/api\/shares$/, async r => { await held; await r.continue().catch(() => {}); });
+  try {
+    await options('setArchived', 'Plum two', 'Move out of archive');
+    await seen('the focus on the row that took its place', () => !!document.activeElement.closest('#setArchived .pn-row[data-key="c-arc-4"]'));
+    assert.deepEqual(await focusIn('setArchived'), ['Plum three', 'Open']);
+    assert.equal(await page.inputValue('#setArchived .list-search input'), 'plum');
+    assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Plum one', 'Plum three']);
+    // The last row that matches leaves: the focus goes to the row before it.
+    await options('setArchived', 'Plum three', 'Delete'); await question(); await answer(true);
+    await seen('the focus on the row before', () => !!document.activeElement.closest('#setArchived .pn-row[data-key="c-arc-0"]'));
+    assert.deepEqual(await focusIn('setArchived'), ['Plum one', 'Open']);
+    assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Plum one']);
+    // No row matches any more: the focus goes to the search, which still says what was looked for.
+    await options('setArchived', 'Plum one', 'Move out of archive');
+    await seen('the focus in the search', () => document.activeElement.matches('#setArchived .list-search input'));
+    assert.deepEqual(await focusIn('setArchived'), ['search', 'plum']);
+    assert.equal(await page.textContent('#setArchived .list-empty'), 'No match for “plum”');
+    assert.equal(await heading('ss-setArchived'), 'Archived chats (8)');
+  } finally { release(); await page.unroute(/\/api\/shares$/); }
+  await page.keyboard.press('Escape');                 // the first Esc empties the search, the next closes Settings
   await page.keyboard.press('Escape'); await closed();
 });
 
@@ -175,6 +221,96 @@ test('Delete all chats says how many, in words, and asks', async () => {
   await page.keyboard.press('Escape'); await closed();
 });
 
+test('Delete all says that the shared links of the chats stop working too', async () => {
+  await chats([chat('c-wipe-a', 'Shared twice'), chat('c-wipe-b', 'Shared once'), chat('c-wipe-c', 'Not shared')]);
+  const links = [await share('c-wipe-a', 'Shared twice'), await share('c-wipe-a', 'Shared twice'), await share('c-wipe-b', 'Shared once')];
+  await settings('data');
+  assert.equal(await heading('ss-setShares'), 'Shared links (3)');
+  assert.deepEqual((await setRows('[data-part=exportBtn]'))[2], ['Delete all chats', 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. This can\'t be undone.']);
+  await page.click('#wipeBtn');
+  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. This can\'t be undone. Export them first if you want a copy.', yes: 'Delete all chats' });
+  await answer(true); await toast(/^All chats deleted$/);
+  // The list of links on the same page lets them go at once, before the server has heard of the delete.
+  assert.equal(await heading('ss-setShares'), 'Shared links');
+  assert.deepEqual(await rows('setShares'), []);
+  assert.equal(await page.textContent('#setShares .list-empty'), 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).');
+  for (const link of links) await gone(link);
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all your chats from all your devices. This can\'t be undone.');
+  await page.keyboard.press('Escape'); await closed();
+
+  // One chat with one link, and two chats with one link between them.
+  await chats([chat('c-wipe-d', 'Solo')]); await share('c-wipe-d', 'Solo');
+  await settings('data');
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes your one chat from all your devices. Its shared link stops working too. This can\'t be undone.');
+  await page.keyboard.press('Escape'); await closed();
+  await chats([chat('c-wipe-d', 'Solo'), chat('c-wipe-e', 'Duo')]);
+  await settings('data');
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all 2 chats from all your devices. Their shared link stops working too. This can\'t be undone.');
+  await page.keyboard.press('Escape'); await closed();
+});
+
+test('A shared chat deleted from Archived chats or Storage takes its links along, also off the list of links', async () => {
+  await chats([chat('c-del-arch', 'Archived and shared', { archived: true, archivedAt: MARCH_3 }), chat('c-del-big', 'Big and shared'), chat('c-del-keep', 'Kept and shared')]);
+  const [archLink, bigLink1, bigLink2, keepLink] = [await share('c-del-arch', 'Archived and shared'), await share('c-del-big', 'Big and shared'), await share('c-del-big', 'Big and shared'), await share('c-del-keep', 'Kept and shared')];
+  await settings('data');
+  assert.equal(await heading('ss-setShares'), 'Shared links (4)');
+  // The link leaves the list of links at once. The server takes it back once the delete reaches it, with the push
+  // that follows the delete, which waits here: a list of links drawn anew meanwhile, from the server's list that
+  // still has the link, leaves it out all the same.
+  const pushes = []; await page.route(/\/api\/batch$/, r => { pushes.push(r); });
+  try {
+    await options('setArchived', 'Archived and shared', 'Delete');
+    assert.equal((await question()).title, 'Delete this chat?');
+    await answer(true); await toast(/^Chat deleted$/);
+    await seen('the link to leave the list', () => document.querySelectorAll('#setShares .pn-row').length === 3);
+    assert.equal(await heading('ss-setShares'), 'Shared links (3)');
+    assert.deepEqual((await rows('setShares')).map(([name]) => name), ['Kept and shared', 'Big and shared', 'Big and shared']);
+    for (let i = 0; i < 100 && !pushes.length; i++) await new Promise(ok => setTimeout(ok, 100));
+    assert.equal(pushes.length, 1, 'the push of the delete waits');
+    await settings('storage'); await settings('data');
+    assert.equal(await opens(archLink), true, 'the server has not heard of the delete yet');
+    assert.equal(await heading('ss-setShares'), 'Shared links (3)');
+    assert.deepEqual((await rows('setShares')).map(([name]) => name), ['Kept and shared', 'Big and shared', 'Big and shared']);
+  } finally { await page.unroute(/\/api\/batch$/); for (const r of pushes) await r.continue().catch(() => {}); }
+  await gone(archLink);
+
+  await settings('storage');
+  await options('setStorage', 'Big and shared', 'Delete'); await question(); await answer(true); await toast(/^Chat deleted$/);
+  await gone(bigLink1); await gone(bigLink2);
+  assert.equal(await opens(keepLink), true, 'the link of another chat stays');
+  await settings('data');
+  assert.deepEqual((await rows('setShares')).map(([name]) => name), ['Kept and shared']);
+  await page.keyboard.press('Escape'); await closed();
+});
+
+test('The question of a delete from Archived chats or Storage says that the chat\'s links stop working', { todo: 'needs the line for ui/chat-menu.js (plus-menu-pills) that the report gives under Lines for the merge: deleteEntry(c, note) puts the note in its question' }, async () => {
+  await chats([chat('c-ask-arch', 'Archived with a link', { archived: true, archivedAt: MARCH_3 }), chat('c-ask-big', 'Two links'), chat('c-ask-none', 'No link')]);
+  await share('c-ask-arch', 'Archived with a link'); await share('c-ask-big', 'Two links'); await share('c-ask-big', 'Two links');
+  await settings('data');
+  await options('setArchived', 'Archived with a link', 'Delete');
+  const one = await question(); await answer(false);
+  await settings('storage');
+  await options('setStorage', 'Two links', 'Delete');
+  const two = await question(); await answer(false);
+  await options('setStorage', 'No link', 'Delete');
+  const none = await question(); await answer(false);
+  await page.keyboard.press('Escape'); await closed();
+  assert.deepEqual([one.text, two.text, none.text], [
+    '“Archived with a link” will be removed from all your devices. Its shared link stops working too. This can\'t be undone.',
+    '“Two links” will be removed from all your devices. Its 2 shared links stop working too. This can\'t be undone.',
+    '“No link” will be removed from all your devices. This can\'t be undone.',
+  ]);
+});
+test('The question of a delete from the menu of a chat in the sidebar says that its link stops working', { todo: 'needs the lines for ui/chat-menu.js (plus-menu-pills) and main.js that the report gives under Lines for the merge: deleteEntry(c, note), and the menu of a chat passes linksNote to it' }, async () => {
+  await chats([chat('c-ask-side', 'Shared in the sidebar')]);
+  await share('c-ask-side', 'Shared in the sidebar');
+  await settings('data'); await page.keyboard.press('Escape'); await closed();          // the page learns of the link
+  await page.locator('#chatList .chat-item').filter({ has: page.locator('[aria-label="Options for Shared in the sidebar"]') }).hover();
+  await options('chatList', 'Shared in the sidebar', 'Delete');
+  const asked = await question(); await answer(false);
+  assert.equal(asked.text, '“Shared in the sidebar” will be removed from all your devices. Its shared link stops working too. This can\'t be undone.');
+});
+
 test('Export, Import, Sync now and Sign out still work from their new rows', async () => {
   await chats([chat('c-fern', 'Fern'), chat('c-moss', 'Moss')]);
   await settings('data');
@@ -236,7 +372,13 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
   const pictures = chat('c-photos', 'Trip plan'); pictures.messages[0].content.push(...[1, 2, 3].map(i => ({ type: 'image', fileName: `p${i}.png`, source: { type: 'base64', media_type: 'image/png', data: picture } })));
   const brochure = chat('c-pdf', 'Brochure', { archived: true }); brochure.messages[0].content.push({ type: 'document', fileName: 'b.pdf', source: { type: 'base64', media_type: 'application/pdf', data: pdf } });
   await chats([pictures, brochure, chat('c-small', 'Small talk')]);
-  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-garden', name: 'Garden', kb: [{ id: 'k1', name: 'a.txt', size: 1.5 * 1024 * 1024, at: 1 }, { id: 'k2', name: 'b.txt', size: 0.5 * 1024 * 1024, at: 2 }] }); sl.saveProjects(); });
+  // A project with a file added here, and one added on another device: its text comes here when a chat needs it.
+  await ui.sl(async () => {
+    const sl = window.__sl; sl.projects.push({ id: 'p-garden', name: 'Garden', kb: [] }); sl.saveProjects();
+    const garden = sl.projects.find(p => p.id === 'p-garden');
+    await sl.kbAdd(garden, [new File(['x'.repeat(300 * 1024)], 'here.txt', { type: 'text/plain' })]);
+    garden.kb.push({ id: 'k-away', name: 'away.txt', size: 0.5 * 1024 * 1024, at: 2 }); sl.saveProjects();
+  });
   // The browser's own answers: what it counts for the site, and whether it keeps the data. It says no the first time.
   await page.evaluate(MB => {
     window.persistAsked = 0; window.keptNow = false;
@@ -261,7 +403,9 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
   const parts = await setRows('section:has(> .set-section-head #ss-storParts)');
   assert.deepEqual(parts.map(([name]) => name), ['Chats', 'Pictures and PDFs in chats', 'Project files', 'Settings, memory and keys']);
   assert.match(parts[0][1], /^\d+ KB · 3 chats$/);
-  assert.deepEqual(parts.slice(1, 3), [['Pictures and PDFs in chats', '0.3 MB · 4 files'], ['Project files', '2.0 MB · 2 files']]);
+  assert.deepEqual(parts.slice(1, 3), [['Pictures and PDFs in chats', '0.3 MB · 4 files'],
+    ['Project files', '0.3 MB · 1 file. One more is with your account and comes here when a chat needs it.']]);
+  assert.equal(await page.locator('section:has(> .set-section-head #ss-storParts) .key-status').count(), 0, 'everything is kept');
   assert.match(parts[3][1], /^\d+ KB$/);
 
   // The largest chats, with what makes them large; Open and the ⋯ with Download as Markdown and Delete.
@@ -305,6 +449,55 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
   assert.equal(await page.textContent('#topTitle'), 'Brochure');
 });
 
+test('Storage says what this browser could not keep when its storage was full', async () => {
+  await chats([chat('c-full-small', 'Small one')]);
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem(`sleutel.u.${localStorage.getItem('sleutel.account')}.chats.v1`)).map(c => [c.title, !!c._slim]));
+  // The storage of this browser full, but for about 300,000 characters.
+  const fill = room => page.evaluate(room => {
+    localStorage.removeItem('sleutel.test.filler');
+    let lo = 0, hi = 12e6;
+    while (hi - lo > 4096) { const mid = Math.floor((lo + hi) / 2); try { localStorage.setItem('sleutel.test.filler', 'x'.repeat(mid)); lo = mid; } catch { hi = mid; } }
+    localStorage.setItem('sleutel.test.filler', 'x'.repeat(Math.max(0, lo - room)));
+  }, room);
+  const add = c => ui.sl(c => { const sl = window.__sl; sl.app.chats.push(c); sl.saveChats(); sl.renderAll(); }, c);
+  const picture = chat('c-full-pic', 'With a big picture');
+  picture.messages[0].content.push({ type: 'image', fileName: 'big.png', source: { type: 'base64', media_type: 'image/png', data: 'P'.repeat(1024 * 1024) } });
+  try {
+    await fill(300 * 1000);
+    // A chat with a picture of 1 MB: the browser keeps the chats without their pictures and PDFs.
+    await add(picture);
+    assert.deepEqual(await stored(), [['Small one', true], ['With a big picture', true]]);
+    await settings('storage');
+    const parts = () => page.evaluate(() => [...document.querySelectorAll('section:has(> .set-section-head #ss-storParts) .set-row')]
+      .map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-desc').textContent, (r.querySelector('.key-status') || {}).textContent || '']));
+    const [chatsRow, picturesRow] = await parts();
+    assert.match(chatsRow[1], /^\d+ KB · 2 chats$/); assert.equal(chatsRow[2], '');
+    assert.deepEqual(picturesRow, ['Pictures and PDFs in chats', 'None yet', '1 file is not kept in this browser: its storage was full. Your Sleutel server keeps it.']);
+    const largest = await rows('setStorage');
+    assert.deepEqual(largest.map(([name]) => name), ['With a big picture', 'Small one']);
+    assert.match(largest[0][1], /^\d+ KB · 1 file not kept$/);
+    await page.keyboard.press('Escape'); await closed();
+
+    // Not even the text fits any more: a new chat is not in the browser's copy at all.
+    await fill(0);
+    await add(chat('c-full-new', 'Too late', { messages: [{ role: 'user', content: [{ type: 'text', text: 'y'.repeat(50 * 1000) }] }] }));
+    assert.deepEqual(await stored(), [['Small one', true], ['With a big picture', true]]);
+    await settings('storage');
+    assert.deepEqual((await parts())[0].slice(2), ['1 chat is not kept in this browser: its storage was full. Your Sleutel server keeps it.']);
+    assert.deepEqual((await rows('setStorage')).find(([name]) => name === 'Too late'), ['Too late', 'not kept in this browser']);
+  } finally {
+    await page.evaluate(() => localStorage.removeItem('sleutel.test.filler'));
+    await ui.sl(() => window.__sl.saveChats());
+  }
+  // With room again, the browser keeps all of it.
+  assert.deepEqual(await stored(), [['Small one', false], ['With a big picture', false], ['Too late', false]]);
+  await settings('general'); await settings('storage');
+  assert.equal(await page.locator('section:has(> .set-section-head #ss-storParts) .key-status').count(), 0);
+  assert.match((await rows('setStorage'))[0][1], /^1\.0 MB · 1 picture$/);
+  await page.keyboard.press('Escape'); await closed();
+  await chats([chat('c-full-small', 'Small one')]);
+});
+
 /* ================= account ================= */
 
 test('Account: no repeated label, and the help says encrypted while encryption is on', async () => {
@@ -328,7 +521,8 @@ test('Account: no repeated label, and the help says encrypted while encryption i
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
   await toast(/^Encryption is on$/);
   await settings('account');
-  assert.deepEqual(await help(), ['More about this', 'Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server, encrypted with your passphrase: the server cannot read them. Sign in with the same e-mail address on another device and unlock with your passphrase, and everything is there.']);
+  // Only what is sealed is said to be: the rest of the settings, such as the name, stays readable for the server.
+  assert.deepEqual(await help(), ['More about this', 'Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Your chats, projects, API keys, saved passwords, connectors and memory are encrypted with your passphrase: the server cannot read them. Your other settings, such as your name and the instructions for every chat, are not encrypted. Sign in with the same e-mail address on another device and unlock with your passphrase, and everything is there.']);
   await page.click('#syncNow');
   await seen('the state of sync with encryption', () => /^Synced at \S+, encrypted$/.test(document.getElementById('syncState').textContent));
   await page.keyboard.press('Escape'); await closed();

@@ -7,8 +7,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { sectionHead, settingList, settingRow } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
 import { openChat, renderAll } from '../ui/navigation.js';
-import { refreshPart } from '../ui/settings-pages.js';
-import { dayOf } from './shares.js';
+import { chatsDeleted, dayOf, drawAgain, linksNote, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown.
 export const archivedSettings = { box: 'setArchived', fill: fillArchived };
@@ -36,22 +35,19 @@ function fillArchived(box) {
 // The chat takes the screen, and stays archived.
 function open(id) { $('settings').close(); openChat(id); }
 function moveOut(id, box) {
-  const c = byId(id);
+  const at = placeIn(box, id), c = byId(id);
   if (c) { c.archived = false; delete c.archivedAt; saveChats(); renderAll(); toast('Chat back in the list'); }
-  again(box);
+  again(box, at);
 }
-// The question is the one of the chat's own menu (ui/chat-menu.js); the list changes only when the chat is gone.
+// The question is the one of the chat's own menu (ui/chat-menu.js), with what the delete does to the chat's shared
+// links; the list changes only when the chat is gone.
 async function remove(id, box) {
-  const c = byId(id);
-  if (c) await deleteEntry(c).run();
-  if (!byId(id)) again(box);
+  const at = placeIn(box, id), c = byId(id);
+  if (c) await deleteEntry(c, linksNote(id)).run();
+  if (!byId(id)) { chatsDeleted([id]); again(box, at); }
 }
-// The list drawn again without the chat: the focus goes to the row that took its place, or else to Archive all.
-async function again(box) {
-  await refreshPart(archivedSettings.box);
-  const to = box.querySelector('.pn-row .btn') || $('archiveAll');
-  if (to) to.focus();
-}
+// The list drawn anew without the chat: the focus goes to the row that took its place, or else to Archive all.
+const again = (box, at) => drawAgain(box, fillArchived, at, () => $('archiveAll'));
 
 // Every chat out of the list at once, after a question that says how many. Like one chat archived from its menu, a
 // chat that is pinned is no longer, and the open chat closes.
@@ -65,6 +61,5 @@ async function archiveAll(box) {
   if (!list.length) { toast('There are no chats to archive'); return; }
   for (const c of list) { c.archived = true; c.archivedAt = at; c.pinned = false; if (app.currentId === c.id) app.currentId = null; }
   saveChats(); renderAll(); toast(list.length === 1 ? 'Chat archived' : `All ${list.length} chats archived`);
-  await refreshPart(archivedSettings.box);
-  const b = $('archiveAll'); if (b && box.contains(b)) b.focus();
+  if (box.isConnected) await again(box, null);         // the focus stays on Archive all, drawn anew with the list
 }

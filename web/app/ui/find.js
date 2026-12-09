@@ -2,8 +2,9 @@
 // and how labels are read. Nothing here touches the page, so it is tested without one (test/unit/find.test.js).
 import { esc } from '../core/dom.js';
 
-// Lower case and without accents, so that "cafe" finds "Café".
-export const fold = t => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+// Lower case and without accents, so that "cafe" finds "Café". A Greek word ends in ς where a letter folded on its own
+// (foldPlaces) gives σ, so ς counts as σ: else the word is found, but not marked.
+export const fold = t => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ς/g, 'σ');
 // The text folded one character at a time, with for each folded character where the character that gave it starts
 // (from) and ends (to) in the text. Folding changes the length: a Korean syllable falls apart into its letters and an
 // accent written as a character of its own goes. So a place found in the folded text is moved back to the text this way.

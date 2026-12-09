@@ -1,5 +1,6 @@
 // What happens when buttons are pressed: the wiring of the general page.
 import { $ } from '../core/dom.js';
+import { emit, on } from '../core/events.js';
 import { app } from '../core/app.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -47,16 +48,25 @@ function wireChatData() {
   $('importBtn').addEventListener('click', () => $('importFile').click());
   $('importFile').addEventListener('change', e => { if (e.target.files[0]) importChats(e.target.files[0]); e.target.value = ''; });
   $('wipeBtn').addEventListener('click', async () => {
-    const n = app.chats.filter(c => !c.private).length;
+    const list = saved(), n = list.length;
     if (!n) { toast('There are no chats to delete'); return; }
-    if (!(await confirmDialog('Delete all chats?', `${wipeText(n)} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
+    if (!(await confirmDialog('Delete all chats?', `${wipeText(n, linksTo(list))} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
     if (app.streaming) app.streaming.controller.abort();
+    const ids = app.chats.map(c => c.id);
     app.chats = []; app.currentId = null; saveChats(); renderAll(); toast('All chats deleted');
+    emit('chats-deleted', ids);                       // the list of shared links lets theirs go at once (features/shares.js)
   });
   chatRows();
 }
-// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices. This can't be undone.'
-const wipeText = n => `Removes ${n === 1 ? 'your one chat' : n ? `all ${n} chats` : 'all your chats'} ${SYNC.on() ? 'from all your devices' : 'from this browser'}. This can't be undone.`;
+const saved = () => app.chats.filter(c => !c.private);             // a private chat is never saved, so never deleted here
+// The shared links, as features/shares.js last told (it says so whenever its list changes). A deleted chat takes its
+// links along: the server takes them back.
+let shared = [];
+const linksTo = list => shared.filter(x => list.some(c => c.id === x.chatId)).length;
+// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices. This can't be undone.',
+// and the links that stop working with them.
+const wipeText = (n, links) => `Removes ${n === 1 ? 'your one chat' : n ? `all ${n} chats` : 'all your chats'} ${SYNC.on() ? 'from all your devices' : 'from this browser'}.${
+  !links ? '' : ` ${n === 1 ? 'Its' : 'Their'} ${links === 1 ? 'shared link stops' : `${links} shared links stop`} working too.`} This can't be undone.`;
 // Settings › Data controls › Your chats. index.html holds the buttons, so that the page data finds the block by
 // #exportBtn and the listeners above stay; here they become rows, with the help in a fold.
 function chatRows() {
@@ -64,15 +74,16 @@ function chatRows() {
   const rows = [
     settingRow({ name: 'Export chats', desc: 'A .json file with your projects and saved chats; private chats are left out.', control: $('exportBtn') }),
     settingRow({ name: 'Import chats', desc: 'Adds the chats and projects of an export that are not here yet.', control: $('importBtn') }),
-    settingRow({ name: 'Delete all chats', desc: wipeText(0), control: $('wipeBtn'), danger: true }),
+    settingRow({ name: 'Delete all chats', desc: wipeText(0, 0), control: $('wipeBtn'), danger: true }),
   ].map(r => r.row);
   rows[1].querySelector('.set-row-ctl').appendChild($('importFile'));       // the file picker of Import: out of sight, and named by its id
   const help = moreFold($('chatsHelp'));
   block.textContent = ''; block.append(...rows, help);
-  // The line of Delete all says how many chats it removes. Whatever changes the chats (a sync, an import, a chat
-  // deleted from a list in Settings) draws the list in the sidebar again, and the line follows that list.
-  const paint = () => { $('wipeBtn-d').textContent = wipeText(app.chats.filter(c => !c.private).length); };
+  // The line of Delete all says how many chats it removes, and their links. Whatever changes the chats (a sync, an
+  // import, a chat deleted from a list in Settings) draws the list in the sidebar again, and the line follows that list.
+  const paint = () => { const list = saved(); $('wipeBtn-d').textContent = wipeText(list.length, linksTo(list)); };
   new MutationObserver(paint).observe($('chatList'), { childList: true });
+  on('shares-changed', list => { shared = list; paint(); });
   paint();
 }
 function wirePanel() { $('pnClose').addEventListener('click', () => $('panel').close()); }

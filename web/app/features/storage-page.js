@@ -3,12 +3,15 @@
 import { $ } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
+import { LS_CHATS } from '../core/storage.js';
+import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { badge, meterEl, setStatus, settingList, settingRow, settingSection } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
 import { openChat } from '../ui/navigation.js';
-import { refreshPart } from '../ui/settings-pages.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
+import { kbHeld } from './kb.js';
+import { chatsDeleted, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown, which draws its own sections.
 export const storageSettings = { box: 'setStorage', fill: fillStorage };
@@ -32,27 +35,42 @@ function localSize() {
 // when space runs low. Each is null where the browser does not say (a page that is not on https or localhost).
 const ask = async (fn, ...a) => { try { return navigator.storage && navigator.storage[fn] ? await navigator.storage[fn](...a) : null; } catch { return null; } };
 
-// What the saved chats hold: their text, and apart from it the pictures and PDFs attached to them (kept in the chat as
-// text). Private chats are never kept, so they do not count.
+// The copy of the saved chats this browser keeps, by id. When its storage is full, core/local.js keeps them without
+// their pictures and PDFs (each a line of text, marked dropped), or nothing new at all. With encryption on the chats are
+// sealed in one vault, and only the chats as they are here can be counted (null).
+function storedChats() {
+  if (S.lock) return null;
+  try { const list = JSON.parse(localStorage.getItem(LS_CHATS) || '[]'); return Array.isArray(list) ? new Map(list.filter(c => c && c.id).map(c => [c.id, c])) : null; } catch { return null; }
+}
+// What the saved chats take in this browser: their text, and apart from it the pictures and PDFs attached to them
+// (kept in the chat as text). Private chats are never kept, so they do not count. What the storage could not keep
+// is counted apart: chats that are not in it at all (gone), and attached files (dropped).
 function chatSizes() {
-  const per = []; let text = 0, files = 0, nFiles = 0;
+  const stored = storedChats(), per = []; let text = 0, files = 0, nFiles = 0, dropped = 0, gone = 0;
   for (const c of app.chats.filter(x => !x.private)) {
-    let f = 0, pictures = 0, pdfs = 0;
-    for (const m of c.messages || []) for (const b of Array.isArray(m.content) ? m.content : []) {
+    const kept = stored ? stored.get(c.id) : c;
+    if (!kept) { gone++; per.push({ c, size: 0, pictures: 0, pdfs: 0, dropped: 0, gone: true }); continue; }
+    let f = 0, pictures = 0, pdfs = 0, lost = 0;
+    for (const m of kept.messages || []) for (const b of Array.isArray(m.content) ? m.content : []) {
+      if (b.dropped) { lost++; continue; }
       if ((b.type !== 'image' && b.type !== 'document') || !b.source || typeof b.source.data !== 'string') continue;
       f += b.source.data.length; if (b.type === 'image') pictures++; else pdfs++;
     }
-    const size = JSON.stringify(c).length;
-    per.push({ c, size, pictures, pdfs }); text += size - f; files += f; nFiles += pictures + pdfs;
+    const size = JSON.stringify(kept).length;
+    per.push({ c, size, pictures, pdfs, dropped: lost }); text += size - f; files += f; nFiles += pictures + pdfs; dropped += lost;
   }
-  return { per, text, files, nFiles };
+  return { per, text, files, nFiles, dropped, gone };
 }
 
 async function fillStorage(box) {
-  const [estimate, kept] = await Promise.all([ask('estimate'), ask('persisted')]);
+  loadShares();                     // Delete below names the chat's shared links, also those made on another device
+  const [estimate, kept, held] = await Promise.all([ask('estimate'), ask('persisted'), kbHeld()]);
   const chats = chatSizes(), docs = app.projects.flatMap(p => p.kb || []);
+  // With sync on, a project file comes to this browser when a chat in its project needs it (features/kb.js): the
+  // others are only with the account. Without sync every file is here.
+  const here = held && SYNC.on() ? docs.filter(d => held.includes(d.id)) : docs;
   box.textContent = '';
-  box.append(browserPart(estimate, kept), spacePart(chats, docs));
+  box.append(browserPart(estimate, kept), spacePart(chats, here, docs.length));
   if (chats.per.length) box.appendChild(largestPart(chats.per, box));
 }
 
@@ -91,41 +109,56 @@ function keepRow(kept) {
   return r.row;
 }
 
-// What takes the space: the chats, their pictures and PDFs, the files of projects, and the settings.
-function spacePart(chats, docs) {
+// What takes the space: the chats, their pictures and PDFs, the files of projects, and the settings. What the storage
+// could not keep is said under its row: with sync on, the server has it all the same.
+function spacePart(chats, here, all) {
   const sec = settingSection({ id: 'storParts', title: 'What takes the space' });
-  const docSize = docs.reduce((n, d) => n + (Number(d.size) || 0), 0);
   const line = (size, count) => count ? `${sizeOf(size)} · ${count}` : 'None yet';
-  for (const [name, desc] of [
-    ['Chats', line(chats.text, chats.per.length && many(chats.per.length, 'chat'))],
-    ['Pictures and PDFs in chats', line(chats.files, chats.nFiles && many(chats.nFiles, 'file'))],
-    ['Project files', line(docSize, docs.length && many(docs.length, 'file'))],
+  const notKept = (n, one) => `${n === 1 ? `1 ${one} is` : `${n} ${one}s are`} not kept in this browser: its storage was full.${SYNC.on() ? ` Your Sleutel server keeps ${n === 1 ? 'it' : 'them'}.` : ''}`;
+  const keptChats = chats.per.length - chats.gone;
+  for (const [name, desc, warn] of [
+    ['Chats', line(chats.text, keptChats && many(keptChats, 'chat')), chats.gone && notKept(chats.gone, 'chat')],
+    ['Pictures and PDFs in chats', line(chats.files, chats.nFiles && many(chats.nFiles, 'file')), chats.dropped && notKept(chats.dropped, 'file')],
+    ['Project files', projectLine(here, all)],
     ['Settings, memory and keys', sizeOf(JSON.stringify(S).length)],
-  ]) sec.appendChild(settingRow({ name, desc }).row);
+  ]) {
+    const r = settingRow({ name, desc, status: !!warn });
+    if (warn) setStatus(r.status, 'warn', warn);
+    sec.appendChild(r.row);
+  }
   return sec;
 }
+// The project files this browser holds, and how many more the account has.
+function projectLine(here, all) {
+  const size = here.reduce((n, d) => n + (Number(d.size) || 0), 0), away = all - here.length;
+  if (!all) return 'None yet';
+  const kept = here.length ? `${sizeOf(size)} · ${many(here.length, 'file')}` : 'None here yet';
+  if (!away) return kept;
+  const which = here.length ? (away === 1 ? 'One more is' : `${away} more are`) : (away === 1 ? 'The one file is' : `The ${away} files are`);
+  return `${kept}. ${which} with your account and ${away === 1 ? 'comes' : 'come'} here when a chat needs ${away === 1 ? 'it' : 'them'}.`;
+}
 
-// The five largest chats, to open, to download as Markdown or to delete after a question.
+// The five largest chats, to open, to download as Markdown or to delete after a question. Their size is what this
+// browser keeps of them.
 function largestPart(per, box) {
   const sec = settingSection({ id: 'storLargest', title: 'Largest chats' });
   const files = x => [x.pictures && many(x.pictures, 'picture'), x.pdfs && many(x.pdfs, 'PDF')].filter(Boolean).join(' and ');
+  const what = x => x.gone ? ['not kept in this browser'] : [sizeOf(x.size), files(x), x.dropped && `${many(x.dropped, 'file')} not kept`];
   const rows = per.slice().sort((a, b) => b.size - a.size).slice(0, 5).map(x => ({ key: x.c.id, name: x.c.title || 'Chat',
-    detail: [sizeOf(x.size), files(x), x.c.archived ? 'archived' : ''].filter(Boolean).join(' · '),
+    detail: [...what(x), x.c.archived ? 'archived' : ''].filter(Boolean).join(' · '),
     actions: [{ label: 'Open', run: () => { $('settings').close(); openChat(x.c.id); } }],
     menu: [{ label: 'Download as Markdown', run: () => download(x.c.id) }, { label: 'Delete', danger: true, run: () => remove(x.c.id, box) }] }));
   sec.appendChild(settingList({ id: 'storLargest', columns: ['Chat'], rows, search: false }));
   return sec;
 }
 function download(id) { const c = byId(id); if (!c) return; saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); }
-// The question is the one of the chat's own menu (ui/chat-menu.js). Once the chat is gone the page is counted again,
-// and the focus goes to the row that took its place, or else to the heading of the list.
+// The question is the one of the chat's own menu (ui/chat-menu.js), with what the delete does to the chat's shared
+// links. Once the chat is gone the page is counted again, and the focus goes to the row that took its place, or else
+// to the heading of what takes the space.
 async function remove(id, box) {
-  const c = byId(id);
-  if (c) await deleteEntry(c).run();
+  const at = placeIn(box, id), c = byId(id);
+  if (c) await deleteEntry(c, linksNote(id)).run();
   if (byId(id)) return;
-  await refreshPart(storageSettings.box);
-  const list = $('ss-storLargest') && $('ss-storLargest').closest('.set-section'), to = (list && list.querySelector('.pn-row .btn')) || $('ss-storParts');
-  if (!to) return;
-  if (!to.matches('button')) to.tabIndex = -1;
-  to.focus();
+  chatsDeleted([id]);
+  await drawAgain(box, fillStorage, at, () => $('ss-storParts'));
 }
