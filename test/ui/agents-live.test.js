@@ -384,3 +384,192 @@ test('Settings › Modes › Multi-agent: the same switches, the agents with the
   assert.equal(await box.locator('[data-row]', { hasText: /^Local model/ }).locator('button').innerText(), 'Connect');
   await ui.sl(() => document.getElementById('setClose').click());
 });
+
+test('an agent whose model is gone answers on the chat model and every place says so; a model a service refuses is chosen again in + › Multi-agent', async () => {
+  await fresh({ local: true, set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1 } } });
+  await ui.sl(() => { const a = window.__sl.S.council.agents; a[0].model = 'local::local-test-model'; a[1].model = 'openai::gpt-6-luna'; window.__sl.saveSettings(); });
+  // the local server and OpenAI refuse the models chosen: the note says where to choose another, not below the message box
+  app.model.script(r => r.provider === 'local' ? { error: { status: 404, message: "model 'local-test-model' not found" } }
+    : agentOf(r) === 'Critic' ? { error: { status: 404, message: 'The model gpt-6-luna does not exist.' } } : panelists(r));
+  await ui.say('Where should we eat?');
+  await ui.reply(/The final answer\./);
+  await answer().locator('summary.steps-head').click();
+  for (const b of await answer().locator('.step.is-bad summary').all()) await b.click();
+  const again = who => `Choose another model for ${who} in + › Multi-agent. The other agents went on without it.`;
+  assert.deepEqual(await answer().locator('.step.is-bad .step-body').allInnerTexts(), [
+    `Your local server does not know this model or address. model 'local-test-model' not found. ${again('Analyst')}`,
+    `OpenAI had a problem: this model is not available for your key. ${again('Critic')}`]);
+  // the local server now has another model (ollama rm, then pull): the Analyst answers on the chat model, and says so
+  app.model.script(panelists);
+  const LOCAL = app.url + 'local/v1/models';
+  await ui.page.route(LOCAL, r => r.fulfill({ json: { object: 'list', data: [{ id: 'qwen-new', object: 'model' }] } }));
+  try {
+    await ui.sl(() => window.__sl.refreshModels());
+    await plus('Multi-agent');
+    assert.equal(await item('Analyst').innerText(), 'Analyst\nChat model: Claude Sonnet 5 · Anthropic');
+    await shut();
+    app.model.requests.length = 0;
+    await ui.say('And after that?');
+    await until(async () => (await ui.page.locator('.msg-assistant').count()) === 2, 'the second reply');
+    await ui.reply(/The final answer\./);
+    assert.deepEqual(seats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-luna', 'Pragmatist: anthropic, claude-sonnet-5']);
+  } finally { await ui.page.unroute(LOCAL); }
+  // the choice is kept, and holds again once the model is back
+  await ui.sl(() => window.__sl.refreshModels());
+  assert.equal(await ui.sl(() => window.__sl.S.council.agents[0].model), 'local::local-test-model');
+  await plus('Multi-agent');
+  assert.equal(await item('Analyst').innerText(), 'Analyst\nlocal-test-model · on your computer, free');
+  await shut();
+});
+
+test('Settings and the menus show the model an agent or a service of the mix answers on, also when the one chosen is gone or hidden', async () => {
+  await fresh({ local: true, set: { keys: { openai: 'sk-test-openai', gemini: 'AIza-test-key' }, council: { on: true, rounds: 1, mix: true } } });
+  const ids = await ui.sl(() => { const S = window.__sl.S, a = S.council.agents; a[0].model = 'local::local-test-model'; a[1].model = 'openai::gpt-6-luna';
+    S.council.svcModel = { openai: 'gpt-6-luna' }; window.__sl.saveSettings(); return a.map(x => x.id); });
+  // an older model of Gemini, chosen while older models are shown, stays the Pragmatist's when they are hidden again
+  await ui.sl(() => { window.__sl.S.allModels = true; window.__sl.saveSettings(); });
+  await plus('Multi-agent', 'Pragmatist', 'Gemini 3.6 Flash');
+  await shut();
+  await ui.sl(() => { window.__sl.S.allModels = false; window.__sl.saveSettings(); });
+  // OpenAI no longer offers gpt-6-luna, and the local model is turned off
+  const OPENAI = 'https://api.openai.com/v1/models', sol = { object: 'list', data: [{ id: 'gpt-6-sol', object: 'model', created: 2 }] };
+  await ui.page.route(OPENAI, r => r.fulfill({ json: sol, headers: { 'access-control-allow-origin': '*' } }));
+  try {
+    await ui.sl(async () => { (await import('/app/ui/settings.js')).turnOffLocal(); await window.__sl.refreshModels(); });
+    // Settings shows what is in effect: the first choice where the model chosen is gone, and the older model where it is not
+    await ui.sl(() => window.__sl.openSettingsAt('setCouncil'));
+    await ui.page.waitForSelector('#councilSvcModel-openai');
+    const chosen = id => ui.page.evaluate(id => { const s = document.getElementById(id); return s.selectedIndex < 0 ? 'nothing' : s.value; }, id);
+    const selects = [...ids.map(id => 'councilModel-' + id), 'councilSvcModel-openai'];
+    assert.deepEqual(await Promise.all(selects.map(chosen)), ['', '', 'gemini::gemini-3.6-flash', '']);
+    const shown = id => ui.page.evaluate(id => { const s = document.getElementById(id); return s.options[s.selectedIndex].text; }, id);
+    assert.equal(await shown('councilModel-' + ids[2]), 'Gemini 3.6 Flash · Gemini');
+    await ui.sl(() => document.getElementById('setClose').click());
+    // and so do the menus
+    const checked = label => item(label).getAttribute('aria-checked');
+    await plus('Multi-agent', 'Pragmatist');
+    assert.deepEqual([await checked('Same as the chat model'), await checked('Gemini 3.6 Flash')], ['false', 'true']);
+    await item('Back').click(); await item('Critic').click();
+    assert.equal(await checked('Same as the chat model'), 'true');
+    await item('Back').click(); await item('OpenAI').click();
+    assert.deepEqual([await checked('Best default'), await checked('gpt-6-sol')], ['true', 'false']);
+    await shut();
+  } finally { await ui.page.unroute(OPENAI); }
+});
+
+test('the local model in the mix without a model to offer says so, and leads to its connection', async () => {
+  await fresh({ local: true, set: { council: { on: true, rounds: 1, mix: true, svcs: ['anthropic', 'local'] } } });
+  const LOCAL = app.url + 'local/v1/models';
+  await ui.page.route(LOCAL, r => r.fulfill({ json: { object: 'list', data: [] } }));
+  try {
+    await ui.sl(() => window.__sl.refreshModels());
+    await plus('Multi-agent');
+    assert.equal(await item('Local model').innerText(), 'Local model\nNo models found. Check the connection');
+    assert.equal(await item('Local model').getAttribute('aria-haspopup'), 'dialog');
+    await item('Local model').click();
+    await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'fLocal');
+    await ui.sl(() => document.getElementById('setClose').click());
+  } finally { await ui.page.unroute(LOCAL); }
+});
+
+test('with Mix AI services on, Settings says where an agent without a model of its own answers, as + › Multi-agent does', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' }, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Multi-agent');
+  const lines = [];
+  for (const who of PANEL) lines.push(await item(who).innerText());
+  await shut();
+  assert.deepEqual(lines, ['Analyst\nChat model: Claude Sonnet 5 · Anthropic', 'Critic\nMixed: gpt-6-sol · OpenAI',
+    'Pragmatist\nMixed: deepseek-flash · DeepSeek']);
+  await ui.sl(() => window.__sl.openSettingsAt('setCouncil'));
+  await ui.page.waitForSelector('#councilUse-openai');
+  const first = () => ui.page.evaluate(() => window.__sl.S.council.agents.map(a => document.getElementById('councilModel-' + a.id).options[0].text));
+  assert.deepEqual(await first(), ['Same as the chat model', 'Mixed: gpt-6-sol · OpenAI', 'Mixed: deepseek-flash · DeepSeek']);
+  // a service switched off in the mix, or the mix itself: the agents take their turns anew, and the first choices say so
+  await ui.page.uncheck('#councilUse-openai');
+  assert.deepEqual(await first(), ['Same as the chat model', 'Mixed: deepseek-flash · DeepSeek', 'Same as the chat model']);
+  await ui.page.uncheck('#councilMix');
+  assert.deepEqual(await first(), Array(3).fill('Same as the chat model'));
+  await ui.sl(() => document.getElementById('setClose').click());
+});
+
+// An AI added by its address (Settings › Models & keys › Add a service), played by the pretend local model server.
+const MINE = () => ({ id: 'own-myserver', name: 'My server', base: app.url + 'local/v1' });
+const placeMine = list => ui.sl(async ([list, id]) => {
+  const S = window.__sl.S; S.services = list; if (list.length) S.models[id] = [{ id: 'local-test-model', name: 'local-test-model' }]; else delete S.models[id];
+  (await import('/app/core/settings.js')).placeServices(); window.__sl.saveSettings();
+}, [list, MINE().id]);
+
+test('a service turned off or removed during a discussion is not asked again: nothing goes to this site, nor to a service without its key', async () => {
+  await fresh({ local: true, set: { keys: { openai: 'sk-test-openai' }, localKey: 'local-secret-key', council: { on: true, rounds: 2 } } });
+  await placeMine([MINE()]);
+  await ui.sl(id => { const a = window.__sl.S.council.agents; a[0].model = 'local::local-test-model'; a[1].model = 'openai::gpt-6-sol';
+    a.push({ id: 'agent-notary', name: 'Notary', role: 'Read the small print.', model: id + '::local-test-model' }); window.__sl.saveSettings(); }, MINE().id);
+  app.model.script(panelists);
+  // round 1 waits for the Analyst, whose request is held; the Critic, the Pragmatist and the Notary have answered
+  const one = await hold(agentIn('Analyst', 1)), later = [];
+  const seen = r => {
+    const u = new URL(r.url()), body = r.postData() || '';
+    if (MODEL(u) && /This is round 2/.test(body)) later.push(`${(/You are \\"(\w+)/.exec(body) || [])[1]}: ${u.host}${u.pathname}`);
+  };
+  ui.page.on('request', seen);
+  try {
+    await ui.say('Which bike should I buy?');
+    await until(() => one.count() === 1 && sent().length === 3, 'round 1 waiting for the Analyst');
+    // meanwhile the local model is turned off, and OpenAI and the added AI are removed (what Turn off and Remove do)
+    await ui.sl(async () => { const s = await import('/app/ui/settings.js'); s.turnOffLocal(); s.forgetKey('openai'); });
+    await placeMine([]);
+    await one.release();
+    await ui.reply(/The final answer\./);
+  } finally { ui.page.off('request', seen); await placeMine([]); }
+  assert.deepEqual(later.map(x => x.split(':')[0]), ['Pragmatist'], `round 2 asked only the agent whose service is still set up: ${later.join(', ')}`);
+  await answer().locator('summary.steps-head').click();
+  for (const b of await answer().locator('.step.is-bad summary').all()) await b.click();
+  assert.deepEqual(await answer().locator('.step.is-bad .step-body').allInnerTexts(), [
+    'Your local model is no longer set up in Settings. The other agents went on without it.',
+    'OpenAI is no longer set up in Settings. The other agents went on without it.',
+    'My server had a problem: this AI service is no longer set up in Settings. The other agents went on without it.']);
+});
+
+test('the final answer of a model turned off during the discussion is not sent: not to this site, and not with its key', async () => {
+  await fresh({ local: true, set: { localKey: 'local-secret-key', council: { on: true, rounds: 1 } } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(panelists);
+  // the agents answer on the chat model, which runs on this computer; it is turned off while the Analyst answers
+  const one = await hold(agentIn('Analyst', 1)), here = [];
+  const seen = r => { const u = new URL(r.url()); if (MODEL(u) && u.origin + '/' === app.url && !/^\/local\//.test(u.pathname)) here.push(`${u.pathname} ${r.headers().authorization || ''}`); };
+  ui.page.on('request', seen);
+  try {
+    await ui.say('Which tent should I buy?');
+    await until(() => one.count() === 1 && sent().length === 2, 'the Analyst at work');
+    await ui.sl(async () => (await import('/app/ui/settings.js')).turnOffLocal());
+    await one.release();
+    await ui.reply();
+  } finally { ui.page.off('request', seen); }
+  assert.deepEqual(here, [], 'nothing was posted to this site');
+  assert.equal(await answer().locator('.msg-error').innerText(), 'Your local model is no longer set up in Settings.');
+});
+
+test('the line under a reply made with agents counts their requests too, and says on your computer only when none of them left it', async () => {
+  await fresh({ local: true, set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  const usage = () => answer().locator('.usage').innerText();
+  const ask = async (text, n) => {
+    await ui.say(text);
+    await until(async () => (await ui.page.locator('.msg-assistant').count()) === n, 'reply ' + n);
+    await ui.reply(/The final answer\./);
+  };
+  // every request of the pretend model counts 10 tokens in and 5 out: the final answer, and the three agents
+  await ask('Where should we eat?', 1);
+  assert.equal(await usage(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  // the final answer on this computer, the agents on OpenAI: the conversation left this computer
+  await ui.use('local', 'local-test-model');
+  await ui.sl(() => { window.__sl.S.council.agents.forEach(a => { a.model = 'openai::gpt-6-sol'; }); window.__sl.saveSettings(); });
+  await ask('And where should we sleep?', 2);
+  assert.equal(await usage(), 'local-test-model, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  // every agent on this computer as well: it did not
+  await ui.sl(() => { window.__sl.S.council.agents.forEach(a => { a.model = 'local::local-test-model'; }); window.__sl.saveSettings(); });
+  await ask('And what should we eat there?', 3);
+  assert.equal(await usage(), 'local-test-model, on your computer, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  // a reply from before this count still reads as it did
+  assert.equal(await ui.page.locator('.msg-assistant').first().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+});

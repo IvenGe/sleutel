@@ -46,12 +46,18 @@ export const retryReply = ({ chat, isLast }) => isLast && actButton({ icon: I.re
 // What core/providers.js knows of the service that wrote reply m; a reply that does not say which one is Anthropic's.
 const serviceOf = m => PROVIDERS[m.provider || 'anthropic'] || {};
 // Which model answered, and what it took. A model on the user's own computer is free, so its note is shown even when
-// the reply has no count of tokens.
+// the reply has no count of tokens. A reply that agents discussed first (features/council.js) counts their requests
+// too, and stayed on this computer only when none of them asked a service elsewhere.
 export function usageNote({ m }) {
-  const onDevice = !!serviceOf(m).onDevice;
+  const onDevice = !!serviceOf(m).onDevice, a = m.agents && typeof m.agents === 'object' ? m.agents : null;
   if (!(m.usage || onDevice)) return null;
   const u = el('span', 'usage'); const name = modelName(m.provider || 'anthropic', m.model);
-  u.textContent = `${name ? name + ', ' : ''}${onDevice ? 'on your computer, ' : ''}${m.effort ? (EFFORTS.find(e => e.id === m.effort) || {}).label.toLowerCase() + ' effort, ' : ''}${m.usage ? `${(m.usage.in || 0).toLocaleString()} tokens in, ${(m.usage.out || 0).toLocaleString()} out` : 'free'}`;
+  const where = onDevice && !(a && a.away) ? 'on your computer, ' : '';
+  const effort = m.effort ? (EFFORTS.find(e => e.id === m.effort) || {}).label.toLowerCase() + ' effort, ' : '';
+  const used = m.usage ? `${(m.usage.in || 0).toLocaleString()} tokens in, ${(m.usage.out || 0).toLocaleString()} out` : 'free';
+  const agents = a && a.n > 0
+    ? `; agents: ${a.n} request${a.n === 1 ? '' : 's'}, ${(+a.in || 0).toLocaleString()} tokens in, ${(+a.out || 0).toLocaleString()} out` : '';
+  u.textContent = `${name ? name + ', ' : ''}${where}${effort}${used}${agents}`;
   return u;
 }
 
