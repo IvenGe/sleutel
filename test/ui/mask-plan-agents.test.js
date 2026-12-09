@@ -2229,4 +2229,19 @@ test('under the mask, a file about which the local model only answers in words i
   assert.deepEqual(reads, [1, 1, 0, 0]);
 });
 
+/* ---- Compare models with the mask off ---- */
+
+test('with the mask off, Compare models saves no mark of the mask with the answers, also when the other one is chosen', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  await ui.say('Which is better, A or B?');
+  await ui.reply(/Sonnet says A\./);
+  await until(() => ui.sl(() => { const m = window.__sl.current().messages[1]; return !!m.compare && !m.compare[0].busy; }), 'the second answer');
+  const marks = () => ui.sl(() => { const m = window.__sl.current().messages[1]; return ['masked' in m, ...m.compare.map(c => 'masked' in c)]; });
+  assert.deepEqual(await marks(), [false, false]);
+  await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
+  assert.equal(await toast(), 'Continuing with Claude Haiku 5.5');
+  assert.deepEqual(await marks(), [false, false]);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
