@@ -304,15 +304,30 @@ test('a sandbox made again for this very command says so in the answer to it', a
   assert.equal('replaced' in await r.run(ask(), aSpec()), false);
 });
 
-test('whatever the first answer from the sandbox says, it carries the note: also one that asks for files again or waits for the scripts', async () => {
+// After these answers the page asks again at once and keeps only the last answer (web/app/sandbox/tool.js,
+// terminal.js): a note on one of them would never be seen.
+test('answers that do not end the request leave the note for the one that does: files asked for again, scripts still running or just ready', async () => {
   const r = setup();
   r.notes.replaced.set(NAME, note('idle'));
-  assert.deepEqual(await r.run(ask({ has: 2, gen: 'files-0' }), aSpec()), { ...ABOUT, resend: true, replaced: { reason: 'idle', jobs: [] } });
+  assert.deepEqual(await r.run(ask({ has: 2, gen: 'files-0' }), aSpec()), { ...ABOUT, resend: true });
+  assert.deepEqual((await r.run(ask({ has: 2, gen: 'files-1' }), aSpec())).replaced, { reason: 'idle', jobs: [] }, 'the page sent the files again: the command ran');
   const s = setup(); fresh(s);
   s.notes.replaced.set(NAME, note('room', ['web']));
   s.boot = { state: 'running', log: '' }; s.afterWait = { state: 'running', log: 'installing' }; s.waited = 20000;
-  assert.deepEqual(await s.run(ask(), aSpec()), { ...ABOUT, setup: 'running', log: 'installing', replaced: { reason: 'room', jobs: ['web'] } });
+  assert.deepEqual(await s.run(ask(), aSpec()), { ...ABOUT, setup: 'running', log: 'installing' });
+  s.afterWait = { state: 'ok', log: 'done' }; s.waited = 5001;
+  assert.deepEqual(await s.run(ask({ timeout: 80 }), aSpec()), { ...ABOUT, setup: 'ready', log: 'done' });
+  s.boot = { state: 'ok', log: 'done' };
+  assert.deepEqual((await s.run(ask(), aSpec())).replaced, { reason: 'room', jobs: ['web'] }, 'the command ran: its answer ends the request');
   assert.equal('replaced' in await s.run(ask(), aSpec()), false);
+});
+
+test('scripts that failed end the request: that answer carries the note', async () => {
+  const r = setup(); fresh(r);
+  r.notes.replaced.set(NAME, note('settings', ['web']));
+  r.boot = { state: 'failed', code: 2, log: 'pip: no such package', told: false };
+  assert.deepEqual(await r.run(ask(), aSpec()), { ...ABOUT, setup: 'failed', code: 2, log: 'pip: no such package', replaced: { reason: 'settings', jobs: ['web'] } });
+  assert.equal(r.notes.replaced.has(NAME), false);
 });
 
 test('an answer that does not come from the sandbox leaves the note for the next one: the image is still being installed, or the request failed', async () => {
@@ -336,6 +351,15 @@ test('an answer the caller left before it came tells nobody: the note waits for 
   ctl.gone = true; ctl.stop(); end({ exit: 143 });                                  // the user pressed Stop: the page does not wait for this answer
   assert.equal('replaced' in await running, false);
   assert.deepEqual((await r.run(ask(), aSpec())).replaced, { reason: 'room', jobs: ['web'] });
+});
+
+// The chats of a user that pick a shared environment have one sandbox (boxes.js): its note goes to the first of them
+// that runs a command there, also with jobs that another of those chats started.
+test('a shared environment: the note goes to the first chat of its user that runs a command there, once', async () => {
+  const r = setup(), shared = aSpec({ id: 'work', scope: 'shared' }), name = boxName(ANN, shared, 'chat-1');
+  r.notes.replaced.set(name, note('room', ['started-by-chat-1']));
+  assert.deepEqual((await r.run(ask({ session: 'chat-2' }), shared)).replaced, { reason: 'room', jobs: ['started-by-chat-1'] });
+  assert.equal('replaced' in await r.run(ask({ session: 'chat-1' }), shared), false);
 });
 
 test('a note about one sandbox never goes with the answer of another', async () => {

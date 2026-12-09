@@ -282,3 +282,19 @@ test('when Docker cannot say which sandboxes there are, the notes stay as well',
   await assert.rejects(r.reap(), { status: 500 });
   assert.equal(r.notes.replaced.has(A1), true);
 });
+
+// Asking a sandbox whether something still works in it can take up to twenty seconds. A command that came meanwhile
+// would be killed with it, and its chat told that it went for not being used.
+test('a sandbox whose chat comes back while it is asked whether something still works in it stays', async () => {
+  const r = setup();
+  box(r, A1, { used: 61 * MIN }); box(r, A2, { used: 61 * MIN }); box(r, A3, { used: 61 * MIN });
+  r.exec.answer('/tmp/.jobs/', c => {                                         // nothing works in them any more, but meanwhile
+    if (c.name === A1) r.busy.add(A1);                                        // a command came for a1 and waits or runs,
+    if (c.name === A2) r.notes.lastUse.set(A2, r.clock());                    // one came for a2 and is done already,
+    if (c.name === A3) r.notes.making.add(A3);                                // and a3 is being made again
+    return { exit: 1 };
+  });
+  await r.reap();
+  assert.deepEqual(r.did.filter(d => d.startsWith('remove')), []);
+  assert.deepEqual(r.exec.calls.map(c => c.name), [A1, A2, A3], 'each was asked');
+});

@@ -29,12 +29,15 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
   // when the request came in, before it waited for its turn; the time it may take in all counts from then.
   const cancelled = ctl => { if (ctl && ctl.gone) throw fail(499, 'The request was cancelled.'); };
   // A sandbox that was removed or made again since its chat last heard from it (boxes.js, cleanup.js noted why): the
-  // first answer that comes from the sandbox says so, once, as replaced: { reason, jobs }. Its jobs stopped with it,
-  // and its files may be gone, which the chat would otherwise only find out by surprise. An answer the caller left
-  // before (ctl.gone) reaches nobody, so the note waits for the next one.
+  // answer from the sandbox that ends the next request says so, once, as replaced: { reason, jobs }. Its jobs stopped
+  // with it, and its files may be gone, which the chat would otherwise only find out by surprise. Some answers do not
+  // end the request: after resend, and after setup 'running' or 'ready', the page asks again at once and keeps only
+  // the last answer (web/app/sandbox/tool.js, terminal.js). They leave the note for the next answer, and so does an
+  // answer the caller left before (ctl.gone): it reaches nobody. All chats of a user that pick a shared environment
+  // use one sandbox, so its note goes to the first of them that runs a command there.
   const told = (name, a, ctl) => {
-    const n = replaced.get(name);
-    if (n && !(ctl && ctl.gone)) { replaced.delete(name); a.replaced = { reason: n.reason, jobs: n.jobs }; }
+    const n = replaced.get(name), ends = !a.resend && a.setup !== 'running' && a.setup !== 'ready';
+    if (n && ends && !(ctl && ctl.gone)) { replaced.delete(name); a.replaced = { reason: n.reason, jobs: n.jobs }; }
     return a;
   };
   async function run(b, spec, ctl) {

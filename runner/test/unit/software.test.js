@@ -7,6 +7,12 @@ const assert = require('node:assert/strict');
 const createSoftware = require('../../lib/software');
 const { BUILD_SH } = require('../../lib/packages');
 const { fakeClock, settle, fakeLog, fakeDocker, dockerError, aSpec } = require('./fakes');
+// This file may ask for a garbage collection, to see whether the runner still holds on to something.
+require('v8').setFlagsFromString('--expose-gc');
+const gc = require('vm').runInNewContext('gc');
+// Whether nothing holds on to what ref points to any more. A WeakRef keeps its target alive until the work of the
+// current turn is done, so each collection comes after a turn.
+const collected = async ref => { for (let i = 0; i < 2; i++) { await new Promise(go => setTimeout(go, 10)); gc(); } return ref.deref() === undefined; };
 
 const MB = 1048576, MIN = 60000, DAY = 86400000, RUNNER = 'abababababab', BUILT = 'sleutel-sandbox-built';
 const [H1, H2, H3, H4, H5, H6] = [1, 2, 3, 4, 5, 6].map(n => String(n).repeat(24));
@@ -240,6 +246,49 @@ test('room for a new image is made by removing the one that was not asked for lo
   r.clock.tick(MIN); await r.builtReady(tools(H2));                         // an environment asks for 2: it is in use, 3 is not
   await r.builtReady(tools(H1)); await settle();
   assert.equal(r.kept(), '2 1');
+});
+
+// One at a time, the room for an image was made just before each installation. Two at a time, both counted the same
+// images: both found room for one more, and when both removed images nobody used, each counted wrong.
+test('two installations at once count each other: the server never keeps more images than it may', async () => {
+  const r = setup({ MAX_BUILT: 2 }); r.server.waits = 1e9; r.server.hold = true;
+  r.built(H5); r.docker.box('sbx-000000000000000000a5', { image: `sha256:built-${H5}` });    // a sandbox uses it: it stays
+  const a = await r.builtReady(tools(H1), ANN), b = await r.builtReady(tools(H2), BOB);
+  await settle();
+  assert.deepEqual([a.state, b.state, b.log], ['running', 'failed', '== The server keeps at most 2 images with extra software, and all of them are in use by sandboxes or being installed. Remove sandboxes that are not needed any more.']);
+  await finish(r, H1);
+  assert.equal(r.kept(), '5 1');
+});
+
+test('two installations at once that both need room make it together: the images nobody uses go, and both are installed', async () => {
+  const r = setup({ MAX_BUILT: 2 }); r.server.waits = 1e9; r.server.hold = true;
+  r.built(H5); r.built(H6);                                                   // nobody uses these
+  const a = await r.builtReady(tools(H1), ANN), b = await r.builtReady(tools(H2), BOB);
+  await settle();
+  assert.deepEqual([a.state, b.state], ['running', 'running']);
+  await finish(r, H1); await finish(r, H2);
+  assert.equal(r.kept(), '1 2');
+});
+
+// What failed is tried again after an hour (after two minutes when the server had no room): until then its answer is
+// kept for that list. Then nothing needs it, also when nobody asks for that list again.
+test('a failed list that nobody asks for again is forgotten by the clean-up once it would be tried again', async () => {
+  const r = setup(); r.server.exit = 100;
+  let st = await r.builtReady(tools(H1), ANN); await settle();
+  assert.equal(st.state, 'failed');
+  const ref = new WeakRef(st); st = null;
+  r.clock.tick(60 * MIN); await r.tidy(r.clock());
+  assert.equal(await collected(ref), false, 'within the hour it is the answer for that list');
+  r.clock.tick(1); await r.tidy(r.clock());
+  assert.equal(await collected(ref), true, 'after the hour it is not kept');
+  const s = setup({ free: 5120 + 1023 });
+  let full = await s.builtReady(tools(H2), ANN); await settle();
+  assert.equal(full.state, 'failed');
+  const fullRef = new WeakRef(full); full = null;
+  s.clock.tick(2 * MIN); await s.tidy(s.clock());
+  assert.equal(await collected(fullRef), false, 'no room: kept for two minutes');
+  s.clock.tick(1); await s.tidy(s.clock());
+  assert.equal(await collected(fullRef), true);
 });
 
 /* ---------------- the clean-up that runs every minute ---------------- */

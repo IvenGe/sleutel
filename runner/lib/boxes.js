@@ -27,18 +27,23 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
   // with it. The note waits for that answer as long as the sandbox would have waited for a command (cleanup.js).
   const noteWhy = (name, reason, jobs = []) => replaced.set(name, { reason, jobs, at: clock(), idleMin: idleMin.get(name) || 0 });
   // The background jobs of the "job" helper that still run in a sandbox (it keeps them in /tmp/.jobs), at most as many
-  // as the helper allows, by names it allows. A sandbox that does not answer in time has none, as far as anyone knows.
-  const jobsIn = name => exec(name, ['sh', '-c', 'for p in /tmp/.jobs/*.pid; do n=${p##*/}; n=${n%.pid}; [ ! -f "/tmp/.jobs/$n.exit" ] && kill -0 "$(cat "$p" 2>/dev/null)" 2>/dev/null && echo "$n"; done'], { limit: 4096, timeoutMs: 5000 })
-    .then(r => String(r.stdout).split('\n').filter(n => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(n)).slice(0, 8), () => []);
+  // as the helper allows, by names it allows. They are asked for in the line that makes and starts every sandbox of
+  // the server (bringUp), so for a second and a half at most. A sandbox that does not answer in time has none, as far
+  // as anyone knows: what it wrote until then may end in the middle of a name.
+  const jobsIn = name => exec(name, ['sh', '-c', 'for p in /tmp/.jobs/*.pid; do n=${p##*/}; n=${n%.pid}; [ ! -f "/tmp/.jobs/$n.exit" ] && kill -0 "$(cat "$p" 2>/dev/null)" 2>/dev/null && echo "$n"; done'], { limit: 4096, timeoutMs: 1500 })
+    .then(r => r.late ? [] : String(r.stdout).split('\n').filter(n => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(n)).slice(0, 8), () => []);
   // Removes a sandbox. Its workspace on disk goes too, unless it belongs to a shared environment (then only with wipe).
   // scope 'shared' is also how a sandbox that is about to be made again keeps its workspace (bringUp, prepare).
   // why, jobs: what to tell its chat (see noteWhy). Without why, the user asked for it, or the answer to this request
-  // says what went wrong.
+  // says what went wrong. Only the removal that took the sandbox says why: the clean-up and making room work from
+  // lists they took a moment before, and one of them may find it gone already. The note comes before forget, which
+  // drops how long the sandbox could stay unused.
   async function removeBox(name, { wipe = false, scope, why, jobs } = {}) {
     if (scope === undefined) { const info = await docker('GET', `/containers/${name}/json`).catch(() => null); scope = info ? info.Config.Labels['sleutel.scope'] : 'shared'; }
     const stays = !wipe && scope === 'shared';
-    if (why) noteWhy(name, why, jobs);
-    try { await docker('DELETE', `/containers/${name}?force=1&v=1`); } catch {}
+    let took = false;
+    try { await docker('DELETE', `/containers/${name}?force=1&v=1`); took = true; } catch {}
+    if (why && took) noteWhy(name, why, jobs);
     forget(name, { kept: stays });
     if (!stays) { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
   }
@@ -49,8 +54,12 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     const all = (await list()).filter(c => nameOf(c) !== name), lim = await memLimits();
     const age = c => lastUse.get(nameOf(c)) || c.Created * 1000;
     const mine = all.filter(c => c.Labels['sleutel.owner'] === owner).sort((a, b) => age(a) - age(b));
+    // A command for the sandbox may come while its jobs are listed, and start in it at once (its sandbox is there, so
+    // it does not wait for this line): then that sandbox stays, and the loop picks again.
     const drop = async c => {
-      await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'], why: 'room', jobs: c.State === 'running' ? await jobsIn(nameOf(c)) : [] });
+      const n = nameOf(c), jobs = c.State === 'running' ? await jobsIn(n) : [];
+      if (busy.has(n)) return;
+      await removeBox(n, { scope: c.Labels['sleutel.scope'], why: 'room', jobs });
       mine.splice(mine.indexOf(c), 1); all.splice(all.indexOf(c), 1);
     };
     while (mine.length >= MAX_PER_USER) {
@@ -143,7 +152,8 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     await boot(name, spec);
   }
   // Removes sandboxes of a user: one (box), those of one environment (env), or all. Workspaces of shared
-  // environments are only removed with wipe.
+  // environments are only removed with wipe. What the user removed herself has nothing to tell her chats: a note
+  // about why one of these sandboxes was replaced before goes with it.
   async function stop({ owner, box, env, wipe }) {
     const want = (name, labels) => box ? name === box : env ? (labels || {})['sleutel.env'] === env : true, done = new Set();
     for (const c of await list(owner)) if (want(nameOf(c), c.Labels)) { await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'], wipe: !!wipe }); done.add(nameOf(c)); }
@@ -151,6 +161,7 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
       const n = volBox(v);
       if (want(n, v.Labels) && (wipe || (v.Labels || {})['sleutel.scope'] !== 'shared') && !making.has(n)) await docker('DELETE', `/volumes/${v.Name}`).then(() => { done.add(n); usage.delete(n); }, () => {});
     }
+    for (const n of done) replaced.delete(n);
     return { ok: true, removed: done.size };
   }
   return { ensure, removeBox, forget, stop };

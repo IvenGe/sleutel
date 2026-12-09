@@ -29,6 +29,13 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
   const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
   const waiting = [], going = new Set();           // the line: { spec, st, owner } in the order they came, and those being installed
   const noRoom = new WeakSet();                    // failed answers that only said the server had no room
+  // The room for images is counted and taken one at a time. Two installations that counted at once both found room
+  // for one more image, and when both removed images nobody used, each counted wrong. coming: the installations that
+  // took their room and whose image is not there yet. It only changes in this line, so a count sees every image once.
+  let coming = 0, roomLine = Promise.resolve();
+  const forRoom = fn => { const p = roomLine.catch(() => {}).then(fn); roomLine = p; return p; };
+  // A failed list may be tried again after an hour, or after two minutes when the server only had no room for it.
+  const stale = (st, now) => st.state === 'failed' && now - st.at > (noRoom.has(st) ? 120000 : 3600000);
   const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
   // Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or has
   // changed since (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room
@@ -49,9 +56,13 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
   }
   async function build(spec, st) {
     const b = spec.build, name = `sbx-build-${b.hash}`, mb = 1048576;
+    let counted = false;                             // this installation is one of those coming
     try {
-      if (await cleanBuilt(1) >= MAX_BUILT) throw fail(507, `The server keeps at most ${MAX_BUILT} images with extra software, and all of them are in use by sandboxes. Remove sandboxes that are not needed any more.`);
-      const free = freeMb(); if (free != null && free < MIN_FREE + 1024) throw fail(507, 'The disk of the server is nearly full, so the extra software cannot be installed right now.');
+      await forRoom(async () => {
+        if (await cleanBuilt(1 + coming) + coming >= MAX_BUILT) throw fail(507, `The server keeps at most ${MAX_BUILT} images with extra software, and all of them are in use by sandboxes${coming ? ' or being installed' : ''}. Remove sandboxes that are not needed any more.`);
+        const free = freeMb(); if (free != null && free < MIN_FREE + 1024) throw fail(507, 'The disk of the server is nearly full, so the extra software cannot be installed right now.');
+        coming++; counted = true;
+      });
       await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});             // left by a runner that was stopped halfway
       const mem = Math.min((await memLimits()).one, 2048);
       await docker('POST', `/containers/create?name=${name}`, {
@@ -79,12 +90,16 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
       if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: clock() }); return; }
       const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.basePrint}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
       await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
+      await forRoom(() => { coming--; counted = false; });           // the image is there now: it counts as one of them
       builds.delete(b.hash);
     } catch (e) {
       if (!Number.isInteger(e.code)) log('build', e.message);
       if (e.code === 507) noRoom.add(st);
       Object.assign(st, { state: 'failed', code: 1, at: clock(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (Number.isInteger(e.code) ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
-    } finally { await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {}); }
+    } finally {
+      if (counted) forRoom(() => { coming--; });                      // no image comes of it; before the next count (next())
+      await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});
+    }
   }
   // Starts what waits while there is a place, and tells each list that still waits where it is in the line.
   function next() {
@@ -105,7 +120,7 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
     // What failed would fail the same way at once, and take one of the two places for minutes each time: it is tried
     // again after an hour. A list the server had no room for is tried again after two minutes: the answer told the
     // user how to make room, and nothing was installed.
-    if (st && !(st.state === 'failed' && clock() - st.at > (noRoom.has(st) ? 120000 : 3600000))) return st;
+    if (st && !stale(st, clock())) return st;
     if ([...going, ...waiting].filter(e => e.owner === owner).length >= PER_USER) throw fail(429, `The server is already installing extra packages for ${PER_USER} of your environments. Try again when one of them is done.`);
     if (going.size >= RUNNING_MAX && waiting.length >= WAITING_MAX) throw fail(429, 'The server is busy installing; try again in a few minutes.');
     st = { state: 'waiting', at: clock(), code: 0, started: false, log: '' };
@@ -113,9 +128,11 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
     next();
     return st;
   }
-  // For the clean-up that runs every minute (now: the time that pass began): containers that were installing
-  // software for a runner that is gone, and images with software nobody uses.
+  // For the clean-up that runs every minute (now: the time that pass began): failed lists that would be tried again
+  // by now, also when nobody asks for them again; containers that were installing software for a runner that is
+  // gone; and images with software nobody uses.
   async function tidy(now) {
+    for (const [h, st] of builds) if (stale(st, now)) builds.delete(h);
     const left = await docker('GET', `/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ name: ['sbx-build-'] }))}`).catch(() => []);
     for (const c of left) {
       if (!nameOf(c).startsWith('sbx-build-')) continue;

@@ -25,15 +25,19 @@ module.exports = function createCleanup({ docker, exec, list, volumes, removeBox
 
   // Sandboxes that were not used for longer than their environment allows. One that still works on something
   // (see active) stays for as long as a background job may run, so no job of the "job" helper stops with it: the
-  // next answer to its chat only says why it went.
+  // next answer to its chat only says why it went. Asking that can take twenty seconds, and its chat may come back
+  // meanwhile: so after the answer it is looked at again. A command that waits or runs, one that ran (it was used
+  // since), or its being made again keeps it.
   async function idleSandboxes({ now, cs, names, ended }) {
     for (const c of cs) {
-      const n = nameOf(c), L = c.Labels || {}, idle = (idleMin.get(n) || +L['sleutel.idle'] || IDLE_MIN) * 60000, free = !busy.has(n) && !making.has(n);
+      const n = nameOf(c), L = c.Labels || {}, idle = (idleMin.get(n) || +L['sleutel.idle'] || IDLE_MIN) * 60000, free = () => !busy.has(n) && !making.has(n);
       if (!lastUse.has(n)) lastUse.set(n, now);                  // this runner restarted: give it a full idle period
-      const since = now - lastUse.get(n);
-      if (since > idle && free && !(c.State === 'running' && since <= idle + JOB_MAX_MIN * 60000 && await active(n))) { await removeBox(n, { scope: L['sleutel.scope'], why: 'idle' }); names.delete(n); ended.add(n); continue; }
+      const used = lastUse.get(n), since = now - used;
+      if (since > idle && free() && !(c.State === 'running' && since <= idle + JOB_MAX_MIN * 60000 && await active(n)) && free() && lastUse.get(n) === used) {
+        await removeBox(n, { scope: L['sleutel.scope'], why: 'idle' }); names.delete(n); ended.add(n); continue;
+      }
       // After a restart of this runner: pick up the watch on workspaces that something may still be writing to.
-      if (c.State === 'running' && +L['sleutel.disk'] && !disks.has(n) && free) await armDisk(n, null, +L['sleutel.disk']).catch(() => {});
+      if (c.State === 'running' && +L['sleutel.disk'] && !disks.has(n) && free()) await armDisk(n, null, +L['sleutel.disk']).catch(() => {});
     }
   }
   // Workspaces of per-chat sandboxes whose container is gone. Such a sandbox is made again by the next command of its

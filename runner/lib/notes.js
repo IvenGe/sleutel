@@ -16,6 +16,7 @@ module.exports = function createNotes() {
     disks: new Map(),                         // sandbox name -> the watch on its workspace on disk
     making: new Set(),                        // sandbox names being created right now
     replaced: new Map(),                      // sandbox name -> why it was removed or made again, { reason, jobs, at, idleMin },
-                                              // until the next answer to its chat says so (run.js) or it is old (cleanup.js)
+                                              // until an answer to its chat says so (run.js), it is old (cleanup.js), or
+                                              // the user removes that sandbox herself (boxes.js)
   };
 };

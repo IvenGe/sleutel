@@ -48,7 +48,7 @@ test('the place in the line of installations, its refusals, and why a sandbox wa
     { status: 429, body: '{"error":"The server is busy installing; try again in a few minutes."}' },
     { status: 429, body: '{"error":"The server is already installing extra packages for 2 of your environments. Try again when one of them is done."}' },
     { status: 200, body: '{"box":"sbx-1","env":"tools","gen":"g1","up":"u1","stdout":"hi\\n","stderr":"","exit":0,"timedOut":false,"cut":false,"ms":5,"files":[],"replaced":{"reason":"room","jobs":["web","build"]}}' },
-    { status: 200, body: '{"box":"sbx-1","env":"tools","gen":"g1","up":"u1","resend":true,"replaced":{"reason":"settings","jobs":[]}}' },
+    { status: 200, body: '{"box":"sbx-1","env":"tools","gen":"g1","up":"u1","setup":"failed","code":2,"log":"pip: no such package","replaced":{"reason":"settings","jobs":[]}}' },
   ]) {
     const { post } = setup({ answer: { type: 'application/json', ...answer } });
     const r = await post('run', { session: 'chat-1', command: 'ls', env: { id: 'tools' } });
