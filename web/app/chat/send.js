@@ -13,18 +13,18 @@ import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
 import { readEvents } from './stream.js';
-import { systemText } from './system.js';
+import { ownTexts, systemText } from './system.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
-import { detectNames, limitSignal, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText } from '../features/mask.js';
-import { runCouncil } from '../features/council.js';
-import { makePlan, planNote } from '../features/plan.js';
+import { MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readAll, readForNames, unmaskText } from '../features/mask.js';
+import { agentTexts, runCouncil } from '../features/council.js';
+import { makePlan, planNote, planWords } from '../features/plan.js';
 import { speak } from '../features/voice.js';
-import { canvasNote } from '../features/canvas.js';
+import { canvasNote, canvasWords } from '../features/canvas.js';
 import { MEMORY_HINT, memoryAfter } from '../features/memory.js';
 import { knowledgeNote } from '../features/kb.js';
 import { readLinks } from '../features/links.js';
@@ -44,7 +44,10 @@ export async function submit() {
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
   const content = app.pendingFiles.map(f => f.block);
   if (text) content.push({ type: 'text', text });
-  chat.messages.push({ role: 'user', content });
+  // A message that was dictated says where the sound went (features/voice.js: 'browser' or 'openai'), for the step of
+  // the privacy mask.
+  const said = text && input.dataset.dictated; delete input.dataset.dictated;
+  chat.messages.push({ role: 'user', content, ...(said ? { dictated: said } : {}) });
   input.value = ''; autosize(); app.pendingFiles = [];
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
@@ -138,19 +141,33 @@ export async function runAssistant(chat, opts = {}) {
     if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Claude and OpenAI models. This reply is written without them.');
     // Privacy mask: find names with the local model, then replace private values before anything leaves this device.
     if (maskOn(chat, prov)) {
-      const last = history[history.length - 1], lastText = last ? plainText(last) : '';
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
-      if (S.mask.detect && ready('local') && lastText) { st.reason = 'your local model looks for names'; queue(); try { const found = await detectNames(chat, lastText, limitSignal(controller.signal, 45000)); if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; } catch (e) { if (e.name === 'AbortError') throw e; } }
-      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
       const say = t => { st.reason = t; queue(); };
+      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
+      // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
+      // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
+      // conversation was shortened; your own instructions, what is remembered, those of the project and of the agents
+      // (mine); the work plan and the canvas; and the files. A PDF is read on this device first, so that it can be read
+      // for names.
+      const msgs = [...new Set([...chat.messages, ...sendChat.messages])];
       sendChat = await maskFiles(chat, sendChat, say);
-      let slowNote = ''; try { slowNote = await scanAttachments(chat, controller.signal, say); } catch (e) { if (e.name === 'AbortError') throw e; }
-      const before = maskCount(chat); maskText(chat, lastText);
-      sendChat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }));
+      const mine = [...ownTexts(chat), ...(S.council.on && !opts.noCouncil ? agentTexts() : [])];
+      const texts = [opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : [])];
+      const note = await readForNames(chat, controller.signal, { msgs, mine, texts, files: true, say });
+      // The reply comes back with placeholders for the names the mask knows, so it is not read for names; unless the
+      // local model left something unread, so that the service may have seen a name and written it back (and see below).
+      msg.masked = !note;
+      const before = maskCount(chat);
+      sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }); });
+      [...mine, ...texts].forEach(t => maskText(chat, t));             // what goes along counts too: a name in what is remembered is masked as well
       const now = maskCount(chat);
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
-      st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', slowNote].filter(Boolean).join(', '); st.done = true; queue();
+      // What cannot be masked is said in one line: a connector answers the service directly, dictation went out as sound.
+      const dictated = { browser: "your browser's speech service", openai: 'OpenAI' }[(history[history.length - 1] || {}).dictated];
+      st.label = maskLabel(now);
+      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note,
+        conns.length ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
+      st.done = true; queue();
     }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
     let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
@@ -236,8 +253,12 @@ export async function runAssistant(chat, opts = {}) {
     $('thread').setAttribute('aria-busy', 'false');
     if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }
     delete msg.pending; app.streaming = null; chat.updatedAt = Date.now();
+    // What else went out on the way (passages of project files, what a command printed, what an agent said) may have
+    // been left unread too: then the reply is read for names after all.
+    if (msg.masked && !readAll(controller.signal)) msg.masked = false;
     try { memoryAfter(chat, msg); } catch {}
-    msg.steps.forEach(st => { st.done = true; }); if (!msg.steps.length) delete msg.steps; if (!msg.sources.length) delete msg.sources;
+    // A step still at work when the reply was stopped says so.
+    msg.steps.forEach(st => { if (msg.stopped && !st.done && st.t === 'route') st.stopped = true; st.done = true; }); if (!msg.steps.length) delete msg.steps; if (!msg.sources.length) delete msg.sources;
     if (msg.usage && !msg.usage.in && !msg.usage.out) delete msg.usage;
     if (msg.usage) addSpend(msg.provider || prov, msg.model || model, msg.usage);
     saveChats();

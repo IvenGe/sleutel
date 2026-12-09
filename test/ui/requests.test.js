@@ -242,7 +242,7 @@ for (const [provider, model] of [['anthropic', 'claude-sonnet-5'], ['openai', 'g
     await set({ mask: { on: true, detect: true, words: ['Numonix'] }, autoTitle: true }); await fresh();
     app.model.script(req => {
       if (req.stream || !/^List the personal names/.test(told(req))) return null;
-      return { text: /Candidate words/.test(req.said) ? 'Sure: ["Piet Janssens", "Brussels Office"]' : '<think>Names, let me see.</think>["Jan Peeters", "nobody else"]' };
+      return { text: /^<file name=/.test(req.said) ? 'Sure: ["Piet Janssens", "Brussels Office"]' : '<think>Names, let me see.</think>["Jan Peeters", "nobody else"]' };
     });
     await attach([{ name: 'team.txt', mimeType: 'text/plain', buffer: Buffer.from('Contact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n') }]);
     pin.check(`${provider}: the mask: names are looked for twice, then the masked message and the name of the chat`, await sent(4, () => ask('say: Jan Peeters of Numonix (jan@example.com) wrote this.')));

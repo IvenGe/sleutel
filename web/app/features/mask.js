@@ -27,7 +27,7 @@ const PH_RE = /⟦[A-Z]+-\d+⟧/g;
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let pdfWorker = null;
 const withTimeout = (promise, ms, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(what + ' took too long')), ms))]);
-export const limitSignal = (signal, ms) => AbortSignal.any && AbortSignal.timeout ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : signal;
+const limitSignal = (signal, ms) => AbortSignal.any && AbortSignal.timeout ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : signal;
 export async function pdfText(b, progress) {                                             // read a PDF's text on this device (cached on the block)
   if (typeof b.localText === 'string') return b.localText;
   await loadScript(PDFJS + 'pdf.min.js');
@@ -69,28 +69,198 @@ export async function maskFiles(chat, sendChat, progress) {
   }));
   return changed ? { ...sendChat, messages } : sendChat;
 }
-// Finding names in a long attachment: collect the capitalised words and phrases on this device, then ask the local model
-// once which of them are names of people or organisations. Much faster than letting it read every page.
-const CAND_RE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}&'.-]*(?:[ \t]+(?:(?:van|de|der|den|von|du|la|le|di|da|ten|ter|op)[ \t]+)*\p{Lu}[\p{L}\p{N}&'.-]*){0,3}/gu;
-export async function scanAttachments(chat, signal, progress) {
-  if (!S.mask.detect || !ready('local')) return '';
-  const last = chat.messages.filter(m => m.role === 'user').pop(); if (!last) return '';
-  let note = '';
-  for (const b of last.content) {
-    const t = b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
-    if (!t || b.scanned) continue;
-    const seen = new Set();
-    for (const m of t.matchAll(CAND_RE)) { const w = m[0].replace(/[.'-]+$/, ''); if (w.length > 2 && w.length < 60) seen.add(w); }
-    const cands = [...seen].slice(0, 400);
-    if (!cands.length) { b.scanned = true; continue; }
-    progress && progress(`your local model checks ${cands.length} possible names in ${b.fileName || 'the file'}`);
-    try {
-      const found = await detectNames(chat, `Candidate words and phrases found in a document, one per line:\n${cands.join('\n')}`, limitSignal(signal, 60000), t);   // a name counts when it really occurs in the file
-      if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])];
-      b.scanned = true;
-    } catch (e) { if (signal.aborted) throw e; note = 'your local model was too slow, so only the built-in patterns were used'; }
+/* ---- names ---- */
+// Under the mask the local model reads for names, before it leaves this computer, all that goes to a service and was
+// not written there under the mask: every message of the user and every reply that did not come back under the mask
+// (one written on this computer, one written while the mask was off or while the local model could not read all that
+// went out), the files of the user, and what goes along with them (your own instructions, what is remembered, the
+// agents, the canvas, the work plan, passages of project files, what a command printed). What was read keeps a mark, so
+// that it is read again only when it changes, also after the page is loaded again: a message its namesRead (a short hash
+// of its text), a file how far it was read (namesUpTo, namesRead), a text that goes along its mark in chat.namesSeen, and
+// your own texts, which every chat sends, their mark with the names found in them in S.maskSeen, so that a new chat
+// has those names without asking again. A text the local model answered about twice with no list of names counts as
+// read too: asking it again does not help.
+const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM = 3000, BATCH = 150, TRIES = 2;
+// The names found in your own texts, by the mark of each text. They are a secret like the texts they were found in
+// (core/secrets.js): with encryption on they go to the server sealed. They were kept in S.mask.seen before, which the
+// server can read: what is there moves here.
+const ownSeen = () => { if (S.mask.seen) { S.maskSeen = { ...S.mask.seen, ...(S.maskSeen || {}) }; delete S.mask.seen; } return S.maskSeen || {}; };
+const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
+// A name as it stands in a text, whatever space is in it: a line break, a non-breaking space.
+const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
+// What is read of a message: its text, and the names of its pictures and PDFs, which go out with it under the mask
+// ('[The image "…" was not sent …]', <file name="…">). A text file has its name in its own text; a page from the web
+// is named by its address, which stands in the message itself.
+const namesText = m => (m.content || []).map(b => b.type === 'text' ? (b.fileName ? null : b.text) : (b.type === 'image' || b.type === 'document') && b.fileName && !b.web ? b.fileName : null).filter(x => x != null).join('\n');
+// A reply that came back from a service under the mask holds the names the mask knew as placeholders, put back
+// afterwards: it is not read (masked). One saved before replies were marked shows it in its step about the mask, as
+// long as that step does not say that the local model left something unread. A reply written on this computer did not
+// come from a service, also when a step about the mask stands above it (the discussion of the agents has one).
+const MASK_STEP = /^(?:Masked \d+ private values?|Nothing private found to mask)$/;
+export const cameMasked = m => !!m && m.role === 'assistant' && m.provider !== 'local' && (m.masked !== undefined ? !!m.masked
+  : (m.steps || []).some(st => st.t === 'route' && MASK_STEP.test(st.label || '') && !/local model/.test(st.reason || '')));
+const readable = m => !!m && !m.pending && (m.role === 'user' || (m.role === 'assistant' && !cameMasked(m)));
+const unreadForNames = msgs => msgs.filter(m => readable(m) && namesText(m).trim() && m.namesRead !== textMark(namesText(m)));
+// A text the local model answered about twice with no list of names (a small model that says in words that there are
+// none) counts as read, and keeps its mark like one: it is not asked about a third time, also not after the page is
+// loaded again or in another chat. A text read only for this once (keep: false) has no mark; this session remembers it.
+const tries = new Map(), tried = (chat, th) => chat.id + ' ' + th.mark;
+// A text in pieces as long as the local model reads at once. They overlap a little: a name cut at the end of one
+// piece is whole at the start of the next.
+const pieces = t => { const out = []; for (let i = 0; ; i += PART - OVERLAP) { out.push(t.slice(i, i + PART)); if (i + PART >= t.length) return out; } };
+// The parts the local model reads: what is short goes together, up to PART characters. A part holds bits, a piece of
+// a thing each; a thing is read once all its pieces are (left counts them down).
+function partsOf(things) {
+  const parts = []; let part = null;
+  for (const th of things) {
+    const ps = pieces(th.text); th.left = ps.length;
+    for (const p of ps) {
+      if (!part || part.text.length + 2 + p.length > PART) parts.push(part = { text: '', bits: [] });
+      part.text += (part.text ? '\n\n' : '') + p; part.bits.push({ th, text: p });
+    }
   }
-  return note;
+  return parts;
+}
+// A part the local server would not read, or answered about with no list of names, is read again bit by bit: a text
+// it cannot read then does not keep the texts read together with it unread. Not when a bit read on its own in this
+// reading failed the same way already: then the server or the model most likely fails on each bit as well, and asking
+// them one by one would only make every reply wait longer, more so as the chat grows.
+const apart = part => part.bits.map(b => ({ text: b.text, bits: [b] }));
+// A list of marks kept to max: the oldest go first, but never one of what goes out now (now).
+const trim = (list, max, now) => { const out = list.slice(); for (let i = 0; out.length > max && i < out.length;) { if (now.has(out[i])) i++; else out.splice(i, 1); } return out; };
+// Why the local model did not read all it was given, as the step says it. After the first three nothing more is asked.
+const WHY = { slow: 'was too slow', away: 'could not be reached', none: 'is not loaded', error: 'gave an error', useless: 'gave no usable answer' };
+const STOPS = new Set(['slow', 'away', 'none']);
+const noteOf = (why, read) => why ? `your local model ${why}, so ${read ? 'the built-in patterns covered the rest' : 'only the built-in patterns were used'}` : '';
+// The replies (by their signal) on which the local model was too slow once: later readings for the same reply do not
+// wait for it again. missed: those on which a reading left something unread, so that the reply may hold a name the
+// mask does not know (readAll).
+const tooSlow = new WeakSet(), missed = new WeakSet();
+export const readAll = signal => !!signal && !missed.has(signal);
+const keepNames = (chat, found) => { if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; };
+// What the step about the mask says first: how many values it masked.
+export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : 'Nothing private found to mask';
+// Has the local model read what goes to a service and was not read yet. msgs: messages; the newest message of the user
+// is read first and on its own, then your own texts, then the other texts, then the other messages, newest first.
+// mine: your own texts (instructions, what is remembered, the project, skills, agents), the same in every chat; their
+// names come back without asking when they were read before, also while the local model is off. texts: what else goes
+// along (keep: false for what goes out only once, so that its marks are not kept). files: also the files of the user in
+// the chat. One time limit for the messages and texts, one for the files. say(what) tells what it is reading. Gives the
+// note for the step: '' when all was read, else what was not and why. Stop (the signal) ends it at once; nothing else
+// makes it fail.
+export async function readForNames(chat, signal, { msgs = [], mine = [], texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true } = {}) {
+  if (!chat) return '';
+  const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
+  own.forEach(p => keepNames(chat, had[textMark(p)] || []));
+  // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
+  if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
+  signal = signal || new AbortController().signal;
+  // alone: how a text asked about on its own failed in this reading (apart)
+  const tally = { read: 0, why: '', slow: false, gone: false, alone: new Set() };
+  const unread = unreadForNames(msgs), newest = chat.messages.filter(m => m.role === 'user').pop();
+  const message = m => { const text = namesText(m), mark = textMark(text); return { text, mark, done: () => { m.namesRead = mark; } }; };
+  // your own texts: the names found in each are kept with its mark
+  const ownNow = new Set(own.map(textMark)), ownRead = [];
+  const ownThings = own.filter(p => !had[textMark(p)]).map(p => { const th = { text: p, mark: textMark(p), found: [], done: () => ownRead.push(th) }; return th; });
+  // what else goes along: a mark in the chat, for as long as it goes out
+  const other = [...new Set(texts.filter(t => t && t.trim()).flatMap(pieces))], known = new Set(chat.namesSeen || []), now = new Set(other.map(textMark)), fresh = [];
+  const otherThings = other.filter(p => !known.has(textMark(p))).map(p => { const mark = textMark(p); return { text: p, mark, done: () => fresh.push(mark) }; });
+  const groups = [unread.includes(newest) ? [message(newest)] : [], ownThings, otherThings, unread.filter(m => m !== newest).reverse().map(message)];
+  const givenUp = th => (tries.get(tried(chat, th)) || 0) >= TRIES;
+  const parts = groups.map(g => g.filter(th => !givenUp(th))).flatMap(partsOf);
+  if (tooSlow.has(signal)) { if (!parts.length) return ''; missed.add(signal); return noteOf(WHY.slow, 0); }
+  if (parts.length) {
+    if (say) say(reading);
+    const limit = limitSignal(signal, 45000);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i], got = await attempt(part.text, limit, signal);
+      if (typeof got === 'string') {
+        const things = new Set(part.bits.map(b => b.th));
+        if (got === 'useless') things.forEach(th => tries.set(tried(chat, th), (tries.get(tried(chat, th)) || 0) + 1));
+        if (part.bits.length > 1 && !STOPS.has(got) && !tally.alone.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
+        if (part.bits.length === 1) tally.alone.add(got);
+        if (tells(tally, got)) break;
+        things.forEach(th => { if (givenUp(th)) th.done(); });
+        continue;
+      }
+      keepNames(chat, got); tally.read++;
+      part.bits.forEach(b => { if (b.th.found) b.th.found.push(...got.filter(n => flat(b.text).includes(flat(n)))); if (--b.th.left === 0) b.th.done(); });
+    }
+  }
+  if (files && !tally.gone) await readFiles(chat, signal, tally, say);
+  if (tally.slow) tooSlow.add(signal);
+  if (tally.why) missed.add(signal);
+  if (keep) {
+    if (other.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !now.has(x)), ...[...now].filter(x => known.has(x) || fresh.includes(x))], SEEN, now);
+    if (ownRead.length) {
+      const all = { ...ownSeen() }; ownRead.forEach(th => { delete all[th.mark]; all[th.mark] = [...new Set(th.found)]; });
+      S.maskSeen = Object.fromEntries(trim(Object.keys(all), MINE, ownNow).map(k => [k, all[k]])); saveSettings();
+    }
+  }
+  return noteOf(tally.why, tally.read);
+}
+// What came back from a service under the mask while all that went out was read (a canvas it changed, a work plan)
+// holds no name the mask does not know: it is marked as read, so that it is not read again. markRead does that for a
+// message.
+export function markSeen(chat, texts) {
+  const marks = [...new Set(texts.filter(t => t && t.trim()).flatMap(pieces).map(textMark))];
+  if (marks.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !marks.includes(x)), ...marks], SEEN, new Set(marks));
+}
+export const markRead = m => { m.namesRead = textMark(namesText(m)); return m; };
+// Your own texts that are forgotten (a remembered fact deleted or changed) take the names found in them along, here and,
+// with the settings, on your other devices. The caller saves the settings.
+export function forgetSeen(texts) {
+  const had = ownSeen(), marks = new Set(texts.filter(t => t && t.trim()).flatMap(pieces).map(textMark));
+  if (Object.keys(had).some(k => marks.has(k))) S.maskSeen = Object.fromEntries(Object.entries(had).filter(([k]) => !marks.has(k)));
+}
+// Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
+// stands for all that was left.
+function tells(tally, why) {
+  if (STOPS.has(why) || !tally.why) tally.why = WHY[why];
+  if (why === 'slow') tally.slow = true; else if (STOPS.has(why)) tally.gone = true;
+  return STOPS.has(why);
+}
+// One request to the local model: the names it found, or why it did not read the text (a key of WHY).
+async function attempt(text, limit, signal, allowed) {
+  try { return await namesFrom(text, limit, allowed); }
+  catch (e) { if (signal.aborted) throw e; return limit.aborted || e.name === 'TimeoutError' ? 'slow' : e.name === 'TypeError' ? 'away' : 'error'; }
+}
+// Finding names in a file: a short one is read as it is, like a message. In a long one the capitalised words and
+// phrases are collected on this device first, and the local model is asked which of them are names, in batches: that
+// finds most names fast. Then it reads the whole file all the same, for a name written in small letters.
+const CAND_RE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}&'.-]*(?:[ \t]+(?:(?:van|de|der|den|von|du|la|le|di|da|ten|ter|op)[ \t]+)*\p{Lu}[\p{L}\p{N}&'.-]*){0,3}/gu;
+const candidatesIn = t => { const seen = new Set(); for (const m of t.matchAll(CAND_RE)) { const w = m[0].replace(/[.'-]+$/, ''); if (w.length > 2 && w.length < 60) seen.add(w); } return [...seen]; };
+const batchesOf = words => { const out = []; let cur = [], len = 0; for (const w of words) { if (cur.length && (cur.length >= BATCH || len + w.length + 1 > PART - 200)) { out.push(cur); cur = []; len = 0; } cur.push(w); len += w.length + 1; } if (cur.length) out.push(cur); return out; };
+// The files of the user in the chat that were not read to the end: those of the newest message first, then those of
+// earlier ones, also of turns that stayed on this computer; when the local model was too slow already, only those of
+// the newest message. One time limit for all of them. A file the local model did not get through is read on from there
+// the next time (namesUpTo); one it would not read does not hold back the others.
+async function readFiles(chat, signal, tally, say) {
+  const users = chat.messages.filter(m => m.role === 'user').reverse();
+  let limit = null;
+  for (const msg of tally.slow ? users.slice(0, 1) : users) {
+    for (const b of msg.content || []) {
+      const t = b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
+      if (!t || b.namesRead === true) continue;
+      limit = limit || limitSignal(signal, 60000);
+      const cands = t.length > WHOLE ? candidatesIn(t) : [], todo = [...batchesOf(cands), ...pieces(t)], name = b.fileName || 'the file';
+      for (let i = b.namesUpTo || 0, was = ''; i < todo.length; i++) {
+        const batch = Array.isArray(todo[i]), now = batch ? `your local model checks ${cands.length} possible names in ${name}` : `your local model reads ${name} for names`;
+        if (say && now !== was) say(was = now);
+        // a name in the answer about a batch counts where it really occurs in the file
+        const got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '');
+        // A piece the local model answered about in words on two turns counts as read, as a message does (readForNames).
+        // One the server gave an error on stays unread, to be read once it works again.
+        if (typeof got === 'string') {
+          if (tells(tally, got)) return;
+          if (got !== 'useless' || b.namesTried !== i) { if (got === 'useless') b.namesTried = i; break; }
+          b.namesUpTo = i + 1; continue;
+        }
+        keepNames(chat, got); tally.read++; b.namesUpTo = i + 1;
+      }
+      if ((b.namesUpTo || 0) >= todo.length) { b.namesRead = true; delete b.namesUpTo; delete b.namesTried; }
+    }
+  }
 }
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
 export function maskText(chat, text) {
@@ -102,7 +272,9 @@ export function maskText(chat, text) {
   const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || [])].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
   MASK_RE.forEach(([kind, re]) => { out = out.replace(re, m => (kind === 'PHONE' && m.replace(/\D/g, '').length < 8) ? m : put(kind, m)); });
-  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'), () => put('NAME', w)); });
+  // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
+  // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
+  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?=s?(?![\\p{L}]))`, 'giu'), () => put('NAME', w)); });
   return out;
 }
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
@@ -112,14 +284,52 @@ export function maskMessages(chat, prov, msgs) {                                
   const walk = v => typeof v === 'string' ? maskText(chat, v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'data' || k === 'image_url' || k === 'file_data' || k === 'source' ? x : walk(x)])) : v;
   return walk(msgs);
 }
-export async function detectNames(chat, text, signal, allowed) {                            // ask the local model which names and organisations appear
-  const model = routerModel(); if (!model || !text.trim()) return [];
-  const system = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies.';
+// Asks the local model which names appear in text: the names it found (where they occur in allowed, or else in text,
+// however they are written, with whatever space in them), or why it could not say (a key of WHY): no model, the server
+// said no, an answer that is not a list of names. A text it could not say anything about stays unread. Its answer may
+// be as long as a list of all the names in a piece, and a model that thinks first gets room for that too.
+const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.';
+async function namesFrom(text, signal, allowed) {
+  const model = routerModel(); if (!model) return 'none';
+  if (!text.trim()) return [];
+  const part = text.slice(0, PART), once = limit => ask('local', { model, system: NAMES_PROMPT, text: part + (/qwen/i.test(model) ? ' /no_think' : ''), limit, temperature: 0, signal });
   let t;
-  try { t = (await ask('local', { model, system, text: text.slice(0, 6000) + (/qwen/i.test(model) ? ' /no_think' : ''), limit: 400, temperature: 0, signal })).text; }
-  catch (e) { if (e.status) return []; throw e; }                    // the local server said no: no names, but no failure either
-  const m = t.match(/\[[\s\S]*?\]/);
-  try { return (JSON.parse(m ? m[0] : '[]') || []).filter(x => typeof x === 'string' && x.trim().length > 1 && x.length < 60 && (allowed ? allowed.includes(x) : text.includes(x))); } catch { return []; }
+  try { t = (await once(ROOM)).text; }
+  catch (e) {
+    if (!e.status) throw e;
+    // A server with a small context refuses a request whose text and room for the answer do not fit in it together
+    // (vLLM says 400, TGI 422): it is asked once more with room for about as many names as the text could hold.
+    if (![400, 413, 422].includes(e.status)) return 'error';
+    try { t = (await once(Math.min(ROOM, 300 + Math.ceil(part.length / 4)))).text; } catch (e2) { if (e2.status) return 'error'; throw e2; }
+  }
+  const list = listIn(t); if (!list) return 'useless';
+  const src = allowed || text, where = flat(src);
+  return [...new Set(list.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60);
+}
+// The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
+// is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both.
+const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel = y => y.replace(/^\s*[\p{L} ]{2,20}:\s+/u, ''); return [x, bare, unlabel(x), unlabel(bare)]; };
+// A name as the text writes it: the first form that stands in it, or else the places where the text writes it otherwise
+// (writtenAs).
+const namesAs = (x, src, where) => { const forms = formsOf(String(x)), as = forms.find(f => f.trim().length > 1 && where.includes(flat(f))); return as ? [as] : writtenAs(src, forms[3]); };
+// Where the text writes a name otherwise than the local model gave it: its letters and digits in the same order, with at
+// most three other characters between them (an underscore, a dash, a dot, a soft hyphen, a curly apostrophe, a hyphen
+// at the end of a line), as a whole word, in any case. Each is kept as the text writes it, so that the mask finds it there.
+function writtenAs(text, name) {
+  const chars = [...name].filter(c => /[\p{L}\p{N}]/u.test(c));
+  if (chars.length < 2) return [];
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${chars.join('[^\\p{L}\\p{N}]{0,3}')}(?![\\p{L}\\p{N}])`, 'giu');
+  return [...new Set([...text.matchAll(re)].map(m => m[0]))];
+}
+// The names in an answer: those of every [...] in it that is a JSON array of strings, after any thinking (a model may
+// add a word of explanation with another list in it); null when there is none.
+function listIn(answer) {
+  const said = String(answer || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ');
+  let all = null;
+  for (const m of said.match(/\[[\s\S]*?\]/g) || []) {
+    try { const a = JSON.parse(m); if (Array.isArray(a) && a.every(x => typeof x === 'string')) all = [...(all || []), ...a]; } catch { /* not this one */ }
+  }
+  return all;
 }
 export function openMaskMenu() {
   subMenu([

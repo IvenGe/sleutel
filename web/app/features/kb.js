@@ -2,7 +2,6 @@
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
 import { ACCT } from '../core/storage.js';
-import { ready, S } from '../core/settings.js';
 import { plainText, projectById } from '../core/chats.js';
 import { saveProjects } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -10,7 +9,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
 import { extOf, officeText, readAs } from '../ui/attachments.js';
-import { detectNames, limitSignal, maskOn, pdfText } from './mask.js';
+import { maskOn, pdfText, readForNames } from './mask.js';
 import { htmlToText } from './links.js';
 import { openPlusMenu } from '../ui/plusmenu.js';
 
@@ -126,10 +125,9 @@ export async function knowledgeNote(chat, history, step, queue, prov, signal) {
   queue();
   if (!picked.length) { st.done = true; return ''; }
   const body = picked.map(p => `<file name="${p.name}"${p.part ? ` part="${p.part}"` : ''}>\n${p.text}\n</file>`).join('\n\n');
-  if (maskOn(chat, prov) && S.mask.detect && ready('local')) {           // names in the passages are masked too
-    st.reason = 'your local model looks for names in the passages'; queue();
-    try { const found = await detectNames(chat, body.slice(0, 20000), limitSignal(signal, 45000)); if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; } catch (e) { if (e.name === 'AbortError' && signal.aborted) throw e; }
-    st.reason = [...new Set(picked.map(p => p.name))].join(', ').slice(0, 180);
+  if (maskOn(chat, prov)) {           // names in the passages are masked too: the local model reads each passage whole, once
+    const names = st.reason, note = await readForNames(chat, signal, { texts: picked.map(p => `${p.name}\n${p.text}`), say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in the passages' });
+    st.reason = [names, note].filter(Boolean).join(', ');
   }
   st.done = true; queue();
   return `# Project files\nPassages from the files of the project "${pr.name}" that match the question. Use them when they help and say which file you used. If they don't contain the answer, say so instead of guessing.\n\n${body}`;

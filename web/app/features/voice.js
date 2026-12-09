@@ -18,13 +18,22 @@ const guessLang = t => { const w = (t.toLowerCase().match(/\p{L}+/gu) || []).sli
   const best = Object.entries(s).sort((a, b) => b[1] - a[1])[0]; return best[1] ? { nl: 'nl-BE', en: 'en-US', fr: 'fr-BE', de: 'de-DE' }[best[0]] : (navigator.language || 'nl-BE'); };
 export let speaking = null;
 const speechText = m => answerOf(m).replace(/```[\s\S]*?```/g, ' (code) ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_>|~]/g, ' ').replace(/\s+/g, ' ').trim();
-export function speak(m, auto) {
+export function speak(m, auto, waited) {
   if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
   speechSynthesis.cancel();
   if (speaking === m && !auto) { speaking = null; renderThread(); return; }
   const text = speechText(m); if (!text) return;
-  const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+  // Some voices of a browser send the text to a service to be spoken (in Chrome the Google voices do). Under the privacy
+  // mask a reply is read aloud only by a voice on this device, and not at all when there is none.
+  const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()) && (!S.mask.on || v.localService));
   const voice = voices.find(v => v.lang.replace('_', '-') === lang && /natural|neural|premium|enhanced|google|siri/i.test(v.name)) || voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => /natural|neural|premium|enhanced|google/i.test(v.name)) || voices[0];
+  // Chrome and Edge know their voices only once they have loaded them, which they start when the page first asks for
+  // them: under the mask, where a voice on this device is needed, the first Read aloud waits for them (a moment at most).
+  if (S.mask.on && !voice && !waited && !speechSynthesis.getVoices().length) {
+    const go = () => { clearTimeout(late); speechSynthesis.removeEventListener('voiceschanged', go); speak(m, auto, true); }, late = setTimeout(go, 1500);
+    speechSynthesis.addEventListener('voiceschanged', go); return;
+  }
+  if (S.mask.on && !voice) { toast('Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.'); return; }
   const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
   speaking = m; renderThread();
   parts.forEach((p, k) => { const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1; if (k === parts.length - 1) u.onend = () => { if (speaking === m) { speaking = null; renderThread(); } }; speechSynthesis.speak(u); });
@@ -41,7 +50,7 @@ export function toggleDictation() {
     const r = new SR(), start = inp.value ? inp.value.replace(/\s*$/, ' ') : '';
     r.lang = S.voice.lang || navigator.language || 'nl-BE'; r.interimResults = true; r.continuous = true;
     let done = '';
-    r.onresult = e => { let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; } inp.value = start + done + live; autosize(); };
+    r.onresult = e => { let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; } inp.value = start + done + live; inp.dataset.dictated = 'browser'; autosize(); };
     r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Allow the microphone for this site to speak.' : `Speech recognition stopped (${e.error}).`); };
     r.onend = () => { dictation = null; $('mic').classList.remove('is-on'); inp.focus(); };
     try { r.start(); dictation = r; $('mic').classList.add('is-on'); toast('Listening… tap the microphone again to stop'); } catch { toast('Speech recognition could not start.'); }
@@ -59,7 +68,7 @@ export function toggleDictation() {
         fd.set('model', model);
         try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
           if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
-          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); autosize(); inp.focus(); return;
+          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); inp.dataset.dictated = 'openai'; autosize(); inp.focus(); return;
         } catch (e) { toast(explain(e, 'openai')); return; }
       }
       toast('No speech-to-text model is available on your OpenAI account.');
@@ -82,5 +91,5 @@ export function fillVoice(box) {
   sel('Reading speed', S.voice.rate || 1, [[0.8, 'Slow'], [1, 'Normal'], [1.15, 'A bit faster'], [1.3, 'Fast'], [1.5, 'Very fast']], v => { S.voice.rate = +v; });
   sel('Speech to text', S.voice.engine || 'auto', [['auto', 'Automatic'], ['browser', 'Browser'], ['openai', 'OpenAI (your key)']], v => { S.voice.engine = v; });
   box.appendChild(grid);
-  const p = el('p', 'help'); p.textContent = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud happens on your device.'; box.appendChild(p);
+  const p = el('p', 'help'); p.textContent = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud uses the voices of your browser, and some of them send the text to a service (in Chrome the Google voices do); under the privacy mask only a voice on this device reads aloud.'; box.appendChild(p);
 }

@@ -1,7 +1,7 @@
 // Scheduled tasks, which the Sleutel server runs on its own: their list in Settings › Scheduled tasks, Run now, and
 // the editor, whose Repeat builds the schedule the server keeps and plans with (api/lib/tasks.js, api/lib/schedule.js).
 import { $, el, uid } from '../core/dom.js';
-import { SERVER_PIDS } from '../core/providers.js';
+import { PROVIDERS, SERVER_PIDS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
@@ -97,6 +97,9 @@ const isRunning = t => running.has(t.id) || t.lastResult === 'running';
 const optsId = id => 'taskOpts-' + id;
 const runId = id => 'taskRun-' + id;
 const LOCKED = 'Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.';
+// The server does a task without your local model, so the privacy mask does not cover what a task should do, nor what
+// the server sends along with it: the name of the task, your own instructions and what Sleutel remembers about you.
+const UNMASKED = 'The privacy mask does not cover scheduled tasks: the server does them without your local model, so the name of a task, what it should do, your own instructions and what Sleutel remembers about you go to its AI service as they are.';
 // After a change the list is drawn anew, and once more when an editor that was open closes, and the control that was
 // used goes with it. For a moment after the change, the control that takes its place gets the focus whenever the
 // focus is lost (one that shows: a search can hide rows).
@@ -154,6 +157,7 @@ function draw(box, state) {
   if (state === 'off') line(null, 'Scheduled tasks run on your Sleutel server. Open Sleutel through its own web address and sign in to use them.');
   if (state === 'failed') line('bad', 'The server could not be reached.', { label: 'Try again', id: 'taskAgain', run: () => again('taskAgain') });
   if (state === 'locked') line('warn', LOCKED, { label: 'Security', id: 'taskSecurity', run: () => openSettingsAt('lockRow') });
+  if (state === 'on' && S.mask.on) line('warn', UNMASKED);
   if (listed) {
     const locked = state === 'locked', list = settingList({ id: 'setTasks', columns: ['Task', 'Next run'], rows: taskList.map(t => rowOf(t, locked)),
       empty: 'No scheduled tasks yet.', search: 'Search tasks' });
@@ -262,6 +266,9 @@ function summaryOf(v, model, custom) {
 function editTask(t) {
   const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
   const model = t ? modelName(t.provider, t.model) : prov ? modelName(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
+  // Under the privacy mask the field of what the task should do says to which service the server sends it as written,
+  // and what goes along with it (api/lib/tasks.js runTask).
+  const svc = PROVIDERS[t ? t.provider : prov], unmasked = S.mask.on ? `The privacy mask does not cover this: the server sends it to ${svc ? svc.name : 'an AI service'} as you write it, with the name of the task, your own instructions and what Sleutel remembers about you.` : '';
   const was = t ? choiceOf(t) : null, custom = was === 'custom' ? { repeat: t.repeat, days: t.days } : null;
   // A new task has its id from the first Save on: a save whose answer did not come may have been kept all the same, and
   // the next one then takes its place instead of adding the task twice.
@@ -271,7 +278,7 @@ function editTask(t) {
     : { time: '07:30', repeat: 'weekdays', days: [], web: true };
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task', values: { ...shown },
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
-      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
+      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
       { id: 'time', label: 'Time', type: 'time', half: true },
       { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [...REPEAT, ...(custom ? [['custom', 'Custom: ' + repeatWords(custom)]] : [])] },
       { id: 'days', label: 'Days', type: 'days', show: v => v.repeat === 'days' },

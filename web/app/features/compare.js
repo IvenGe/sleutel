@@ -11,7 +11,7 @@ import { modelList, modelName } from '../chat/models.js';
 import { explain } from '../chat/api.js';
 import { renderProse } from '../ui/markdown.js';
 import { nearBottom, renderThread, toBottom } from '../ui/thread.js';
-import { unmaskText } from './mask.js';
+import { cameMasked, maskOn, readAll, unmaskText } from './mask.js';
 import { askOnce, canRead, svcName } from './council.js';
 import { stripMemory } from './memory.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -24,7 +24,9 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
   msg.compare = list.map(x => ({ prov: x.prov, model: x.model, text: '', busy: true }));
   msg.compare.forEach(c => {
     askOnce(chat, sendChat, c.prov, c.model, sys, signal, 8000)
-      .then(t => { c.text = stripMemory(unmaskText(chat, t)); if (!c.text) c.error = 'No answer came back.'; })
+      // An answer of a service under the mask came back with placeholders, like the reply (features/mask.js cameMasked);
+      // one of the local model did not, and is read for names once it is chosen. With the mask off it gets no mark.
+      .then(t => { c.text = stripMemory(unmaskText(chat, t)); if (maskOn(chat, c.prov)) c.masked = readAll(signal); if (!c.text) c.error = 'No answer came back.'; })
       .catch(e => { c.error = e.name === 'AbortError' ? 'Stopped.' : explain(e, c.prov); })
       .finally(() => { delete c.busy; if (app.chats.includes(chat)) { saveChats(); if (app.currentId === chat.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); } } });
   });
@@ -48,8 +50,11 @@ export function compareEl(chat, m) {
 export const comparePart = ({ chat, m }) => m.compare && m.compare.length ? compareEl(chat, m) : null;
 function pickCompare(chat, m, k) {
   if (app.streaming) { toast('Wait until the reply is finished'); return; }
-  const c = m.compare[k], old = { prov: m.provider || S.provider, model: m.model, text: answerOf(m) };
-  m.content = [{ type: 'text', text: c.text }]; m.provider = c.prov; m.model = c.model;
+  // Whether an answer came back under the mask is kept only where the mask was at work: with the mask on, or for an
+  // answer that has the mark already or came back under the mask. Otherwise there is nothing to keep.
+  const c = m.compare[k], marks = S.mask.on || m.masked !== undefined || c.masked !== undefined || cameMasked(m);
+  const old = { prov: m.provider || S.provider, model: m.model, text: answerOf(m), ...(marks ? { masked: cameMasked(m) } : {}) };
+  m.content = [{ type: 'text', text: c.text }]; m.provider = c.prov; m.model = c.model; if (marks) m.masked = !!c.masked; else delete m.masked;
   delete m.usage; delete m.stopReason; delete m.error; delete m.reasoning; delete m.effort;
   m.compare[k] = old; chat.updatedAt = Date.now(); saveChats(); renderThread(); toast(`Continuing with ${modelName(c.prov, c.model)}`);
 }
