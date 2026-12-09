@@ -18,7 +18,7 @@ const guessLang = t => { const w = (t.toLowerCase().match(/\p{L}+/gu) || []).sli
   const best = Object.entries(s).sort((a, b) => b[1] - a[1])[0]; return best[1] ? { nl: 'nl-BE', en: 'en-US', fr: 'fr-BE', de: 'de-DE' }[best[0]] : (navigator.language || 'nl-BE'); };
 export let speaking = null;
 const speechText = m => answerOf(m).replace(/```[\s\S]*?```/g, ' (code) ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_>|~]/g, ' ').replace(/\s+/g, ' ').trim();
-export function speak(m, auto) {
+export function speak(m, auto, waited) {
   if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
   speechSynthesis.cancel();
   if (speaking === m && !auto) { speaking = null; renderThread(); return; }
@@ -27,6 +27,12 @@ export function speak(m, auto) {
   // mask a reply is read aloud only by a voice on this device, and not at all when there is none.
   const lang = S.voice.lang || guessLang(text), voices = speechSynthesis.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()) && (!S.mask.on || v.localService));
   const voice = voices.find(v => v.lang.replace('_', '-') === lang && /natural|neural|premium|enhanced|google|siri/i.test(v.name)) || voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => /natural|neural|premium|enhanced|google/i.test(v.name)) || voices[0];
+  // Chrome and Edge know their voices only once they have loaded them, which they start when the page first asks for
+  // them: under the mask, where a voice on this device is needed, the first Read aloud waits for them (a moment at most).
+  if (S.mask.on && !voice && !waited && !speechSynthesis.getVoices().length) {
+    const go = () => { clearTimeout(late); speechSynthesis.removeEventListener('voiceschanged', go); speak(m, auto, true); }, late = setTimeout(go, 1500);
+    speechSynthesis.addEventListener('voiceschanged', go); return;
+  }
   if (S.mask.on && !voice) { toast('Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.'); return; }
   const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
   speaking = m; renderThread();

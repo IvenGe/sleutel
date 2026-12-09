@@ -376,6 +376,32 @@ test('under the mask a reply is read aloud only by a voice on this device', asyn
   }
 });
 
+test('under the mask, the first Read aloud waits for the voices, which Chrome only loads once they are asked for', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : r.stream ? { text: 'Dear ⟦NAME-1⟧, thank you for the tulips.' } : null);
+  // as in Chrome: no voices until the browser has loaded them, which it starts on the first question for them and tells
+  // with voiceschanged; then one voice on this device and one that sends the text to Google
+  await ui.sl(() => {
+    window.__voices = { speak: speechSynthesis.speak, getVoices: speechSynthesis.getVoices, Utterance: window.SpeechSynthesisUtterance };
+    window.__spoken = [];
+    const all = [{ name: 'Google US English', lang: 'en-US', localService: false }, { name: 'Samantha', lang: 'en-US', localService: true }];
+    let asked = false, loaded = [];
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    speechSynthesis.getVoices = () => { if (!asked) { asked = true; setTimeout(() => { loaded = all; speechSynthesis.dispatchEvent(new Event('voiceschanged')); }, 50); } return loaded; };
+    speechSynthesis.speak = u => { window.__spoken.push(u.voice ? u.voice.name : 'the voice the browser picks'); if (u.onend) setTimeout(u.onend); };
+  });
+  try {
+    await ui.say('Write a thank-you note to my neighbour Sofie Janssens.');
+    await ui.reply(/thank you for the tulips/);
+    await answer().hover();
+    await answer().locator('[aria-label="Read aloud"]').click();
+    await until(() => ui.sl(() => window.__spoken.length > 0), 'reading aloud', 5000);
+    assert.deepEqual([...new Set(await ui.sl(() => window.__spoken))], ['Samantha']);
+  } finally {
+    await ui.sl(() => { const was = window.__voices; speechSynthesis.speak = was.speak; speechSynthesis.getVoices = was.getVoices; window.SpeechSynthesisUtterance = was.Utterance; });
+  }
+});
+
 test('under the mask, the scheduled tasks say that the mask does not cover them, nor what goes along with them', async () => {
   await fresh();
   await ui.sl(() => window.__sl.openTasks());
