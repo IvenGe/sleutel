@@ -1,8 +1,8 @@
 'use strict';
 // The privacy mask beyond the message box: what else goes to a service along with a message, or on its own, is read
 // for names by the local model first. Your own instructions and what Sleutel remembers, the instructions of a project,
-// the canvas, the passages of project files, the description of a picture and what a command printed. Each test has a
-// local model that finds names, and shows that none of them reaches a service.
+// the canvas, the passages of project files, the description of a picture, what a command printed, and a branch of a
+// chat. Each test has a local model that finds names, and shows that none of them reaches a service.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -153,6 +153,26 @@ test('what a command prints is read for names before it goes to the service', { 
   const [, after] = sent('chat');
   assert.match(raw(after), /Photo by ⟦NAME-1⟧, Gent/);
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+/* ---- a branch ---- */
+
+test('a branch of a chat keeps the names the local model found there', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('sofie janssens', 'Sofie Janssens')(r) : null);
+  await ui.say('say: My neighbour is sofie janssens.');
+  await ui.reply(/neighbour/);
+  await ui.say('say: Sofie Janssens called again.');
+  await ui.reply(/called again/);
+  assert.deepEqual(leaks(away(), /sofie|janssens/i), [], 'in the chat itself');
+  const id = await ui.sl(() => window.__sl.current().id);
+  await answer().hover();
+  await answer().locator('[aria-label="Branch from here"]').click();
+  await until(async () => (await ui.sl(() => window.__sl.current().id)) !== id, 'the branch');
+  app.model.requests.length = 0;
+  await ui.say('say: What now?');
+  await ui.reply(/What now/);
+  assert.deepEqual(leaks(away(), /sofie|janssens/i), [], 'in the branch');
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

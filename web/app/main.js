@@ -220,9 +220,9 @@ setMessageActions({                             // the row under a message, left
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
-// A branch of a chat keeps its project, privacy, labels and the values the privacy mask hid; the copied messages lose
-// the answers of Compare models.
-setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap'], drop: ['compare'] });
+// A branch of a chat keeps its project, privacy, labels, the values the privacy mask hid and the names the local model
+// found (with what it read of what goes along with the messages); the copied messages lose the answers of Compare models.
+setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
