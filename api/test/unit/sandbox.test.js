@@ -40,6 +40,22 @@ test('a failure of the runner is passed on as it is, and an answer without a typ
   assert.equal(r.res.status, 409); assert.equal(r.res.headers['content-type'], 'application/json'); assert.equal(r.res.text, '{"error":"The sandbox is busy."}');
 });
 
+// The page learns from the runner where extra software is in the line of installations (place), that the line
+// refused one (429), and why the sandbox of the chat was replaced (replaced): the API adds and drops nothing.
+test('the place in the line of installations, its refusals, and why a sandbox was replaced reach the page as the runner said them', async () => {
+  for (const answer of [
+    { status: 200, body: '{"env":"tools","step":"image","setup":"running","place":3,"log":"Waiting until the software of other environments is installed. This one is number 3 in line."}' },
+    { status: 429, body: '{"error":"The server is busy installing; try again in a few minutes."}' },
+    { status: 429, body: '{"error":"The server is already installing extra packages for 2 of your environments. Try again when one of them is done."}' },
+    { status: 200, body: '{"box":"sbx-1","env":"tools","gen":"g1","up":"u1","stdout":"hi\\n","stderr":"","exit":0,"timedOut":false,"cut":false,"ms":5,"files":[],"replaced":{"reason":"room","jobs":["web","build"]}}' },
+    { status: 200, body: '{"box":"sbx-1","env":"tools","gen":"g1","up":"u1","setup":"failed","code":2,"log":"pip: no such package","replaced":{"reason":"settings","jobs":[]}}' },
+  ]) {
+    const { post } = setup({ answer: { type: 'application/json', ...answer } });
+    const r = await post('run', { session: 'chat-1', command: 'ls', env: { id: 'tools' } });
+    assert.equal(r.res.status, answer.status); assert.equal(r.res.text, answer.body);
+  }
+});
+
 test('run: every field is cut to size before it goes on', async () => {
   const { post, sent } = setup();
   await post('run', { session: 'chat-1', command: 12345, timeout: 9999, internet: 'yes', files: Array.from({ length: 50 }, (x, n) => ({ n })), env: { id: 'python', image: 'x' }, gen: 'g'.repeat(100), has: 5000, owner: 'someone-else', box: 'ignored' });

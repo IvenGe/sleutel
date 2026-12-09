@@ -1,7 +1,8 @@
 'use strict';
 // The clean-up that runs every minute: it removes what is not used any more. Sandboxes that nobody used for
 // longer than their environment allows, workspaces on disk and proxy folders whose sandbox is gone, volumes for
-// temporary files that stayed behind, and what the runner still remembers about sandboxes that are gone.
+// temporary files that stayed behind, and what the runner still remembers about sandboxes that are gone or about
+// replaced sandboxes whose chat did not come back.
 // It is also where the runner, after it was started again, picks up the watch on workspaces on disk.
 // One pass is a list of steps that run in a fixed order. The step for images with extra software belongs to
 // software.js and is handed in. This part decides what goes; boxes.js does the removing.
@@ -11,10 +12,10 @@ const { BOX, nameOf, volBox, TMP } = require('./sandbox');
 // everybody (inventory.js). removeBox, forget: remove a sandbox, drop what is remembered about one (boxes.js).
 // armDisk: starts the watch on a workspace on disk (disk.js). tidySoftware(now): the step of software.js.
 // egress.names(): what is in the folder shared with the egress proxy. busy.has(name): the sandbox runs a command.
-// lastUse, idleMin, disks, usage, making: what the runner remembers per sandbox. IDLE_MIN, JOB_MAX_MIN: settings.
-// clock(): the time now. Returns reap(): one pass.
+// lastUse, idleMin, disks, usage, making, replaced: what the runner remembers per sandbox. IDLE_MIN, JOB_MAX_MIN:
+// settings. clock(): the time now. Returns reap(): one pass.
 module.exports = function createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
-  lastUse, idleMin, disks, usage, making, IDLE_MIN, JOB_MAX_MIN, clock }) {
+  lastUse, idleMin, disks, usage, making, replaced, IDLE_MIN, JOB_MAX_MIN, clock }) {
   // Something in the sandbox is still working: its scripts, or a background job started with the "job" helper.
   const active = name => exec(name, ['sh', '-c', `for p in ${TMP}/boot.pid /tmp/.jobs/*.pid; do [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null && [ ! -f "\${p%.pid}.exit" ] && exit 0; done; exit 1`], { limit: 1024, timeoutMs: 20000 }).then(r => r.exit === 0, () => false);
 
@@ -23,15 +24,20 @@ module.exports = function createCleanup({ docker, exec, list, volumes, removeBox
   // A step that removes a sandbox takes its name out of names, for the steps after it.
 
   // Sandboxes that were not used for longer than their environment allows. One that still works on something
-  // (see active) stays for as long as a background job may run.
+  // (see active) stays for as long as a background job may run, so no job of the "job" helper stops with it: the
+  // next answer to its chat only says why it went. Asking that can take twenty seconds, and its chat may come back
+  // meanwhile: so after the answer it is looked at again. A command that waits or runs, one that ran (it was used
+  // since), or its being made again keeps it.
   async function idleSandboxes({ now, cs, names, ended }) {
     for (const c of cs) {
-      const n = nameOf(c), L = c.Labels || {}, idle = (idleMin.get(n) || +L['sleutel.idle'] || IDLE_MIN) * 60000, free = !busy.has(n) && !making.has(n);
+      const n = nameOf(c), L = c.Labels || {}, idle = (idleMin.get(n) || +L['sleutel.idle'] || IDLE_MIN) * 60000, free = () => !busy.has(n) && !making.has(n);
       if (!lastUse.has(n)) lastUse.set(n, now);                  // this runner restarted: give it a full idle period
-      const since = now - lastUse.get(n);
-      if (since > idle && free && !(c.State === 'running' && since <= idle + JOB_MAX_MIN * 60000 && await active(n))) { await removeBox(n, { scope: L['sleutel.scope'] }); names.delete(n); ended.add(n); continue; }
+      const used = lastUse.get(n), since = now - used;
+      if (since > idle && free() && !(c.State === 'running' && since <= idle + JOB_MAX_MIN * 60000 && await active(n)) && free() && lastUse.get(n) === used) {
+        await removeBox(n, { scope: L['sleutel.scope'], why: 'idle' }); names.delete(n); ended.add(n); continue;
+      }
       // After a restart of this runner: pick up the watch on workspaces that something may still be writing to.
-      if (c.State === 'running' && +L['sleutel.disk'] && !disks.has(n) && free) await armDisk(n, null, +L['sleutel.disk']).catch(() => {});
+      if (c.State === 'running' && +L['sleutel.disk'] && !disks.has(n) && free()) await armDisk(n, null, +L['sleutel.disk']).catch(() => {});
     }
   }
   // Workspaces of per-chat sandboxes whose container is gone. Such a sandbox is made again by the next command of its
@@ -67,7 +73,12 @@ module.exports = function createCleanup({ docker, exec, list, volumes, removeBox
     const gone = new Set([...egress.names().filter(d => BOX.test(d)), ...lastUse.keys()].filter(isGone));
     for (const n of gone) forget(n, { kept: waiting.has(n) });
   }
-  const steps = [idleSandboxes, leftWorkspaces, strayTmpVolumes, ({ now }) => tidySoftware(now), forgetGone];
+  // Why a sandbox was replaced waits for the next answer to its chat (run.js) as long as that sandbox would have
+  // waited for a command; a chat that did not come back by then has left, and the notes cannot pile up.
+  function oldNotes({ now }) {
+    for (const [n, x] of replaced) if (now - x.at > (x.idleMin || IDLE_MIN) * 60000) replaced.delete(n);
+  }
+  const steps = [idleSandboxes, leftWorkspaces, strayTmpVolumes, ({ now }) => tidySoftware(now), forgetGone, oldNotes];
 
   return async function reap() {
     const now = clock(), cs = await list(), pass = { now, cs, names: new Set(cs.map(nameOf)), ended: new Set(), waiting: new Set() };

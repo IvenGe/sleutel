@@ -16,32 +16,44 @@ kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
 exit 0`;
 
 // exec: runs a program in a sandbox. ensure(owner, session, spec): the sandbox, made or started when needed
-// (boxes.js). builtReady(spec): how the image with extra software stands (software.js). bootState, waitBoot: how
-// the scripts stand (setup.js). putFiles, outFiles: files in and out (files.js). diskReport, diskWhy: the watch on
-// a workspace on disk (disk.js). crowded, sweep: a sandbox out of processes (sweep.js). nets: the kinds of
-// network. userEnv(spec): the variables the user's commands see. disks, started, lastUse: what the runner
+// (boxes.js). builtReady(spec, owner): how the image with extra software stands (software.js). bootState, waitBoot:
+// how the scripts stand (setup.js). putFiles, outFiles: files in and out (files.js). diskReport, diskWhy: the watch
+// on a workspace on disk (disk.js). crowded, sweep: a sandbox out of processes (sweep.js). nets: the kinds of
+// network. userEnv(spec): the variables the user's commands see. disks, started, lastUse, replaced: what the runner
 // remembers per sandbox. clock(): the time now. randomHex(n): n random bytes as text.
 // Returns run(b, spec, ctl): b is the request, spec the checked environment.
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
-  disks, started, lastUse, clock, randomHex }) {
+  disks, started, lastUse, replaced, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
   // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped. ctl.came:
   // when the request came in, before it waited for its turn; the time it may take in all counts from then.
   const cancelled = ctl => { if (ctl && ctl.gone) throw fail(499, 'The request was cancelled.'); };
+  // A sandbox that was removed or made again since its chat last heard from it (boxes.js, cleanup.js noted why): the
+  // answer from the sandbox that ends the next request says so, once, as replaced: { reason, jobs }. Its jobs stopped
+  // with it, and its files may be gone, which the chat would otherwise only find out by surprise. Some answers do not
+  // end the request: after resend, and after setup 'running' or 'ready', the page asks again at once and keeps only
+  // the last answer (web/app/sandbox/tool.js, terminal.js). They leave the note for the next answer, and so does an
+  // answer the caller left before (ctl.gone): it reaches nobody. All chats of a user that pick a shared environment
+  // use one sandbox, so its note goes to the first of them that runs a command there.
+  const told = (name, a, ctl) => {
+    const n = replaced.get(name), ends = !a.resend && a.setup !== 'running' && a.setup !== 'ready';
+    if (n && ends && !(ctl && ctl.gone)) { replaced.delete(name); a.replaced = { reason: n.reason, jobs: n.jobs }; }
+    return a;
+  };
   async function run(b, spec, ctl) {
     const name = boxName(b.owner, spec, b.session);
     cancelled(ctl);
     if (spec.build) {                                           // its image first; the command waits, like during a setup script
-      const st = await builtReady(spec);
-      if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), log: st.log };
+      const st = await builtReady(spec, b.owner);
+      if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), ...(st.place ? { place: st.place } : {}), log: st.log };
     }
-    try { return await runOnce(b, spec, false, ctl); }
+    try { return told(name, await runOnce(b, spec, false, ctl), ctl); }
     catch (e) {
       const w = disks.get(name);
       if (w && w.killed) throw fail(507, `The sandbox was stopped because ${diskWhy(w)}. The files in it are kept.`);
       if (Number.isInteger(e.code) || !(await crowded(name))) throw e;
       await sweep(name, spec);                                  // the command had not started yet
-      return runOnce(b, spec, true, ctl);
+      return told(name, await runOnce(b, spec, true, ctl), ctl);
     }
   }
   async function runOnce(b, spec, swept, ctl) {

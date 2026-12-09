@@ -392,3 +392,146 @@ test('stop never touches what belongs to somebody else, or a workspace that is b
   assert.deepEqual(await r.stop({ owner: ANN, box: 'sbx-000000000000000000a4' }), { ok: true, removed: 0 });
   assert.equal(left(r), 'a1 a2 a3 b1 a2-ws a2-home a3-ws a3-home a4-ws a4-home a5-ws a5-home');
 });
+
+/* ---------------- why a sandbox was replaced ---------------- */
+
+// What the next answer to the chat of a sandbox will say about it (run.js), as far as this part noted it.
+const why = (r, name) => { const n = r.notes.replaced.get(name); return n && { reason: n.reason, jobs: n.jobs }; };
+// How the runner asks a sandbox which background jobs of the "job" helper still run in it.
+const JOBS = 'p in /tmp/.jobs/*.pid';
+const A1 = 'sbx-000000000000000000a1', A2 = 'sbx-000000000000000000a2';
+
+test('a sandbox removed to make room leaves a note for its chat: why, and which of its jobs were still running', async () => {
+  const r = setup({ MAX_PER_USER: 2 });
+  r.docker.box(A1, { labels: labels(ANN), created: 100 });
+  r.docker.box(A2, { labels: labels(ANN), created: 200, running: false });
+  r.notes.lastUse.set(A1, 800000).set(A2, 900000);                          // a1 was used longest ago
+  r.notes.idleMin.set(A1, 30);
+  r.exec.answer(JOBS, c => ({ stdout: c.name === A1 ? 'web\nbuild\n' : '' }));
+  const box = await r.ensure(ANN, 'chat-9', aSpec());
+  assert.deepEqual(r.notes.replaced.get(A1), { reason: 'room', jobs: ['web', 'build'], at: r.clock(), idleMin: 30 });
+  assert.deepEqual(r.exec.ran(JOBS).map(c => [c.name, c.cmd[0], c.how]), [[A1, 'sh', { limit: 4096, timeoutMs: 1500 }]], 'asked just before it went');
+  assert.equal(r.notes.replaced.has(box.name), false, 'the sandbox that needed the room is new: there is nothing to tell its chat');
+  await r.ensure(ANN, 'chat-10', aSpec());                                   // a2 goes now: it was stopped, so no job of it ran
+  assert.deepEqual(why(r, A2), { reason: 'room', jobs: [] });
+  assert.equal(r.exec.ran(JOBS).length, 1, 'a sandbox that is not running is not asked');
+});
+
+test('a sandbox removed to make room in the memory of the server leaves a note too', async () => {
+  const r = setup({ total: 1536 });
+  r.docker.box(A1, { labels: labels(ANN, { 'sleutel.mem': '1024' }) });
+  r.exec.answer(JOBS, { stdout: 'serve\n' });
+  await r.ensure(ANN, 'chat-9', aSpec({ memMb: 768 }));
+  assert.deepEqual(why(r, A1), { reason: 'room', jobs: ['serve'] });
+});
+
+test('a sandbox made again because a setting changed leaves a note with its jobs; one that had stopped had none running', async () => {
+  const r = setup(), spec = onDisk(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.exec.answer(JOBS, { stdout: 'web\n' });
+  await r.ensure(ANN, 'chat-1', { ...spec, memMb: 1024, hash: 'spec-2' });
+  assert.deepEqual(why(r, first.name), { reason: 'settings', jobs: ['web'] });
+  assert.equal(r.exec.ran(JOBS)[0].name, first.name);
+  r.notes.replaced.clear(); r.exec.forget();
+  r.docker.containers.get(first.name).running = false;
+  await r.ensure(ANN, 'chat-1', { ...spec, memMb: 768, hash: 'spec-3' });
+  assert.deepEqual(why(r, first.name), { reason: 'settings', jobs: [] });
+  assert.deepEqual(r.exec.ran(JOBS), []);
+  r.notes.replaced.clear();
+  await r.ensure(ANN, 'chat-1', { ...spec, memMb: 768, hash: 'spec-3' });
+  assert.equal(r.notes.replaced.size, 0, 'the same settings again: nothing was replaced');
+});
+
+test('a sandbox found stopped is started again with a note: for its disk when the watch stopped it, else it was found gone', async () => {
+  const r = setup(), spec = aSpec(), first = await r.ensure(ANN, 'chat-1', spec);
+  r.docker.containers.get(first.name).running = false;                      // Docker or the whole server was started again
+  await r.ensure(ANN, 'chat-1', spec);
+  assert.deepEqual(why(r, first.name), { reason: 'gone', jobs: [] });
+  const work = onDisk(), box = await r.ensure(ANN, 'chat-2', work);
+  r.notes.disks.get(box.name).killed = 'quota'; r.docker.containers.get(box.name).running = false;   // the watch on its workspace stopped it
+  await r.ensure(ANN, 'chat-2', work);
+  assert.deepEqual(why(r, box.name), { reason: 'disk', jobs: [] });
+  assert.equal(r.docker.containers.get(box.name).running, true);
+});
+
+test('the clean-up gives its reason when it removes a sandbox; the user removing one, or one that could not be prepared, leaves no note', async () => {
+  const r = setup(), spec = aSpec(), { name } = await r.ensure(ANN, 'chat-1', spec);
+  await r.removeBox(name, { scope: 'chat', why: 'idle' });
+  assert.deepEqual(r.notes.replaced.get(name), { reason: 'idle', jobs: [], at: r.clock(), idleMin: 60 });
+  assert.equal(r.notes.lastUse.has(name), false, 'what else was remembered about it goes as before');
+  const other = await r.ensure(ANN, 'chat-2', spec);
+  await r.stop({ owner: ANN, box: other.name });
+  assert.equal(r.notes.replaced.has(other.name), false);
+  r.exec.answer('mkdir -p /workspace/data', { exit: 1 }, 1);
+  await refused(r.ensure(ANN, 'chat-3', spec), 500, 'The sandbox could not be prepared.');
+  assert.equal(r.notes.replaced.has(boxName(ANN, spec, 'chat-3')), false, 'the user heard what went wrong');
+  assert.deepEqual([...r.notes.replaced.keys()], [name]);
+});
+
+test('the jobs of a sandbox are names the job helper allows, at most eight; a sandbox that does not answer has none', async () => {
+  const r = setup({ MAX_PER_USER: 1 });
+  r.docker.box(A1, { labels: labels(ANN) });
+  r.exec.answer(JOBS, { stdout: `web\n../../etc\n\nhas space\n${'x'.repeat(41)}\n-dash\nj1\nj2\nj3\nj4\nj5\nj6\nj7\nj8\n` });
+  const box = await r.ensure(ANN, 'chat-1', aSpec());
+  assert.deepEqual(why(r, A1), { reason: 'room', jobs: ['web', 'j1', 'j2', 'j3', 'j4', 'j5', 'j6', 'j7'] });
+  r.exec.answer(JOBS, new Error('the sandbox does not answer'));
+  await r.ensure(ANN, 'chat-2', aSpec());
+  assert.deepEqual(why(r, box.name), { reason: 'room', jobs: [] });
+});
+
+// Listing the jobs takes a moment, and a command for that sandbox may come meanwhile: it starts in it at once.
+test('a sandbox that gets a command while its jobs are being listed does not make room: another one does, or the user waits', async () => {
+  const r = setup({ MAX_PER_USER: 2 });
+  r.docker.box(A1, { labels: labels(ANN), created: 100 });
+  r.docker.box(A2, { labels: labels(ANN), created: 200 });
+  r.exec.answer(JOBS, c => { if (c.name === A1) r.busy.add(A1); return { stdout: '' }; });   // a command for a1 comes meanwhile
+  const box = await r.ensure(ANN, 'chat-9', aSpec());
+  assert.deepEqual([...r.docker.containers.keys()], [A1, box.name], 'a1 has work now: a2 went instead');
+  assert.deepEqual([why(r, A1), why(r, A2)], [undefined, { reason: 'room', jobs: [] }]);
+  r.exec.answer(JOBS, c => { r.busy.add(c.name); return { stdout: '' }; });                  // and now one comes for the last one too
+  await refused(r.ensure(ANN, 'chat-10', aSpec()), 429, 'All 2 of your sandboxes are running a command. Wait for one to finish.');
+  assert.deepEqual([...r.docker.containers.keys()], [A1, box.name]);
+  const mem = setup({ total: 1536 });                                                          // the same when the memory of the server is short
+  mem.docker.box(A1, { labels: labels(ANN, { 'sleutel.mem': '1024' }) });
+  mem.exec.answer(JOBS, () => { mem.busy.add(A1); return { stdout: '' }; });
+  await refused(mem.ensure(ANN, 'chat-9', aSpec({ memMb: 768 })), 503, 'The server has no memory left for another sandbox right now. Try again in a few minutes.');
+  assert.deepEqual([[...mem.docker.containers.keys()], mem.notes.replaced.size], [[A1], 0]);
+});
+
+// The clean-up works from the list of sandboxes it took when it began, and making room from the list it took then.
+test('a sandbox that is gone already when it is removed keeps the note of the removal that took it; one Docker would not remove has none', async () => {
+  const r = setup(), spec = onDisk({ scope: 'shared' }), { name } = await r.ensure(ANN, 'chat-1', spec);
+  r.exec.answer(JOBS, { stdout: 'web\n' });
+  await r.removeBox(name, { scope: 'shared', why: 'room', jobs: ['web'] });
+  await r.removeBox(name, { scope: 'shared', why: 'idle' });
+  assert.deepEqual(why(r, name), { reason: 'room', jobs: ['web'] });
+  const other = await r.ensure(ANN, 'chat-2', aSpec());
+  r.docker.answer('DELETE', `/containers/${other.name}`, dockerError(500, 'Docker is restarting'), 1);
+  await r.removeBox(other.name, { scope: 'chat', why: 'idle' });
+  assert.equal(r.notes.replaced.has(other.name), false);
+});
+
+test('what the user removes herself has nothing to tell: a note about it goes with it', async () => {
+  const r = setup({ MAX_PER_USER: 1 }), shared = onDisk({ id: 'proj', scope: 'shared' });
+  const s = await r.ensure(ANN, 'chat-1', shared);
+  const c = await r.ensure(ANN, 'chat-2', aSpec());                           // the shared sandbox goes for room; its workspace stays
+  assert.deepEqual(why(r, s.name), { reason: 'room', jobs: [] });
+  await r.stop({ owner: ANN, env: 'proj' });                                  // without wipe, nothing of it is removed: the note stays
+  assert.deepEqual(why(r, s.name), { reason: 'room', jobs: [] });
+  await r.stop({ owner: ANN, env: 'proj', wipe: true });                      // she wipes that environment
+  assert.equal(r.notes.replaced.has(s.name), false);
+  r.docker.containers.get(c.name).running = false;                            // found stopped and started again: a note...
+  await r.ensure(ANN, 'chat-2', aSpec());
+  assert.deepEqual(why(r, c.name), { reason: 'gone', jobs: [] });
+  await r.stop({ owner: ANN, box: c.name });                                  // ...that goes when she removes that sandbox
+  assert.equal(r.notes.replaced.has(c.name), false);
+});
+
+// Making room happens in the line that makes and starts every sandbox of the server, so other users wait for it.
+test('the jobs are asked for for a second and a half at most; an answer that came too late counts as none', async () => {
+  const r = setup({ MAX_PER_USER: 1 });
+  r.docker.box(A1, { labels: labels(ANN) });
+  r.exec.answer(JOBS, { late: true, stdout: 'web\nbu' });                    // cut off in the middle of a name
+  await r.ensure(ANN, 'chat-1', aSpec());
+  assert.deepEqual(why(r, A1), { reason: 'room', jobs: [] });
+  assert.deepEqual(r.exec.ran(JOBS).map(c => c.how), [{ limit: 4096, timeoutMs: 1500 }]);
+});

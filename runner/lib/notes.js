@@ -6,7 +6,7 @@
 // This part only holds the notes. The parts that are handed one of them read and write it; boxes.js drops the
 // notes of a sandbox that is gone.
 
-// Returns { lastUse, idleMin, started, usage, disks, making }, all empty.
+// Returns { lastUse, idleMin, started, usage, disks, making, replaced }, all empty.
 module.exports = function createNotes() {
   return {
     lastUse: new Map(),                       // sandbox name -> time
@@ -15,5 +15,8 @@ module.exports = function createNotes() {
     usage: new Map(),                         // sandbox name -> MB in its workspace on disk, as last measured
     disks: new Map(),                         // sandbox name -> the watch on its workspace on disk
     making: new Set(),                        // sandbox names being created right now
+    replaced: new Map(),                      // sandbox name -> why it was removed or made again, { reason, jobs, at, idleMin },
+                                              // until an answer to its chat says so (run.js), it is old (cleanup.js), or
+                                              // the user removes that sandbox herself (boxes.js)
   };
 };

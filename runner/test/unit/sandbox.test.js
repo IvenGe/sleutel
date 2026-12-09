@@ -51,8 +51,8 @@ test('who works in a sandbox, what every program in it sees, and where the runne
 
 test('a runner that just started remembers nothing, and no two runners share what they remember', () => {
   const notes = createNotes(), other = createNotes();
-  assert.deepEqual(Object.keys(notes), ['lastUse', 'idleMin', 'started', 'usage', 'disks', 'making']);
+  assert.deepEqual(Object.keys(notes), ['lastUse', 'idleMin', 'started', 'usage', 'disks', 'making', 'replaced']);
   for (const [name, what] of Object.entries(notes)) { assert.equal(what.size, 0, name); assert.notEqual(what, other[name], name); }
   assert.ok(notes.making instanceof Set);
-  for (const name of ['lastUse', 'idleMin', 'started', 'usage', 'disks']) assert.ok(notes[name] instanceof Map, name);
+  for (const name of ['lastUse', 'idleMin', 'started', 'usage', 'disks', 'replaced']) assert.ok(notes[name] instanceof Map, name);
 });

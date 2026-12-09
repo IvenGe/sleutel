@@ -12,19 +12,19 @@ const ANN = 'aaaaaaaa1111', A1 = 'sbx-000000000000000000a1', A2 = 'sbx-000000000
 const STILL_WORKING = 'for p in /tmp/.sleutel/boot.pid /tmp/.jobs/*.pid; do [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null && [ ! -f "${p%.pid}.exit" ] && exit 0; done; exit 1';
 // did: what the pass did, in order: the sandboxes it had removed, what it had forgotten (and whether the workspace
 // of that sandbox waits for it), the watches it picked up, the step for extra software, and what it removed from
-// Docker itself. The server: 60 minutes without use by default, background jobs of at most 120 minutes. Nothing in a
-// sandbox is still working, unless a test says so.
+// Docker itself. how: what each removal was told, by the name of the sandbox. The server: 60 minutes without use by
+// default, background jobs of at most 120 minutes. Nothing in a sandbox is still working, unless a test says so.
 function setup() {
-  const clock = fakeClock(), memory = fakeDocker({ clock }), exec = fakeExec().answer('/tmp/.jobs/', { exit: 1 }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), did = [];
+  const clock = fakeClock(), memory = fakeDocker({ clock }), exec = fakeExec().answer('/tmp/.jobs/', { exit: 1 }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), did = [], how = new Map();
   const docker = (method, path, ...more) => { if (method === 'DELETE') did.push(`DELETE ${path}`); return memory(method, path, ...more); };
   const { list, volumes } = createInventory({ docker });
   const reap = createCleanup({ docker, exec, list, volumes, egress, busy, ...notes, IDLE_MIN: 60, JOB_MAX_MIN: 120, clock,
-    removeBox: async (name, how) => { did.push(`remove ${name} as ${how.scope}`); memory.containers.delete(name); },
+    removeBox: async (name, told) => { did.push(`remove ${name} as ${told.scope}`); how.set(name, told); memory.containers.delete(name); },
     forget: (name, { kept = false } = {}) => { did.push(`forget ${name}${kept ? ', its workspace waits' : ''}`); if (!kept) { notes.lastUse.delete(name); notes.idleMin.delete(name); } },
     armDisk: async (name, owner, quota) => { did.push(`watch ${name} ${owner} ${quota}`); notes.disks.set(name, { quota }); },
     tidySoftware: async now => { did.push(`software ${now}`); } });
   const software = () => `software ${clock()}`;
-  return { clock, docker: memory, exec, egress, notes, busy, did, reap, software };
+  return { clock, docker: memory, exec, egress, notes, busy, did, how, reap, software };
 }
 const box = (r, name, { used, running = true, ...labels } = {}) => {
   r.docker.box(name, { labels: { 'sleutel.owner': ANN, 'sleutel.scope': 'chat', ...labels }, running });
@@ -240,4 +240,61 @@ test('when Docker cannot say which sandboxes there are, nothing is removed or fo
   r.docker.answer('GET', '/containers/json', dockerError(500, 'Docker is restarting'));
   await assert.rejects(r.reap(), { status: 500 });
   assert.deepEqual(r.did, []);
+});
+
+/* ---------------- why a sandbox was replaced ---------------- */
+
+test('a sandbox removed for not being used is removed with that reason, for the next answer to its chat', async () => {
+  const r = setup();
+  box(r, A1, { used: 61 * MIN }); box(r, A2, { used: 61 * MIN, 'sleutel.scope': 'shared' }); box(r, A3, { used: 0 });
+  await r.reap();
+  assert.deepEqual([...r.how], [[A1, { scope: 'chat', why: 'idle' }], [A2, { scope: 'shared', why: 'idle' }]]);
+});
+
+// What boxes.js notes when a sandbox goes (notes.replaced): when, and how long that sandbox could stay unused.
+const note = (r, name, idleMin, ago = 0) => r.notes.replaced.set(name, { reason: 'room', jobs: ['web'], at: r.clock() - ago, idleMin });
+
+test('a note about a replaced sandbox waits for its chat as long as that sandbox could have stayed unused; then it goes', async () => {
+  const r = setup();
+  note(r, A1, 30); note(r, A2, 0);                                           // 0: not known, so the default of the server
+  box(r, A3, { used: 0 }); note(r, A3, 30);                                  // made again, but its chat has not heard yet
+  r.clock.tick(30 * MIN); await r.reap();
+  assert.deepEqual([...r.notes.replaced.keys()], [A1, A2, A3]);
+  r.clock.tick(1); await r.reap();
+  assert.deepEqual([...r.notes.replaced.keys()], [A2]);
+  r.clock.tick(30 * MIN); await r.reap();
+  assert.deepEqual([...r.notes.replaced.keys()], []);
+});
+
+test('notes about replaced sandboxes do not pile up: a hundred chats that never came back leave nothing after a day', async () => {
+  const r = setup();
+  for (let i = 0; i < 100; i++) note(r, `sbx-${String(i).padStart(20, '0')}`, 60 + i, i * MIN);
+  await r.reap();
+  assert.equal(r.notes.replaced.size, 100);
+  r.clock.tick(24 * 60 * MIN); await r.reap();
+  assert.equal(r.notes.replaced.size, 0);
+});
+
+test('when Docker cannot say which sandboxes there are, the notes stay as well', async () => {
+  const r = setup();
+  note(r, A1, 30, 31 * MIN);
+  r.docker.answer('GET', '/containers/json', dockerError(500, 'Docker is restarting'));
+  await assert.rejects(r.reap(), { status: 500 });
+  assert.equal(r.notes.replaced.has(A1), true);
+});
+
+// Asking a sandbox whether something still works in it can take up to twenty seconds. A command that came meanwhile
+// would be killed with it, and its chat told that it went for not being used.
+test('a sandbox whose chat comes back while it is asked whether something still works in it stays', async () => {
+  const r = setup();
+  box(r, A1, { used: 61 * MIN }); box(r, A2, { used: 61 * MIN }); box(r, A3, { used: 61 * MIN });
+  r.exec.answer('/tmp/.jobs/', c => {                                         // nothing works in them any more, but meanwhile
+    if (c.name === A1) r.busy.add(A1);                                        // a command came for a1 and waits or runs,
+    if (c.name === A2) r.notes.lastUse.set(A2, r.clock());                    // one came for a2 and is done already,
+    if (c.name === A3) r.notes.making.add(A3);                                // and a3 is being made again
+    return { exit: 1 };
+  });
+  await r.reap();
+  assert.deepEqual(r.did.filter(d => d.startsWith('remove')), []);
+  assert.deepEqual(r.exec.calls.map(c => c.name), [A1, A2, A3], 'each was asked');
 });
