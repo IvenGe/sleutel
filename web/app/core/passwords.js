@@ -13,14 +13,14 @@ export const ALL_ENVS = '*';
 // Text that a message may hold without being asked about: shorter saved passwords and keys would match too much.
 const SHORTEST = 6;
 
-// The store as it is, in shape; empty when there is none.
-const stored = () => tidyPasswords(S.passwords);
-// A copy of an item for the caller, who changes items only through putItem.
-const copyOf = x => ({ ...x });
-
 // Can passwords be kept? Only while encryption is on and unlocked: they are never kept readable, and an item put while
 // the app is locked would be lost when it is unlocked.
 export const canKeep = () => !!S.lock && !!app.vaultKey;
+// The store as it is, in shape; empty when there is none, and while passwords cannot be kept: whatever S may hold then
+// (a sync that ended as encryption was turned off or the app was locked) is never served.
+const stored = () => tidyPasswords(canKeep() ? S.passwords : null);
+// A copy of an item for the caller, who changes items only through putItem.
+const copyOf = x => ({ ...x });
 // The saved items, of one kind or of every kind, as copies, in their order.
 export const listItems = kind => stored().items.filter(x => !kind || x.kind === kind).map(copyOf);
 export const itemCount = kind => stored().items.filter(x => !kind || x.kind === kind).length;
@@ -63,8 +63,9 @@ export function dropItem(id) {
   return true;
 }
 // Only for turning encryption off: every saved password goes, without notes of the deletions (the settings without a
-// lock delete them on the other devices) and without a save: the caller saves once encryption is off. Gives how many went.
-export function dropAllPasswords() { const n = stored().items.length; delete S.passwords; return n; }
+// lock delete them on the other devices) and without a save: the caller saves once encryption is off. Gives how many
+// went, also when the lock or the key is already gone.
+export function dropAllPasswords() { const n = tidyPasswords(S.passwords).items.length; delete S.passwords; return n; }
 
 // The sandbox secrets given to an environment (envId) or to every environment, as [{ name, value }].
 export const secretsFor = envId => stored().items.filter(x => x.kind === 'secret' && x.name && (x.env === ALL_ENVS || (!!envId && x.env === envId)))

@@ -21,14 +21,17 @@ export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) del
 
 // What to do with the settings the server sent. dirty: the settings were changed here since the last sync.
 // first: this browser syncs for the first time (or for the first time after it had to start over).
+// moved: the server's lock is not the one this device last saw there: another device turned encryption on or off, or
+// changed the passphrase, since. Settings changed here then sync as on a first sync, so that the account's lock wins:
+// kept, they would go up over it, without the lock or with the old one (and saved passwords would go on every device).
 //   'keep'    changed here: they stay, and go up with the next push
 //   'take'    not changed here: the server's replace them
-//   'mix'     changed here before the first sync: the server's replace them, but the keys only this device has are
-//             kept, and the mix goes up with the next push
+//   'mix'     changed here before the first sync, or before this device learned of the lock that moved: the server's
+//             replace them, but the keys only this device has are kept, and the mix goes up with the next push
 //   'relock'  encryption was turned on, or the passphrase changed, on another device: this device takes the new lock
 //             and has to be unlocked with that passphrase before anything else is read
-export function settingsVerdict(serverLock, localLock, dirty, first) {
-  if (dirty && !first) return 'keep';
+export function settingsVerdict(serverLock, localLock, dirty, first, moved = false) {
+  if (dirty && !first && !moved) return 'keep';
   if (serverLock && JSON.stringify(serverLock) !== JSON.stringify(localLock || null)) return 'relock';
   return dirty ? 'mix' : 'take';
 }

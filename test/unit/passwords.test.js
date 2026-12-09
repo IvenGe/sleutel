@@ -70,6 +70,29 @@ test('without encryption nothing is kept', LIMIT, () => {
   assert.equal(out.anywhere, false, 'no made-up value anywhere in the storage');
 });
 
+test('what memory still holds without a lock or while locked is never served, and dropAllPasswords counts it all the same', LIMIT, () => {
+  const out = page(`
+    await lockOn();
+    P.putItems([{ kind: 'login', name: 'Example', pass: 'made-up-pass-1' }, { kind: 'secret', name: 'TOKEN', pass: 'made-up-secret-2', env: '*' }]);
+    const served = () => ({ list: P.listItems().length, count: P.itemCount(), secrets: P.secretsFor('*').length, found: P.secretIn('made-up-pass-1'),
+      put: P.putItem({ kind: 'note', name: 'Note', note: 'made-up note' }), drop: P.dropItem(P.listItems()[0] ? P.listItems()[0].id : 'none') });
+    // As a sync that ended just as the app was locked or encryption was turned off could leave it: S still holds them.
+    const key = app.vaultKey; app.vaultKey = null;
+    out.locked = served();
+    app.vaultKey = key;
+    out.unlocked = { list: P.listItems().length, count: P.itemCount(), secrets: P.secretsFor('*').length, found: P.secretIn('made-up-pass-1') };
+    delete S.lock;
+    out.noLock = served();
+    out.held = S.passwords.items.length;
+    out.dropAll = P.dropAllPasswords(); out.after = 'passwords' in S;
+  `);
+  const nothing = { list: 0, count: 0, secrets: 0, found: null, put: false, drop: false };
+  assert.deepEqual(out.locked, nothing, 'locked: none served, none put or deleted');
+  assert.deepEqual(out.unlocked, { list: 2, count: 2, secrets: 1, found: 'password' }, 'unlocked again: all of them');
+  assert.deepEqual(out.noLock, nothing, 'without a lock: none served, none put or deleted');
+  assert.deepEqual([out.held, out.dropAll, out.after], [2, 2, false], 'dropAllPasswords counts what memory held, without a lock too, and drops it');
+});
+
 test('putItem, putItems and dropItem: ids, updatedAt and tombstones, one save each', LIMIT, () => {
   const T = 1800000000000;
   const out = page(`

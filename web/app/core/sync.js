@@ -19,9 +19,12 @@ import { carriedBack, deleteApplies, deletedHere, hasPasswords, isChat, keysOfBo
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
 // With encryption on, everything sent is sealed with the passphrase key first: the server only ever sees ciphertext.
 
-// What this browser remembers of the last sync: the server's clock at the last pull (since), and the signatures of
-// every chat (sig), of the settings (set) and of the projects (proj) as they last went up or came down.
+// What this browser remembers of the last sync: the server's clock at the last pull (since), the signatures of
+// every chat (sig), of the settings (set) and of the projects (proj) as they last went up or came down, and the lock
+// of the server's settings as this device last saw them come down or put them up (lockSeen: its tag, '' for none).
 const meta = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, read(LS_SYNC, {}));
+// A page from before kept no lockSeen: the lock this device has stands in for it.
+if (typeof meta.lockSeen !== 'string') meta.lockSeen = lockTag(S);
 const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
 // on: this account syncs. busy: a pull or a push is under way, and again: another one was asked for meanwhile.
 // pulled: a pull has succeeded since the page loaded. carry: the chats this device had before it joined an
@@ -82,7 +85,8 @@ async function takeSettings(theirs, mix) {
   if (S.lock) {
     const opened = vault && app.vaultKey ? await open({ enc: vault }) : null;
     Object.assign(S, allButPasswords(secretsToUse(opened, mine)));
-    if (opened) sendBack = mergeSaved(opened).sendBack;
+    // Not when the app was locked while the vault was being opened: saved passwords are not kept while it is locked.
+    if (opened && app.vaultKey) sendBack = mergeSaved(opened).sendBack;
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
@@ -90,13 +94,15 @@ async function takeSettings(theirs, mix) {
   writeSettingsLocal();
   return sendBack;
 }
-// The settings here were changed since the last sync: they stay, and go up with the push that ends the pull, over the
-// server's. Before that, the saved passwords of the server's vault are merged into them when this device can open it,
+// The settings here were changed since the last sync: they stay, and go up over the server's with the push that
+// follows. Before that, the saved passwords of the server's vault are merged into them when this device can open it,
 // so that the push does not drop what another device added or deleted meanwhile. Says whether this device gained some.
+// The lock is looked at again once the vault is open: encryption may have been turned off, or the app locked, meanwhile.
 async function keepSettings(theirs) {
-  if (!theirs.vault || !app.vaultKey || !mergesOnKeep(theirs.lock, S.lock)) return false;
+  const canMerge = () => !!theirs.vault && !!app.vaultKey && mergesOnKeep(theirs.lock, S.lock);
+  if (!canMerge()) return false;
   const opened = await open({ enc: theirs.vault });
-  return !!opened && mergeSaved(opened).gained;
+  return !!opened && canMerge() && mergeSaved(opened).gained;
 }
 function takeProjects(theirs) {
   const changedHere = projSig() !== meta.proj;
@@ -141,56 +147,64 @@ async function relock(theirs, first) {
   await takeSettings(theirs, false);
   forgetKey(); app.chats = []; app.projects = []; app.currentId = null;
   dropLocalCopy();
-  Object.assign(meta, { since: 0, sig: {}, set: '', proj: '' }); saveMeta();
+  Object.assign(meta, { since: 0, sig: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
 }
 
+// The work of a pull: what changed on the server since the last one is fetched and taken in. Says whether sync can go
+// on: not after a relock, when this device has to be unlocked with the new passphrase first.
+async function takeNews() {
+  const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
+  // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
+  // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
+  let changed = false;
+  if (r.settings && r.settings.data) {
+    const theirs = { ...r.settings.data }, moved = lockTag(theirs) !== meta.lockSeen;
+    const verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first, moved);
+    if (verdict === 'relock') {
+      await relock(theirs, first);
+      emit('data-changed'); setState('locked'); emit('passphrase-needed'); return false;
+    }
+    if (verdict === 'keep') {
+      if (await keepSettings(theirs)) { writeSettingsLocal(); emit('settings-replaced'); }
+    } else {
+      // When the merged saved passwords hold something the server lacks, the settings are not marked as synced (as
+      // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
+      // also when they are the very settings this device sent last (its edit of an item is newer than the one another
+      // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
+      const sendBack = await takeSettings(theirs, verdict === 'mix');
+      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = setSig();
+      emit('settings-replaced'); changed = true;
+    }
+    meta.lockSeen = lockTag(theirs);
+  }
+  if (r.projects && r.projects.data !== undefined) {
+    const theirs = await open(r.projects.data);
+    if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
+  }
+  for (const rec of r.chats || []) { const theirs = await open(rec.data); if (isChat(theirs) && takeChat(theirs, !!(rec.data && rec.data.enc))) changed = true; }
+  for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
+  if (takeCarried()) changed = true;
+  meta.since = r.now; saveMeta();
+  if (changed) { writeChatsLocal(); emit('data-changed'); }
+  lastOk = Date.now(); pulled = true; setState('ok');
+  return true;
+}
 async function pull() {
   if (!on || paused()) { if (on) setState('locked'); return; }
   if (busy) { again = true; return; }
   busy = true;
-  try {
-    const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
-    // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
-    // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
-    let changed = false;
-    if (r.settings && r.settings.data) {
-      const theirs = { ...r.settings.data }, verdict = settingsVerdict(theirs.lock, S.lock, setSig() !== meta.set, first);
-      if (verdict === 'relock') {
-        await relock(theirs, first);
-        busy = false; emit('data-changed'); setState('locked'); emit('passphrase-needed'); return;
-      }
-      if (verdict === 'keep') {
-        if (await keepSettings(theirs)) { writeSettingsLocal(); emit('settings-replaced'); }
-      } else {
-        // When the merged saved passwords hold something the server lacks, the settings are not marked as synced (as
-        // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
-        // also when they are the very settings this device sent last (its edit of an item is newer than the one another
-        // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-        const sendBack = await takeSettings(theirs, verdict === 'mix');
-        if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = setSig();
-        emit('settings-replaced'); changed = true;
-      }
-    }
-    if (r.projects && r.projects.data !== undefined) {
-      const theirs = await open(r.projects.data);
-      if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
-    }
-    for (const rec of r.chats || []) { const theirs = await open(rec.data); if (isChat(theirs) && takeChat(theirs, !!(rec.data && rec.data.enc))) changed = true; }
-    for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
-    if (takeCarried()) changed = true;
-    meta.since = r.now; saveMeta();
-    if (changed) { writeChatsLocal(); emit('data-changed'); }
-    lastOk = Date.now(); pulled = true; setState('ok');
-  } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
+  let news = 'none';                                                   // 'taken', 'relocked', or none when it failed
+  try { news = await takeNews() ? 'taken' : 'relocked'; } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
   finally { busy = false; }
+  if (news === 'relocked') return;
   if (again) { again = false; pull(); return; }
-  schedule(0);
+  schedule(0, news === 'taken');
 }
 // The steps of push. Each sends what was changed here since the last sync, and once the server has it, remembers
-// that it went up.
+// that it went up (and, for the settings, the lock the server has now).
 async function sendSettings() {
-  const ss = setSig();
-  if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; saveMeta(); }
+  const ss = setSig(), tag = lockTag(S);
+  if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; meta.lockSeen = tag; saveMeta(); }
 }
 async function sendProjects() {
   const ps = projSig();
@@ -222,11 +236,15 @@ function resendTaskChatsSealed() {
   app.chats.forEach(c => { if (c.taskId || (c.messages || []).some(m => m && m.task)) delete meta.sig[c.id]; });
   meta.sealedTasks = 1; saveMeta();
 }
-async function push() {
+// The settings go up whole, over the server's. So when they wait to go up, the news is taken in first, unless the pull
+// this push ends did that just now (merged): the saved passwords another device added or deleted are merged into them
+// (keep), and a lock that another device set or removed is taken instead of being undone (settingsVerdict).
+async function push(merged = false) {
   if (!on || paused()) return;
   if (busy) { again = true; return; }
   clearTimeout(timer); busy = true;
   try {
+    if (merged !== true && setSig() !== meta.set && !(await takeNews())) return;
     await sendSettings();
     await sendProjects();
     resendTaskChatsSealed();
@@ -243,7 +261,8 @@ function tellTooBig(c) {
   toldTooBig.add(c.id);
   emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
 }
-function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
+// A push in ms (one that waits is replaced by it). merged: a pull has just taken the news in, so the push does not.
+function schedule(ms = 1500, merged = false) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(() => push(merged), ms); }
 function resume() { if (on) pull(); }
 async function signOut() {
   if (on) { try { await push(); } catch {} }

@@ -87,6 +87,8 @@ function codeOf(src) {
       if (last === '' || last === 'word' || !['value', ')', ']', '}'].includes(last)) { regex(); continue; }
       out += c; last = c; i++; continue;
     }
+    // x++ and x-- end a value, so a / after them divides (done++ / total). A ++ before a value is followed by that value.
+    if ((c === '+' || c === '-') && d === c) { out += c + d; i += 2; last = 'value'; continue; }
     WORD.lastIndex = i;
     const word = WORD.exec(src);
     if (word) { out += word[0]; i += word[0].length; last = BEFORE_REGEX.has(word[0]) ? 'word' : 'value'; continue; }
@@ -160,12 +162,14 @@ test('the search for the property passwords finds every form of it, and not the 
     'S.passwords = x;', 'S?.passwords.items;', 'S\n  .passwords;', "S['passwords'];", 'S["passwords"];', 'S[`passwords`];', "if ('passwords' in s) f();",
     'f({ passwords: x });', "f({ 'passwords': x });", 'f({ a, passwords });', 'const g = ({ passwords, ...rest }) => rest;', 'const { passwords } = S;',
     'const t = `${S.passwords.items.length} saved`;', "const y = /a'b/.test(x) ? S.passwords : 0;", 'const n = a / b; S.passwords;',
+    'const half = done-- / total; S.passwords;', 'let n = ++i; const r = /x/.test(t) && S.passwords;',
   ];
   const notNames = [
     '// S.passwords', '/* S.passwords\n and S["passwords"] */', "f('Saved passwords');", 'f("S.passwords");', 'f(`S.passwords and ${n} more`);',
     'const passwords = 1; f(passwords); g([passwords]); h(a, passwords); const y = x ? passwords : 0; const z = [...passwords];',
     'savedPasswords.length; S.passwordsShown; S.passwords2;', "openSettingsAt('passwords');", "const k = x ? 'passwords' : 'keys';",
     "const s = t.replace(/['\"]/g, '') + 'S.passwords';", 'const r = /S\\.passwords/;', 'const n = a / b / c;',
+    'const half = done++ / total;', "const m = (k++) / 2 + 'S.passwords'.length;",
   ];
   for (const sample of names) assert.equal(namings(sample).length, 1, `not found in: ${sample}`);
   for (const sample of notNames) assert.deepEqual(namings(sample), [], `found in: ${sample}`);
@@ -234,7 +238,7 @@ function device(script, preload = {}) {
     const { app } = await import(${url('core/app.js')});
     const { on } = await import(${url('core/events.js')});
     const { LS_VAULT } = await import(${url('core/vault.js')});
-    const { withoutSecrets } = await import(${url('core/secrets.js')});
+    const { emptySecrets, withoutSecrets } = await import(${url('core/secrets.js')});
     const { syncedSettings } = await import(${url('core/sync-merge.js')});
     const { wireSettings } = await import(${url('core/wire.js')});
     const { saveSettings } = await import(${url('core/save.js')});
@@ -438,4 +442,156 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
   }
   assert.ok(out.bodies.every(b => !b.includes(MARK)), 'no request this device sent holds one, sealed vault and all');
   assert.ok(out.bodies.length >= 6, 'the device sent its settings several times');
+});
+
+// What another device sends with encryption on: its saved passwords, sealed with key k in the vault next to the settings.
+const VAULT_OF = `const vaultOf = (passwords, k) => seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, passwords }, k);
+  const later = () => new Promise(done => setTimeout(done, 2500));      // the push that saveSettings schedules has gone
+  const puts = () => server.bodies.filter(b => b.where === '/settings').map(b => JSON.parse(b.body).data);`;
+
+test('a push that does not follow a pull merges what the server has first: what another device added or deleted is never dropped or brought back', LIMIT, () => {
+  const out = device(`${VAULT_OF}
+    const T0 = ${Date.UTC(2026, 11, 9, 12)}; let clock = T0; Date.now = () => clock;
+    const key = await lockOn();
+    const [A1, A2] = P.putItems([{ kind: 'login', name: 'A1', pass: 'zq-fake-a1' }, { kind: 'note', name: 'A2', note: 'zq-fake-a2' }]);
+    await SYNC.init(); await SYNC.push();
+    const opened = async data => (await seal.unseal(data.vault, key)).passwords;
+    const shown = p => ({ items: p.items.map(x => x.name), gone: p.gone.map(g => g.id === A2.id ? 'A2' : g.id) });
+    // Another device adds B1 and deletes A2, and sends its settings. This device has not pulled since.
+    clock += 60000;
+    const { vault, ...readable } = server.blobs.settings.data;
+    const B1 = { id: 'b1', kind: 'login', name: 'B1', pass: 'zq-fake-b1', updatedAt: clock };
+    server.blobs.settings = { rev: ++server.rev, data: { ...readable, vault: await vaultOf({ items: [A1, B1], gone: [{ id: A2.id, at: clock }] }, key) } };
+    // A reply here: what it cost changes the settings, and the push that saveSettings schedules goes by itself.
+    const before = puts().length, told = []; on('settings-replaced', () => told.push(1));
+    S.spend = { total: 0.25 }; saveSettings();
+    await later();
+    out.sent = [];
+    for (const d of puts().slice(before)) out.sent.push({ ...shown(await opened(d)), spend: d.spend });
+    out.server = shown(await opened(server.blobs.settings.data));
+    out.here = shown(S.passwords); out.told = told.length;
+    await settled();
+    out.local = shown((await seal.unseal(JSON.parse(store.get(LS_VAULT)), key)).passwords);
+  `, { 'sleutel.account': 'me@example.com' });
+  const both = { items: ['A1', 'B1'], gone: ['A2'] };
+  assert.deepEqual(out.sent, [{ ...both, spend: { total: 0.25 } }], 'one push, with the item added elsewhere, the deletion made elsewhere, and what was spent here');
+  assert.deepEqual([out.server, out.here, out.local], [both, both, both], 'the same on the server, here and in this browser\'s vault');
+  assert.equal(out.told, 1, 'this device gained something: the open page is told');
+});
+
+// The start of the runs below: this device has synced with encryption on and one saved password (A1), and another
+// device has added B1 since. meanwhile(f): f runs right after the next opening of something sealed, before sync goes on.
+const SYNCED = `${VAULT_OF}
+    const key = await lockOn();
+    const [A1] = P.putItems([{ kind: 'login', name: 'A1', pass: 'zq-fake-a1' }]);
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();     // synced: the pull below is not this device's first
+    const { vault, ...readable } = server.blobs.settings.data;
+    const B1 = { id: 'b1', kind: 'login', name: 'B1', pass: 'zq-fake-b1', updatedAt: Date.now() };
+    server.blobs.settings = { rev: ++server.rev, data: { ...readable, vault: await vaultOf({ items: [A1, B1], gone: [] }, key) } };
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    let then = null;
+    crypto.subtle.decrypt = async (...a) => { const r = await decrypt(...a); if (then) { const f = then; then = null; f(); } return r; };
+    const meanwhile = f => { then = f; };
+    const turnOff = () => { P.dropAllPasswords(); delete S.lock; app.vaultKey = null; };   // as vault-lock's turnLockOff does it
+    const lockApp = () => { app.vaultKey = null; Object.assign(S, emptySecrets(S)); };       // as ui/lock.js lockNow does it`;
+
+test('the server\'s vault being opened while encryption is turned off or the app locked here: no saved password comes back, whether the settings here changed (keep) or not (take)', LIMIT, () => {
+  const run = (changedHere, f) => device(`${SYNCED}
+    ${changedHere ? 'S.spend = { total: 1 };' : ''}
+    meanwhile(${f});
+    await SYNC.pull();
+    out.r = { has: 'passwords' in S, items: S.passwords ? S.passwords.items.length : 0, listed: P.listItems().length, keys: Object.keys(S.keys).length };
+  `, { 'sleutel.account': 'me@example.com' }).r;
+  const none = { has: false, items: 0, listed: 0, keys: 0 }, empty = { has: true, items: 0, listed: 0, keys: 0 };
+  assert.deepEqual(run(true, 'turnOff'), none, 'changed here, turned off meanwhile: none in memory, none served');
+  assert.deepEqual(run(true, 'lockApp'), empty, 'changed here, locked meanwhile: none in memory until it is unlocked');
+  assert.deepEqual(run(false, 'turnOff'), none, 'taken from the server, turned off meanwhile: none in memory, none served');
+  assert.deepEqual(run(false, 'lockApp'), empty, 'taken from the server, locked meanwhile: none in memory until it is unlocked');
+});
+
+test('the account\'s lock wins over settings changed here: a device that missed encryption being turned on, changed or off follows it, and a lock changed here still goes up', LIMIT, () => {
+  const out = device(`${VAULT_OF}
+    const steps = {}, asked = []; on('passphrase-needed', () => asked.push(1));
+    const lockOnServer = () => { const l = server.blobs.settings.data.lock; return l ? l.salt : 'none'; };
+    const holds = async k => (await seal.unseal(server.blobs.settings.data.vault, k)).passwords.items.map(x => x.name);
+    await SYNC.init(); await SYNC.push();                       // this device syncs, without encryption
+
+    // 1. Another device turns encryption on and saves two passwords. This device changes a setting before it pulls:
+    // its push takes the lock in first, and asks for the passphrase instead of sending its settings over the lock.
+    const other = await keyFor('another made-up passphrase');
+    const { vault: none, ...readable } = server.blobs.settings.data;
+    server.blobs.settings = { rev: ++server.rev, data: { ...withoutSecrets(readable), lock: other.lock,
+      vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 },
+        { id: 'o2', kind: 'note', name: 'O2', note: 'zq-fake-o2', updatedAt: 1 }], gone: [] }, other.key) } };
+    let before = puts().length;
+    S.theme = 'light'; saveSettings(); await later();
+    steps.turnedOn = { sent: puts().length - before, paused: SYNC.paused(), asked: asked.length, here: S.lock && S.lock.salt === other.lock.salt, theme: S.theme,
+      server: lockOnServer() === other.lock.salt, items: await holds(other.key) };
+
+    // 2. Unlocked with that passphrase (as ui/lock.js does), it syncs again.
+    app.vaultKey = other.key; await SYNC.pull(); await SYNC.push();
+    steps.unlocked = { here: P.listItems().map(x => x.name), paused: SYNC.paused() };
+
+    // 3. The passphrase is changed here (as ui/lock.js does), and a pull comes before the push: the new lock goes up.
+    const mine = await keyFor('a third made-up passphrase');
+    app.vaultKey = mine.key; S.lock = mine.lock; saveSettings();
+    await SYNC.pull(); await later();
+    steps.changedHere = { server: lockOnServer() === mine.lock.salt, items: await holds(mine.key), paused: SYNC.paused() };
+
+    // 4. Another device turns encryption off, while what this device spent waits to go up: it stays off, and the
+    // saved passwords go here too.
+    const { lock: l4, vault: v4, ...rest } = server.blobs.settings.data;
+    server.blobs.settings = { rev: ++server.rev, data: { ...rest, theme: 'dark' } };
+    before = puts().length;
+    S.spend = { total: 1 }; saveSettings(); await later();
+    steps.turnedOff = { server: lockOnServer(), sent: puts().slice(before).map(d => [!!d.lock, 'passwords' in d]), here: !!S.lock, has: 'passwords' in S,
+      key: !!app.vaultKey, vault: store.has(LS_VAULT) };
+
+    // 5. Encryption is turned on here, and a pull comes before the push: it goes up.
+    const again = await keyFor('a fourth made-up passphrase');
+    app.vaultKey = again.key; S.lock = again.lock; saveSettings();
+    await SYNC.pull(); await later();
+    steps.onHere = lockOnServer() === again.lock.salt;
+
+    // 6. And turned off here, with a pull before the push: it goes up as well.
+    delete S.lock; app.vaultKey = null; saveSettings();
+    await SYNC.pull(); await later();
+    steps.offHere = lockOnServer();
+    out.steps = steps;
+  `, { 'sleutel.account': 'me@example.com' });
+  const s = out.steps;
+  assert.deepEqual(s.turnedOn, { sent: 0, paused: true, asked: 1, here: true, theme: 'dark', server: true, items: ['O1', 'O2'] },
+    'turned on elsewhere: nothing sent, the lock and the saved passwords stay on the server, the passphrase is asked, and the change made here gives way');
+  assert.deepEqual(s.unlocked, { here: ['O1', 'O2'], paused: false }, 'once unlocked, the saved passwords are here');
+  assert.deepEqual(s.changedHere, { server: true, items: ['O1', 'O2'], paused: false }, 'a passphrase changed here goes up, with the saved passwords sealed with it');
+  assert.deepEqual(s.turnedOff, { server: 'none', sent: [[false, false]], here: false, has: false, key: false, vault: false },
+    'turned off elsewhere: it stays off, nothing sealed or saved is left here, and no lock goes back up');
+  assert.equal(s.onHere, true, 'encryption turned on here goes up');
+  assert.equal(s.offHere, 'none', 'encryption turned off here goes up');
+});
+
+test('a page from before kept no note of the server\'s lock: the lock this device has stands in for it, so a stale change does not drop the account\'s lock', LIMIT, () => {
+  // The notes of the last sync as the page before this version kept them (no lockSeen), with a change of the settings waiting.
+  const A = 'sleutel.u.me@example.com.', OLD_META = JSON.stringify({ since: 5, sig: {}, set: 'changed here', proj: '' });
+  const out = device(`${VAULT_OF}
+    // The server holds the lock of another device; this device's notes are those of the page before this version.
+    const other = await keyFor('another made-up passphrase');
+    server.rev = 10;
+    server.blobs.settings = { rev: 10, data: { theme: 'dark', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, lock: other.lock,
+      vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 }], gone: [] }, other.key) } };
+    await SYNC.init(); await later();
+    out.after = { paused: SYNC.paused(), here: !!S.lock && S.lock.salt === other.lock.salt, sent: puts().length, server: !!server.blobs.settings.data.lock };
+  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light' }), [A + 'sync.v1']: OLD_META });
+  assert.deepEqual(out.after, { paused: true, here: true, sent: 0, server: true }, 'without a lock here: the account\'s lock is taken, nothing is sent');
+  // With the same lock as the server's, unlocked, and a change waiting: the change goes up as before (keep).
+  const LOCK = { salt: 'c2FtZSBzYWx0IGhlcmU=', check: { iv: 'aXY=', data: 'ZGF0YQ==' } };
+  const same = device(`${VAULT_OF}
+    app.vaultKey = await seal.deriveKey('a made-up passphrase', ${JSON.stringify(LOCK.salt)});
+    server.rev = 10;
+    server.blobs.settings = { rev: 10, data: { theme: 'dark', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, lock: ${JSON.stringify(LOCK)},
+      vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 }], gone: [] }, app.vaultKey) } };
+    await SYNC.init(); await later();
+    out.after = { paused: SYNC.paused(), sent: puts().map(d => [d.theme, d.lock.salt]), here: P.listItems().map(x => x.name) };
+  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light', lock: LOCK }), [A + 'sync.v1']: OLD_META });
+  assert.deepEqual(same.after, { paused: false, sent: [['light', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
 });

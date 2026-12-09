@@ -192,8 +192,25 @@ test('settings from the server: not changed here, they are taken', async () => {
 test('settings from the server: changed here since the last sync, they stay and go up', async () => {
   const r = await rules();
   is(r.settingsVerdict(undefined, undefined, true, false), 'keep');
-  is(r.settingsVerdict(LOCK_B, LOCK_A, true, false), 'keep', 'even when another device set a new passphrase meanwhile');
-  is(r.settingsVerdict(LOCK_A, undefined, true, false), 'keep', 'even when another device turned encryption on meanwhile');
+  // The server's lock is the one this device last saw there (moved is false): the lock was changed here, not elsewhere.
+  is(r.settingsVerdict(LOCK_B, LOCK_A, true, false), 'keep', 'a passphrase changed here, which has not gone up yet');
+  is(r.settingsVerdict(LOCK_A, undefined, true, false), 'keep', 'encryption turned off here, which has not gone up yet');
+  is(r.settingsVerdict(undefined, LOCK_A, true, false, false), 'keep', 'encryption turned on here, which has not gone up yet');
+});
+
+test('settings from the server: a lock that moved since this device last saw it wins over what was changed here', async () => {
+  const r = await rules();
+  is(r.settingsVerdict(LOCK_A, undefined, true, false, true), 'relock', 'encryption was turned on elsewhere: it is not undone');
+  is(r.settingsVerdict(LOCK_B, LOCK_A, true, false, true), 'relock', 'the passphrase was changed elsewhere: the old one does not come back');
+  is(r.settingsVerdict(undefined, LOCK_A, true, false, true), 'mix', 'encryption was turned off elsewhere: it stays off, the keys only here are kept');
+  is(r.settingsVerdict(LOCK_A, copy(LOCK_A), true, false, true), 'mix', 'the lock came back to the one here: as on a first sync');
+  is(r.settingsVerdict(LOCK_A, copy(LOCK_A), false, false, true), 'take', 'not changed here: taken, as always');
+  // With the lock moved, the verdict is the one of a first sync, for every combination.
+  const locks = [undefined, null, '', LOCK_A, copy(LOCK_A), LOCK_B, { salt: LOCK_A.salt }];
+  for (const [serverLock, localLock, dirty, first] of combos(locks, locks, [false, true], [false, true])) {
+    is(r.settingsVerdict(frozen(serverLock), frozen(localLock), dirty, first, true), r.settingsVerdict(serverLock, localLock, dirty, true),
+      JSON.stringify({ serverLock, localLock, dirty, first }));
+  }
 });
 
 test('settings from the server: changed here before the first sync, the server\'s are taken and the keys of this device are kept', async () => {
