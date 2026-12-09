@@ -18,18 +18,18 @@ while [ $i -lt 30 ]; do { read -r m p < "$1"; } 2>/dev/null; [ "$m" = "$2" ] && 
 case "$p" in ''|*[!0-9]*) exit 0;; esac
 kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
 exit 0`;
-// r.did: what the other parts were asked, in order. What they say: r.built (the image with extra software),
-// r.boot (how the scripts stand), r.afterWait (how they stand after waiting, which takes r.waited ms), r.crowded
-// (the sandbox is out of processes), r.missed (what putting the files in has to say), r.out (the files the command
-// left) and r.outNote (what listing them has to say), r.ensure (a function, when making sure of the sandbox has to
-// do something else than give it).
+// r.did: what the other parts were asked, in order. What they say: r.built (the image with extra software; r.builtFor
+// says for which environment and user it was asked), r.boot (how the scripts stand), r.afterWait (how they stand after
+// waiting, which takes r.waited ms), r.crowded (the sandbox is out of processes), r.missed (what putting the files in
+// has to say), r.out (the files the command left) and r.outNote (what listing them has to say), r.ensure (a function,
+// when making sure of the sandbox has to do something else than give it).
 function setup() {
   const clock = fakeClock(), exec = fakeExec(), egress = fakeEgress(), notes = createNotes(), did = [];
-  const r = { clock, exec, egress, notes, did, built: null, boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
+  const r = { clock, exec, egress, notes, did, built: null, builtFor: [], boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
   r.run = createRun({ exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
     disks: notes.disks, started: notes.started, lastUse: notes.lastUse, clock, randomHex: n => 'ab'.repeat(n),
     ensure: async (owner, session, spec) => { did.push('ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
-    builtReady: async () => { did.push('builtReady'); return r.built; },
+    builtReady: async (spec, owner) => { did.push('builtReady'); r.builtFor.push([spec.id, owner]); return r.built; },
     bootState: async () => { did.push('bootState'); return r.boot; },
     waitBoot: async (name, ms) => { did.push(`waitBoot ${ms}`); clock.tick(r.waited); return r.afterWait; },
     putFiles: async (name, files) => { did.push(`putFiles ${files.map(f => f.name)}`); return r.missed; },
@@ -257,6 +257,22 @@ test('an environment with extra software waits for its image, and says how insta
   assert.equal((await r.run(ask(), spec)).exit, 0);
   r.did.length = 0; await r.run(ask(), aSpec());
   assert.deepEqual(r.did, ['ensure', 'outFiles'], 'without extra software there is nothing to ask');
+});
+
+// The line of installations counts per user (software.js).
+test('the image is asked for on behalf of the user who sent the command', async () => {
+  const r = setup(), spec = aSpec({ id: 'tools', build: { apt: ['jq'], pip: [], npm: [], hash: 'h' } });
+  r.built = { state: 'running', log: '' };
+  await r.run(ask(), spec); await r.run(ask({ owner: 'bbbbbbbb2222' }), spec);
+  assert.deepEqual(r.builtFor, [['tools', ANN], ['tools', 'bbbbbbbb2222']]);
+});
+
+test('software that waits for its turn: the answer says its place in the line', async () => {
+  const r = setup(), spec = aSpec({ id: 'tools', build: { apt: ['jq'], pip: [], npm: [], hash: 'h' } });
+  r.built = { state: 'waiting', place: 3, log: 'Waiting until the software of other environments is installed. This one is number 3 in line.' };
+  assert.deepEqual(await r.run(ask(), spec), { env: 'tools', step: 'image', setup: 'running', place: 3, log: 'Waiting until the software of other environments is installed. This one is number 3 in line.' });
+  r.built = { state: 'running', log: 'Unpacking jq' };
+  assert.equal('place' in await r.run(ask(), spec), false, 'once it is being installed there is no line');
 });
 
 /* ---------------- stopping ---------------- */

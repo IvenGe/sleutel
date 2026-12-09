@@ -16,9 +16,9 @@ kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
 exit 0`;
 
 // exec: runs a program in a sandbox. ensure(owner, session, spec): the sandbox, made or started when needed
-// (boxes.js). builtReady(spec): how the image with extra software stands (software.js). bootState, waitBoot: how
-// the scripts stand (setup.js). putFiles, outFiles: files in and out (files.js). diskReport, diskWhy: the watch on
-// a workspace on disk (disk.js). crowded, sweep: a sandbox out of processes (sweep.js). nets: the kinds of
+// (boxes.js). builtReady(spec, owner): how the image with extra software stands (software.js). bootState, waitBoot:
+// how the scripts stand (setup.js). putFiles, outFiles: files in and out (files.js). diskReport, diskWhy: the watch
+// on a workspace on disk (disk.js). crowded, sweep: a sandbox out of processes (sweep.js). nets: the kinds of
 // network. userEnv(spec): the variables the user's commands see. disks, started, lastUse: what the runner
 // remembers per sandbox. clock(): the time now. randomHex(n): n random bytes as text.
 // Returns run(b, spec, ctl): b is the request, spec the checked environment.
@@ -32,8 +32,8 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const name = boxName(b.owner, spec, b.session);
     cancelled(ctl);
     if (spec.build) {                                           // its image first; the command waits, like during a setup script
-      const st = await builtReady(spec);
-      if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), log: st.log };
+      const st = await builtReady(spec, b.owner);
+      if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), ...(st.place ? { place: st.place } : {}), log: st.log };
     }
     try { return await runOnce(b, spec, false, ctl); }
     catch (e) {

@@ -7,10 +7,17 @@
 // That container works as root, but without anybody's files, on the firewalled sandbox network, and with only the
 // rights a package manager needs. Of the request, only package names that were checked reach it.
 // The script that installs the packages, and what a package may be called, are in packages.js.
+//
+// Installing takes minutes and a good part of the server, so it goes in a line: two installations at a time, the
+// others wait in the order they came, and each answer says where a list is in the line. A user has at most two
+// lists waiting or running, so that one user cannot fill the line, and the line takes at most ten: past that the
+// answer says at once that the server is busy, rather than letting a list wait for an hour.
 const { gone, unframe } = require('./docker');
 const { USER, BUILT, nameOf } = require('./sandbox');
 const { BUILD_SH, buildEnv } = require('./packages');
 const { fail } = require('./util');
+
+const RUNNING_MAX = 2, PER_USER = 2, WAITING_MAX = 10;   // installations at a time; waiting or running per user; waiting in all
 
 // docker: one request to Docker. images(): the images on offer. memLimits(): { one, total } in MB. freeMb(): room
 // on the server's disk. NET: the Docker network the installing container uses. MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN,
@@ -18,9 +25,10 @@ const { fail } = require('./util');
 // the server. randomHex(n): n random bytes as text. Returns { builtReady, tidy }.
 module.exports = function createSoftware({ docker, images, memLimits, freeMb, NET, MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, MIN_FREE, clock, sleep, log, randomHex }) {
   const BORN = clock(), INSTANCE = randomHex(6);   // this start of the runner
-  const builds = new Map();                        // hash of a package list -> { state: running | failed, at, code, log }
+  const builds = new Map();                        // hash of a package list -> { state: waiting | running | failed, at, code, started, place, log }
   const builtUse = new Map();                      // the same hash -> when an environment last asked for its image
-  let buildChain = Promise.resolve();              // one at a time
+  const waiting = [], going = new Set();           // the line: { spec, st, owner } in the order they came, and those being installed
+  const noRoom = new WeakSet();                    // failed answers that only said the server had no room
   const buildLog = name => docker('GET', `/containers/${name}/logs?stdout=1&stderr=1&tail=40`, undefined, true).then(b => unframe(b).slice(-3000), () => '');
   // Removes images with extra software that no sandbox uses: those made on a sandbox image that is gone or has
   // changed since (no environment can ask for them again), those nobody asked for in BUILT_KEEP_DAYS, and, when room
@@ -74,19 +82,35 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
       builds.delete(b.hash);
     } catch (e) {
       if (!Number.isInteger(e.code)) log('build', e.message);
+      if (e.code === 507) noRoom.add(st);
       Object.assign(st, { state: 'failed', code: 1, at: clock(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (Number.isInteger(e.code) ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
     } finally { await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {}); }
   }
-  // null when the image of this environment is there, else how installing its software stands.
-  async function builtReady(spec) {
+  // Starts what waits while there is a place, and tells each list that still waits where it is in the line.
+  function next() {
+    while (going.size < RUNNING_MAX && waiting.length) {
+      const e = waiting.shift();
+      going.add(e); delete e.st.place;
+      Object.assign(e.st, { state: 'running', started: true, log: '' });
+      build(e.spec, e.st).catch(() => {}).then(() => { going.delete(e); next(); });   // build says how it went in st
+    }
+    waiting.forEach(({ st }, i) => Object.assign(st, { place: i + 1, log: `Waiting until the software of other environments is installed. This one is ${i ? `number ${i + 1}` : 'next'} in line.` }));
+  }
+  // null when the image of this environment is there, else how installing its software stands. owner: the user who
+  // asks; the same list asked for again, by anybody, is the same installation, and only counts for the first.
+  async function builtReady(spec, owner) {
     const b = spec.build; builtUse.set(b.hash, clock());
     if (await docker('GET', `/images/${spec.ref}/json`).catch(gone)) return null;
     let st = builds.get(b.hash);
-    if (!st || (st.state === 'failed' && clock() - st.at > 120000)) {                    // what failed is tried again after two minutes
-      st = { state: 'running', at: clock(), code: 0, started: false, log: 'Waiting until the software of another environment is installed.' };
-      builds.set(b.hash, st);
-      buildChain = buildChain.then(() => { st.started = true; st.log = ''; return build(spec, st); }).catch(() => {});
-    }
+    // What failed would fail the same way at once, and take one of the two places for minutes each time: it is tried
+    // again after an hour. A list the server had no room for is tried again after two minutes: the answer told the
+    // user how to make room, and nothing was installed.
+    if (st && !(st.state === 'failed' && clock() - st.at > (noRoom.has(st) ? 120000 : 3600000))) return st;
+    if ([...going, ...waiting].filter(e => e.owner === owner).length >= PER_USER) throw fail(429, `The server is already installing extra packages for ${PER_USER} of your environments. Try again when one of them is done.`);
+    if (going.size >= RUNNING_MAX && waiting.length >= WAITING_MAX) throw fail(429, 'The server is busy installing; try again in a few minutes.');
+    st = { state: 'waiting', at: clock(), code: 0, started: false, log: '' };
+    builds.set(b.hash, st); waiting.push({ spec, st, owner });
+    next();
     return st;
   }
   // For the clean-up that runs every minute (now: the time that pass began): containers that were installing
