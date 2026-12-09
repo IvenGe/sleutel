@@ -3,9 +3,10 @@
 // (api/lib/tasks.js and api/lib/schedule.js, whose own sums these tests use), and the summary says it in words; a
 // schedule made before reads Custom and stays as it is; Delete asks first, in the list and in the editor; Run now, Open
 // chat, Pause and Resume; the states of the list; the checks of the editor; the focus once an editor or a panel
-// closes; and a change made here while another device changes the list, which only touches the task it is about. The
-// page runs on an English clock of 24 hours, in Brussels. The server's own round of the scheduler is off: a task runs
-// by Run now, and a run that is due stays due until a test is done with it.
+// closes; and a change made here while another device changes the list, or while the change made here before it is
+// still on its way, which only touches the task it is about. The page runs on an English clock of 24 hours, in
+// Brussels. The server's own round of the scheduler is off: a task runs by Run now, and a run that is due stays due
+// until a test is done with it.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
@@ -665,6 +666,65 @@ test('Run now that loads the list again behind an open editor: a Save keeps the 
   await closed(); await toast(/^Task deleted$/);
   assert.deepEqual(await tasks(), []);
   await seen('the empty list', () => /No scheduled tasks yet\./.test(document.getElementById('setTasks').textContent));
+});
+
+// On a slow network a change made here can still be on its way when the next one is made. Each sends the whole list,
+// so a second change made from the list as it was before the first one landed would undo that one.
+test('two changes made here one after the other on a slow network: the second waits for the first, and both are kept', async () => {
+  // The first list the page sends is held on its way until go() lets it go; landed counts the lists the server took.
+  let go = null, landed = 0;
+  const slow = async r => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    if (!go) await new Promise(ok => { go = ok; });
+    const answer = await r.fetch(); landed++; await r.fulfill({ response: answer });
+  };
+  // Every message the page shows from now on, in order.
+  const listen = () => page.evaluate(() => {
+    const t = document.getElementById('toast'), said = window.__said = [];
+    if (window.__hear) window.__hear.disconnect();
+    (window.__hear = new MutationObserver(rs => rs.forEach(r => { if (r.addedNodes.length) said.push(t.textContent); }))).observe(t, { childList: true });
+  });
+  const said = () => page.evaluate(() => window.__said);
+  // The rows: the name and the next run, without the day of a run that is planned.
+  const nextRuns = async () => (await rows()).map(r => [r.name, r.next.replace(/^(Today|Tomorrow) /, '')]);
+  // Alpha and Beta, both daily at 08:00, on the server and in the list.
+  const fresh = async () => {
+    await api('PUT', '/tasks', { tasks: [task('task-a', 'Alpha'), task('task-b', 'Beta')] });
+    await page.evaluate(async () => { await window.__sl.openTasks(); await window.__sl.refreshPart('setTasks'); });
+    await seen('Alpha and Beta, neither paused',
+      () => document.querySelectorAll('#setTasks .pn-row').length === 2 && !/Paused/.test(document.getElementById('setTasks').textContent));
+    go = null; landed = 0; await listen();
+  };
+  await page.route(TASKS, slow);
+  try {
+    // Pause Alpha, and Pause Beta while the Pause of Alpha is on its way.
+    await fresh();
+    await menu('task-a', 'Pause'); await until(() => go, 'the Pause of Alpha on its way');
+    await menu('task-b', 'Pause');
+    await sleep(1000);                                             // a second later, Alpha is still on its way
+    go(); await until(() => landed === 2, 'both changes at the server');
+    assert.deepEqual((await tasks()).map(t => [t.title, t.enabled]), [['Alpha', false], ['Beta', false]]);
+    await seen('both rows paused', () => [...document.querySelectorAll('#setTasks .pn-row .pn-col')].every(c => /Paused$/.test(c.textContent)));
+    assert.deepEqual(await nextRuns(), [['Alpha', 'Paused'], ['Beta', 'Paused']]);
+    assert.deepEqual(await said(), ['Task paused', 'Task paused']);
+    // Pause Alpha, and while it is on its way a new prompt for Beta, saved in its editor, which says Saving… meanwhile.
+    await fresh();
+    await menu('task-a', 'Pause'); await until(() => go, 'the Pause of Alpha on its way');
+    await menu('task-b', 'Edit'); await page.waitForSelector('#editor[open]');
+    await page.fill('#ed-prompt', 'say: Beta, changed'); await page.click('#edSave');
+    await sleep(1000);                                             // a second later, Alpha is still on its way
+    const meanwhile = await page.evaluate(() => document.getElementById('editor').open && document.getElementById('edSave').textContent);
+    go(); await until(() => landed === 2, 'both changes at the server');
+    assert.deepEqual((await tasks()).map(t => [t.title, t.enabled, t.prompt]), [['Alpha', false, 'say: Alpha'], ['Beta', true, 'say: Beta, changed']]);
+    await closed();
+    await seen('Alpha paused', () => /Paused$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
+    assert.deepEqual(await nextRuns(), [['Alpha', 'Paused'], ['Beta', '08:00']]);
+    assert.deepEqual(await said(), ['Task paused', 'Task saved']);
+    assert.equal(meanwhile, 'Saving…');
+  } finally {
+    await page.unroute(TASKS, slow);
+    await page.evaluate(() => { if (window.__hear) window.__hear.disconnect(); });
+  }
 });
 
 /* ================= a schedule the server keeps ================= */

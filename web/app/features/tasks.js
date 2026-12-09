@@ -65,20 +65,26 @@ const atText = ms => { const [day, at] = dayTime(ms); return `${/^(Today|Tomorro
 /* ---- the server ---- */
 // The server keeps the whole list and takes it back whole. So every change is made to the list as the server has it
 // now, to the task with that id: the row or the editor it comes from may have been drawn from a list that was loaded
-// again since (Run now does that), and another device may have added, changed or deleted a task meanwhile.
+// again since (Run now does that), and another device may have added, changed or deleted a task meanwhile. The changes
+// made here go one at a time: on a slow network a change can still be on its way when the next one is made, and the
+// next one, made to the list without it, would undo it. So it waits, and then reads the list that change left.
 // change(list) changes that list in place, and gives false when there is nothing to send because the task it is about
 // is gone. Gives whether the list was sent. A list the server did not take leaves the one here as it was; a server that
-// has not answered within 20 seconds (a phone on a bad network) counts as one that did not take it, and the request is
-// stopped, so that it cannot come in after a newer list.
+// has not answered within 20 seconds of the click (a phone on a bad network), the wait included, counts as one that did
+// not take it, and the request is stopped, so that it cannot come in after a newer list.
 const WAIT = 20000;
-async function changeTasks(change) {
+let queue = Promise.resolve();
+function changeTasks(change) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
-  try {
-    const list = (await SYNC.api('GET', '/tasks', undefined, stop.signal)).tasks || [];
-    if (change(list) === false) return false;
-    taskList = (await SYNC.api('PUT', '/tasks', { tasks: list }, stop.signal)).tasks || [];
-    return true;
-  } finally { clearTimeout(timer); }
+  const mine = queue.then(() => sendChange(change, stop.signal)).finally(() => clearTimeout(timer));
+  queue = mine.catch(() => {});
+  return mine;
+}
+async function sendChange(change, signal) {
+  const list = (await SYNC.api('GET', '/tasks', undefined, signal)).tasks || [];
+  if (change(list) === false) return false;
+  taskList = (await SYNC.api('PUT', '/tasks', { tasks: list }, signal)).tasks || [];
+  return true;
 }
 // The same for one task: change(task) changes it in place. Gives false when the task is gone.
 const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
