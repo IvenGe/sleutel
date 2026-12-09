@@ -179,10 +179,11 @@ test('after an environment edit or a task\'s Run, its rows repaint on their new 
   assert.ok(!(await rows()).includes('Garden project'), 'a part on another page does not fill this page again');
   await ui.sl(() => window.__sl.refreshPart('setSandbox'));
   await page.waitForFunction(() => [...document.querySelectorAll('#setSandbox .pn-row .pn-main b')].some(b => b.textContent === 'Garden project'));
-  // Through the editor: Edit, a new name, Save environment.
+  // Through the editor: Options › Edit, a new name, Save environment.
   if (app.sandbox) {
     const row = page.locator('#setSandbox .pn-row').filter({ hasText: 'Garden project' });
-    await row.locator('button', { hasText: 'Edit' }).click(); await page.waitForSelector('#editor[open]');
+    await row.getByRole('button', { name: 'Options for Garden project', exact: true }).click(); await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await page.waitForSelector('#editor[open]');
     await page.fill('#ed-name', 'Garden website'); await page.click('#edSave');
     await page.waitForFunction(() => [...document.querySelectorAll('#setSandbox .pn-row .pn-main b')].some(b => b.textContent === 'Garden website'), null, { timeout: 10000 });
     assert.equal((await where()).page, 'computer');
@@ -323,6 +324,23 @@ test('the keyboard goes X, rail, page, foot; arrows move in the rail; Esc puts b
     }
     await closeSettings();
   } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
+});
+
+// A fill may draw the headings of a page anew: new nodes with the same ids and words. The index, made once for those
+// sections, then still takes you to the one that stands there, gives it the focus and marks its link.
+test('the index still leads to a section, and marks it, after the page drew its headings anew', async () => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('models'));
+    await page.evaluate(() => document.querySelectorAll('#sec-models .set-section-title[id]').forEach(h => h.replaceWith(h.cloneNode(true))));
+    await ui.sl(() => window.__sl.refreshPart('setMine'));
+    const last = await page.$$eval('#sec-models .set-section-title[id]', h => h.filter(x => !x.closest('[hidden]')).at(-1).id);
+    await page.locator('#settings .set-index a:visible').last().click();
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const at = await page.evaluate(() => ({ focus: document.activeElement.id, inPage: document.activeElement.isConnected,
+      here: [...document.querySelectorAll('#settings .set-index a.is-here')].filter(a => a.getClientRects().length > 0).map(a => a.getAttribute('href')) }));
+    assert.deepEqual(at, { focus: last, inPage: true, here: ['#' + last] });
+  } finally { await page.evaluate(() => document.getElementById('settings').close()); }
 });
 
 test('the index of a long page stands on the page while the rail is full, and in the rail when it has room; it marks the section it took you to', async () => {

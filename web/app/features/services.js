@@ -57,7 +57,7 @@ export async function detectHarnesses() {
   const e = envById(S.sandbox.env || '');
   try {
     const r = await sbxCall('run', { session: 'terminal', command: HARNESS_PROBE, timeout: 30, internet: false, ...(e ? { env: envSpec(e) } : {}), files: [] });
-    if (r.setup === 'running') return { list: [], note: 'The sandbox computer is still being set up. Detect again in a minute.' };
+    if (r.setup === 'running') return { list: [], note: 'The sandbox computer is still being set up. Look for agent programs again in a minute.' };
     if (r.setup === 'failed') return { list: [], note: 'The sandbox computer could not be set up, so it was not looked at.' };
     return { list: harnessesFrom(r.stdout).map(x => ({ ...x, env: e })), note: '' };
   } catch (err) { return { list: [], note: `The sandbox computer could not be asked: ${err.message || 'no answer'}.` }; }

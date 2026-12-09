@@ -229,7 +229,7 @@ function paintIndex(page) {
     indexMade = made; indexHeads = made ? heads : []; picked = null;
     document.querySelectorAll('#settings .set-index').forEach(n => n.remove());
     if (made) { $('tab-' + page.id).after(indexNav(heads, true)); sec.querySelector('.set-intro').after(indexNav(heads, false)); }
-  }
+  } else if (made) indexHeads = heads;                     // the same sections drawn anew: the index follows their new headings
   placeIndex(); markSection();
 }
 function indexNav(heads, rail) {
@@ -239,10 +239,12 @@ function indexNav(heads, rail) {
     if (rail) a.tabIndex = -1;
     // The heading of the section gets the focus, as after a link to a place on a page: a screen reader says where it
     // went, and Tab goes on in that section instead of back at the link.
+    // A page drawn anew has new headings with the same ids: the link finds the one that stands there now.
     a.addEventListener('click', e => {
-      e.preventDefault(); (h.closest('.set-section') || h).scrollIntoView({ block: 'start' });
-      h.tabIndex = -1; h.focus({ preventScroll: true });
-      picked = { head: h, top: $('setBody').scrollTop }; markSection();
+      e.preventDefault(); const x = $(h.id) || h;
+      (x.closest('.set-section') || x).scrollIntoView({ block: 'start' });
+      x.tabIndex = -1; x.focus({ preventScroll: true });
+      picked = { head: x, top: $('setBody').scrollTop }; markSection();
     });
     nav.appendChild(a);
   });
@@ -263,9 +265,9 @@ function markSection() {
   const body = $('setBody'), line = body.getBoundingClientRect().top + 64, end = body.scrollHeight - body.clientHeight;
   if (picked && Math.abs(body.scrollTop - picked.top) > 1) picked = null;
   let at = 0;
-  if (picked) at = Math.max(0, indexHeads.indexOf(picked.head));
+  if (picked) at = Math.max(0, indexHeads.findIndex(h => h.id === picked.head.id));
   else if (end > 2 && body.scrollTop >= end - 2) at = indexHeads.length - 1;
-  else indexHeads.forEach((h, i) => { if ((h.closest('.set-section') || h).getBoundingClientRect().top <= line) at = i; });
+  else indexHeads.forEach((h, i) => { const x = $(h.id) || h; if ((x.closest('.set-section') || x).getBoundingClientRect().top <= line) at = i; });
   document.querySelectorAll('#settings .set-index a').forEach(a => a.classList.toggle('is-here', a.getAttribute('href') === '#' + indexHeads[at].id));
 }
 // Once the page is scrolled, its head gets a line under it, and the index marks the section that is now in view.

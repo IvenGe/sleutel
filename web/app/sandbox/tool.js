@@ -69,11 +69,12 @@ export function sandboxAskEl(st) {
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
     u.answer(v);
   };
-  // The box of sandbox/settings.js, named here by its id: that module imports this one. Settings draws the thread again
-  // while it is open (it fetches what changed on the server), so this button is gone when Settings closes: the question
-  // drawn last says what Settings changed and takes the focus back itself, as long as it still waits.
+  // Settings › Computer at the choice of when to ask (#sbxApprove of sandbox/settings.js, named here by its id: that
+  // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
+  // so this button is gone when Settings closes: the question drawn last says what Settings changed and takes the focus
+  // back itself, as long as it still waits.
   const how = u.how = pbtn('When to ask…', () => {
-    openSettingsAt('setSandbox');
+    openSettingsAt('sbxApprove');
     $('settings').addEventListener('close', () => {
       if (!u.answer) return;
       if (u.where) u.where.textContent = whereNow(u.env);

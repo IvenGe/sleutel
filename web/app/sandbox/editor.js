@@ -22,7 +22,7 @@ export async function editEnv(e, preset, title) {
     ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '' });
   const values = e || preset ? forForm(e || preset) : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
   const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
-  const askText = { never: 'Never: the model works on its own', risky: 'For commands that send data out or throw kept work away', always: 'Always: you approve every command' };
+  const askText = { never: 'Never: the model works on its own', risky: 'Risky only: commands that send data out or delete kept work', always: 'Always: you approve every command' };
   const filledIn = !e && preset ? [{ id: 'hFrom', type: 'note', link: { label: 'Show setup script', to: 'setup' },
     label: 'Sleutel filled this in. Read the setup script before you create it: it runs on your server.' }] : [];
   openEditor({ title: e ? 'Edit environment' : (preset && title) || 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
@@ -54,7 +54,7 @@ export async function editEnv(e, preset, title) {
       // The start script and the variables were here, under 'Scripts and variables': they are in the fold at the end now.
       { id: 'hScripts', type: 'heading', label: 'Setup' },
       { id: 'setup', label: 'Setup script', type: 'textarea', mono: true, placeholder: 'git clone https://github.com/you/project /workspace/project\ncd /workspace/project && npm ci',
-        help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace under “On the server” to run it again.` },
+        help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace in Settings › Computer, under Running now, to run it again.` },
       { id: 'hChat', type: 'heading', label: 'In a chat' },
       { id: 'approve', label: 'Ask before a command runs', type: 'select', options: [['', `As for all environments (${askText[S.sandbox.approve || 'never'].split(':')[0].toLowerCase()})`], ...Object.entries(askText)],
         help: 'For this environment only. You get the command to read, with Run and Skip.' },
