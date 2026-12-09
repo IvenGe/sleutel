@@ -16,8 +16,12 @@ export function openPlusMenu() {
     const lines = entries.flatMap(entry => entry(open) || []);
     if (lines.length) items.push(...(heading ? [{ heading }] : []), ...lines);
   }
-  openMenu($('attach'), items, { note: note ? note() : '' });
+  // It opens on its first line, at the top, whatever is switched on further down.
+  openMenu($('attach'), items, { note: note ? note() : '', focus: 'first' });
 }
 // The menu of one feature opens in the place of the + menu. Its first line leads back: to the + menu, or to the menu
-// given as back when it is opened from a menu of its own.
-export function subMenu(items, opts, back = openPlusMenu) { openMenu($('attach'), [{ label: 'Back', icon: I.back, run: back }, ...items], opts); }
+// given as back when it is opened from a menu of its own. It opens on Back, unless it is a pick-one list (pick), which
+// opens on the current choice, or its feature asks for another focus.
+export function subMenu(items, opts = {}, back = openPlusMenu) {
+  openMenu($('attach'), [{ label: 'Back', icon: I.back, run: back }, ...items], { focus: opts.pick ? 'checked' : 'first', ...opts });
+}

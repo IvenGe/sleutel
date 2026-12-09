@@ -36,6 +36,8 @@ export const computerPill = ({ chat }) => {
     title: !SYNC.on() ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}`,
     remove() { S.sandbox.on = false; saveSettings(); renderModes(); } };
 };
+// The environments are a pick-one list, so the menu opens on the current choice, not on Back. It asks with focus, not
+// pick, because its Computer line is a switch that still passes checked: pick would make that line a choice.
 export function openComputerMenu() {
   seedEnvs(); sbxLoad();
   const cur = envOfChat(current());
@@ -49,5 +51,6 @@ export function openComputerMenu() {
     { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, run: () => sbxLoad().then(envFromRepo) },
     { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsAt('setSandbox') },     // the box of sandbox/settings.js
-  ], { note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
+  ], { focus: 'checked',
+    note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
 }

@@ -1,49 +1,146 @@
-// The popover menu: a list of choices next to the button that opened it.
+// The popover menu: a list of choices next to the button that opened it. Each line shows what it does: an arrow when it
+// opens a menu, a switch when it turns something on or off, a check mark on the choice of a pick-one list, nothing when
+// it does its work or opens a dialog. A menu whose button is in an open dialog opens in that dialog.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 
 export let menuEl = null, menuCleanup = null;
-export function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; menuCleanup && menuCleanup(); menuCleanup = null; } }
+// Where the line picked last gives the focus back to: the button of its menu, or the returnTo that menu was opened with.
+// A dialog that line opened gives the focus back there too.
+let picked = null;
+export const lastAnchor = () => picked;
+// The line being picked, while it runs. A line that switches something draws its menu again, and that menu keeps this
+// line in focus, where it was, instead of opening on its first line.
+let picking = null;
+// One listener per dialog closes the menu in it when the dialog closes, however often a menu opens there.
+const watched = new WeakSet();
+
+const isButton = n => n.matches('button, [role=button]');
+const canFocus = n => n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+
+// back: the focus goes back to the button of the menu (or to its returnTo) when the menu had it. The line that had the
+// focus goes with the menu, and the focus would fall to the top of the page; from the button, Tab goes on where it was,
+// and what a picked line opens (a dialog, another menu) takes the focus from there. A dialog gives it back when it closes.
+function shut(back) {
+  if (!menuEl) return;
+  const m = menuEl, anchor = m._anchor, to = m._returnTo;
+  menuEl = null;
+  if (back && m.contains(document.activeElement) && canFocus(to)) to.focus({ preventScroll: true });
+  m.remove();
+  if (isButton(anchor)) anchor.setAttribute('aria-expanded', 'false');
+  menuCleanup && menuCleanup(); menuCleanup = null;
+}
+export function closeMenu() { shut(true); }
+
+// A line of the menu. The kinds: { menu: true } opens a menu (an arrow, after the right text if there is one); { on }
+// is a switch (role menuitemcheckbox, a switch at the right); { checked } in a menu opened with pick is a choice of a
+// pick-one list (role menuitemradio, a check mark on the chosen one); { dialog: true } opens a dialog and never has an
+// arrow. A line that still passes only right or checked keeps its arrow or its check mark until its feature says what
+// kind it is.
+function lineOf(it, pick) {
+  const b = el('button'); b.type = 'button';
+  const role = 'on' in it ? 'menuitemcheckbox' : pick && 'checked' in it ? 'menuitemradio' : 'menuitem';
+  b.setAttribute('role', role);
+  if (role !== 'menuitem') b.setAttribute('aria-checked', String(!!(role === 'menuitemcheckbox' ? it.on : it.checked)));
+  if (it.menu) b.setAttribute('aria-haspopup', 'menu');
+  else if (it.dialog) b.setAttribute('aria-haspopup', 'dialog');
+  if (it.danger) b.classList.add('is-danger');
+  if (it.icon) b.insertAdjacentHTML('beforeend', it.icon);
+  const label = el('span'); label.textContent = it.label;
+  if (it.sub) { const s = el('span', 'menu-sub'); s.textContent = it.sub; label.appendChild(s); }
+  b.appendChild(label);
+  if (it.badge) { const g = el('span', 'badge' + (it.warnBadge ? ' warn' : '')); g.textContent = it.badge; label.appendChild(g); }
+  if (it.kbd) { const k = el('span', 'right menu-kbd'); k.textContent = it.kbd; k.style.fontSize = '12px'; b.appendChild(k); }
+  const arrow = !!it.menu || (!!it.right && !it.dialog && role !== 'menuitemcheckbox');
+  if (it.right || arrow) {
+    const r = el('span', 'right'); r.textContent = it.right || '';
+    if (arrow) r.insertAdjacentHTML('beforeend', I.chev);
+    b.appendChild(r);
+  }
+  if (role === 'menuitemcheckbox') { const s = el('span', 'menu-switch'); s.setAttribute('aria-hidden', 'true'); b.appendChild(s); }
+  else if (it.checked) b.insertAdjacentHTML('beforeend', `<span class="check">${I.check}</span>`);
+  return b;
+}
+
+// Under its button, or above it when there is no room under it. With room on neither side the menu stands next to its
+// button at the height of the window, so that the button stays free for the click that closes the menu. With no room
+// next to it either (a phone) it takes the larger room, under or above the button, and scrolls there; only a room too
+// small for a few lines makes it cover the button. A menu in a dialog is fixed in that dialog, which the browser draws
+// in its top layer, so it is placed in the window all the same.
+function place(m, anchor, alignRight) {
+  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect(), gap = 6, edge = 8, fewLines = 130;
+  let left = alignRight ? r.right - mr.width : r.left, top = r.bottom + gap;
+  if (top + mr.height > innerHeight - edge) {
+    const sides = [r.right + gap, r.left - gap - mr.width];
+    const side = (alignRight ? sides.reverse() : sides).find(x => x >= edge && x + mr.width <= innerWidth - edge);
+    const under = innerHeight - edge - top, above = r.top - gap - edge;
+    if (above >= mr.height) top = r.top - gap - mr.height;
+    else if (side !== undefined) { left = side; top = Math.max(edge, Math.min(r.top, innerHeight - edge - mr.height)); }
+    else if (Math.max(under, above) >= fewLines) { m.style.maxHeight = Math.max(under, above) + 'px'; if (above > under) top = edge; }
+    else top = Math.max(edge, r.top - mr.height - gap);
+  }
+  left = Math.max(edge, Math.min(left, innerWidth - mr.width - edge));
+  m.style.left = left + 'px'; m.style.top = top + 'px';
+}
+
+// Scrolls the menu so that a line is in sight, and nothing around the menu.
+function inSight(m, b) {
+  if (b.offsetTop < m.scrollTop) m.scrollTop = b.offsetTop;
+  else if (b.offsetTop + b.offsetHeight > m.scrollTop + m.clientHeight) m.scrollTop = b.offsetTop + b.offsetHeight - m.clientHeight;
+}
+
+// opts: intro and note (text above and under the lines), alignRight, onOpen and onClose, pick (the lines with checked
+// are the choices of a pick-one list) and focus: 'checked' (the default) opens the menu on its checked line, the current
+// choice; 'first' opens it on its first line, scrolled to the top, whatever is switched on further down. returnTo: where
+// a picked line and Esc give the focus back to, when that is not the button: a menu opened with a key on another element.
 export function openMenu(anchor, items, opts = {}) {
   if (menuEl && menuEl._anchor === anchor) { closeMenu(); return; }
   closeMenu();
-  const m = el('div', 'menu'); m.setAttribute('role', 'menu'); m._anchor = anchor;
+  // Under a modal dialog the rest of the page is inert: a menu there would be seen, but could not be clicked or focused.
+  const host = anchor.closest('dialog[open]');
+  const m = el('div', 'menu'); m.setAttribute('role', 'menu'); m._anchor = anchor; m._returnTo = opts.returnTo || anchor;
   if (opts.intro) { const n = el('div', 'menu-intro'); n.textContent = opts.intro; m.appendChild(n); }
+  const lines = [], kept = [];
   items.forEach(it => {
     if (it.heading) { const h = el('div', 'menu-head'); h.textContent = it.heading; m.appendChild(h); return; }
-    const b = el('button'); b.type = 'button'; b.setAttribute('role', 'menuitem');
-    if (it.danger) b.classList.add('is-danger');
-    if (it.icon) b.insertAdjacentHTML('beforeend', it.icon);
-    const label = el('span'); label.textContent = it.label;
-    if (it.sub) { const s = el('span', 'menu-sub'); s.textContent = it.sub; label.appendChild(s); }
-    b.appendChild(label);
-    if (it.badge) { const g = el('span', 'badge' + (it.warnBadge ? ' warn' : '')); g.textContent = it.badge; label.appendChild(g); }
-    if (it.kbd) { const k = el('span', 'right'); k.textContent = it.kbd; k.style.fontSize = '12px'; b.appendChild(k); }
-    if (it.right) { const r = el('span', 'right'); r.textContent = it.right; r.insertAdjacentHTML('beforeend', I.chev); b.appendChild(r); }
-    if (it.checked) b.insertAdjacentHTML('beforeend', `<span class="check">${I.check}</span>`);
-    b.addEventListener('click', () => { if (!it.keep) closeMenu(); it.run(); });
-    m.appendChild(b);
+    const b = lineOf(it, opts.pick), at = lines.length;
+    b.addEventListener('click', () => {
+      picked = m._returnTo;
+      const now = picking = { anchor, at, label: it.label, top: m.scrollTop };
+      try { if (!it.keep) closeMenu(); it.run(); } finally { if (picking === now) picking = null; }
+    });
+    lines.push(b); kept.push(it); m.appendChild(b);
   });
   if (opts.note) { const n = el('div', 'menu-note'); n.textContent = opts.note; m.appendChild(n); }
-  document.body.appendChild(m);
-  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect();
-  let left = opts.alignRight ? r.right - mr.width : r.left;
-  left = Math.max(8, Math.min(left, innerWidth - mr.width - 8));
-  let top = r.bottom + 6;
-  if (top + mr.height > innerHeight - 8) top = Math.max(8, r.top - mr.height - 6);
-  m.style.left = left + 'px'; m.style.top = top + 'px';
+  (host || document.body).appendChild(m);
+  place(m, anchor, opts.alignRight);
   menuEl = m;
-  const focusables = [...m.querySelectorAll('button')];
-  (focusables.find(b => b.querySelector('.check')) || focusables[0])?.focus();
-  const onDown = e => { if (!m.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+  if (isButton(anchor)) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true'); }
+  const again = picking && picking.anchor === anchor && kept[picking.at] && kept[picking.at].label === picking.label ? picking : null;
+  picking = null;
+  if (again) { m.scrollTop = again.top; lines[again.at].focus({ preventScroll: true }); inSight(m, lines[again.at]); }
+  else if (opts.focus === 'first') { if (lines[0]) lines[0].focus({ preventScroll: true }); m.scrollTop = 0; }
+  else (lines.find((b, i) => kept[i].checked && !('on' in kept[i])) || lines[0])?.focus();
+  // A soft edge at the bottom says that more lines are below.
+  const cue = () => m.classList.toggle('can-scroll', m.scrollHeight - m.clientHeight - m.scrollTop > 1);
+  m.addEventListener('scroll', cue, { passive: true }); cue();
+  // Esc in the menu is taken by the menu: a dialog it is in hears that and stays open.
+  m.addEventListener('keydown', e => { if (e.key === 'Escape') e.preventDefault(); });
+  // A click elsewhere puts the focus where it was clicked.
+  const onDown = e => { if (!m.contains(e.target) && !anchor.contains(e.target)) shut(false); };
   const onKey = e => {
-    if (e.key === 'Escape') { closeMenu(); anchor.focus(); }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault(); const i = focusables.indexOf(document.activeElement);
-      focusables[(i + (e.key === 'ArrowDown' ? 1 : -1) + focusables.length) % focusables.length].focus();
+    if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); m._returnTo.focus(); }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && lines.length) {
+      e.preventDefault();
+      const i = lines.indexOf(document.activeElement), down = e.key === 'ArrowDown';
+      lines[i < 0 ? (down ? 0 : lines.length - 1) : (i + (down ? 1 : -1) + lines.length) % lines.length].focus();
     }
   };
   document.addEventListener('pointerdown', onDown, true); document.addEventListener('keydown', onKey);
+  if (host && !watched.has(host)) { watched.add(host); host.addEventListener('close', () => { if (menuEl && host.contains(menuEl)) closeMenu(); }); }
   opts.onOpen && opts.onOpen();
-  menuCleanup = () => { document.removeEventListener('pointerdown', onDown, true); document.removeEventListener('keydown', onKey); opts.onClose && opts.onClose(); };
+  menuCleanup = () => {
+    document.removeEventListener('pointerdown', onDown, true); document.removeEventListener('keydown', onKey);
+    opts.onClose && opts.onClose();
+  };
 }

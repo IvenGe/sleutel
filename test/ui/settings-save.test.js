@@ -79,9 +79,17 @@ test('closing Settings gives the focus back to what opened it, or to the message
   await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'openSettings');
-  // Opened from a line of the + menu, which is gone once Settings is open: the message box gets the focus.
+  // Opened from a line of the + menu: the line goes with its menu, and the focus goes back to the button of that menu.
   await page.click('#attach'); await page.waitForSelector('.menu');
   await page.locator('.menu button', { hasText: 'Settings' }).click(); await page.waitForSelector('#settings[open]');
+  await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'attach');
+  // Opened from a button that is gone by the time Settings closes: the message box gets the focus.
+  await page.evaluate(async () => {
+    const b = document.createElement('button'); b.textContent = 'Open settings'; document.body.appendChild(b); b.focus();
+    await window.__sl.openKeyFor('openai');
+    b.remove();
+  });
   await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
   assert.equal(await focused(), 'input');
