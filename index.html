@@ -784,7 +784,37 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 
 /* ==== multi-agent ==== */
-
+/* The colour of each agent of a discussion, the same in the steps of a reply, the + menu and Settings. */
+:root{--agent-1:#d2a95a;--agent-2:#7aa7f7;--agent-3:#62c08f;--agent-4:#ee8e6f;--agent-5:#b394f2}
+:root[data-theme='light']{--agent-1:#8a6316;--agent-2:#2c5fc4;--agent-3:#1d7a4b;--agent-4:#b9502f;--agent-5:#6a43c4}
+.agent-dot{flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--agent-1)}
+.agent-dot[data-i='2']{background:var(--agent-2)} .agent-dot[data-i='3']{background:var(--agent-3)} .agent-dot[data-i='4']{background:var(--agent-4)} .agent-dot[data-i='5']{background:var(--agent-5)}
+.menu .agent-dot{margin:0 5px}
+.agent-name,.set-list .pn-main .agent-name{display:inline-flex;align-items:center;gap:8px;font-size:inherit;color:inherit}
+/* The rows of a discussion: a heading per round, and per agent its state at the right. */
+.step-round{padding:8px 14px 2px;font-size:12px;font-weight:500;color:var(--muted)}
+.step + .step-round{border-top:1px solid var(--line-soft)}
+.step-state{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);white-space:nowrap}
+.step-state .live-dot{width:6px;height:6px}
+.step.is-bad .step-state{color:var(--danger)}
+.step.is-live .step-state{color:var(--text)}
+.steps-head .step-stop{flex:none;height:auto;margin-left:auto;padding:0 4px;font-size:13px}
+/* The line above a discussion says who is still at work and for how long, and later how it went: it wraps rather
+   than cut that off on a narrow screen. */
+.steps-head.is-discussion .step-label{white-space:normal}
+/* Settings › Modes › Multi-agent: the Model column has room for a model and its service, and a long name is cut short
+   in its own column instead of lying over the row's menu. */
+#setCouncil .set-list{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+#setCouncil .pn-col .select-wrap{max-width:100%}
+#setCouncil .pn-col select{min-width:0;max-width:100%}
+/* The services of the mix: a switch and a model each, the same width, so the switches stand in one line. */
+#setCouncil select[id^='councilSvcModel-']{width:232px}
+/* On a phone the model and its place go on a line of their own under the name, also for the final answer. */
+@media (max-width:560px){
+  .step.is-agent > .step-row,.step-row:has(> .step-state){flex-wrap:wrap;row-gap:0}
+  .step.is-agent .step-sub,.step-row:has(> .step-state) > .step-sub{order:1;flex:1 1 100%}
+  .step.is-agent .step-sub{padding-left:16px}
+}
 
 /* ==== plus-menu-pills ==== */
 

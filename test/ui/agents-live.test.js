@@ -1,0 +1,303 @@
+'use strict';
+// A discussion between agents as it happens: who answers in which round, on which model and where that runs, who
+// could not answer, Stop, and then the model that writes the final answer. Also the local model as an agent, the part
+// of Settings (Modes › Multi-agent), and replies of older versions, whose agent steps had fewer fields.
+// Pretend services only: the test stack's models answer, and a request is held back in the browser to see the page
+// while it waits.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, start;
+before(async () => {
+  app = await stack(); ui = await open(app);
+  // The tab says it is in the background, so that the page does not swap its settings for the server's copy halfway.
+  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ---- what left the page ---- */
+const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+const bodySys = b => typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+const agentOf = r => (/You are "([^"]+)", one of/.exec(sysOf(r)) || [])[1] || '';
+const sent = () => app.model.requests.filter(r => agentOf(r));
+const seats = () => sent().map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort();
+// The pretend model as a panel: every agent says who it is and in which round; the chat model writes the final answer.
+const panelists = r => agentOf(r) ? { text: `${agentOf(r)} thinks ${/This is round \d of \d/.test(sysOf(r)) ? 'again' : 'first'}.` } : r.stream ? { text: 'The final answer.' } : null;
+const PANEL = ['Analyst', 'Critic', 'Pragmatist'];
+
+/* ---- the screen ---- */
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const item = label => ui.page.locator('.menu button', { hasText: new RegExp('^' + esc(label)) });
+async function plus(...labels) { await ui.page.click('#attach'); for (const l of labels) await item(l).click(); }
+const shut = () => ui.page.keyboard.press('Escape');
+const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
+const heads = () => ui.page.locator('.menu .menu-head').allInnerTexts();
+const answer = () => ui.page.locator('.msg-assistant').last();
+// The rows of the steps above the last answer as 'name | model · place', their states, the round headings and the
+// line above them. Read as text, so that it works while the box is folded too.
+const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+const states = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => (r.querySelector('.step-state') || {}).textContent || ''));
+const rounds = () => answer().locator('.step-round').allTextContents();
+const head = () => answer().locator('.steps-head .step-label').textContent();
+async function confirm(yes) {
+  await ui.page.locator('#confirm[open]').waitFor();
+  const asked = [await ui.page.locator('#cfTitle').innerText(), await ui.page.locator('#cfText').innerText(), await ui.page.locator('#cfYes').innerText()];
+  await ui.page.click(yes ? '#cfYes' : '#cfNo');
+  return asked;
+}
+
+/* ---- waiting, holding back ---- */
+const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
+// hold(pick) keeps every request to a model whose body fits pick in the browser, until release() lets them go on;
+// drop() throws away what the page itself gave up on (a reply that was stopped).
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+const gates = [];
+async function hold(pick) {
+  const waiting = []; let opened = false;
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (opened || !b || !pick(b)) return route.fallback(); waiting.push(route); };
+  await ui.page.route(MODEL, handler);
+  const end = how => async () => { opened = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await ui.page.unroute(MODEL, handler); };
+  const gate = { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
+  gates.push(gate); return gate;
+}
+// The request of these agents (a name, or names as 'Analyst|Pragmatist') in this round.
+const agentIn = (who, round) => b => { const sys = bodySys(b), later = /This is round (\d) of \d/.exec(sys); return new RegExp(`You are "(${who})"`).test(sys) && (later ? +later[1] : 1) === round; };
+
+// Every test starts with nothing running, the settings of a new account with Claude Sonnet 5 as the chat model, an
+// empty new chat and no requests remembered. local: a model on this computer is connected too. set: more settings.
+async function fresh({ local = false, set = {} } = {}) {
+  for (const g of gates.splice(0)) await g.drop();
+  app.model.script(null);
+  await shut();
+  await ui.sl(() => { const d = document.getElementById('settings'); if (d.open) document.getElementById('setClose').click(); });
+  await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(([was, more]) => {
+    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+    window.__sl.saveSettings(); window.__sl.renderModes();
+  }, [start, set]);
+  if (local) await ui.use('local', 'local-test-model');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+}
+
+test('agents of one round show as answering at the same time, then answered, under a round heading', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  const critic = await hold(agentIn('Critic', 1)), others = await hold(agentIn('Analyst|Pragmatist', 1));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => critic.count() === 1 && others.count() === 2, 'the three agents of round 1');
+  // the three at work at the same time, each with its colour, its model and where it runs
+  assert.match(await head(), /^Round 1 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
+  assert.deepEqual(await steps(), PANEL.map(who => `${who} | Claude Sonnet 5 · Anthropic`));
+  assert.deepEqual(await states(), Array(3).fill('Answering…'));
+  assert.equal(await answer().locator('.step.is-live .step-state .live-dot').count(), 3);
+  assert.deepEqual(await answer().locator('.step .agent-dot').evaluateAll(l => l.map(d => d.dataset.i)), ['1', '2', '3']);
+  assert.deepEqual(await rounds(), ['Round 1 · 0 of 3 answered']);
+  assert.equal(await answer().locator('.steps-head .step-stop').getAttribute('title'), 'Stop this reply (Esc)');
+  // two answer; the round waits for the third
+  await others.release();
+  await until(async () => (await states()).join() === 'Answered,Answering…,Answered', 'the Analyst and the Pragmatist to answer');
+  assert.match(await head(), /^Round 1 of 2 · Critic is still answering… \d:\d\d$/);
+  assert.deepEqual(await rounds(), ['Round 1 · 2 of 3 answered']);
+  assert.equal(await answer().locator('.step.is-live').count(), 1);
+  assert.deepEqual(sent().map(agentOf).sort(), ['Analyst', 'Pragmatist'], 'round 2 does not start before the whole of round 1 answered');
+  // then round 2, all three at once, and the model that writes the final answer
+  await critic.release();
+  await until(() => final.count() === 1, 'the final answer');
+  assert.deepEqual(await rounds(), ['Round 1 · 3 of 3 answered', 'Round 2 · 3 of 3 answered']);
+  assert.match(await head(), /^Writing the final answer with Claude Sonnet 5… \d:\d\d$/);
+  assert.equal((await steps()).pop(), 'Final answer | Claude Sonnet 5 · Anthropic');
+  assert.equal((await states()).pop(), 'Writing…');
+  await final.release();
+  await ui.reply(/The final answer\./);
+  assert.equal(await head(), '3 agents discussed in 2 rounds');
+  assert.deepEqual(await states(), [...Array(6).fill('Answered'), '']);
+  assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  // what each agent said opens under its row
+  await answer().locator('summary.steps-head').click();
+  await answer().locator('summary.step-row', { hasText: 'Pragmatist' }).first().click();
+  assert.equal(await answer().locator('details.step[open] .step-body').innerText(), 'Pragmatist thinks first.');
+});
+
+test('a failed agent says why and the others go on', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(r => agentOf(r) === 'Critic' ? { error: { status: 500, message: 'The critic is out.' } } : panelists(r));
+  await ui.say('Should we paint the office?');
+  await ui.reply(/The final answer\./);
+  assert.equal(await head(), '3 agents discussed in 2 rounds, 1 could not answer');
+  assert.deepEqual(await states(), ['Answered', 'Could not answer', 'Answered', 'Answered', 'Could not answer', 'Answered', '']);
+  assert.deepEqual(await rounds(), ['Round 1 · 2 of 3 answered', 'Round 2 · 2 of 3 answered']);
+  // in the colour of danger, and opened it says why
+  const bad = answer().locator('.step.is-bad').first();
+  assert.equal(await bad.getAttribute('data-state'), 'failed');
+  assert.equal(await bad.locator('.step-state').evaluate(s => { const probe = document.createElement('span'); probe.style.color = 'var(--danger)'; document.body.appendChild(probe);
+    const same = getComputedStyle(s).color === getComputedStyle(probe).color; probe.remove(); return same; }), true);
+  await answer().locator('summary.steps-head').click();
+  await bad.locator('summary').click();
+  assert.equal(await bad.locator('.step-body').innerText(), "Anthropic's API had a problem. The other agents went on without it.");
+  // round 2 reads the two that answered
+  const two = sent().filter(r => /This is round 2 of 2/.test(sysOf(r)));
+  assert.equal(two.length, 3);
+  for (const r of two) { assert.match(sysOf(r), /### Analyst\nAnalyst thinks first\./); assert.doesNotMatch(sysOf(r), /### Critic/); }
+  // a reason that does not name the service is named by the note
+  app.model.script(r => agentOf(r) === 'Analyst' ? { error: { status: 429, message: 'Slow down.' } } : panelists(r));
+  await ui.say('And the floor?');
+  await ui.reply(/The final answer\./);
+  await answer().locator('summary.steps-head').click();
+  await answer().locator('.step.is-bad summary').first().click();
+  assert.equal(await answer().locator('.step.is-bad .step-body').first().innerText(), 'Anthropic had a problem: rate or spending limit reached. Slow down. The other agents went on without it.');
+});
+
+test('Stop in the head stops the discussion and marks the unfinished agents', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  let gate = await hold(agentIn('Critic', 1));
+  await ui.say('Should we move the office?');
+  await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic to be the last one at work');
+  // a click on Stop goes no further than Stop: the line it is in folds the box on a click
+  await answer().evaluate(m => { window.stepsClicks = 0; m.addEventListener('click', () => { window.stepsClicks++; }); });
+  await answer().locator('.steps-head .step-stop').click();
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  assert.equal(await ui.page.evaluate(() => window.stepsClicks), 0);
+  assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Send message');
+  assert.equal(await head(), 'Stopped in round 1: 2 of 3 agents answered');
+  assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
+  assert.deepEqual(app.model.requests.map(r => agentOf(r) || (r.stream ? 'the final answer' : 'something else')).sort(), ['Analyst', 'Pragmatist'], 'round 2 and the final answer never left the page');
+  assert.equal(await answer().locator('.msg-actions button', { hasText: 'Retry' }).count(), 1);
+  // Esc in the message box stops a discussion too, and Retry starts it again
+  gate = await hold(agentIn('Critic', 1));
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic again');
+  await ui.page.focus('#input'); await ui.page.keyboard.press('Escape');
+  await ui.reply(/You stopped this reply/);
+  await gate.drop();
+  assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
+});
+
+test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {
+  // without a local model, the agent's menu leads to connecting one
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Critic');
+  assert.deepEqual(await heads(), ['Model', 'On your computer', 'Anthropic']);
+  assert.equal(await item('Connect a local model').getAttribute('aria-haspopup'), 'dialog');
+  await item('Connect a local model').click();
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'fLocal');
+  await ui.sl(() => document.getElementById('setClose').click());
+  await ui.page.waitForFunction(() => !document.getElementById('settings').open);
+
+  await fresh({ local: true, set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Critic');
+  assert.deepEqual(await heads(), ['Model', 'On your computer', 'Anthropic', 'OpenAI']);
+  await item('local-test-model').click();
+  assert.equal(await item('local-test-model').getAttribute('aria-checked'), 'true');
+  await item('Back').click();
+  assert.equal(await item('Critic').innerText(), 'Critic\nlocal-test-model · on your computer, free');
+  // in the mix the local model is offered, not assumed
+  await item('Mix AI services').click();
+  assert.match(await item('Local model').innerText(), /^Local model\nNot used in the discussion/);
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Anthropic, OpenAI$/);
+  await shut();
+  app.model.script(panelists);
+  await ui.say('Where should we meet?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(seats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: local, local-test-model', 'Pragmatist: anthropic, claude-sonnet-5']);
+  assert.equal((await steps())[1], 'Critic | local-test-model · on your computer');
+  // switched on, it takes its turn
+  await plus('Multi-agent', 'Local model', 'Use Local model in the discussion');
+  assert.equal(await item('Use Local model in the discussion').getAttribute('aria-checked'), 'true');
+  await item('Back').click();
+  assert.match(await item('Local model').innerText(), /Takes part, with local-test-model, free/);
+  assert.match(await item('Mix AI services').innerText(), /Agents take turns on Anthropic, OpenAI, Local model$/);
+  // an agent without a model of its own takes its turn in the mix, and its menu says on which model
+  assert.equal(await item('Pragmatist').innerText(), 'Pragmatist\nMixed: local-test-model · on your computer, free');
+  await item('Pragmatist').click();
+  assert.equal(await item('Same as the chat model').innerText(), 'Same as the chat model\nWith Mix AI services on: local-test-model · on your computer, free');
+  assert.equal(await item('Same as the chat model').getAttribute('aria-checked'), 'true');
+  await item('Back').click();
+  await shut();
+  assert.deepEqual(await pills(), ['3 agents, mixed']);
+  app.model.requests.length = 0;
+  await ui.say('And when?');
+  await until(async () => (await ui.page.locator('.msg-assistant').count()) === 2, 'the second reply');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(seats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: local, local-test-model', 'Pragmatist: local, local-test-model']);
+  assert.deepEqual(await steps(), ['Analyst | Claude Sonnet 5 · Anthropic', 'Critic | local-test-model · on your computer', 'Pragmatist | local-test-model · on your computer', 'Final answer | Claude Sonnet 5 · Anthropic']);
+});
+
+test('an old chat with agent steps of the old shape still shows them', async () => {
+  await fresh();
+  await ui.sl(() => {
+    const sl = window.__sl, now = Date.now();
+    sl.chats.push({ id: 'old-agents', title: 'An old discussion', pinned: false, createdAt: now, updatedAt: now, messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Should we move?' }] },
+      { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'Yes, move.' }], steps: [
+        { t: 'agent', who: 'Analyst', round: 1, label: 'Analyst, round 1', reason: 'Claude Sonnet 5 (Claude)', text: 'Move.', done: true },
+        { t: 'agent', who: 'Critic', round: 1, label: 'Critic, round 1', reason: "Claude Sonnet 5 could not answer: Anthropic's API had a problem. Choose Retry to send the message again.", text: '', done: true },
+        { t: 'agent', who: 'Analyst', round: 2, label: 'Analyst, round 2', reason: 'gpt-6-sol (ChatGPT)', text: 'Still move.', done: true }] }] });
+    sl.saveChats(); sl.openChat('old-agents');
+  });
+  await ui.page.locator('.msg-assistant', { hasText: 'Yes, move.' }).waitFor();
+  assert.equal(await head(), '2 agents discussed in 2 rounds');
+  assert.deepEqual(await steps(), ['Analyst, round 1 | Claude Sonnet 5 (Claude)', "Critic, round 1 | Claude Sonnet 5 could not answer: Anthropic's API had a problem. Choose Retry to send the message again.",
+    'Analyst, round 2 | gpt-6-sol (ChatGPT)']);
+  assert.deepEqual([await rounds(), await states()], [[], ['', '', '']]);
+  assert.equal(await answer().locator('.agent-dot, .step-stop').count(), 0);
+  await answer().locator('summary.steps-head').click();
+  await answer().locator('summary.step-row', { hasText: 'Analyst, round 2' }).click();
+  assert.equal(await answer().locator('details.step[open] .step-body').innerText(), 'Still move.');
+});
+
+test('Settings › Modes › Multi-agent: the same switches, the agents with their models, and the services of the mix', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai' } } });
+  await plus('Multi-agent', 'Settings');
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'councilOn');
+  const foot = () => ui.page.locator('#setFootNote').innerText();
+  const box = ui.page.locator('#setCouncil');
+  assert.equal(await box.locator('[data-row="councilOn"] .set-row-desc').innerText(), 'Several agents discuss, then one final answer. About 7 requests per question; agents on your computer cost nothing.');
+  await ui.page.check('#councilOn');
+  assert.equal(await foot(), 'Saved: Multi-agent discussion');
+  assert.deepEqual(await pills(), ['3 agents']);
+  await box.locator('#councilRounds button', { hasText: '3' }).click();
+  assert.equal(await ui.sl(() => window.__sl.S.council.rounds), 3);
+  assert.match(await box.locator('[data-row="councilOn"] .set-row-desc').innerText(), /About 10 requests per question/);
+  // the agents, each with a model to choose
+  assert.equal(await ui.page.locator('#ss-councilAgents').innerText(), 'Agents (3)');
+  assert.deepEqual(await box.locator('.set-list .pn-main b').allInnerTexts(), PANEL);
+  await ui.page.selectOption('#councilModel-' + await ui.sl(() => window.__sl.S.council.agents[1].id), 'openai::gpt-6-luna');
+  assert.equal(await foot(), 'Saved: Model for Critic');
+  assert.equal(await ui.sl(() => window.__sl.S.council.agents[1].model), 'openai::gpt-6-luna');
+  // removing one asks, and Undo brings it back
+  await box.getByRole('button', { name: 'Options for Critic' }).click();
+  assert.deepEqual(await ui.page.locator('.menu button').allInnerTexts(), ['Edit name and role', 'Remove this agent']);
+  await item('Remove this agent').click();
+  assert.deepEqual(await confirm(true), ['Remove Critic?', 'It no longer takes part in discussions. Your chats stay as they are.', 'Remove agent']);
+  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (2)', 'two agents');
+  assert.equal(await foot(), 'Saved: Agents');
+  assert.deepEqual(await pills(), ['2 agents']);
+  await ui.page.click('#setUndo');
+  await until(async () => (await ui.page.locator('#ss-councilAgents').innerText()) === 'Agents (3)', 'the Critic back');
+  assert.equal(await ui.sl(() => window.__sl.S.council.agents[1].model), 'openai::gpt-6-luna');
+  // no local model yet: a way to connect one
+  assert.equal(await box.locator('[data-row]', { hasText: 'No local model' }).locator('button').innerText(), 'Connect');
+  // Mix AI services, with a row per service under it
+  assert.equal(await ui.page.isDisabled('#councilUse-openai'), true, 'the services follow the switch above them');
+  await ui.page.check('#councilMix');
+  assert.equal(await foot(), 'Saved: Mix AI services');
+  await ui.page.uncheck('#councilUse-openai');
+  assert.equal(await foot(), 'Saved: Use OpenAI in the discussion');
+  assert.deepEqual(await ui.sl(() => window.__sl.S.council.svcs), ['anthropic', 'deepseek']);
+  await ui.page.selectOption('#councilSvcModel-anthropic', 'claude-haiku-5-5');
+  assert.deepEqual(await ui.sl(() => window.__sl.S.council.svcModel), { anthropic: 'claude-haiku-5-5' });
+  assert.equal(await box.locator('[data-row]', { hasText: 'DeepSeek' }).locator('button').innerText(), 'Add a key to use it');
+  assert.equal(await box.locator('[data-row]', { hasText: /^Local model/ }).locator('button').innerText(), 'Connect');
+  await ui.sl(() => document.getElementById('setClose').click());
+});

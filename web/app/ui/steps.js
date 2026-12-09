@@ -1,9 +1,10 @@
-// The steps of a reply (thinking, searching, commands): how they are drawn, what the user opened, and the live timer.
-// What the line above them says is in ui/step-lines.js.
+// The steps of a reply (thinking, searching, commands, agents that discuss): how they are drawn, what the user opened,
+// and the live timer. What the line above them says, and every other word in the box, is in ui/step-lines.js.
 import { I } from '../core/icons.js';
-import { el } from '../core/dom.js';
+import { $, el } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { reasoningOf } from '../core/chats.js';
-import { liveLabel, summary } from './step-lines.js';
+import { liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -43,13 +44,33 @@ function drawCommand(st, { live, isLive }) {
   if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
   return { label, sub: (st.command || '').split('\n')[0].slice(0, 90), body, asks: asking };
 }
+// One agent of a discussion: its colour, its name, its model and where that runs, and how far it is, under a heading
+// per round when there are more rounds. An agent step of a reply from before steps knew all that is drawn as it was.
+const agentsOf = (steps, round) => steps.filter(x => x.t === 'agent' && typeof x.idx === 'number' && x.round === round);
+function drawAgent(st, { isLive, steps }) {
+  if (typeof st.idx !== 'number') return { label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null };
+  const w = rowWords('agent'), state = isLive ? 'answering' : st.failed ? 'failed' : st.text ? 'answered' : 'stopped', here = agentsOf(steps, st.round);
+  return { label: st.who, sub: `${st.model} · ${st.place}`, dot: st.idx, state, says: w[state],
+    body: st.text ? textBody(st.text) : st.failed ? textBody(w.note(st)) : null, head: st.rounds > 1 && here[0] === st ? w.round(st.round, here) : '' };
+}
+// The model that writes the final answer once the agents are done.
+function drawFinal(st, { isLive, stopped }) {
+  const w = rowWords('agent-final'), state = isLive ? 'writing' : stopped ? 'stopped' : '';
+  return { label: w.label, sub: `${st.model} · ${st.place}`, state, says: state ? w[state] : '' };
+}
 // How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the
 // line above the steps says about it); nothing below this table names a kind.
-//   draw(st, { live, isLive })   one step as { label, sub, body, asks }: the label of its row, the smaller text after
-//                                it, what is folded under it, and true when it waits for an answer of the user. What
-//                                a kind leaves out is nothing to show: '', null and false.
+//   draw(st, how)   one step as { label, sub, body, asks, dot, state, says, head }: the label of its row, the smaller
+//                   text after it, what is folded under it, true when it waits for an answer of the user, the colour
+//                   of its agent (1 to 5), its state ('answering', 'failed', …) and the words for it, and a heading
+//                   above its row. What a kind leaves out is nothing to show: '', null and false. how is { live,
+//                   isLive, steps, stopped }: the reply is in the making, this step is at work, all the steps of the
+//                   reply, and the reply was stopped.
+//   parallel        its steps work at the same time: each one that is not done is at work, not only the last step
+//   stop            while one of its steps is at work, the line above the steps has a Stop link
 const KINDS = [
-  { t: 'agent', draw: st => ({ label: st.label, sub: st.reason || '', body: st.text ? textBody(st.text) : null }) },
+  { t: 'agent', parallel: true, stop: true, draw: drawAgent },
+  { t: 'agent-final', parallel: true, stop: true, draw: drawFinal },
   { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }) },
   { t: 'search', draw: drawSearch },
   { t: 'tool', draw: drawTool },
@@ -58,24 +79,42 @@ const KINDS = [
 ];
 const TOOL = KINDS.find(k => k.t === 'tool');
 const kindOf = st => KINDS.find(k => k.t === st.t) || TOOL;       // a step of a kind this table does not know is shown the way a tool is
-const shownOf = (st, how) => ({ sub: '', body: null, asks: false, ...kindOf(st).draw(st, how) });
+const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state: '', says: '', head: '', ...kindOf(st).draw(st, how) });
 
 /* ---- the line above the steps ---- */
 function headEl(steps, live, ui) {
   const head = el('summary', 'steps-head'); const hl = el('span', 'step-label'); hl.textContent = live ? liveLabel(steps) : summary(steps);
-  if (live) { if (!ui.t0) ui.t0 = Date.now(); hl.dataset.t0 = ui.t0; hl.dataset.base = hl.textContent; hl.classList.add('is-timed'); hl.textContent += ' ' + clock(Date.now() - ui.t0); }
+  // The clock has a span of its own, so that only its figures keep their width as it counts, not the commas of the words.
+  if (live) { if (!ui.t0) ui.t0 = Date.now(); const t = el('span', 'is-timed'); t.dataset.t0 = ui.t0; t.dataset.base = ''; t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t); }
   if (live) head.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); head.appendChild(hl); head.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
+  if (steps.some(st => kindOf(st).stop)) head.classList.add('is-discussion');
+  if (live && steps.some(st => !st.done && kindOf(st).stop)) head.appendChild(stopEl(ui));
   return head;
+}
+// Stop, in the line above the steps of a discussion: what the send button does in its Stop mode (and Esc). The line
+// is a summary that folds the box, so the click goes no further. The box is drawn anew as the reply comes in; a Stop
+// that had the focus hands it to the one that takes its place.
+function stopEl(ui) {
+  const b = el('button', 'btn-link step-stop'); b.type = 'button'; b.title = STOP_WORDS.title; b.textContent = STOP_WORDS.label;
+  b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const send = $('send'); if (send && app.streaming) send.click(); });
+  const had = ui.stop && ui.stop === document.activeElement; ui.stop = b;
+  if (had) queueMicrotask(() => { if (b.isConnected) b.focus({ preventScroll: true }); });
+  return b;
 }
 
 /* ---- the box with the steps ---- */
-// One row; with a body it can be opened. shown is what the kind of the step gave: { label, sub, body, asks }.
+// One row; with a body it can be opened. shown is what the kind of the step gave: { label, sub, body, asks, dot,
+// state, says }. A row with words for its state carries its live dot there, after the name and the model.
 function stepEl(st, shown, isLive) {
-  const { label, sub, body, asks } = shown;
-  const wrap = el(body ? 'details' : 'div', 'step' + (isLive ? ' is-live' : '')), row = el(body ? 'summary' : 'div', 'step-row');
-  if (isLive) row.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>');
+  const { label, sub, body, asks, dot, state, says } = shown;
+  const wrap = el(body ? 'details' : 'div', 'step' + (isLive ? ' is-live' : '') + (dot ? ' is-agent' : '') + (state === 'failed' ? ' is-bad' : ''));
+  if (state) wrap.dataset.state = state;
+  const row = el(body ? 'summary' : 'div', 'step-row');
+  if (isLive && !says) row.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>');
+  if (dot) { const d = el('span', 'agent-dot'); d.dataset.i = String(dot); row.appendChild(d); }
   const l = el('span', 'step-label'); l.textContent = label; row.appendChild(l);
   if (sub) { const sp = el('span', 'step-sub'); sp.textContent = sub; row.appendChild(sp); }
+  if (says) { const s = el('span', 'step-state'); if (isLive) s.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); s.append(says); row.appendChild(s); }
   if (body) row.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
   if (body) { const su = uiOf(st); keepOpen(wrap, su, false); keepScroll(body, su, isLive); if (asks) wrap.open = true; }   // a question to the user is never folded away
   wrap.appendChild(row); if (body) wrap.appendChild(body);
@@ -89,9 +128,10 @@ export function stepsEl(m, live) {
   const box = el('details', 'steps'), ui = uiOf(m); keepOpen(box, ui, !!live);
   box.appendChild(headEl(steps, live, ui));
   steps.forEach((st, i) => {
-    const isLive = live && !st.done && i === steps.length - 1;
-    const shown = shownOf(st, { live, isLive });
+    const isLive = live && !st.done && (!!kindOf(st).parallel || i === steps.length - 1);
+    const shown = shownOf(st, { live, isLive, steps, stopped: !!m.stopped });
     if (shown.asks) box.open = true;
+    if (shown.head) { const h = el('div', 'step-round'); h.textContent = shown.head; box.appendChild(h); }
     box.appendChild(stepEl(st, shown, isLive));
   });
   return box;
