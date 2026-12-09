@@ -148,6 +148,12 @@ test('with encryption on, the tasks are still listed, to be paused or deleted, w
   await seen('the tasks under encryption', () => document.querySelectorAll('#setTasks .pn-row').length === 1);
   assert.deepEqual(await box(), { notes: [['Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.', 'Security']],
     rows: [['Morning check', 'Options for Morning check']], newTask: false });      // no Run now, Edit or New task
+  // The server holds the task while encryption is on; a run that is asked for meanwhile (by an older page) is skipped,
+  // and the row says why.
+  assert.equal(await ui.page.textContent('#setTasks .pn-row .pn-col'), 'Next run: On hold');
+  assert.deepEqual(await api('POST', '/tasks/task-morning/run', {}), { started: false, paused: 'encryption is on' });
+  await ui.sl(() => window.__sl.refreshPart('setTasks'));
+  await seen('the skipped run', () => /Last run skipped, because encryption was on$/.test((document.querySelector('#setTasks .pn-row .pn-main') || {}).textContent));
   assert.deepEqual(await options(), ['Open chat', 'Pause', 'Delete']);
   await options('Pause');
   await until(async () => (await api('GET', '/tasks')).tasks[0].enabled === false, 'the task to be paused on the server');

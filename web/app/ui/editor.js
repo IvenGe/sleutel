@@ -15,11 +15,12 @@ import { confirmDialog } from './toast.js';
 // them has a value or a message.
 // onSave(values) checks what was typed and keeps it. It gives nothing when all is well, otherwise a message: under its
 // field when it is [fieldId, text], in the line under the form when it is a text. It may give a promise of that, for a
-// save the server has to take: the editor stays open until it is kept, and with its message when it was not. onDelete
-// may ask first: the editor waits for it, stays open when it gives false, and shows a message it gives. actions:
-// [label, fn(close, editor)] are extra buttons under the fields, or under the title with actionsAt 'top';
-// editor.changed() tells whether anything was changed since the editor opened, and editor.say(text) shows a message in
-// the line. size: 's', 'm' (the default) or 'l'; the width of before (a number) still works: 660 and wider is 'l'.
+// save the server has to take: the editor stays open, and busy (Save says Saving…), until it is kept, and with its
+// message when it was not; that promise should end, also when the server does not answer. onDelete may ask first: the
+// editor waits for it, stays open when it gives false, and shows a message it gives. actions: [label, fn(close,
+// editor)] are extra buttons under the fields, or under the title with actionsAt 'top'; editor.changed() tells whether
+// anything was changed since the editor opened, and editor.say(text) shows a message in the line. size: 's', 'm' (the
+// default) or 'l'; the width of before (a number) still works: 660 and wider is 'l'.
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const SIZES = ['s', 'm', 'l'];
 const plain = f => f.type === 'heading' || f.type === 'note' || f.type === 'fold';
@@ -35,6 +36,7 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   const back = follow && (!usable(opener) || d.contains(opener)) ? follow.address : addressOf(opener);
   if (follow) follow.stop();
   $('edTitle').textContent = title; save.textContent = saveLabel; body.textContent = '';
+  ['edSave', 'edCancel', 'edClose', 'edDelete'].forEach(id => $(id).removeAttribute('aria-disabled'));      // an earlier save may have left them so
   d.classList.remove(...SIZES.map(x => 'dlg-' + x)); d.classList.add('dlg-' + (SIZES.includes(size) ? size : width >= 660 ? 'l' : 'm'));
   const every = fields.flatMap(f => f.type === 'fold' ? [f, ...f.fields] : [f]), list = every.filter(f => !plain(f));
   const form = el('form'); form.id = 'edForm'; form.method = 'dialog'; form.noValidate = true;
@@ -43,7 +45,7 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   const acts = actions && actions.length ? el('div', 'ed-acts') : null;
   if (acts && actionsAt === 'top') body.append(acts, err, form); else body.append(form, ...(acts ? [acts] : []), err);
 
-  const ed = cur = { list, onSave, onDelete, err, back, opener, busy: false, last: null };
+  const ed = cur = { list, onSave, onDelete, err, form, back, opener, busy: false, last: null };
   ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f)]));
   const start = JSON.stringify(ed.values());
   ed.changed = () => JSON.stringify(ed.values()) !== start;
@@ -90,12 +92,26 @@ async function submit(ed) {
   clear(ed);
   let problem = ed.onSave(ed.values());
   if (problem && typeof problem.then === 'function') {
-    ed.busy = true;
-    try { problem = await problem; } catch { problem = 'It could not be saved. Try again.'; } finally { ed.busy = false; }
+    const done = working(ed);
+    try { problem = await problem; } catch { problem = 'It could not be saved. Try again.'; } finally { done(); }
   }
   if (cur !== ed) return;
   if (problem) { show(ed, problem); return; }
   if ($('editor').open) $('editor').close();
+}
+// While a save waits for the server, Save says 'Saving…' and the form is busy (aria-busy). The buttons of the dialog take
+// no click meanwhile, Esc neither, so that what was typed is not lost while it may still be kept; they say so with
+// aria-disabled, which leaves the focus where it is. The feature gives its save an end (features/tasks.js stops waiting
+// after 20 seconds). Gives what puts it all back.
+function working(ed) {
+  const save = $('edSave'), label = save.textContent, buttons = [save, $('edCancel'), $('edClose'), $('edDelete')];
+  ed.busy = true; ed.form.setAttribute('aria-busy', 'true'); save.textContent = 'Saving…';
+  buttons.forEach(b => b.setAttribute('aria-disabled', 'true'));
+  return () => {
+    ed.busy = false; ed.form.removeAttribute('aria-busy');
+    if (cur !== ed) return;      // another editor has the dialog now, with buttons of its own
+    save.textContent = label; buttons.forEach(b => b.removeAttribute('aria-disabled'));
+  };
 }
 async function cancel() {
   const ed = cur;

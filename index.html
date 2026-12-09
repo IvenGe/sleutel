@@ -902,10 +902,20 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
    single fields do: the margins of grid items do not fold into those next to them. */
 .ed-two{margin:14px 0}
 .ed-two > .field{margin:0}
+/* While a save waits for the server, Save says Saving… and the buttons of the editor take no click (aria-disabled). */
+#editor :is(.btn,.icon-btn)[aria-disabled='true']{opacity:.6;cursor:default}
+#editor #edSave[aria-disabled='true']{cursor:progress}
+/* On a phone the seven days share one row. */
+@media (max-width:560px){
+  #editor .ed-days{flex-wrap:nowrap}
+  #editor .ed-days label{flex:1 1 0;min-width:0;padding:0}
+}
 /* Settings › Scheduled tasks: the columns Task, Next run (as wide as its longest day) and Run now with the ⋯. A failed
    last run is red. On a phone the name and its lines take the whole row, and the next run and the buttons share the
    line under them; the column has no head there, so its cell says what it is. */
 #setTasks .set-list{grid-template-columns:minmax(0,1fr) minmax(7.5em,max-content) auto}
+/* Run now is as high as the ⋯ next to it, also on a touch screen: .pn-acts .btn of the panels keeps it at 30px. */
+#setTasks .pn-acts .btn{height:var(--h-s)}
 #setTasks .pn-col{white-space:nowrap}
 #setTasks .pn-main .task-bad{color:var(--danger)}
 #setTasks .task-col-name{display:none}

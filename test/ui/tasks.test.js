@@ -38,7 +38,14 @@ const seen = (what, fn, arg, ms = 20000) => page.waitForFunction(fn, arg, { time
 const toast = re => seen(`the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags]);
 const focusOn = id => seen(`the focus on #${id}`, x => !!document.activeElement && document.activeElement.id === x, id, 5000);
 const closed = () => page.waitForFunction(() => !document.getElementById('editor').open);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Waits until see() gives something true, and gives that; says what it waited for when it never comes.
+async function until(see, what, ms = 20000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(100); }
+}
 const summary = () => page.textContent('#edf-summary');
+// The heading of the list, with the number of tasks: 'Tasks (2)'.
+const heading = () => page.$eval('#setTasks', b => b.closest('.set-section').querySelector('.set-section-title').textContent);
 const options = () => page.$$eval('#ed-repeat option', os => os.map(o => o.textContent));
 // Settings › Scheduled tasks, with these tasks on the server (when given).
 async function list(now) {
@@ -235,6 +242,7 @@ test('the editor comes in three sizes, and the width of before still works', asy
 test('Delete asks, in the list and in the editor', async () => {
   await list([task('task-plants', 'Water the plants'), task('task-report', 'Weekly report'), task('task-news', 'Morning news')]);
   const asks = name => ({ title: 'Delete this task?', text: `“${name}” and what it should do are removed from the server. The chat with its results stays.`, yes: 'Delete task' });
+  assert.equal(await heading(), 'Tasks (3)');
   // In the list: the last line of Options for <task>, in red. Cancel keeps the task.
   assert.deepEqual(await menu('task-plants'), ['Open chat', 'Pause', 'Edit', '!Delete']);
   await menu('task-plants', 'Delete');
@@ -248,6 +256,7 @@ test('Delete asks, in the list and in the editor', async () => {
   await seen('the row to go', () => !document.getElementById('taskOpts-task-plants'));
   assert.deepEqual((await tasks()).map(t => t.id), ['task-report', 'task-news']);
   await focusOn('taskOpts-task-report');
+  assert.equal(await heading(), 'Tasks (2)');
   // A delete the server does not take: the task stays, and a message says so.
   await page.route(TASKS, putFails);
   await menu('task-report', 'Delete'); await question(); await page.click('#cfYes');
@@ -255,6 +264,7 @@ test('Delete asks, in the list and in the editor', async () => {
   await page.unroute(TASKS, putFails);
   assert.deepEqual((await rows()).map(r => r.name), ['Weekly report', 'Morning news']);
   assert.deepEqual((await tasks()).map(t => t.id), ['task-report', 'task-news']);
+  assert.equal(await heading(), 'Tasks (2)');
 
   // In the editor: Delete asks the same question, and Cancel keeps the editor with what was typed.
   await menu('task-report', 'Edit'); await page.waitForSelector('#editor[open]');
@@ -276,11 +286,13 @@ test('Delete asks, in the list and in the editor', async () => {
   assert.deepEqual((await tasks()).map(t => t.id), ['task-news']);
   await seen('the row to go', () => !document.getElementById('taskOpts-task-report'));
   await focusOn('taskOpts-task-news');
+  assert.equal(await heading(), 'Tasks (1)');
   // The last task: the list is empty, and the focus goes to New task.
   await menu('task-news', 'Delete'); await question(); await page.click('#cfYes');
   await seen('the empty list', () => /No scheduled tasks yet\./.test(document.getElementById('setTasks').textContent));
   assert.deepEqual(await tasks(), []);
   await focusOn('taskNew');
+  assert.equal(await heading(), 'Tasks');      // no count without tasks
 });
 
 test('the Delete of the question is red', { todo: 'the red comes with confirmDialog of the look package (danger from the first verb, #cfYes .btn-danger-solid); added when wave 2 is merged' }, async () => {
@@ -358,9 +370,9 @@ test('the states: no tasks yet, a server that does not answer, and no server', a
   } finally { await away.close(); }
 });
 
-test('on a phone, each row has its next run, Run now and Options', async () => {
+test('on a phone, each row has its next run, Run now and Options, as high as a finger needs, and the days fit one row', async () => {
   await api('PUT', '/tasks', { tasks: [task('task-phone', 'Morning news', { repeat: 'weekdays', time: '07:30' })] });
-  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: CLOCK });
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { ...CLOCK, hasTouch: true, isMobile: true } });
   try {
     await phone.sl(() => window.__sl.openTasks());
     await phone.page.waitForSelector('#setTasks .pn-row');
@@ -368,9 +380,19 @@ test('on a phone, each row has its next run, Run now and Options', async () => {
       const r = document.querySelector('#setTasks .pn-row'), box = n => n.getBoundingClientRect(), main = box(r.querySelector('.pn-main')), col = r.querySelector('.pn-col');
       const seen = n => !!n && n.getClientRects().length > 0 && box(n).right <= innerWidth;
       return { next: col.innerText, under: box(col).top >= main.bottom, run: seen(document.getElementById('taskRun-task-phone')), options: seen(document.getElementById('taskOpts-task-phone')),
-        wide: document.documentElement.scrollWidth <= innerWidth };
+        wide: document.documentElement.scrollWidth <= innerWidth,
+        high: ['taskRun-task-phone', 'taskOpts-task-phone', 'taskNew'].map(id => [id, Math.round(box(document.getElementById(id)).height)]) };
     });
-    assert.deepEqual({ ...look, next: /^Next run: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 07:30$/.test(look.next) }, { next: true, under: true, run: true, options: true, wide: true }, look.next);
+    assert.deepEqual({ ...look, next: /^Next run: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 07:30$/.test(look.next) },
+      { next: true, under: true, run: true, options: true, wide: true, high: [['taskRun-task-phone', 40], ['taskOpts-task-phone', 40], ['taskNew', 40]] }, look.next);
+    // On these days: Mon to Sun on one row, each as wide as a finger.
+    await phone.page.click('#taskNew'); await phone.page.waitForSelector('#editor[open]');
+    await phone.page.selectOption('#ed-repeat', 'days');
+    const days = await phone.page.$$eval('#ed-days label', ls => ls.map(l => { const r = l.getBoundingClientRect(); return { day: l.textContent, top: Math.round(r.top), width: Math.round(r.width), right: r.right }; }));
+    assert.deepEqual(days.map(d => d.day), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    assert.equal(new Set(days.map(d => d.top)).size, 1, JSON.stringify(days));
+    assert.ok(days.every(d => d.width >= 40), JSON.stringify(days));
+    assert.ok(await phone.page.evaluate(right => { const b = document.getElementById('edBody'); return right <= b.getBoundingClientRect().right && b.scrollWidth <= b.clientWidth; }, days[6].right));
   } finally { await phone.close(); }
 });
 
@@ -390,6 +412,8 @@ test('the focus goes back to the button that opened the editor or a panel', asyn
   await page.evaluate(() => { document.activeElement.blur(); [...document.querySelectorAll('.menu [role=menuitem]')].find(b => b.textContent === 'Edit').click(); });
   await page.waitForSelector('#editor[open]');
   await page.fill('#ed-title', 'Water the roses'); await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  // (The Options button of before has the focus until the list is drawn anew: the one after it is the one that counts.)
+  await seen('the list drawn anew', () => [...document.querySelectorAll('#setTasks .pn-row b')].some(b => b.textContent === 'Water the roses'));
   await focusOn('taskOpts-task-plants');
   assert.deepEqual((await rows()).map(r => r.name), ['Water the roses']);
 
@@ -419,7 +443,163 @@ test('the focus goes back to the button that opened the editor or a panel', asyn
   } finally { await page.evaluate(() => ['byButton', 'byMenu'].forEach(id => { const b = document.getElementById(id); if (b) b.remove(); })); }
 });
 
-// The failures above that the tests made themselves (a server that answers 503) are the only messages allowed.
+test('New task keeps the focus while the list is drawn anew, and the heading counts what another device added', async () => {
+  await list([task('task-a', 'Alpha'), task('task-b', 'Beta')]);
+  assert.equal(await heading(), 'Tasks (2)');
+  // The button is marked: a new one in its place (which the list would focus for a moment after a change) has no mark.
+  await page.focus('#taskNew');
+  await page.evaluate(() => { document.getElementById('taskNew').dataset.mark = 'before'; });
+  // The settings of another device come in (the page draws its parts anew), and another device adds a task.
+  await api('PUT', '/tasks', { tasks: [...await tasks(), task('task-c', 'Gamma')] });
+  await page.evaluate(async () => (await import('/app/ui/settings-pages.js')).repaintOpenPage());
+  await seen('the third task', () => document.querySelectorAll('#setTasks .pn-row').length === 3);
+  assert.equal(await heading(), 'Tasks (3)');
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.activeElement.dataset.mark]), ['taskNew', 'before']);      // the same button, still focused
+  await page.keyboard.press('Enter'); await page.waitForSelector('#editor[open]');
+  assert.equal(await page.textContent('#edTitle'), 'New scheduled task');
+  await page.keyboard.press('Escape'); await closed();
+  await focusOn('taskNew');
+});
+
+/* ================= the server that refuses, or does not answer ================= */
+
+test('a save the server refuses, or whose answer is lost, keeps the editor with what was typed, and adds the task once', async () => {
+  await list([]);
+  await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-title', 'Kept text'); await page.fill('#ed-prompt', 'say: kept'); await page.selectOption('#ed-repeat', 'weekend'); await page.setChecked('#ed-web', false);
+  const editor = () => page.evaluate(() => ({ open: document.getElementById('editor').open, line: document.querySelector('#edBody [role=alert]').textContent,
+    values: ['title', 'prompt', 'time', 'repeat'].map(id => document.getElementById('ed-' + id).value).concat(document.getElementById('ed-web').checked),
+    save: document.getElementById('edSave').textContent, busy: document.getElementById('edForm').getAttribute('aria-busy') }));
+  const KEPT = { open: true, line: 'The task could not be saved. Try again.', values: ['Kept text', 'say: kept', '07:30', 'weekend', false], save: 'Create task', busy: null };
+  // Refused: nothing is kept, and the editor says so with what was typed.
+  let puts = 0;
+  const refuse = r => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; return putFails(r); };
+  await page.route(TASKS, refuse);
+  await page.click('#edSave');
+  await seen('the refused save', () => document.querySelector('#edBody [role=alert]').textContent !== '');
+  await page.unroute(TASKS, refuse);
+  assert.deepEqual(await editor(), KEPT);
+  assert.equal(puts, 1); assert.deepEqual(await tasks(), []);
+  // Kept by the server, but its answer is lost on the way back: the editor cannot know, and says it could not be saved.
+  const lose = async r => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; await r.fetch(); return r.abort('failed'); };
+  await page.route(TASKS, lose);
+  await page.click('#edSave');
+  await seen('the save with the lost answer', () => document.querySelector('#edBody [role=alert]').textContent !== '' && !document.getElementById('edForm').hasAttribute('aria-busy'));
+  await page.unroute(TASKS, lose);
+  assert.deepEqual(await editor(), KEPT);
+  assert.equal(puts, 2); assert.equal((await tasks()).filter(t => t.title === 'Kept text').length, 1);
+  // The list hears of it (as after a sync), and Save once more takes its place instead of adding the task again.
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('the kept task in the list', () => [...document.querySelectorAll('#setTasks .pn-row b')].some(b => b.textContent === 'Kept text'));
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  const kept = (await tasks()).filter(t => t.title === 'Kept text');
+  assert.deepEqual(kept.map(t => [t.repeat, t.web]), [['weekend', false]]);
+  assert.deepEqual((await rows()).map(r => r.name), ['Kept text']);
+});
+
+test('a save the server does not answer says Saving…, and after 20 seconds stops waiting, with what was typed kept', async () => {
+  // A device on a network that holds the save: the test moves its clock on by the 20 seconds.
+  const slow = await open(app, { context: CLOCK }), p = slow.page;
+  try {
+    await p.clock.install(); await slow.reload();
+    let held = 0;
+    await p.route(TASKS, r => { if (r.request().method() !== 'PUT') return r.fallback(); held++; });      // the PUT gets no answer
+    await slow.sl(() => window.__sl.openTasks()); await p.waitForSelector('#setTasks .set-list-wrap');
+    await p.click('#taskNew'); await p.waitForSelector('#editor[open]');
+    await p.fill('#ed-title', 'Held up'); await p.fill('#ed-prompt', 'say: held up');
+    const state = () => p.evaluate(() => ({ save: document.getElementById('edSave').textContent, busy: document.getElementById('edForm').getAttribute('aria-busy'),
+      off: ['edSave', 'edCancel', 'edClose', 'edDelete'].filter(id => document.getElementById(id).getAttribute('aria-disabled') === 'true'),
+      focus: document.activeElement.id, open: document.getElementById('editor').open, title: document.getElementById('ed-title').value,
+      line: document.querySelector('#edBody [role=alert]').textContent }));
+    await p.click('#edSave');
+    await p.waitForFunction(() => document.getElementById('edSave').textContent === 'Saving…');
+    assert.deepEqual(await state(), { save: 'Saving…', busy: 'true', off: ['edSave', 'edCancel', 'edClose', 'edDelete'], focus: 'edSave', open: true, title: 'Held up', line: '' });
+    // Esc, Cancel and Close wait as well, so that what was typed is not lost while it may still be kept; a second
+    // Save sends nothing.
+    await p.keyboard.press('Escape');
+    for (const id of ['edCancel', 'edClose', 'edSave']) await p.click('#' + id, { force: true });
+    assert.equal((await state()).open, true); assert.equal(held, 1);
+    // 20 seconds without an answer: the request stops, and the editor says so, with what was typed.
+    await p.clock.fastForward(20000);
+    await p.waitForFunction(() => document.querySelector('#edBody [role=alert]').textContent !== '');
+    assert.deepEqual(await state(), { save: 'Create task', busy: null, off: [], focus: 'edSave', open: true, title: 'Held up', line: 'The task could not be saved. Try again.' });
+    assert.ok(!(await tasks()).some(t => t.title === 'Held up'));
+    // The way out is open again: Cancel asks first, since something was typed.
+    await p.click('#edCancel'); await p.waitForSelector('#confirm[open]');
+    assert.equal(await p.textContent('#cfTitle'), 'Discard your changes?');
+    await p.click('#cfYes'); await p.waitForFunction(() => !document.getElementById('editor').open);
+    assert.deepEqual(slow.errors, []);
+  } finally { await slow.close(); }
+});
+
+test('a Pause or Resume the server refuses leaves the task as it was, and says so', async () => {
+  await list([task('task-calm', 'Calm check')]);
+  const next = async () => (await rows())[0].next;
+  const before = await next();
+  assert.match(before, /^(Today|Tomorrow) 08:00$/);
+  await page.route(TASKS, putFails);
+  await menu('task-calm', 'Pause'); await toast(/^The task could not be changed\. Try again\.$/);
+  await page.unroute(TASKS, putFails);
+  assert.equal(await next(), before);
+  assert.deepEqual(await menu('task-calm'), ['Open chat', 'Pause', 'Edit', '!Delete']);
+  assert.equal((await tasks())[0].enabled, true);
+  // Paused; then a Resume that is refused: still paused.
+  await menu('task-calm', 'Pause'); await toast(/^Task paused$/);
+  await seen('Paused', () => /Paused$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
+  await page.route(TASKS, putFails);
+  await menu('task-calm', 'Resume'); await toast(/^The task could not be changed\. Try again\.$/);
+  await page.unroute(TASKS, putFails);
+  assert.equal(await next(), 'Paused');
+  assert.deepEqual(await menu('task-calm'), ['Open chat', 'Resume', 'Edit', '!Delete']);
+  assert.equal((await tasks())[0].enabled, false);
+  await focusOn('taskOpts-task-calm');
+});
+
+/* ================= what a row says ================= */
+
+test('a task that ran once says Done, with its last run', async () => {
+  await list([task('task-once', 'Once only', { repeat: 'once', time: '06:00', prompt: 'say: Once is enough.', web: false })]);
+  // It runs, and the server turns it off after its one run.
+  await api('POST', '/tasks/task-once/run', {});
+  const [ran] = await until(async () => { const l = await tasks(); return l[0].lastResult === 'ok' && l; }, 'the run to end');
+  await api('PUT', '/tasks', { tasks: [{ ...ran, enabled: false }] });
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('Done', () => /Done$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
+  const [r] = await rows();
+  assert.equal(r.next, 'Done');
+  assert.deepEqual([r.lines[0], r.lines[1].replace(/\d\d:\d\d$/, 'HH:MM')], ['Once at 06:00 · Claude Haiku 5.5', 'Last run: done, today at HH:MM']);
+  assert.deepEqual(await menu('task-once'), ['Open chat', 'Resume', 'Edit', '!Delete']);
+});
+
+test('a search of a long list stays while the list is drawn anew, and the focus goes to a row that it shows', async () => {
+  await list(Array.from({ length: 12 }, (_, i) => task('task-n' + i, (i % 2 ? 'Report ' : 'News ') + i)));
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('#setTasks .pn-row')].filter(r => r.getClientRects().length).map(r => r.querySelector('b').textContent));
+  const search = () => page.$eval('#setTasks .list-search input', i => i.value);
+  await page.fill('#setTasks .list-search input', 'report');
+  const reports = ['Report 1', 'Report 3', 'Report 5', 'Report 7', 'Report 9', 'Report 11'];
+  assert.deepEqual(await shown(), reports);
+  // Pause: the list is drawn anew with the same search.
+  await menu('task-n3', 'Pause'); await toast(/^Task paused$/);
+  await seen('Paused', () => /Paused$/.test(document.getElementById('taskOpts-task-n3').closest('.pn-row').querySelector('.pn-col').textContent));
+  assert.equal(await search(), 'report'); assert.deepEqual(await shown(), reports);
+  await focusOn('taskOpts-task-n3');
+  // Delete: the focus goes to the next row that the search shows (Report 5), not to the hidden News 4.
+  await menu('task-n3', 'Delete'); await question(); await page.click('#cfYes'); await toast(/^Task deleted$/);
+  await seen('the row to go', () => !document.getElementById('taskOpts-task-n3'));
+  assert.equal(await search(), 'report'); assert.deepEqual(await shown(), reports.filter(n => n !== 'Report 3'));
+  await focusOn('taskOpts-task-n5');
+  // Typing in the search while the list is drawn anew (a run that ended): the focus and the caret stay in it.
+  await page.click('#setTasks .list-search input'); await page.keyboard.press('End'); await page.keyboard.type(' 1');
+  await page.evaluate(() => { document.querySelector('#setTasks .list-search input').dataset.mark = 'before'; });
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('the list drawn anew', () => { const i = document.querySelector('#setTasks .list-search input'); return !!i && !i.dataset.mark; });
+  assert.deepEqual(await page.evaluate(() => { const a = document.activeElement; return [a.matches('#setTasks .list-search input'), a.value, a.selectionStart]; }), [true, 'report 1', 8]);
+  await page.keyboard.type('1');
+  assert.deepEqual(await shown(), ['Report 11']);
+});
+
+// The failures above that the tests made themselves are the only messages allowed: a server that answers 503, and a
+// save whose answer was lost on the way back.
 test('the page logged no errors', () => {
-  assert.deepEqual(ui.errors.filter(e => !/Failed to load resource: the server responded with a status of 503/.test(e)), []);
+  assert.deepEqual(ui.errors.filter(e => !/Failed to load resource: (the server responded with a status of 503|net::ERR_FAILED)/.test(e)), []);
 });

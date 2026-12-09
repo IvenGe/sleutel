@@ -63,8 +63,15 @@ function dayTime(ms, now = Date.now()) {
 const atText = ms => { const [day, at] = dayTime(ms); return `${/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day} at ${at}`; };
 
 /* ---- the server ---- */
-// The server takes the whole list: a list it did not take leaves the one here as it was.
-async function saveList(list) { const j = await SYNC.api('PUT', '/tasks', { tasks: list }); taskList = j.tasks || []; }
+// The server takes the whole list: a list it did not take leaves the one here as it was. One it has not answered for
+// within 20 seconds (a phone on a bad network) counts as not taken, and its request is stopped, so that it cannot come
+// in after a newer list.
+const WAIT = 20000;
+async function saveList(list) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
+  try { const j = await SYNC.api('PUT', '/tasks', { tasks: list }, stop.signal); taskList = j.tasks || []; }
+  finally { clearTimeout(timer); }
+}
 // Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew.
 const running = new Set();
 const isRunning = t => running.has(t.id) || t.lastResult === 'running';
@@ -75,15 +82,23 @@ const runId = id => 'taskRun-' + id;
 const LOCKED = 'Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.';
 // After a change the list is drawn anew, and once more when an editor that was open closes, and the control that was
 // used goes with it. For a moment after the change, the control that takes its place gets the focus whenever the
-// focus is lost.
+// focus is lost (one that shows: a search can hide rows).
 let want = null;
 const keepFocus = id => { want = { id, until: Date.now() + 3000 }; };
 const lost = () => !document.activeElement || document.activeElement === document.body;
+const shows = n => !!n && n.getClientRects().length > 0;
 function placeFocus() {
   if (!want) return;
   if (Date.now() > want.until) { want = null; return; }
-  const n = lost() && ($(want.id) || $('taskNew') || $('taskSecurity'));
+  const n = lost() && [want.id, 'taskNew', 'taskSecurity'].map(id => $(id)).find(shows);
   if (n) n.focus();
+}
+// Where the focus goes once a task is gone: the Options of the task under it in the list as it shows, else of the one
+// above it, else New task.
+function nextTo(id) {
+  const rows = [...document.querySelectorAll('#setTasks .pn-row')].filter(shows), i = rows.findIndex(r => r.dataset.key === id);
+  const n = i < 0 ? null : rows[i + 1] || rows[i - 1];
+  return n ? optsId(n.dataset.key) : 'taskNew';
 }
 const again = id => { keepFocus(id); return refreshPart(tasksSettings.box); };
 
@@ -107,17 +122,29 @@ export async function fillTasks(box) {
 }
 // state: 'off' (no server), 'failed' (it did not answer), 'locked' (encryption is on) or 'on'.
 function draw(box, state) {
+  // What was typed in the search of a long list stays when the list is drawn anew (after Pause, a save or a run), and
+  // so does the focus in it.
+  const old = box.querySelector('.list-search input'), query = old ? old.value : '', typing = !!old && old === document.activeElement;
+  const caret = typing ? [old.selectionStart, old.selectionEnd] : null;
   box.textContent = '';
-  sectionHead(box, { action: state === 'on' ? { label: '+ New task', id: 'taskNew', run: () => editTask(null) } : null });
+  const listed = state === 'on' || (state === 'locked' && taskList.length > 0);
+  sectionHead(box, { count: listed && taskList.length ? taskList.length : null });
+  // '+ New task' is made once, so that it keeps the focus while the list is drawn anew (a sync, a run that ended); it
+  // goes while the server takes no new task.
+  if (state !== 'on') sectionHead(box, { action: null });
+  else if (!$('taskNew')) sectionHead(box, { action: { label: '+ New task', id: 'taskNew', run: () => editTask(null) } });
   const line = (kind, text, action) => box.appendChild(setStatus(el('p', 'task-note'), kind, text, action));
   if (state === 'off') line(null, 'Scheduled tasks run on your Sleutel server. Open Sleutel through its own web address and sign in to use them.');
   if (state === 'failed') line('bad', 'The server could not be reached.', { label: 'Try again', id: 'taskAgain', run: () => again('taskAgain') });
   if (state === 'locked') line('warn', LOCKED, { label: 'Security', id: 'taskSecurity', run: () => openSettingsAt('lockRow') });
-  if (state === 'on' || (state === 'locked' && taskList.length)) {
+  if (listed) {
     const locked = state === 'locked', list = settingList({ id: 'setTasks', columns: ['Task', 'Next run'], rows: taskList.map(t => rowOf(t, locked)),
       empty: 'No scheduled tasks yet.', search: 'Search tasks' });
     list.querySelectorAll('.pn-row').forEach((r, i) => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(taskList[i].id); });
     box.appendChild(list);
+    const search = list.querySelector('.list-search input');
+    if (search && query) { search.value = query; search.dispatchEvent(new Event('input')); }
+    if (search && typing) { search.focus(); search.setSelectionRange(...caret); }
   }
   placeFocus();
 }
@@ -170,10 +197,10 @@ async function pauseTask(t) {
 // was (the task stays) and says so. Gives 'cancelled', 'deleted' or 'failed'.
 async function deleteTask(t) {
   if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task', { danger: true }))) return 'cancelled';
-  const i = taskList.findIndex(x => x.id === t.id), next = taskList[i + 1] || taskList[i - 1];
+  const next = nextTo(t.id);
   try { await saveList(taskList.filter(x => x.id !== t.id)); }
   catch { toast('The task could not be deleted. Try again.'); again(optsId(t.id)); return 'failed'; }
-  toast('Task deleted'); again(next ? optsId(next.id) : 'taskNew');
+  toast('Task deleted'); again(next);
   return 'deleted';
 }
 // The server runs it in the background; its row says Running… until the run has ended, and a toast says how it went.
@@ -213,6 +240,9 @@ function editTask(t) {
   const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
   const model = t ? modelName(t.provider, t.model) : prov ? modelName(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
   const was = t ? choiceOf(t) : null, custom = was === 'custom' ? { repeat: t.repeat, days: t.days } : null;
+  // A new task has its id from the first Save on: a save whose answer did not come may have been kept all the same, and
+  // the next one then takes its place instead of adding the task twice.
+  const id = t ? t.id : uid();
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
     values: t ? { title: t.title, prompt: t.prompt, time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
       : { time: '07:30', repeat: 'weekdays', days: [], web: true },
@@ -233,10 +263,10 @@ function editTask(t) {
       // What was not changed is written as it was: a Custom schedule, the days in their order, the time as '7:30'.
       const same = t && v.repeat === was && (was !== 'days' || String(daySet(t.days)) === String(daySet(v.days)));
       const s = v.repeat === 'custom' || same ? { repeat: t.repeat, days: t.days } : scheduleOf(v.repeat, v.days);
-      const x = t ? { ...t } : { id: uid(), provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
+      const x = t ? { ...t } : { id, provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
       Object.assign(x, { title: v.title, prompt: v.prompt, time: t && timeOf(t.time) === v.time ? t.time : v.time, repeat: s.repeat, days: s.days, web: v.web });
       if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60);
-      try { await saveList(t ? taskList.map(y => y.id === t.id ? x : y) : [...taskList, x]); } catch { return 'The task could not be saved. Try again.'; }
+      try { await saveList(t ? taskList.map(y => y.id === t.id ? x : y) : [...taskList.filter(y => y.id !== id), x]); } catch { return 'The task could not be saved. Try again.'; }
       toast('Task saved');
       again(t ? optsId(t.id) : 'taskNew');
     } });
