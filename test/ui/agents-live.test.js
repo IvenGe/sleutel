@@ -126,7 +126,9 @@ test('agents of one round show as answering at the same time, then answered, und
   // then round 2, all three at once, and the model that writes the final answer
   await critic.release();
   await until(() => final.count() === 1, 'the final answer');
-  assert.deepEqual(await rounds(), ['Round 1 · 3 of 3 answered', 'Round 2 · 3 of 3 answered']);
+  // The count of round 2 is drawn with the last answer of the round; on a busy machine that can come a moment after the
+  // request for the final answer went out, so wait for it rather than read it once.
+  await until(async () => (await rounds()).join() === 'Round 1 · 3 of 3 answered,Round 2 · 3 of 3 answered', 'round 2 counted whole');
   assert.match(await head(), /^Writing the final answer with Claude Sonnet 5… \d:\d\d$/);
   assert.equal((await steps()).pop(), 'Final answer | Claude Sonnet 5 · Anthropic');
   assert.equal((await states()).pop(), 'Writing…');
