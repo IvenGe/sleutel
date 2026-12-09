@@ -351,6 +351,262 @@ test('taking the settings: used as core/sync.js uses them, the rules leave the s
   is(n, 1000);
 });
 
+/* ================= the saved passwords ================= */
+
+// Saved passwords (core/passwords.js) are merged item by item, not taken whole like the other secrets. The rules are
+// handed the time it is (NOW here) and never read the clock. Every value below is made up.
+const DAY = 24 * 60 * 60 * 1000, NOW = Date.UTC(2026, 11, 8, 12), FORGET = 90 * DAY;
+const item = (id, updatedAt, extra = {}) => ({ id, kind: 'login', name: 'Site ' + id, url: `https://${id}.example.com`, user: 'me@example.com',
+  pass: `made-up-${id}-${updatedAt}`, ...(updatedAt === undefined ? {} : { updatedAt }), ...extra });
+const deleted = (id, at) => ({ id, ...(at === undefined ? {} : { at }) });
+const store = (items = [], gone = []) => ({ items, gone });
+// What a copy holds, in short: id@time of each item and of each note of a deletion, in their order.
+const held = p => ({ items: p.items.map(x => `${x.id}@${x.updatedAt}`), gone: p.gone.map(g => `${g.id}@${g.at}`) });
+// The merge on frozen copies: a rule that changes what it is given throws.
+const merged = (r, mine, theirs, now = NOW) => r.mergePasswords(frozen(copy(mine)), frozen(copy(theirs)), now);
+
+test('passwords from two devices: union by id, the newer change wins, a tie keeps mine', async () => {
+  const r = await rules(), t = NOW - 10 * DAY;
+  // Each side has items the other lacks: all of them, those of this device first, each side in its own order.
+  const here = store([item('b', t + 2), item('a', t + 1)]), there = store([item('d', t + 4), item('c', t + 3)]);
+  same(held(merged(r, here, there).passwords), { items: [`b@${t + 2}`, `a@${t + 1}`, `d@${t + 4}`, `c@${t + 3}`], gone: [] });
+  same(held(merged(r, there, here).passwords).items, [`d@${t + 4}`, `c@${t + 3}`, `b@${t + 2}`, `a@${t + 1}`], 'on the other device its own come first');
+  // Both have an item: the newer version wins, whole, on whichever side it is, and the item keeps its place here.
+  const mine = store([item('a', t), item('b', t + 5, { note: 'changed here' }), item('c', t + 1)]);
+  const theirs = store([item('c', t + 6, { user: 'other@example.com', totp: 'made-up-totp' }), item('e', t + 2), item('b', t + 4, { note: 'older there' })]);
+  const { passwords } = merged(r, mine, theirs);
+  same(passwords.items.map(x => x.id), ['a', 'b', 'c', 'e']);
+  same(passwords.items[1], mine.items[1], 'b: the version here is newer');
+  same(passwords.items[2], theirs.items[0], 'c: the version there is newer, with every field of it');
+  same([passwords.items[0], passwords.items[3]], [mine.items[0], theirs.items[1]]);
+  same(passwords.gone, []);
+  // The same time on both sides: each device keeps its own version.
+  const one = store([item('a', t, { pass: 'made-up-mine' })]), other = store([item('a', t, { pass: 'made-up-theirs' })]);
+  is(merged(r, one, other).passwords.items[0].pass, 'made-up-mine');
+  is(merged(r, other, one).passwords.items[0].pass, 'made-up-theirs', 'on the other device its own');
+  // A version without a time, or with one that is no number, counts as the oldest there can be.
+  for (const odd of [undefined, null, 'yesterday', String(t + 9)]) {
+    const old = { ...item('a'), ...(odd === undefined ? {} : { updatedAt: odd }) }, what = 'updatedAt ' + JSON.stringify(odd);
+    same(merged(r, store([old]), store([item('a', 1)])).passwords.items, [item('a', 1)], what + ' here: the version there is newer');
+    same(merged(r, store([item('a', 1)]), store([old])).passwords.items, [item('a', 1)], what + ' there: the version here is newer');
+    same(merged(r, store([old]), store([{ ...old, pass: 'made-up-there' }])).passwords.items, [old], what + ' on both: a tie, mine stays');
+  }
+  // The same id twice in one copy (a copy that was broken somewhere): once, in the newer version.
+  same(held(merged(r, store([item('a', t), item('a', t + 1)]), store()).passwords).items, [`a@${t + 1}`]);
+  same(held(merged(r, store([item('a', t + 1)]), store([item('a', t), item('a', t + 2)])).passwords).items, [`a@${t + 2}`]);
+  // One side has none (the server's vault is from an older version, or the first one): those of the other side.
+  same(merged(r, mine, undefined).passwords, mine);
+  same(merged(r, undefined, theirs).passwords, theirs);
+  same(merged(r, undefined, undefined).passwords, store());
+});
+
+test('a deletion wins over an older change, a later change wins over a deletion, and deletions are forgotten after 90 days', async () => {
+  const r = await rules(), t = NOW - 10 * DAY;
+  // Deleted there after the version here was made: it goes here too, and the note of the deletion stays, for the
+  // devices that still have the item.
+  same(held(merged(r, store([item('a', t), item('b', t)]), store([item('b', t)], [deleted('a', t + 1)])).passwords), { items: [`b@${t}`], gone: [`a@${t + 1}`] });
+  same(held(merged(r, store([item('b', t)], [deleted('a', t + 1)]), store([item('a', t), item('b', t)])).passwords), { items: [`b@${t}`], gone: [`a@${t + 1}`] },
+    'deleted here, still there');
+  // Deleted at the very time of the version: deleted (a device deletes the version it shows, never a later one).
+  same(held(merged(r, store([item('a', t)]), store([], [deleted('a', t)])).passwords), { items: [], gone: [`a@${t}`] });
+  same(held(merged(r, store([], [deleted('a', t)]), store([item('a', t)])).passwords), { items: [], gone: [`a@${t}`] });
+  // Changed after the deletion, on a device that did not know of it yet: the change wins, and the note goes.
+  same(held(merged(r, store([item('a', t + 1)]), store([], [deleted('a', t)])).passwords), { items: [`a@${t + 1}`], gone: [] });
+  same(held(merged(r, store([], [deleted('a', t)]), store([item('a', t + 1)])).passwords), { items: [`a@${t + 1}`], gone: [] }, 'deleted here, changed there later');
+  // Three devices: one deletes, one changes it later, the server has the old version. In whatever order they pull, the
+  // later change is what is left everywhere.
+  const deleter = store([], [deleted('a', t + 1)]), changer = store([item('a', t + 2)]);
+  for (const order of [[deleter, changer, deleter], [changer, deleter, changer]]) {
+    let server = store([item('a', t)]);
+    for (const device of order) { const m = merged(r, device, server); if (m.sendBack) server = m.passwords; }
+    same(held(server), { items: [`a@${t + 2}`], gone: [] });
+  }
+  // Two notes of the same deletion: the later one, once.
+  same(held(merged(r, store([], [deleted('a', t)]), store([], [deleted('a', t + 3)])).passwords).gone, [`a@${t + 3}`]);
+  same(held(merged(r, store([], [deleted('a', t + 3), deleted('a', t)]), store()).passwords).gone, [`a@${t + 3}`]);
+  // The deletion of an item that neither side has: the note is kept, for a device that may still have it.
+  same(held(merged(r, store([], [deleted('a', t)]), store()).passwords).gone, [`a@${t}`]);
+  // 90 days: a note of exactly 90 days is kept; a moment older, it is forgotten, on either side.
+  const sides = n => [[store([], [n]), store()], [store(), store([], [n])], [store([], [n]), store([], [n])]];
+  for (const [mine, theirs] of sides(deleted('a', NOW - FORGET))) same(held(merged(r, mine, theirs).passwords).gone, [`a@${NOW - FORGET}`]);
+  for (const [mine, theirs] of sides(deleted('a', NOW - FORGET - 1))) same(merged(r, mine, theirs).passwords, store());
+  same(merged(r, store([], [deleted('a')]), store()).passwords, store(), 'a note without a time counts as the oldest there can be');
+  // A note is forgotten only after it did its work: an old deletion still deletes a version that is not newer than
+  // it, and a version made after it wins as always.
+  const old = NOW - FORGET - DAY;
+  same(merged(r, store([item('a', old - 5)]), store([], [deleted('a', old)])).passwords, store(), 'deleted, then forgotten');
+  same(merged(r, store([], [deleted('a', old)]), store([item('a', old)])).passwords, store());
+  same(held(merged(r, store([item('a', old + 1)]), store([], [deleted('a', old)])).passwords), { items: [`a@${old + 1}`], gone: [] });
+  // The limit of the rule: a device that kept an item for more than 90 days after it was deleted elsewhere brings it
+  // back, as no device remembers the deletion any more.
+  same(held(merged(r, store([item('a', old - 5)]), store()).passwords).items, [`a@${old - 5}`]);
+});
+
+test('the merge says when the server\'s copy must be sent again and when this device gained something', async () => {
+  const r = await rules(), t = NOW - DAY, old = NOW - FORGET - DAY;
+  const a = item('a', t), b = item('b', t), a2 = item('a', t + 1);
+  const cases = [
+    // what, mine, theirs, sendBack, gained
+    ['the same on both sides', store([a, b]), store([a, b]), false, false],
+    ['the same in another order', store([a, b]), store([b, a]), false, false],
+    ['the same notes in another order', store([], [deleted('a', t), deleted('b', t)]), store([], [deleted('b', t), deleted('a', t)]), false, false],
+    ['an item only here', store([a, b]), store([a]), true, false],
+    ['an item only there', store([a]), store([a, b]), false, true],
+    ['a newer version here', store([a2]), store([a]), true, false],
+    ['a newer version there', store([a]), store([a2]), false, true],
+    ['deleted here, still there', store([], [deleted('a', t + 1)]), store([a]), true, false],
+    ['deleted there, still here', store([a]), store([], [deleted('a', t + 1)]), false, true],
+    ['the note of a deletion only here', store([], [deleted('c', t)]), store(), true, false],
+    ['the note of a deletion only there', store(), store([], [deleted('c', t)]), false, true],
+    ['a later note of the same deletion here', store([], [deleted('c', t + 1)]), store([], [deleted('c', t)]), true, false],
+    ['a later note of the same deletion there', store([], [deleted('c', t)]), store([], [deleted('c', t + 1)]), false, true],
+    ['changed here after it was deleted there', store([a2]), store([], [deleted('a', t)]), true, false],
+    ['changed there after it was deleted here', store([], [deleted('a', t)]), store([a2]), false, true],
+    ['each has something the other lacks', store([a]), store([b]), true, true],
+    ['the same time with another content: a tie', store([a]), store([{ ...a, pass: 'made-up-other' }]), false, false],
+    ['a note forgotten for its age, here', store([b], [deleted('c', old)]), store([b]), false, false],
+    ['a note forgotten for its age, there', store([b]), store([b], [deleted('c', old)]), false, false],
+    ['a note forgotten for its age on both sides, at other times', store([], [deleted('c', old)]), store([], [deleted('c', old - DAY)]), false, false],
+    ['an old note that still deletes the item here', store([item('c', old - 1)]), store([], [deleted('c', old)]), false, true],
+    // The limit of the 90 days: the server's copy loses the item and no note is kept, so a device that still has the
+    // item sends it up again (marked LIMIT below).
+    ['an old note that still deletes the item there', store([], [deleted('c', old)]), store([item('c', old - 1)]), true, false, 'LIMIT'],
+    ['neither has any', undefined, undefined, false, false],
+    ['the server\'s vault has none yet', store([a]), undefined, true, false],
+    ['the server\'s vault has none, and this device has empty lists', store(), undefined, false, false],
+    ['this device has none yet', undefined, store([a]), false, true],
+    ['a broken copy there: the same id twice', store([a]), store([a, a]), true, false],
+  ];
+  for (const [what, mine, theirs, sendBack, gained, limit] of cases) {
+    const m = merged(r, mine, theirs);
+    same([m.sendBack, m.gained], [sendBack, gained], what);
+    // The result is the end of it: merged again with itself, nothing more is sent or gained.
+    const again = merged(r, m.passwords, m.passwords);
+    same([again.sendBack, again.gained, held(again.passwords)], [false, false, held(m.passwords)], what + ', merged again');
+    // The server took the result (or had it): the other device then gains exactly when its copy lacked something.
+    const server = sendBack ? m.passwords : theirs, after = merged(r, theirs, server);
+    same([after.sendBack, after.gained], limit ? [true, false] : [false, sendBack], what + ', on the other device');
+  }
+  same(Object.keys(merged(r, store([a]), store([b]))), ['passwords', 'sendBack', 'gained']);
+});
+
+test('settings without a lock never carry passwords', async () => {
+  const r = await rules(), P = store([item('a', NOW)], [deleted('b', NOW)]);
+  // Going up: without a lock the saved passwords stay out, whatever the settings hold, and the settings given keep them.
+  for (const lock of [undefined, null, false, 0, '']) {
+    const plain = { theme: 'dark', sideClosed: true, memory: { on: true, items: [] }, ...(lock === undefined ? {} : { lock }) };
+    const S = frozen({ ...copy(plain), passwords: copy(P) }), d = r.syncedSettings(S), what = 'lock ' + JSON.stringify(lock);
+    assert.ok(!('passwords' in d), what);
+    assert.doesNotMatch(JSON.stringify(d), /made-up/, what);
+    same(S.passwords, P, what);
+    is(r.signature(r.lockTag(S), d), r.signature(r.lockTag(S), r.syncedSettings(frozen(plain))), what + ': nothing goes up because of them');
+  }
+  // With a lock they are among the settings that sync: core/wire.js seals them in the vault and sends the readable
+  // part with them empty (secrets.test.js), and the settings keep their order.
+  const L = frozen({ theme: 'dark', sideClosed: true, passwords: copy(P), memory: { on: true, items: [] }, lock: LOCK_A });
+  same(r.syncedSettings(L).passwords, P);
+  same(Object.keys(r.syncedSettings(L)), ['theme', 'passwords', 'memory', 'lock']);
+  // Coming down: the readable settings never bring saved passwords, with a lock or without. With a lock they come from
+  // the vault, merged; without one there are none.
+  const here = frozen({ sideClosed: false, memory: { on: true, items: [] } });
+  for (const server of [{ theme: 'light', passwords: P }, { theme: 'light', lock: LOCK_A, vault: { iv: 'v', data: 'w' }, passwords: P },
+    { lock: LOCK_A, passwords: store() }, { passwords: null }]) {
+    const { values } = r.settingsToTake(here, frozen(copy(server)));
+    assert.ok(!('passwords' in values), JSON.stringify(server));
+  }
+  // What a device has of its secrets: its saved passwords when it has any, and nothing more when it has none.
+  same(Object.keys(r.secretsOf(frozen({ keys: {}, localKey: '', connectors: [], memory: null }))), ['keys', 'localKey', 'connectors', 'memory']);
+  const withThem = frozen({ keys: {}, localKey: '', connectors: [], memory: null, passwords: copy(P) });
+  is(r.secretsOf(withThem).passwords, withThem.passwords);
+});
+
+test('saved passwords: merged only where either side has some, and on \'keep\' only with the same lock on both sides', async () => {
+  const r = await rules();
+  for (const x of [undefined, null, 0, 'passwords', {}, { keys: {} }, []]) is(r.hasPasswords(x), false, JSON.stringify(x));
+  for (const x of [{ passwords: store() }, { passwords: undefined }, { keys: {}, passwords: null }]) is(r.hasPasswords(x), true, JSON.stringify(x));
+  // 'keep' sends the settings here over the server's. Their saved passwords first take in those of the server's vault,
+  // which this device can only open with the same lock.
+  is(r.mergesOnKeep(LOCK_A, copy(LOCK_A)), true);
+  is(r.mergesOnKeep(LOCK_B, LOCK_A), false, 'another passphrase there: the vault cannot be opened here');
+  is(r.mergesOnKeep({ ...LOCK_A, check: LOCK_B.check }, LOCK_A), false, 'the same salt with another check is another lock');
+  is(r.mergesOnKeep(undefined, LOCK_A), false, 'encryption is off on the server: there is no vault');
+  is(r.mergesOnKeep(LOCK_A, undefined), false, 'encryption is off here: nothing is kept here');
+  is(r.mergesOnKeep(undefined, undefined), false);
+  is(r.mergesOnKeep(null, null), false);
+});
+
+test('saved passwords: the merge changes nothing it is given, and leaves out what cannot be used', async () => {
+  const r = await rules(), t = NOW - DAY;
+  const odd = [null, 0, 'x', [], {}, { items: 'x', gone: {} }, { items: null }, { gone: [deleted('a', t)] }, { gone: [null, 'a', { id: '' }] },
+    { items: [null, 7, 'x', [], {}, { id: '' }, { id: 5 }, item('a', t)] }];
+  for (const p of odd) for (const [mine, theirs] of [[p, store([item('b', t)])], [store([item('b', t)]), p]]) {
+    const m = r.mergePasswords(frozen(copy(mine)), frozen(copy(theirs)), NOW), what = JSON.stringify([mine, theirs]);
+    same(Object.keys(m.passwords), ['items', 'gone'], what);
+    assert.ok([...m.passwords.items, ...m.passwords.gone].every(x => typeof x.id === 'string' && x.id !== ''), what);
+    assert.ok(m.passwords.items.some(x => x.id === 'b'), what);
+  }
+  same(held(r.mergePasswords(frozen({ items: [null, { id: '' }, item('a', t)] }), undefined, NOW).passwords), { items: [`a@${t}`], gone: [] });
+  // The lists of the result are new: changing them later changes neither side.
+  const mine = store([item('a', t)], [deleted('c', t)]), theirs = store([item('b', t)], [deleted('d', t)]), m = r.mergePasswords(mine, theirs, NOW);
+  for (const list of [mine.items, mine.gone, theirs.items, theirs.gone]) { assert.notStrictEqual(m.passwords.items, list); assert.notStrictEqual(m.passwords.gone, list); }
+  // Every field of an item comes along, also one this version does not know.
+  same(r.mergePasswords(store([{ ...item('a', t), later: { x: 1 } }]), undefined, NOW).passwords.items[0].later, { x: 1 });
+});
+
+test('saved passwords: devices that add, change and delete at once, with stale pushes in between, end alike and lose nothing', async () => {
+  const r = await rules();
+  for (let run = 0; run < 400; run++) {
+    const next = dice(100 + run), devices = Array.from({ length: 2 + pick(next, 2) }, () => ({ p: store(), skew: (pick(next, 3) - 1) * 1000 }));
+    // By id: the newest version made anywhere, and the newest deletion.
+    const newest = new Map(), note = (id, k, time) => { const n = newest.get(id) || { made: -Infinity, deleted: -Infinity }; n[k] = Math.max(n[k], time); newest.set(id, n); };
+    let server, clock = NOW, ids = 0;
+    for (let step = 0; step < 30; step++) {
+      clock += 1 + pick(next, 400);
+      const dev = devices[pick(next, devices.length)], now = clock + dev.skew, { items, gone } = dev.p, x = items[pick(next, items.length)];
+      const pull = () => { const m = r.mergePasswords(frozen(copy(dev.p)), frozen(copy(server)), now); dev.p = m.passwords; return m; };
+      switch (pick(next, 6)) {
+        case 0: { const id = 'id' + ids++; dev.p = store([...items, item(id, now)], gone); note(id, 'made', now); break; }
+        // A change, as putItems makes it: never older than the version it changes.
+        case 1: if (x) { const time = Math.max(now, x.updatedAt + 1); dev.p = store(items.map(y => y === x ? { ...x, note: 'step ' + step, updatedAt: time } : y), gone); note(x.id, 'made', time); } break;
+        // A deletion, as dropItem makes it: never older than the version it deletes.
+        case 2: if (x) { const at = Math.max(now, x.updatedAt); dev.p = store(items.filter(y => y !== x), [...gone.filter(g => g.id !== x.id), deleted(x.id, at)]); note(x.id, 'deleted', at); } break;
+        // The settings go up without a pull first (a reply changed what it cost): the server gets this device's copy.
+        case 3: server = copy(dev.p); break;
+        // A pull with the verdict 'keep': merged, then up.
+        case 4: pull(); server = copy(dev.p); break;
+        // A pull with the verdict 'take' or 'mix': merged, and up again when the server lacks something.
+        default: if (pull().sendBack) server = copy(dev.p);
+      }
+    }
+    // Then every device pulls in turn, sending up what the server lacks, until nothing goes up any more (or five rounds).
+    let rounds = 0;
+    for (let sent = true; sent && rounds < 5; rounds++) {
+      sent = false;
+      for (const dev of devices) { const m = r.mergePasswords(dev.p, server, clock + dev.skew); dev.p = m.passwords; if (m.sendBack) { server = copy(m.passwords); sent = true; } }
+    }
+    assert.ok(rounds <= 2, 'run ' + run + ': nothing goes to and fro');
+    // Every copy holds each item whose newest version is newer than its newest deletion, in that version, and nothing else.
+    const want = [...newest].filter(([, n]) => n.made > n.deleted).map(([id, n]) => `${id}@${n.made}`).sort();
+    for (const p of [server || store(), ...devices.map(d => d.p)]) same(held(p).items.sort(), want, 'run ' + run);
+  }
+});
+
+test('saved passwords: a deletion that one device has forgotten and another not yet does not go to and fro', async () => {
+  const r = await rules(), at = NOW - FORGET + DAY / 2;          // over 90 days old by the clock of A, a day ahead; not by that of B
+  const ahead = NOW + DAY, behind = NOW;
+  let server = store([item('b', NOW - DAY)], [deleted('a', at)]), A = copy(server), B = copy(server), sends = 0;
+  const pull = (p, now) => { const m = r.mergePasswords(p, server, now); if (m.sendBack) { server = copy(m.passwords); sends++; } return m.passwords; };
+  for (let round = 0; round < 5; round++) { A = pull(A, ahead); B = pull(B, behind); }
+  is(sends, 0, 'pulling alone sends nothing');
+  same([held(A).gone, held(B).gone], [[], [`a@${at}`]]);
+  // A sends its settings for another reason: B sends the note up once more, and that is all.
+  server = copy(A);
+  for (let round = 0; round < 5; round++) { A = pull(A, ahead); B = pull(B, behind); }
+  is(sends, 1);
+  // Once the clock of B is past the 90 days too, B forgets it as well.
+  same(held(pull(B, ahead)).gone, []);
+});
+
 /* ================= the projects ================= */
 
 test('projects changed here: the list only gains the projects of the server it does not know', async () => {

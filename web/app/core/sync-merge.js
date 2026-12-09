@@ -13,8 +13,9 @@ export const hash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++
 // The tag goes into every signature, so a new passphrase or lock state re-sends everything.
 export const lockTag = settings => settings.lock ? settings.lock.salt : '';
 export const signature = (tag, value) => hash(tag + JSON.stringify(value));
-// The settings that sync: all but the state of the sidebar, which stays per device.
-export const syncedSettings = ({ sideClosed, ...rest }) => rest;
+// The settings that sync: all but the state of the sidebar, which stays per device. Saved passwords only sync while
+// encryption is on (sealed, see core/wire.js): settings without a lock never carry them, whatever S holds.
+export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) delete rest.passwords; return rest; };
 
 /* ---- The settings ---- */
 
@@ -33,10 +34,13 @@ export function settingsVerdict(serverLock, localLock, dirty, first) {
 }
 
 // What the settings here get when the server's are taken. values: everything the server sent, except that the state
-// of the sidebar stays as it is here, and that settings without a usable memory keep the memory of this device.
-// vault: the sealed secrets the server sent along. lockOff: encryption was turned off on another device.
+// of the sidebar stays as it is here, that settings without a usable memory keep the memory of this device, and that
+// saved passwords never come from the readable settings (with encryption on they come from the vault, merged with
+// those of this device; without it there are none). vault: the sealed secrets the server sent along. lockOff:
+// encryption was turned off on another device.
 export function settingsToTake(local, server) {
   const { vault, ...values } = server;
+  delete values.passwords;
   values.sideClosed = local.sideClosed;
   const memory = 'memory' in values ? values.memory : local.memory;
   if (!memory || !Array.isArray(memory.items)) values.memory = local.memory || { on: true, items: [] };
@@ -52,6 +56,54 @@ export const secretsOf = settings => ({ ...secretsIn(settings), keys: { ...setti
 export const secretsToUse = (opened, mine) => opened ? secretsFrom(opened) : mine;
 // For the verdict 'mix': the keys of both. Where both have a key for the same provider, the one that was taken wins.
 export const keysOfBoth = (here, taken) => ({ ...here, ...taken });
+
+/* ---- The saved passwords ---- */
+
+// Saved passwords (core/passwords.js) are not taken whole like the other secrets: two devices may each have added,
+// changed or deleted some since they last synced, and the settings go up whole. So the saved passwords of this device
+// and those of the server's vault are merged, item by item, on every verdict but 'relock' (that device cannot open the
+// server's vault until it is unlocked with the other passphrase; its next pull merges).
+
+// Does this side (settings, secrets or an opened vault) have saved passwords? Without them on either side nothing is
+// merged, so that settings without saved passwords stay exactly as they were.
+export const hasPasswords = x => !!x && typeof x === 'object' && 'passwords' in x;
+// On 'keep' the settings here go up over the server's. Their saved passwords first take in those of the server's vault,
+// when this device can open it: encryption is on here, with the same lock as the server's.
+export const mergesOnKeep = (serverLock, localLock) => !!localLock && JSON.stringify(serverLock) === JSON.stringify(localLock);
+
+// A deletion is kept for 90 days, so that a device that was away for less than that still learns of it.
+const FORGET_AFTER = 90 * 24 * 60 * 60 * 1000;
+// Saved passwords in the shape the merge works on, whatever a device holds: secrets.js says what that shape is.
+const tidied = p => secretsFrom({ passwords: p }).passwords;
+// A time as a number; one that is missing or broken counts as the oldest there can be.
+const timeOf = t => Number.isFinite(t) ? t : 0;
+// What a copy of the saved passwords holds, whatever the order: each item as the version it is (its id and time) and
+// each deletion (its id and time). forgotten: the deletions the merge forgot for their age, which count for nothing.
+const contents = (p, forgotten) => JSON.stringify([p.items.map(x => JSON.stringify([x.id, timeOf(x.updatedAt)])).sort(),
+  p.gone.filter(g => !forgotten.has(g.id)).map(g => JSON.stringify([g.id, timeOf(g.at)])).sort()]);
+
+// The saved passwords of this device (mine) and of the server's vault (theirs), { items, gone } each or undefined, as
+// one. now: the time it is (the merge does not read the clock itself).
+//   items     the items of both, by id; where both have one, the newer version (updatedAt) wins, and on the same time
+//             the one of this device. This device's items come first, in their order, then the server's.
+//   gone      the deletions of both ({ id, at }), the latest per id. A deletion wins over a version made at or before
+//             its time; a version made later wins, and the deletion goes. Deletions older than 90 days are forgotten.
+// sendBack: the server's copy lacks something of the result (an item, a newer version or a deletion), so the settings
+// have to go up again. gained: this device's copy did. Forgetting an old deletion is no reason for either: every
+// device forgets it in its own time, and counting it would let two devices whose clocks differ send it to and fro.
+// Neither the order of the lists nor two different versions with the same time count either: on a tie each device
+// keeps its own, and counting it would make both send their own for ever.
+export function mergePasswords(mine, theirs, now) {
+  const here = tidied(mine), there = tidied(theirs), items = new Map(), gone = new Map(), forgotten = new Set();
+  for (const x of [...here.items, ...there.items]) { const y = items.get(x.id); if (!y || timeOf(x.updatedAt) > timeOf(y.updatedAt)) items.set(x.id, x); }
+  for (const g of [...here.gone, ...there.gone]) { const h = gone.get(g.id); if (!h || timeOf(g.at) > timeOf(h.at)) gone.set(g.id, g); }
+  for (const [id, g] of gone) {
+    if (items.has(id)) { if (timeOf(items.get(id).updatedAt) <= timeOf(g.at)) items.delete(id); else { gone.delete(id); continue; } }
+    if (now - timeOf(g.at) > FORGET_AFTER) { gone.delete(id); forgotten.add(id); }
+  }
+  const passwords = { items: [...items.values()], gone: [...gone.values()] }, after = contents(passwords, forgotten);
+  return { passwords, sendBack: contents(there, forgotten) !== after, gained: contents(here, forgotten) !== after };
+}
 
 /* ---- The projects ---- */
 
