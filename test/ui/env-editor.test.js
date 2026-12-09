@@ -27,14 +27,16 @@ beforeEach(async () => {
 // Settings › Computer, with its list of environments.
 async function computer() {
   await page.evaluate(() => window.__sl.openSettingsTab('computer'));
-  await page.waitForSelector('#setSandbox .pn-foot');
+  await page.waitForSelector('#sbxNewEnv');
 }
 const row = name => page.locator('#setSandbox .pn-row').filter({ has: page.locator('b', { hasText: new RegExp(`^${name}$`) }) });
+// Edit is under Options for the environment; New environment, From a Git repository and Import under + New.
 async function edit(name) {
-  await row(name).locator('button', { hasText: /^Edit$/ }).click();
+  await row(name).getByRole('button', { name: `Options for ${name}`, exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment');
 }
-async function foot(label) { await page.locator('#setSandbox .pn-foot button', { hasText: new RegExp(`^${label}$`) }).click(); await page.waitForSelector('#editor[open]'); }
+async function foot(label) { await page.click('#sbxNewEnv'); await page.getByRole('menuitem', { name: label, exact: true }).click(); await page.waitForSelector('#editor[open]'); }
 const closed = () => page.waitForFunction(() => !document.getElementById('editor').open);
 const envs = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__sl.S.sandbox.envs || [])));
 const envNamed = async name => (await envs()).find(e => e.name === name);
@@ -50,14 +52,15 @@ const isOpen = id => page.evaluate(x => document.getElementById(x).open, id);
 const focused = () => page.evaluate(() => document.activeElement && document.activeElement.id);
 const question = () => page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent,
   yes: document.getElementById('cfYes').textContent, no: document.getElementById('cfNo').textContent }));
-// What has the focus: a button with the name of the environment of its row, or a field by its id.
+// What has the focus: a button by its name (Options for ARTEX), or with the name of the environment of its row, or a
+// field by its id.
 const focusOn = () => page.evaluate(() => {
   const a = document.activeElement, r = a && a.closest('.pn-row');
-  return !a || a === document.body ? 'nothing' : a.id || a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '');
+  return !a || a === document.body ? 'nothing' : a.getAttribute('aria-label') || a.id || a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '');
 });
 // Settings draws its page again when the editor closes: the focus has to be where it should once that is done.
 async function focusStays(want) {
-  await page.waitForFunction(w => { const a = document.activeElement, r = a && a.closest('.pn-row'); return !!a && a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '') === w; }, want);
+  await page.waitForFunction(w => { const a = document.activeElement, r = a && a.closest('.pn-row'); return !!a && (a.getAttribute('aria-label') || a.textContent + (r ? ' of ' + r.querySelector('b').textContent : '')) === w; }, want);
   await sleep(400);
   assert.equal(await focusOn(), want);
 }
@@ -233,12 +236,13 @@ test('Cancel at Delete “ARTEX”? keeps the editor open with the typed name', 
     assert.equal(await envNamed('ARTEX'), undefined);
     assert.equal(await row('ARTEX').count(), 0);
     await sleep(300);                                              // Settings has drawn the page again for the close
-    await page.evaluate(() => { document.querySelector('#setSandbox .pn-foot').dataset.mark = 'drawn before the sandboxes were removed'; });
+    await page.evaluate(() => { document.querySelector('#sbxNewEnv').dataset.mark = 'drawn before the sandboxes were removed'; });
     release();
-    await page.waitForFunction(() => !document.querySelector('#setSandbox .pn-foot[data-mark]'), null, { timeout: 10000 });
+    await page.waitForFunction(() => !document.querySelector('#sbxNewEnv[data-mark]'), null, { timeout: 10000 });
   } finally { release(); await page.unroute('**/api/sandbox/stop'); }
-  // The one that came with Sleutel can be added again.
-  await page.locator('#setSandbox .pn-foot button', { hasText: /^Add ARTEX again$/ }).click();
+  // The one that came with Sleutel can be added again, from + New.
+  await page.click('#sbxNewEnv');
+  await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
   await toast(/^The ARTEX environment is back$/);
   await row('ARTEX').waitFor();
 });
@@ -269,13 +273,13 @@ test('Terminal and Duplicate with unsaved changes say Save your changes first.',
   assert.equal((await envs()).length, count + 1);
 });
 
-test('over Settings › Computer: Esc asks first, Esc on the question keeps both dialogs, and the focus goes back to Edit', { skip }, async () => {
+test('over Settings › Computer: Esc asks first, Esc on the question keeps both dialogs, and the focus goes back to Options for ARTEX', { skip }, async () => {
   const shown = () => page.evaluate(() => ({ settings: document.getElementById('settings').open, editor: document.getElementById('editor').open, question: document.getElementById('confirm').open }));
   await computer(); await edit('ARTEX');
   // Without a change Esc closes the editor at once, and the editor only.
   await page.keyboard.press('Escape'); await closed();
   assert.deepEqual(await shown(), { settings: true, editor: false, question: false });
-  await focusStays('Edit of ARTEX');
+  await focusStays('Options for ARTEX');
   // With one, Esc asks first; Esc on that question keeps the editor, with what was typed, and Settings under it.
   await edit('ARTEX');
   await page.fill('#ed-name', 'ARTEX changed');
@@ -286,15 +290,15 @@ test('over Settings › Computer: Esc asks first, Esc on the question keeps both
   assert.deepEqual(await shown(), { settings: true, editor: true, question: false });
   assert.equal(await page.inputValue('#ed-name'), 'ARTEX changed');
   assert.equal(await focused(), 'ed-name');
-  // Discard closes the editor alone and keeps nothing; the focus is on Edit of ARTEX again.
+  // Discard closes the editor alone and keeps nothing; the focus is on Options for ARTEX again, where Edit was chosen.
   await page.keyboard.press('Escape'); await page.waitForSelector('#confirm[open]');
   await page.click('#cfYes'); await closed();
   assert.deepEqual(await shown(), { settings: true, editor: false, question: false });
   assert.ok(await envNamed('ARTEX'));
-  await focusStays('Edit of ARTEX');
-  // After Save too, though the list was drawn again while the editor was open; and after New environment, on its button.
+  await focusStays('Options for ARTEX');
+  // After Save too, though the list was drawn again while the editor was open; and after New environment, on + New.
   await edit('ARTEX'); await page.click('#edSave'); await closed();
-  await focusStays('Edit of ARTEX');
+  await focusStays('Options for ARTEX');
   await foot('New environment'); await page.click('#edClose'); await closed();
   await focusStays('New environment');
   assert.deepEqual(await shown(), { settings: true, editor: false, question: false });

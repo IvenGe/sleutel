@@ -1,8 +1,11 @@
 // Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
 import { S } from '../core/settings.js';
-import { saveSettings } from '../core/save.js';
+import { current } from '../core/chats.js';
+import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { toast } from '../ui/toast.js';
 import { refreshPart } from '../ui/settings-pages.js';
+import { saveSetting } from '../ui/settings-save.js';
 import { renderModes } from '../ui/modes.js';
 
 // Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
@@ -96,3 +99,14 @@ export function freeEnvName(name) {
 }
 // After the list of environments changed: keep it, and show it where it is on screen.
 export function envsChanged() { saveSettings(); renderModes(); refreshPart('setSandbox'); }       // the box of sandbox/settings.js
+// 'Use for new chats' (Settings › Computer) sets the environment new chats start in, and nothing else: the computer stays
+// on or off, and the chat that is open stays where it is. A chat that never ran a command follows this choice, so the
+// open one keeps the environment it has now; + › Computer is where a chat moves. el: what Undo gives the focus to.
+export function useForNewChats(id, el) {
+  const c = current(), was = envOfChat(c);
+  if (c && typeof c.envId !== 'string') { c.envId = was ? was.id : ''; saveChats(); }
+  saveSetting({ label: 'Environment for new chats', get: () => S.sandbox.env || '', set: v => { S.sandbox.env = v; renderModes(); }, el }, id);
+  refreshPart('setSandbox');                                                                        // the box of sandbox/settings.js
+  const stays = c && !envGone(c) && envOfChat(c) !== envById(id) ? ` This chat stays in “${envName(envOfChat(c))}”: change it in + › Computer.` : '';
+  toast(`New chats use “${envName(envById(id))}”.${stays}`);
+}

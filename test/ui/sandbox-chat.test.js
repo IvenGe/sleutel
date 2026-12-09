@@ -85,11 +85,24 @@ const toast = re => page.waitForFunction(([s, f]) => { const t = document.getEle
 const pill = () => page.locator('#modes .pill', { hasText: 'Computer' });
 const pillText = () => pill().locator('.pill-text').innerText();
 const button = (name, within = page) => within.getByRole('button', { name, exact: true });
-// Settings › Automation, the part about the sandbox; it has loaded when it says what runs on the server.
+// Settings › Computer, the part about the sandbox; it has loaded when Running now says what runs on the server (aria-busy: it
+// is asking).
 const settings = async () => {
   await menu('Computer', 'Environments, sandboxes and log');
-  await page.waitForFunction(() => /Limits of this server|could not be reached/.test(document.getElementById('setSandbox').innerText), null, { timeout: 20000, polling: 50 });
+  await page.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]'); return !!s && !s.querySelector('.sbx-running[aria-busy]') && !/Loading…/.test(s.innerText); }, null, { timeout: 20000, polling: 50 });
   return page.locator('#setSandbox');
+};
+// A line of the ⋯ menu of a row in Settings › Computer: rowMenu('Default', 'Turn internet off').
+const rowMenu = async (name, line) => {
+  await button('Options for ' + name, page.locator('#setSandbox')).click();
+  await page.getByRole('menuitem', { name: line, exact: true }).click();
+};
+// The lines of that menu, which it closes again.
+const rowMenuLines = async name => {
+  await button('Options for ' + name, page.locator('#setSandbox')).click();
+  const got = await page.locator('.menu [role=menuitem]').allInnerTexts();
+  await page.keyboard.press('Escape');
+  return got;
 };
 const approve = async mode => { await settings(); await page.selectOption('#sbxApprove', mode); await page.click('#setClose'); };
 const question = () => reply().locator('.cmd-ask');
@@ -118,20 +131,32 @@ test('without the computer the model gets no command tool and hears nothing of a
 
 test('the + menu has the computer, and switching it on puts a pill under the message box', { skip }, async () => {
   await menu('Computer');
+  // The switch first, then the terminal and the way to Settings, then the environments to pick from.
   const rows = (await page.locator('.menu button').allInnerTexts()).map(lines);
-  for (const row of ['Computer | Sleutel runs commands in an isolated Linux sandbox', 'Default | A fresh sandbox per chat, in memory · open internet', 'Terminal | Run commands yourself in the sandbox of this chat',
-    'New environment', 'New environment from a Git repository', 'Environments, sandboxes and log']) assert.ok(rows.includes(row), `${row} is not in ${JSON.stringify(rows)}`);
-  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Environment', 'Manage']);
+  assert.deepEqual(rows.slice(0, 5), ['Back', 'Computer | Sleutel runs commands in an isolated Linux sandbox', 'Terminal | Run commands yourself in the sandbox of this chat',
+    'Environments, sandboxes and log | Settings › Computer', 'Default | A fresh sandbox per chat, in memory · open internet'], JSON.stringify(rows));
+  assert.deepEqual(rows.slice(-2), ['New environment', 'New environment from a Git repository'], JSON.stringify(rows));
+  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Environment · for this chat and new chats']);
   assert.equal(await page.locator('.menu .menu-note').innerText(), 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.');
-  assert.equal(await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).locator('.check').count(), 0);
-  await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).click();
+  const on = page.locator('.menu [role=menuitemcheckbox]');
+  assert.equal(lines(await on.innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox');
+  assert.equal(await on.getAttribute('aria-checked'), 'false');
+  await on.click();
   await toast(/^Computer on: Sleutel can run commands in its sandbox$/);
+  // The switch keeps the menu open, with the focus on it.
+  assert.equal(await on.getAttribute('aria-checked'), 'true');
+  assert.equal(await on.evaluate(b => b === document.activeElement), true);
   assert.equal(await pillText(), 'Computer');
   assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox');
+  await page.keyboard.press('Escape');
   await page.click('#attach');
   assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | Default');
   await page.locator('.menu button', { hasText: 'Computer' }).click();
-  assert.equal(await page.locator('.menu button', { hasText: 'Sleutel runs commands' }).locator('.check').count(), 1);
+  assert.equal(await on.getAttribute('aria-checked'), 'true');
+  // The menu opens on the environment of the chat, the one choice of the list.
+  const picked = page.locator('.menu [role=menuitemradio][aria-checked=true]');
+  assert.equal(lines(await picked.innerText()), 'Default | A fresh sandbox per chat, in memory · open internet');
+  assert.equal(await picked.evaluate(b => b === document.activeElement), true);
   await page.keyboard.press('Escape');
 });
 
@@ -438,17 +463,19 @@ test('back in the first chat its own files are still there', { skip }, async () 
 
 test('with the internet turned off in Settings the sandbox has no network, and the model is told so', { skip }, async () => {
   const row = (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' });
-  assert.equal(lines(await row.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Used for new chats | Terminal | Turn internet off');
-  await button('Turn internet off', row).click();
-  await button('Turn internet on', row).waitFor();
-  assert.match(await row.innerText(), /in memory · no network/);
+  assert.equal(lines(await row.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Default for new chats');
+  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet off']);
+  await rowMenu('Default', 'Turn internet off');
+  await row.filter({ hasText: 'in memory · no network' }).waitFor();
+  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet on']);
   await page.click('#setClose');
   await ask('run: ls /sys/class/net');
   assert.equal(runs().pop().body.internet, false);
   assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('lo\n')]);
   assert.ok(told(sent().pop()).includes('\n- It has NO internet access.\n'));
-  await button('Turn internet on', (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' })).click();
-  await button('Turn internet off', page.locator('#setSandbox')).waitFor();
+  await settings();
+  await rowMenu('Default', 'Turn internet on');
+  await page.locator('#setSandbox .pn-row', { hasText: 'in memory · open internet' }).waitFor();
   await page.click('#setClose');
 });
 
@@ -533,7 +560,7 @@ test('of many files the reply offers thirty, and the model hears of fifty', { sk
 const REFUSED = 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.';
 test('with "always" in Settings a command waits for the user, and Run lets it go', { skip }, async () => {
   await settings();
-  assert.deepEqual(await page.locator('#sbxApprove option').allInnerTexts(), ['Never: the model works on its own', 'For commands that send data out or throw kept work away', 'Always: you approve every command']);
+  assert.deepEqual(await page.locator('#sbxApprove option').allInnerTexts(), ['Never: the model works on its own', 'Risky only: commands that send data out or delete kept work', 'Always: you approve every command']);
   assert.equal(await page.inputValue('#sbxApprove'), 'never');
   await page.selectOption('#sbxApprove', 'always');
   await page.click('#setClose');
@@ -556,10 +583,11 @@ test('with "always" in Settings a command waits for the user, and Run lets it go
   await marked.locator('.chat-link').click();
   await question().waitFor();
   assert.equal(await chatId(), id);
-  // 'When to ask…' opens Settings on the page that has the choice; the question waits until it is answered.
+  // 'When to ask…' opens Settings at the choice itself; the question waits until it is answered.
   await button('When to ask…', question()).click();
   const onPage = () => { const t = document.querySelector('#settings[open] #setTabs .set-tab.is-on'); return !!t && t.id === 'tab-computer'; };
   await page.waitForFunction(onPage, null, { polling: 50 });
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxApprove', null, { polling: 50 });
   assert.equal(await page.locator('#sbxApprove').isVisible(), true);
   await page.click('#setClose');
   assert.equal(runs().length, n, 'nothing ran yet');
@@ -594,9 +622,8 @@ test('the question says where the command runs when it is answered, also after a
   assert.equal(await context(), 'Runs in “Default”: open internet · a sandbox for this chat.');
   // Changed in Settings, reached from the question: the question says it as soon as Settings closes.
   await button('When to ask…', question()).click();
-  const row = page.locator('#setSandbox .pn-row', { hasText: 'A fresh sandbox for every chat' });
-  await button('Turn internet off', row).click();
-  await button('Turn internet on', row).waitFor();
+  await rowMenu('Default', 'Turn internet off');
+  await page.locator('#setSandbox .pn-row', { hasText: 'in memory · no network' }).waitFor();
   await page.click('#setClose');
   assert.equal(await context(), 'Runs in “Default”: no network · a sandbox for this chat.');
   // Changed where the question does not see it: Run first says where the command would run now, and runs nothing.
@@ -675,17 +702,31 @@ test('what counts as risky depends on what the sandbox can reach and on what it 
 
 /* ---------------- the sandboxes on the server ---------------- */
 test('Settings lists the sandboxes that run and the limits of the server, and Stop all ends them', { skip }, async () => {
-  const box = await settings(), rows = box.locator('.pn-row', { hasText: 'sandbox of one chat' });
-  // Two chats ran commands; the first of them last did so while the internet was off.
-  const texts = (await rows.allInnerTexts()).map(lines).sort();
-  assert.equal(texts.length, 2);
-  assert.match(texts[0], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · no network · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
-  assert.match(texts[1], /^Default · sandbox of one chat \| running · memory: \d+ of \d+ MB · open internet · last used \d\d:\d\d\s[AP]M \| Setup log \| Remove$/);
+  const box = await settings(), rows = box.locator('.pn-row', { hasText: 'sandbox of “' });
+  // Two chats ran commands; the first of them last did so while the internet was off. A row is named after its chat.
+  const texts = (await rows.allInnerTexts()).map(lines);
+  assert.equal(texts.length, 2, JSON.stringify(texts));
+  const titles = await ui.sl(() => window.__sl.app.chats.map(c => c.title));
+  for (const t of texts) {
+    const m = /^Default · sandbox of “([^”]+)” \| running · memory: \d+ of \d+ MB · (no network|open internet) · last used \d\d:\d\d\s[AP]M \| Open chat$/.exec(t);
+    assert.ok(m && titles.includes(m[1]), t);
+  }
+  assert.deepEqual(texts.map(t => /· (no network|open internet) ·/.exec(t)[1]).sort(), ['no network', 'open internet']);
+  assert.deepEqual(await rowMenuLines(texts[0].split(' | ')[0]), ['Setup log', 'Remove']);
+  assert.equal(await box.locator('.set-section-desc', { hasText: 'At most' }).innerText(), 'At most 3 at a time. A new one replaces the one unused longest: a chat\'s sandbox goes with its files; a shared workspace keeps its files.');
+  // What the server offers is folded away under the list.
+  assert.doesNotMatch(await box.innerText(), /Limits of this server/);
+  await box.locator('summary', { hasText: 'About this server' }).click();
   assert.match(await box.innerText(), /Limits of this server: \d+ sandboxes at a time; per sandbox at most \d+ MB memory, [\d.]+ processors/);
+  // Stop all asks first.
   await button('Stop all', box).click();
+  assert.equal(await page.locator('#cfTitle').innerText(), 'Stop all sandboxes?');
+  assert.equal(await page.locator('#cfText').innerText(), 'Every running sandbox stops. A chat\'s sandbox goes with its files; a shared workspace keeps its files.');
+  await page.click('#cfYes');
   await toast(/^All your sandboxes were stopped\. Shared workspaces keep their files\.$/);
-  await box.locator('.pn-note', { hasText: 'No sandboxes right now. One is made when a command runs.' }).waitFor();
+  await box.locator('.list-empty', { hasText: 'No sandboxes right now. One is made when a command runs.' }).waitFor();
   assert.equal(await rows.count(), 0);
+  assert.equal(await button('Stop all', box).count(), 0, 'with nothing running there is nothing to stop');
   await page.click('#setClose');
 });
 
@@ -783,15 +824,19 @@ test('/environments opens the settings of the sandbox', { skip }, async () => {
 });
 
 test('Remove in Settings takes a sandbox away with its files', { skip }, async () => {
-  const box = await settings(), row = box.locator('.pn-row', { hasText: 'sandbox of one chat' });
+  const box = await settings(), row = box.locator('.pn-row', { hasText: 'sandbox of “' });
   assert.equal(await row.count(), 1);
-  await button('Setup log', row).click();
+  const name = await row.locator('b').first().innerText();
+  await rowMenu(name, 'Setup log');
   await page.locator('#pnBody .pn-note', { hasText: 'This sandbox has no setup or start script, or they wrote nothing.' }).waitFor();
   assert.equal(await page.locator('#pnTitle').innerText(), 'Setup log');
   await page.click('#pnClose');
-  await button('Remove', row).click();
+  // Remove asks first, and says what happens to the chat.
+  await rowMenu(name, 'Remove');
+  assert.deepEqual(await page.locator('#cfTitle, #cfText, #cfYes').allInnerTexts(), ['Remove this sandbox?', 'Its files go. The chat stays and gets a new sandbox at its next command.', 'Remove sandbox']);
+  await page.click('#cfYes');
   await toast(/^The sandbox was removed\.$/);
-  await box.locator('.pn-note', { hasText: 'No sandboxes right now.' }).waitFor();
+  await box.locator('.list-empty', { hasText: 'No sandboxes right now.' }).waitFor();
   await page.click('#setClose');
   await offered().filter({ hasText: 'hand.txt' }).click();           // under the last reply
   await toast(/^This file is no longer in the sandbox/);
@@ -1088,7 +1133,7 @@ for (const [where, env, reason] of NO_SANDBOX) test(`on ${where} the computer ca
     // The model is still offered the tool, with the short hint of a server that says nothing about itself.
     assert.ok(sent()[0].tools.includes('run_command'));
     assert.ok(told(sent()[0]).includes('\n- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.\n'), told(sent()[0]));
-    assert.match(await (await settings()).innerText(), /On the server\s+The sandbox on the server could not be reached\.$/);
+    assert.equal(await (await settings()).locator('section[aria-labelledby="ss-sbxRunning"] .list-empty').innerText(), 'The sandbox computer could not be reached.');
     await page.click('#setClose');
     await menu('Computer', 'Terminal');
     await page.fill('#panel .term-in input', 'echo hi');

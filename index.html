@@ -781,7 +781,18 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 
 /* ==== computer ==== */
-
+/* On a phone a row of these lists takes two lines: its name and what it is over the whole width, its buttons under it,
+   so that the buttons never squeeze the text. */
+@media (max-width:560px){
+  :is(#setSandbox,#setAgents) .set-list .pn-row{grid-template-columns:minmax(0,1fr);grid-template-areas:'main' 'acts';row-gap:6px}
+  :is(#setSandbox,#setAgents) .set-list .pn-acts{justify-content:flex-start}
+}
+/* A note under a list (the key of an agent program), and the fold about the server under the buttons of Running now. */
+.sbx-note{margin:10px 0 0;font-size:13px;line-height:1.45;color:var(--muted);max-width:62ch}
+.sbx-running > .set-more{margin-top:14px}
+/* The action of a section ('+ New', Refresh) stands right of its title and description on a computer, which wrap
+   beside it; on a phone there is no room for both, so it goes under them and never squeezes the title. */
+#setSandbox .set-section-head > div:first-child{flex:1 1 300px;min-width:0}
 
 /* ==== multi-agent ==== */
 

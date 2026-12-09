@@ -1,15 +1,16 @@
 // Agent programs (Settings › Computer): Claude Code, Codex, Gemini CLI and the like on the sandbox computer. The ones
-// its environments bring and the ones Detect finds there, each with a terminal to try it in. What is found is kept with
-// what Detect on Models & keys found (features/services.js).
+// its environments bring and the ones Look for agent programs finds there, each with a terminal to try it in. What is
+// found is kept with what Detect on Models & keys found (features/services.js).
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { pbtn } from '../ui/panel.js';
-import { envName } from './envs.js';
+import { sectionHead, settingList } from '../ui/controls.js';
+import { envById, envName } from './envs.js';
+import { editEnv } from './editor.js';
 import { openTerminal } from './terminal.js';
 import { allHarnesses, detectHarnesses, found } from '../features/services.js';
 
-// Detect here: whether it was asked, is asking, and what it said.
+// Look for agent programs here: whether it was asked, is asking, and what it said.
 const look = { asked: false, busy: false, note: '' };
 const computerOn = () => SYNC.on() && !!(S.sandbox && S.sandbox.on);
 
@@ -22,29 +23,33 @@ async function detect() {
   look.note = computerOn() ? [`Found ${n ? n + ' agent program' + (n > 1 ? 's' : '') : 'no agent program'} on the sandbox computer.`, h.note].filter(Boolean).join(' ') : '';
   repaint();
 }
-function card({ harness: h, env, at }) {
-  const box = el('div', 'svc-card'), top = el('div', 'svc-top'), title = el('span', 'svc-title'), text = el('p', 'svc-text');
-  box.dataset.harness = h.cmd; title.textContent = h.name; top.append(title, pbtn('Open terminal', () => openTerminal(env || null, null), 'btn btn-small'));
-  text.textContent = `${at ? `${at}, ` : ''}on the sandbox computer, environment “${envName(env)}”.${h.example ? ` Try ${h.example} in the terminal; it needs its own key in the variables of the environment.` : ''}`;
-  box.append(top, text);
-  return box;
+// A program, where it is and how to try it. An environment of your own can be edited from its row; the default one has
+// nothing to edit.
+function row({ harness: h, env, at }) {
+  const own = env && envById(env.id);
+  return { key: `${h.cmd}:${env ? env.id : ''}`, name: h.name, data: { harness: h.cmd },
+    detail: [`in environment “${envName(env)}”`, h.example ? `try: ${h.example} in the terminal` : '', at ? `found at ${at}` : ''].filter(Boolean).join(' · '),
+    actions: [{ label: 'Open terminal', run: () => openTerminal(env || null, null) }],
+    menu: own ? [{ label: 'Edit environment', dialog: true, run: () => editEnv(own) }] : [] };
 }
-function none() {
-  const p = el('p', 'svc-text');
-  p.textContent = !SYNC.on() ? 'Agent programs such as Claude Code, Codex or Gemini CLI run on the sandbox computer of your Sleutel server. Open Sleutel through its own web address to use it.'
-    : !computerOn() ? 'Agent programs such as Claude Code, Codex or Gemini CLI run on the sandbox computer. Turn the computer on (+ › Computer), then choose Detect.'
-    : look.asked ? 'No agent program found. Add one to an environment as an npm package, for example @anthropic-ai/claude-code, @openai/codex or @google/gemini-cli, then choose Detect.'
-    : 'Choose Detect to look for agent programs such as Claude Code, Codex or Gemini CLI on the sandbox computer.';
-  return p;
-}
+const empty = () => !SYNC.on() ? 'Agent programs run on the sandbox computer of your Sleutel server. Open Sleutel through its own web address to use them.'
+  : !computerOn() ? 'Agent programs run on the sandbox computer. Turn the computer on above, then choose Look for agent programs.'
+  : look.asked ? 'No agent programs found. Add one to an environment as an npm package, then choose Look for agent programs.'
+  : 'Choose Look for agent programs to see which ones the sandbox computer has.';
 function fillAgents(box) {
+  // The action is drawn anew with its section head; a person who used it keeps the focus on it.
+  const had = document.activeElement && document.activeElement.id === 'agentsDetect';
   box.textContent = '';
-  const list = allHarnesses(), bar = el('div', 'svc-bar'), go = pbtn(look.busy ? 'Detecting…' : 'Detect', detect, 'btn btn-small');
-  go.id = 'agentsDetect'; go.disabled = look.busy; bar.appendChild(go);
+  const list = allHarnesses();
+  sectionHead(box, { count: list.length || (look.asked ? 0 : null),
+    action: { label: look.busy ? 'Looking…' : 'Look for agent programs', id: 'agentsDetect', run: detect } });
   const note = el('p', 'key-status'); note.id = 'agentsFound'; note.setAttribute('role', 'status'); note.textContent = look.note;
-  const cards = el('div', 'svc-cards');
-  if (list.length) cards.append(...list.map(card)); else cards.appendChild(none());
-  box.append(bar, note, cards);
+  box.append(note, settingList({ id: 'setAgents', columns: ['Agent program'], rows: list.map(row), empty: empty(), search: 'Search agent programs' }));
+  if (list.length) {
+    const k = el('p', 'sbx-note'); box.appendChild(k);
+    k.textContent = 'It needs a key of its own, as a variable of the environment; the model can read it, so use a key with a spending limit.';
+  }
+  if (had && $('agentsDetect')) $('agentsDetect').focus();
 }
 const repaint = () => { const b = $('setAgents'); if (b && b.isConnected) fillAgents(b); };
 // Its part of Settings: a box that is filled every time its page is shown.

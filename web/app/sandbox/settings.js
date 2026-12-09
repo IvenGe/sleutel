@@ -1,87 +1,257 @@
-// The Computer page of Settings: environments, what the server offers, and its logs.
-import { el } from '../core/dom.js';
+// Settings › Computer: the switch and when to ask, the environments, and the sandboxes running now with their logs; and
+// the Computer part of Settings › Tools, the same switch with a way to that page.
+import { $, el } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
-import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
-import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs } from './envs.js';
+import { badge, moreFold, sectionHead, selectEl, settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
+import { bindField, saveSetting } from '../ui/settings-save.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
+import { openChat } from '../ui/navigation.js';
+import { renderModes } from '../ui/modes.js';
+import { ARTEX_ENV, envById, envName, envNet, envOfChat, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
 import { envSummary, sbxCall, sbxHas, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
-import { pickEnv } from './menu.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
-import { openTerminal } from './terminal.js';
-import { openSettingsAt, refreshTab } from '../ui/settings-pages.js';
-import { renderModes } from '../ui/modes.js';
+import { openTerminal, termBoxes } from './terminal.js';
 
-/* ---- Settings › Automation ---- */
+/* ---- Settings › Computer ---- */
+// The box draws its own three sections. Its fill runs every time the page is shown or a change is made here, so every
+// change ends with the page drawn again; Running now then asks the server once more what runs. The index of the page
+// keeps the headings it links to, so a section drawn anew takes over the heading of the one it replaces.
 export function fillSandbox(box) {
+  const heads = new Map([...box.querySelectorAll('.set-section-title[id]')].map(h => [h.id, h]));
+  const live = shownRunning && box.contains(shownRunning) ? shownRunning : null;
   box.textContent = '';
-  const p = el('p', 'pn-note'); p.textContent = 'With Computer on (+ menu), the model can run commands in a Linux sandbox on your server: run code, convert files, build and test things. A sandbox cannot reach your server or your files, runs as an ordinary user with limits on memory, processor, processes and disk, and is removed after a while without use.'; box.appendChild(p);
-  if (!SYNC.on()) { const n = el('p', 'pn-note'); n.textContent = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.'; box.appendChild(n); return; }
-  seedEnvs();
-  const mk = (label, checked, fn) => { const l = el('label', 'checkline'), cb = el('input'); cb.type = 'checkbox'; cb.checked = checked; cb.addEventListener('change', () => fn(cb.checked)); l.append(cb, document.createTextNode(' ' + label)); box.appendChild(l); };
-  mk('Use the computer in chats', !!S.sandbox.on, v => { S.sandbox.on = v; saveSettings(); renderModes(); });
-  const ask = el('div', 'field'), al = el('label'), sel = el('select'); al.textContent = 'Ask before a command runs'; al.htmlFor = sel.id = 'sbxApprove';
-  [['never', 'Never: the model works on its own'], ['risky', 'For commands that send data out or throw kept work away'], ['always', 'Always: you approve every command']].forEach(([v, t]) => { const o = el('option'); o.value = v; o.textContent = t; sel.appendChild(o); });
-  sel.value = S.sandbox.approve || 'never'; sel.addEventListener('change', () => { S.sandbox.approve = sel.value; saveSettings(); });
-  const ah = el('p', 'help'); ah.textContent = 'You get the command to read, with Run and Skip. An environment can have its own choice. Whatever you choose, a command can never do more than its sandbox allows.';
-  ask.append(al, sel, ah); box.appendChild(ask);
-
-  const head = el('div', 'set-sub'); head.textContent = 'Environments'; box.appendChild(head);
-  const pe = el('p', 'pn-note'); pe.textContent = 'An environment decides what a sandbox starts with (image, setup script) and what it gets and may reach (memory, disk, network). Pick one in the + menu under Computer; a chat stays in the environment it started in.'; box.appendChild(pe);
-  const forNew = S.sandbox.env || '';
-  const row = (title, sub, acts) => { const r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), a = el('div', 'pn-acts'); b.textContent = title; s.textContent = sub; main.append(b, s); a.append(...acts); r.append(main, a); box.appendChild(r); };
-  const use = id => { if (forNew === id) { const s = el('span', 'pn-on'); s.textContent = 'Used for new chats'; return s; } return pbtn('Use', () => { pickEnv(id); refreshTab(); }); };
-  row('Default', `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, [use(''), pbtn('Terminal', () => openTerminal(null)), pbtn(S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', () => { S.sandbox.internet = !S.sandbox.internet; saveSettings(); refreshTab(); })]);
-  sbxEnvs().forEach(e => row(envName(e), envSummary(e) + (e.approve ? ` · asks ${e.approve === 'always' ? 'before every command' : e.approve === 'risky' ? 'before risky commands' : 'nothing'}` : ''), [use(e.id), pbtn('Terminal', () => openTerminal(e)), pbtn('Edit', () => editEnv(e))]));
-  const foot = el('div', 'pn-foot'); foot.append(pbtn('New environment', () => editEnv(null), 'btn btn-primary'), pbtn('From a Git repository', () => sbxLoad().then(envFromRepo)), pbtn('Import', envImport));
-  // The one that came with Sleutel can be brought back after it was deleted.
-  if (!envById('artex') && (S.sandbox.seeded || {}).artex) foot.appendChild(pbtn('Add ARTEX again', () => { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; const a = ARTEX_ENV(); a.name = freeEnvName(a.name); S.sandbox.envs.push(a); envsChanged(); toast('The ARTEX environment is back'); }));
-  box.appendChild(foot);
-
-  const h2 = el('div', 'set-sub'); h2.textContent = 'On the server'; box.appendChild(h2);
-  const srv = el('div'); box.appendChild(srv); fillSandboxServer(srv);
+  const parts = [computerPart()];
+  if (SYNC.on()) { seedEnvs(); parts.push(envPart(), live ? askAgain(live) : runningPart(box)); }
+  for (const s of parts) {
+    const h = s.querySelector('.set-section-title'), old = heads.get(h.id);
+    if (old && old !== h) { old.replaceChildren(...h.childNodes); h.replaceWith(old); }
+  }
+  box.append(...parts);
 }
-// What the sandbox has in Settings (Computer): a box that draws its own headings, filled by fillSandbox. holds names the
-// fields it draws, so that a way to one of them finds the page.
+// What the sandbox has in Settings › Computer. holds names the fields it draws, so that a way to one of them finds the page.
 export const sandboxSettings = { box: 'setSandbox', holds: ['sbxApprove', /^sbx/], fill: fillSandbox };
-// Its part of Settings › Tools › Computer: the same switch as + › Computer, with a way to this page. What it shows
-// comes later; until then its section is left out.
-export const computerToolSettings = { box: 'setComputerTool' };
 // The / command that opens the page this is on.
 export const environmentsCommand = { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsAt(sandboxSettings.box) };
-async function fillSandboxServer(box) {
-  const note = t => { const p = el('p', 'pn-note'); p.textContent = t; box.appendChild(p); return p; };
-  box.textContent = ''; note('Loading…');
+
+// The one setting that the + menu, the pill, /computer and the switches on Computer and Tools share. Without the server
+// no command can run, so the switch only shows how it stands.
+function computerSwitch(id) {
+  const sw = switchEl({ id, checked: !!S.sandbox.on, disabled: !SYNC.on() });
+  if (SYNC.on()) bindField(sw, { label: 'Use the computer in chats', get: () => !!S.sandbox.on, set: v => { S.sandbox.on = v; renderModes(); } });
+  return sw;
+}
+const ASK = [['never', 'Never: the model works on its own'], ['risky', 'Risky only: commands that send data out or delete kept work'],
+  ['always', 'Always: you approve every command']];
+const ABOUT = 'In a sandbox the model can run code, convert files, and build and test things. A sandbox cannot reach your server or your files, '
+  + 'runs as an ordinary user with limits on memory, processor, processes and disk, and is removed after a while without use. Whatever you choose under '
+  + 'Ask before a command runs, a command can never do more than its sandbox allows.';
+function computerPart() {
+  const sec = settingSection({ id: 'sbxComputer', title: 'Computer' });
+  const on = settingRow({ name: 'Use the computer in chats', control: computerSwitch('sbxOn'),
+    desc: SYNC.on() ? 'The model can run commands in a sandbox on your server. Same as + › Computer.' : 'Needs the Sleutel server.' }).row;
+  on.querySelector('.set-row-text').appendChild(moreFold(ABOUT));
+  sec.appendChild(on);
+  if (!SYNC.on()) return sec;
+  const ask = selectEl({ id: 'sbxApprove', options: ASK });
+  bindField(ask.querySelector('select'), { label: 'Ask before a command runs', get: () => S.sandbox.approve || 'never', set: v => { S.sandbox.approve = v; } });
+  sec.appendChild(settingRow({ name: 'Ask before a command runs', control: ask,
+    desc: 'You read the command, then choose Run or Skip. An environment can have its own rule.' }).row);
+  return sec;
+}
+
+/* ---- environments ---- */
+// A row's ⋯ has an id made from its environment, which the editor finds again when the page is drawn anew, also after a
+// rename, and Undo too.
+const optsId = id => 'sbxOpts-' + (id || 'default');
+const asks = e => e.approve ? ` · asks ${e.approve === 'always' ? 'before every command' : e.approve === 'risky' ? 'before risky commands' : 'nothing'}` : '';
+// A change made here draws the page again, and the control that was used goes with it: its stand-in takes the focus.
+function again(id) { refreshPart(sandboxSettings.box); const n = $(id); if (n) n.focus(); }
+function addArtex() {
+  if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = [];
+  const a = ARTEX_ENV(); a.name = freeEnvName(a.name); S.sandbox.envs.push(a);
+  envsChanged(); toast('The ARTEX environment is back');
+  const n = $('sbxNewEnv'); if (n) n.focus();
+}
+// The internet of the default environment is a setting like any other: saved at once, with Undo in the foot.
+function toggleInternet() {
+  saveSetting({ label: 'Internet in the default environment', get: () => !!S.sandbox.internet, set: v => { S.sandbox.internet = v; renderModes(); },
+    el: { id: optsId('') } }, !S.sandbox.internet);
+  again(optsId(''));
+}
+function envPart() {
+  const envs = sbxEnvs(), forNew = envById(S.sandbox.env || '') ? S.sandbox.env : '';
+  const sec = settingSection({ id: 'sbxEnvs', title: 'Environments', count: envs.length + 1,
+    desc: 'An environment decides what a sandbox starts with and what it may reach. '
+      + 'A chat stays in the environment it started in; pick another for it in + › Computer.',
+    action: { label: '+ New ▾', id: 'sbxNewEnv', ariaLabel: 'New environment', menu: () => [
+      { label: 'New environment', dialog: true, run: () => editEnv(null) },
+      { label: 'From a Git repository', dialog: true, run: () => sbxLoad().then(envFromRepo) },
+      { label: 'Import', dialog: true, run: envImport },
+      // The one that came with Sleutel can be brought back after it was deleted.
+      ...(!envById('artex') && (S.sandbox.seeded || {}).artex ? [{ label: 'Add ARTEX again', run: addArtex }] : []),
+    ] } });
+  // The default for new chats is a badge; another environment offers to become it. The button goes with the change, so
+  // the focus goes to the ⋯ of its row.
+  const use = id => forNew === id ? badge('Default for new chats', 'ok')
+    : { label: 'Use for new chats', run: () => { useForNewChats(id, { id: optsId(id) }); const n = $(optsId(id)); if (n) n.focus(); } };
+  const rows = [
+    { key: 'default', name: 'Default', detail: `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, actions: [use('')],
+      menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(null) },
+        { label: S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', run: toggleInternet }] },
+    ...envs.map(e => ({ key: 'env:' + e.id, name: envName(e), detail: envSummary(e) + asks(e), actions: [use(e.id)],
+      menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(e) }, { label: 'Edit', dialog: true, run: () => editEnv(e) }] })),
+  ];
+  const list = settingList({ id: 'sbxEnvs', columns: ['Environment'], rows, search: 'Search environments' });
+  list.querySelectorAll('.pn-row').forEach((r, i) => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(i ? envs[i - 1].id : ''); });
+  sec.appendChild(list);
+  return sec;
+}
+
+/* ---- running now ---- */
+// The section Running now while Settings stays open. The page is drawn again then (after a sync, a change of an
+// environment, or when it is shown again), and the section stays as it is until the server has answered: no 'Loading…'
+// in between, so the list does not shrink and the page does not jump. Settings opened anew starts from 'Loading…'.
+let shownRunning = null;
+const watched = new WeakSet();
+// The section and its body, which Refresh, Stop and Remove fill again; its head gets the count and the limit.
+function runningPart(box) {
+  const body = el('div', 'sbx-running');
+  const sec = settingSection({ id: 'sbxRunning', title: 'Running now', action: { label: 'Refresh', id: 'sbxRefresh', run: () => fillRunning(body) } });
+  sec.appendChild(body); fillRunning(body);
+  // Settings closed: its open attribute goes at once, while the close event can come after Settings was opened again.
+  const d = box.closest('dialog');
+  if (d && !watched.has(d)) { watched.add(d); new MutationObserver(() => { if (!d.open) shownRunning = null; }).observe(d, { attributeFilter: ['open'] }); }
+  return shownRunning = sec;
+}
+function askAgain(sec) { fillRunning(sec.querySelector(':scope > .sbx-running'), false, true); return sec; }
+// The line under the heading: what the limit of the server means for the sandboxes in the list.
+function describe(body, text) {
+  const words = body.closest('.set-section').querySelector('.set-section-head > div');
+  let d = words.querySelector('.set-section-desc');
+  if (!text) { if (d) d.remove(); return; }
+  if (!d) { d = el('p', 'set-section-desc'); words.appendChild(d); }
+  d.textContent = text;
+}
+// The chat a sandbox belongs to: a reply keeps the sandbox its commands ran in (sandboxBox), the server only its name.
+function owners() {
+  const m = new Map();
+  for (const c of app.chats) for (const msg of c.messages || []) if (msg && msg.sandboxBox) m.set(msg.sandboxBox, c);
+  return m;
+}
+const lost = () => !document.activeElement || document.activeElement === document.body;
+// Asks the server what runs and draws it; aria-busy says it is asking. Only the answer to the last question is drawn. quiet:
+// what the body shows stays until then. A fold someone opened stays open; when the button with the focus goes with the
+// list drawn anew, the focus goes to Refresh.
+const asked = new WeakMap(), refocusing = new WeakSet();
+async function fillRunning(body, refocus, quiet) {
+  const line = t => { const p = el('p', 'list-empty'); p.textContent = t; return p; };
+  const fold = () => body.querySelector(':scope > details.set-more'), n = (asked.get(body) || 0) + 1, wasOpen = !!(fold() && fold().open);
+  asked.set(body, n); body.setAttribute('aria-busy', 'true');
+  if (refocus || body.contains(document.activeElement)) refocusing.add(body);
+  if (!quiet || !body.firstChild) { body.textContent = ''; body.appendChild(line('Loading…')); sectionHead(body, { count: null }); }
   const info = await sbxLoad(true, true);
-  if (!box.isConnected) return;
-  box.textContent = '';
-  if (!info) { note('The sandbox on the server could not be reached.'); return; }
-  if (!sbxNew()) { note('This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.'); box.appendChild(pbtn('Remove my sandboxes', async () => { try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch { toast('The server could not be reached.'); } })); return; }
-  const missing = sbxEnvs().filter(e => !info.images.some(i => i.key === (e.image || 'base')) || !info.nets.includes(e.net || 'none') || ((e.scope === 'shared' || e.storage === 'disk') && !info.storage.includes('disk')) || (envPkgs(e) && !sbxHas('packages')));
-  if (missing.length) note(`${missing.map(e => '“' + envName(e) + '”').join(', ')} cannot run on this server as ${missing.length > 1 ? 'they are' : 'it is'} set up: ${missing.length > 1 ? 'they need' : 'it needs'} an image, a network mode, disk storage or extra packages that this server does not offer. Run install.sh on the server again, or edit the environment.`);
-  const cap = info.limits, list = info.sandboxes || [];
-  const act = async (body, done) => { try { await sbxCall('stop', body); sbxState.clear(); toast(done); } catch (err) { toast(err.message || 'The server could not be reached.'); } if (box.isConnected) fillSandboxServer(box); };
-  if (!list.length) note('No sandboxes right now. One is made when a command runs.');
-  list.forEach(s => {
-    const e = envById(s.env), shared = s.scope === 'shared', r = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), sp = el('span'), acts = el('div', 'pn-acts');
-    b.textContent = `${s.env === 'default' ? 'Default' : e ? envName(e) : 'An environment that was deleted'} · ${shared ? 'shared workspace' : 'sandbox of one chat'}`;
-    sp.textContent = [s.state === 'running' ? (s.busy ? 'running a command' : 'running') : s.state === 'stored' ? 'not running, files kept' : 'stopped', s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : '',
-      s.memMb ? (s.usedMemMb != null ? `memory: ${s.usedMemMb} of ${s.memMb} MB` : `${s.memMb} MB memory`) : '', s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
-      s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
-    main.append(b, sp);
-    if (s.state === 'running') acts.appendChild(pbtn('Setup log', () => openSetupLog(s)));
-    if (shared && s.state !== 'stored') acts.appendChild(pbtn('Stop', () => act({ box: s.box }, 'Stopped. Its files are kept; the next command starts it again.')));
-    if (shared) acts.appendChild(pbtn('Reset', async () => { if (await confirmDialog('Reset this workspace?', 'All files in it are deleted. The next command makes a new one and runs the setup script again.', 'Reset workspace')) act({ box: s.box, wipe: true }, 'The workspace was reset.'); }, 'btn btn-danger'));
-    else acts.appendChild(pbtn('Remove', () => act({ box: s.box, wipe: true }, 'The sandbox was removed.'), 'btn btn-danger'));
-    r.append(main, acts); box.appendChild(r);
-  });
+  if (!body.isConnected || asked.get(body) !== n) return;
+  const opened = fold() ? fold().open : wasOpen;
+  if (body.contains(document.activeElement)) refocusing.add(body);
+  body.removeAttribute('aria-busy'); body.textContent = '';
+  if (info) drawRunning(body, info, opened);
+  else { describe(body, ''); body.appendChild(line('The sandbox computer could not be reached.')); }
+  if (refocusing.has(body) && lost()) { const r = $('sbxRefresh'); if (r) r.focus(); }
+  refocusing.delete(body);
+}
+// The list, the buttons for all sandboxes under it, and what the server offers folded away below them.
+function drawRunning(body, info, opened) {
+  // An older server lists its sandboxes in another way: it gets no rows, only the note in the fold.
+  const cap = info.limits || {}, list = sbxNew() && Array.isArray(info.sandboxes) ? info.sandboxes : [], mine = owners();
+  describe(body, typeof cap.perUser === 'number' ? `At most ${cap.perUser} at a time. A new one replaces the one unused longest: `
+    + 'a chat\'s sandbox goes with its files; a shared workspace keeps its files.' : '');
+  sectionHead(body, { count: list.length || null });
+  body.appendChild(settingList({ id: 'sbxRunning', columns: ['Sandbox'], rows: list.map(s => runningRow(s, mine, body)), search: 'Search sandboxes',
+    empty: sbxNew() ? 'No sandboxes right now. One is made when a command runs.' : '' }));
   const foot = el('div', 'pn-foot');
-  if (list.length) foot.appendChild(pbtn('Stop all', () => act({}, 'All your sandboxes were stopped. Shared workspaces keep their files.')));
-  foot.append(pbtn('Activity log', openSandboxLog), pbtn('Refresh', () => fillSandboxServer(box)));
-  box.appendChild(foot);
-  note(`Limits of this server: ${cap.perUser} sandboxes at a time; per sandbox at most ${cap.memMb} MB memory, ${cap.cpus} processors${cap.diskMb ? ` and ${cap.diskMb} MB disk; ${cap.workspaces} stored workspaces of ${cap.userDiskMb} MB together` : ''}. Images: ${info.images.map(i => i.title).join(', ')}.`).style.marginTop = '12px';
+  if (list.length) foot.appendChild(pbtn('Stop all', () => stopAll(body), 'btn btn-small btn-danger'));
+  foot.appendChild(pbtn('Activity log', openSandboxLog, 'btn btn-small'));
+  body.appendChild(foot);
+  const about = serverFold(info, body, opened); if (about) body.appendChild(about);
+}
+// Stops, removes or resets on the server, then shows the list again. The button that was used is gone with its row, so
+// the focus goes to Refresh.
+async function act(body, what, done) {
+  try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(err.message || 'The server could not be reached.'); }
+  if (body.isConnected) fillRunning(body, true);
+}
+async function stopAll(body) {
+  const what = 'Every running sandbox stops. A chat\'s sandbox goes with its files; a shared workspace keeps its files.';
+  if (await confirmDialog('Stop all sandboxes?', what, 'Stop all'))
+    act(body, {}, 'All your sandboxes were stopped. Shared workspaces keep their files.');
+}
+function runningRow(s, mine, body) {
+  const e = envById(s.env), shared = s.scope === 'shared', chat = !shared && mine.get(s.box);
+  const where = !s.env || s.env === 'default' ? 'Default' : e ? envName(e) : 'An environment that was deleted';
+  const terminal = !shared && !chat && termBoxes.has(s.box);
+  const kind = shared ? 'shared workspace' : chat ? `sandbox of “${chat.title || 'a chat'}”` : terminal ? 'terminal sandbox' : 'sandbox of one chat';
+  const name = `${where} · ${kind}`;
+  const detail = [s.state === 'running' ? (s.busy ? 'running a command' : 'running') : s.state === 'stored' ? 'not running, files kept' : 'stopped',
+    s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : '',
+    s.memMb ? (s.usedMemMb != null ? `memory: ${s.usedMemMb} of ${s.memMb} MB` : `${s.memMb} MB memory`) : '',
+    s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
+    s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
+  const actions = [], menu = [];
+  if (chat) actions.push({ label: 'Open chat', run: () => { $('settings').close(); openChat(chat.id); } });
+  if (shared && s.state !== 'stored') actions.push({ label: 'Stop', run: async () => {
+    if (await confirmDialog('Stop this workspace?', 'What runs in it stops. Its files are kept; the next command starts it again.', 'Stop workspace'))
+      act(body, { box: s.box }, 'Stopped. Its files are kept; the next command starts it again.');
+  } });
+  if (s.state === 'running') menu.push({ label: 'Setup log', dialog: true, run: () => openSetupLog(s) });
+  if (shared) menu.push({ label: 'Reset', danger: true, run: async () => {
+    const what = 'All files in it are deleted. The next command makes a new one and runs the setup script again.';
+    if (await confirmDialog('Reset this workspace?', what, 'Reset workspace'))
+      act(body, { box: s.box, wipe: true }, 'The workspace was reset.');
+  } });
+  else menu.push({ label: 'Remove', danger: true, run: async () => {
+    const after = terminal ? 'The terminal gets a new sandbox at its next command.' : 'The chat stays and gets a new sandbox at its next command.';
+    if (await confirmDialog('Remove this sandbox?', 'Its files go. ' + after, 'Remove sandbox'))
+      act(body, { box: s.box, wipe: true }, 'The sandbox was removed.');
+  } });
+  return { key: s.box, name, detail, actions, menu };
+}
+// What the server offers and the notes about it, folded under the list; open when it warns of something, or was opened.
+function serverFold(info, body, opened) {
+  const box = el('div'), note = t => { const p = el('p'); p.textContent = t; box.appendChild(p); return p; };
+  let warns = false;
+  if (!sbxNew()) {
+    warns = true;
+    note('This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.');
+    const b = pbtn('Remove my sandboxes', async () => {
+      try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch { toast('The server could not be reached.'); }
+      if (body.isConnected) fillRunning(body, true);
+    }, 'btn btn-small');
+    b.style.marginTop = '8px'; box.appendChild(b);
+  } else {
+    const missing = sbxEnvs().filter(e => !info.images.some(i => i.key === (e.image || 'base')) || !(info.nets || []).includes(e.net || 'none')
+      || ((e.scope === 'shared' || e.storage === 'disk') && !(info.storage || []).includes('disk')) || (envPkgs(e) && !sbxHas('packages')));
+    if (missing.length) {
+      const more = missing.length > 1; warns = true;
+      const names = missing.map(e => '“' + envName(e) + '”').join(', ');
+      note(`${names} cannot run on this server as ${more ? 'they are' : 'it is'} set up: ${more ? 'they need' : 'it needs'} an image, a network mode, `
+        + 'disk storage or extra packages that this server does not offer. Run install.sh on the server again, or edit the environment.');
+    }
+    const cap = info.limits || {};
+    const limits = [typeof cap.perUser === 'number' ? `${cap.perUser} sandboxes at a time` : '',
+      cap.memMb ? `per sandbox at most ${cap.memMb} MB memory, ${cap.cpus} processors${cap.diskMb ? ` and ${cap.diskMb} MB disk` : ''}` : '',
+      cap.diskMb && cap.workspaces ? `${cap.workspaces} stored workspaces of ${cap.userDiskMb} MB together` : ''].filter(Boolean);
+    const images = info.images.map(i => i.title).join(', ');
+    const said = [limits.length ? `Limits of this server: ${limits.join('; ')}.` : '', images ? `Images: ${images}.` : ''].filter(Boolean);
+    if (said.length) note(said.join(' '));
+  }
+  if (!box.childNodes.length) return null;
+  const fold = moreFold(box, 'About this server'); fold.open = warns || !!opened;
+  return fold;
 }
 function openSetupLog(s) {
   const show = (text, state) => openPanel('Setup log', b => {
@@ -109,3 +279,14 @@ async function openSandboxLog() {
   fill(null);
   try { fill(await SYNC.api('GET', '/sandbox/audit')); } catch { fill(null, 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.'); }
 }
+
+/* ---- Settings › Tools › Computer ---- */
+// The same switch as on the Computer page and in + › Computer, the environment new chats use, and a way to that page.
+function fillComputerTool(box) {
+  box.textContent = '';
+  const manage = { label: 'Manage', run: () => openSettingsAt(sandboxSettings.box) };
+  const desc = SYNC.on() ? `The model can run commands in a sandbox on your server; new chats use “${envName(envOfChat(null))}”. Same as + › Computer.`
+    : 'Needs the Sleutel server.';
+  box.appendChild(settingRow({ name: 'Use the computer in chats', control: [computerSwitch('computerToolOn'), manage], desc }).row);
+}
+export const computerToolSettings = { box: 'setComputerTool', fill: fillComputerTool };

@@ -36,21 +36,23 @@ export const computerPill = ({ chat }) => {
     title: !SYNC.on() ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}`,
     remove() { S.sandbox.on = false; saveSettings(); renderModes(); } };
 };
-// The environments are a pick-one list, so the menu opens on the current choice, not on Back. It asks with focus, not
-// pick, because its Computer line is a switch that still passes checked: pick would make that line a choice.
+// The Computer menu: its switch first, then what is used most (the terminal, the way to Settings), then the environments.
+// They are a pick-one list that counts for this chat and for new chats, so the menu opens on the current choice. The
+// switch draws the menu again, which keeps it open with the focus on that line.
 export function openComputerMenu() {
   seedEnvs(); sbxLoad();
-  const cur = envOfChat(current());
+  const chat = current(), cur = envOfChat(chat);
   subMenu([
-    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, checked: !!S.sandbox.on, run: () => toggleSandbox() },
-    { heading: 'Environment' },
-    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(current()), run: () => pickEnv('') },
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on: !!S.sandbox.on,
+      run: () => { toggleSandbox(); openComputerMenu(); } },
+    { label: 'Terminal', sub: chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, dialog: true,
+      run: () => openTerminal(cur, chat) },
+    // setSandbox is the box of sandbox/settings.js.
+    { label: 'Environments, sandboxes and log', sub: 'Settings › Computer', icon: I.gear, dialog: true, run: () => openSettingsAt('setSandbox') },
+    { heading: 'Environment · for this chat and new chats' },
+    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(chat), run: () => pickEnv('') },
     ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
-    { heading: 'Manage' },
-    { label: 'Terminal', sub: current() ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, run: () => openTerminal(cur, current()) },
-    { label: 'New environment', icon: I.plus, run: () => editEnv(null) },
-    { label: 'New environment from a Git repository', icon: I.plus, run: () => sbxLoad().then(envFromRepo) },
-    { label: 'Environments, sandboxes and log', icon: I.gear, run: () => openSettingsAt('setSandbox') },     // the box of sandbox/settings.js
-  ], { focus: 'checked',
-    note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
+    { label: 'New environment', icon: I.plus, dialog: true, run: () => editEnv(null) },
+    { label: 'New environment from a Git repository', icon: I.plus, dialog: true, run: () => sbxLoad().then(envFromRepo) },
+  ], { pick: true, note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
 }

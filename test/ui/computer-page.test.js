@@ -1,34 +1,86 @@
 'use strict';
-// Settings › Computer: the sandbox computer and its environments, and the agent programs on it (sandbox/agents.js);
-// Scheduled tasks and Shared links have pages of their own. The sandbox computer is played with page.route where a test
-// says so. With a Sleutel of its own (see lib.js):
+// Settings › Computer: the switch and when to ask, the environments, the sandboxes that run now (sandbox/settings.js)
+// and the agent programs on the sandbox computer (sandbox/agents.js); its part of Settings › Tools; Scheduled tasks and
+// Shared links have pages of their own. The sandbox computer is played with page.route: what the server says runs, and
+// what a command gives. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/computer-page.test.js
-const { test, before, after } = require('node:test');
+const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
 
 let app, ui, page;
-before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
+// The sandbox computer as the server describes it: what it offers, its limits, and the sandboxes of this person.
+const OFFERS = { ok: true, images: [{ key: 'base', title: 'Base' }, { key: 'dev', title: 'Development' }], nets: ['none', 'limited', 'open'], storage: ['memory', 'disk'],
+  features: ['workdir', 'usage', 'stop', 'packages'], defaults: { memMb: 768, cpus: 1, pids: 256, diskMb: 2048, idleMin: 30 },
+  limits: { memMb: 768, cpus: 1, pids: 512, diskMb: 2048, userDiskMb: 4096, workspaces: 3, idleMin: 240, perUser: 3, commandSec: 600, jobMin: 60, setupMin: 30, packages: 40, buildMin: 30 } };
+const RUNNING = more => ({ scope: 'chat', env: 'default', state: 'running', net: 'open', memMb: 768, usedMemMb: 12, busy: false, lastUse: Date.now(), setup: 'none', ...more });
+// What /api/sandbox/status answers from now on: an object, or a status code for a server that fails.
+async function playStatus(answer) {
+  await page.unroute('**/api/sandbox/status');
+  await page.route('**/api/sandbox/status', r => r.fulfill(typeof answer === 'number' ? { status: answer, contentType: 'application/json', body: '{"error":"no answer"}' }
+    : { status: 200, contentType: 'application/json', body: JSON.stringify(answer) }));
+}
+before(async () => {
+  app = await stack(); ui = await open(app, { context: { locale: 'en-US' } }); page = ui.page;
+  // Chats keep their first words as their name, so that a test can find them.
+  await ui.sl(() => { window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+  await playStatus({ ...OFFERS, sandboxes: [] });
+});
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+// A test that failed halfway leaves nothing open for the next one.
+beforeEach(async () => {
+  if (page) await page.evaluate(() => {
+    if (document.getElementById('confirm').open) document.getElementById('cfNo').click();
+    for (const id of ['editor', 'panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); }
+  });
+});
 
 const S = (fn, arg) => ui.sl(fn, arg);
 const closeSettings = () => page.evaluate(() => { const d = document.querySelector('#settings'); if (d.open) d.close(); });
+const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
+const button = (name, within = page) => within.getByRole('button', { name, exact: true });
+const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
+const focusName = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a.getAttribute('aria-label') || a.id || a.textContent; });
+const question = () => page.locator('#cfTitle, #cfText, #cfYes').allInnerTexts();
+// Settings › Computer, once Running now has heard from the server (aria-busy: it is asking).
+async function computer() {
+  await S(() => window.__sl.openSettingsTab('computer'));
+  await page.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]'); return !!s && !s.querySelector('.sbx-running[aria-busy]') && !/Loading…/.test(s.innerText); }, null, { timeout: 20000, polling: 50 });
+}
+const running = () => page.locator('#setSandbox section[aria-labelledby="ss-sbxRunning"]');
+const rowOf = key => page.locator(`#setSandbox .pn-row[data-key="${key}"]`);
+// The ⋯ of a row in Settings › Computer: its lines (the menu is closed again), or one of them chosen.
+async function optionsOf(name) {
+  await button('Options for ' + name, page.locator('#setSandbox')).click();
+  const got = await page.locator('.menu [role=menuitem]').allInnerTexts();
+  await page.keyboard.press('Escape');
+  return got;
+}
+async function option(name, line) { await button('Options for ' + name, page.locator('#setSandbox')).click(); await page.getByRole('menuitem', { name: line, exact: true }).click(); }
 
-test('Harnesses: what an environment brings and what Detect finds on the sandbox computer, each with a terminal', async () => {
+test('Agent programs: what an environment brings and what Look for agent programs finds on the sandbox computer, each with a terminal', async () => {
   await S(() => { const s = window.__sl.S.sandbox; s.on = true; s.envs = [...(s.envs || []), { id: 'agents', name: 'Agents', image: 'base', npm: ['@anthropic-ai/claude-code@2'] }]; window.__sl.saveSettings(); });
   // The sandbox computer is played here: it answers the look for agent programs with one.
   await page.route('**/api/sandbox/run', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stdout: 'codex /usr/local/bin/codex\n', stderr: '', exit: 0 }) }));
+  const row = cmd => page.locator(`#setAgents [data-harness="${cmd}"]`);
   try {
     await S(() => window.__sl.openSettingsTab('computer')); await page.waitForSelector('#setAgents [data-harness]');
-    assert.equal(await page.textContent('#ss-setAgents'), 'Agent programs');
+    assert.equal(await page.textContent('#ss-setAgents'), 'Agent programs (1)');
     assert.deepEqual(await page.$$eval('#setAgents [data-harness]', c => c.map(x => x.dataset.harness)), ['claude']);
-    assert.match(await page.locator('#setAgents [data-harness="claude"]').textContent(), /Claude Code.*on the sandbox computer, environment “Agents”/);
+    assert.equal(lines(await row('claude').innerText()), 'Claude Code | in environment “Agents” · try: claude -p "Say hello" in the terminal | Open terminal');
+    assert.equal(await page.locator('#setAgents .sbx-note').innerText(), 'It needs a key of its own, as a variable of the environment; the model can read it, so use a key with a spending limit.');
+    // An environment of one's own is edited from the row of its program.
+    await button('Options for Claude Code', row('claude')).click();
+    assert.deepEqual(await page.locator('.menu [role=menuitem]').allInnerTexts(), ['Edit environment']);
+    await page.keyboard.press('Escape');
     await page.click('#agentsDetect');
     await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
     assert.equal(await page.textContent('#agentsFound'), 'Found 2 agent programs on the sandbox computer.');
+    assert.equal(await page.textContent('#ss-setAgents'), 'Agent programs (2)');
     assert.deepEqual(await page.$$eval('#setAgents [data-harness]', c => c.map(x => x.dataset.harness)), ['codex', 'claude']);
-    assert.match(await page.locator('#setAgents [data-harness="codex"]').textContent(), /\/usr\/local\/bin\/codex, on the sandbox computer, environment “Default”\. Try codex exec "Say hello"/);
-    await page.locator('#setAgents [data-harness="codex"] button', { hasText: 'Open terminal' }).click();
+    assert.equal(lines(await row('codex').innerText()), 'Codex CLI | in environment “Default” · try: codex exec "Say hello" in the terminal · found at /usr/local/bin/codex | Open terminal');
+    assert.equal(await row('codex').locator('.row-menu').count(), 0, 'the default environment has nothing to edit');
+    await button('Open terminal', row('codex')).click();
     await page.waitForSelector('#panel[open]');
     assert.match(await page.locator('#panel').textContent(), /Terminal · Default/);
     await page.evaluate(() => document.querySelector('#panel').close());
@@ -40,24 +92,325 @@ test('Harnesses: what an environment brings and what Detect finds on the sandbox
 });
 
 test('Computer and Scheduled tasks are two pages, and Shared links is on Data controls', async () => {
-  // The page that is shown: the group it stands under in the rail, its title, and per section in sight its heading and
-  // the boxes and blocks in it.
+  // The page that is shown: the group it stands under in the rail, its title, and per section in sight its heading
+  // (without the count after it) and the boxes and blocks in it.
   const shown = () => page.evaluate(() => {
     const sec = document.querySelector('#settings .set-sec:not([hidden])');
     let group = document.getElementById('tab-' + sec.dataset.tab).previousElementSibling;
     while (group && !group.matches('.set-group')) group = group.previousElementSibling;
+    const title = t => [...t.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
     return [group.textContent, sec.querySelector('h3').textContent, ...[...sec.querySelectorAll(':scope > .set-section, :scope > .set-plain')].filter(s => !s.hidden).map(s => {
       const t = s.querySelector(':scope > .set-section-head .set-section-title');
-      return (t ? t.textContent + ': ' : '') + [...s.querySelectorAll(':scope > .set-box, :scope > [data-part]')].map(n => n.id || n.dataset.part).join(', ');
+      return (t ? title(t) + ': ' : '') + [...s.querySelectorAll(':scope > .set-box, :scope > [data-part]')].map(n => n.id || n.dataset.part).join(', ');
     })];
   });
   try {
     await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
     await page.click('#tab-computer'); await page.waitForSelector('#setSandbox > *');
     assert.deepEqual(await shown(), ['Automation', 'Computer', 'setSandbox', 'Agent programs: setAgents']);
+    // The box of the sandbox draws three sections of its own.
+    assert.deepEqual(await page.$$eval('#setSandbox > section .set-section-title', h => h.map(x => x.id)), ['ss-sbxComputer', 'ss-sbxEnvs', 'ss-sbxRunning']);
     await page.click('#tab-tasks');
     assert.deepEqual(await shown(), ['Automation', 'Scheduled tasks', 'Tasks: setTasks']);
     await page.click('#tab-data');
     assert.deepEqual(await shown(), ['Data & privacy', 'Data controls', 'Shared links: setShares', 'Your chats: exportBtn']);
   } finally { await closeSettings(); }
 });
+
+test('Use for new chats only sets where new chats start: the open chat stays in its environment, and the computer stays off', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs(); Object.assign(sl.S.sandbox, { on: false, env: '', internet: true }); sl.saveSettings(); sl.renderModes(); });
+  await ui.say('a chat that stays where it is'); await ui.reply();
+  const where = () => S(() => { const sl = window.__sl, e = sl.envOfChat(sl.current()); return { forNew: sl.S.sandbox.env, on: !!sl.S.sandbox.on, chat: e ? e.name : 'Default' }; });
+  const dflt = rowOf('default'), artex = rowOf('env:artex');
+  try {
+    await computer();
+    assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Default for new chats');
+    assert.equal(lines(await artex.innerText()), 'ARTEX | Development image · limited network · one workspace for all chats, kept on disk | Use for new chats');
+    await button('Use for new chats', artex).click();
+    await toast(/^New chats use “ARTEX”\. This chat stays in “Default”: change it in \+ › Computer\.$/);
+    assert.deepEqual(await where(), { forNew: 'artex', on: false, chat: 'Default' });
+    assert.equal(lines(await artex.innerText()), 'ARTEX | Development image · limited network · one workspace for all chats, kept on disk | Default for new chats');
+    assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Use for new chats');
+    // The button went with the change, so the focus is on the options of its row; the foot offers Undo.
+    assert.equal(await focusName(), 'Options for ARTEX');
+    assert.equal(await page.locator('#setFootNote').innerText(), 'Saved: Environment for new chats');
+    await page.click('#setUndo');
+    assert.deepEqual(await where(), { forNew: '', on: false, chat: 'Default' });
+    assert.match(lines(await dflt.innerText()), /\| Default for new chats$/);
+    assert.equal(await focusName(), 'Options for ARTEX');
+    // Once more: a new chat starts in ARTEX, and the chat of before is still in Default.
+    await button('Use for new chats', artex).click();
+    await closeSettings();
+    await page.click('#newChat');
+    assert.deepEqual(await where(), { forNew: 'artex', on: false, chat: 'ARTEX' });
+    await page.locator('#chatList .chat-item', { hasText: 'a chat that stays where it is' }).click();
+    assert.deepEqual(await where(), { forNew: 'artex', on: false, chat: 'Default' });
+  } finally {
+    await closeSettings();
+    await S(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  }
+});
+
+test('an environment row has its other actions under Options for its name, and + New has the ways to add one', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.internet = true; sl.saveSettings(); });
+  try {
+    await computer();
+    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet off']);
+    assert.deepEqual(await optionsOf('ARTEX'), ['Terminal', 'Edit']);
+    // The internet of the default environment is saved at once, with Undo; the focus stays on the options of the row.
+    await option('Default', 'Turn internet off');
+    await rowOf('default').filter({ hasText: 'in memory · no network' }).waitFor();
+    assert.equal(await focusName(), 'Options for Default');
+    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet on']);
+    assert.equal(await page.locator('#setFootNote').innerText(), 'Saved: Internet in the default environment');
+    await page.click('#setUndo');
+    await rowOf('default').filter({ hasText: 'in memory · open internet' }).waitFor();
+    assert.equal(await focusName(), 'Options for Default');
+    // + New is a menu with the ways to add an environment.
+    const add = page.locator('#sbxNewEnv');
+    assert.deepEqual([await add.getAttribute('aria-label'), await add.getAttribute('aria-haspopup'), await add.innerText()], ['New environment', 'menu', 'New']);
+    await add.click();
+    assert.deepEqual(await page.locator('.menu [role=menuitem]').allInnerTexts(), ['New environment', 'From a Git repository', 'Import']);
+    await page.keyboard.press('Escape');
+    // Edit opens the editor; when it closes, the focus is on the options of the row again.
+    await option('ARTEX', 'Edit');
+    await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('editor').open);
+    await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Options for ARTEX', null, { timeout: 5000 });
+    // ARTEX, once deleted, is added again from + New.
+    await S(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'artex'); sl.saveSettings(); return sl.refreshPart('setSandbox'); });
+    assert.equal(await rowOf('env:artex').count(), 0);
+    await add.click();
+    assert.deepEqual(await page.locator('.menu [role=menuitem]').allInnerTexts(), ['New environment', 'From a Git repository', 'Import', 'Add ARTEX again']);
+    await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
+    await toast(/^The ARTEX environment is back$/);
+    await rowOf('env:artex').waitFor();
+    assert.equal(await focusName(), 'New environment');
+  } finally { await closeSettings(); }
+});
+
+test('Running now names each sandbox after its chat, the terminal or its workspace, and Stop, Remove and Stop all ask first', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs();
+    sl.S.sandbox.envs = [...sl.S.sandbox.envs.filter(e => e.id !== 'equiet'), { id: 'equiet', name: 'Quiet room', image: 'base', scope: 'shared', storage: 'disk', diskMb: 512, net: 'none' }]; sl.saveSettings(); });
+  // A chat whose reply ran in sbx-chat, and a sandbox the terminal ran in without a chat.
+  await ui.say('a chat with a sandbox'); await ui.reply();
+  const chat = await S(() => { const c = window.__sl.current(); c.messages[c.messages.length - 1].sandboxBox = 'sbx-chat'; return { id: c.id, title: c.title }; });
+  await S(async () => (await import('/app/sandbox/terminal.js')).termBoxes.add('sbx-term'));
+  await page.click('#newChat');
+  // Besides: the workspace of Quiet room, a sandbox this page knows nothing of, and the kept files of a deleted environment.
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-chat' }), RUNNING({ box: 'sbx-term', net: 'none' }), RUNNING({ box: 'sbx-quiet', env: 'equiet', scope: 'shared', net: 'none', diskMb: 512, usedMb: 3 }),
+    RUNNING({ box: 'sbx-other' }), { box: 'sbx-gone', env: 'egone', scope: 'chat', state: 'stored', diskMb: 1024 }] });
+  const stops = [];
+  await page.route('**/api/sandbox/stop', r => { stops.push(r.request().postDataJSON()); r.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+  try {
+    await computer();
+    assert.equal(await page.textContent('#ss-sbxRunning'), 'Running now (5)');
+    assert.equal(await running().locator('.set-section-desc').innerText(), 'At most 3 at a time. A new one replaces the one unused longest: a chat\'s sandbox goes with its files; a shared workspace keeps its files.');
+    const rows = (await running().locator('.pn-row').allInnerTexts()).map(lines), time = '\\d\\d:\\d\\d\\s[AP]M';
+    const want = [`Default · sandbox of “${chat.title}” \\| running · memory: 12 of 768 MB · open internet · last used ${time} \\| Open chat`,
+      `Default · terminal sandbox \\| running · memory: 12 of 768 MB · no network · last used ${time}`,
+      `Quiet room · shared workspace \\| running · memory: 12 of 768 MB · disk: 3 of 512 MB · no network · last used ${time} \\| Stop`,
+      `Default · sandbox of one chat \\| running · memory: 12 of 768 MB · open internet · last used ${time}`,
+      'An environment that was deleted · sandbox of one chat \\| not running, files kept · disk: 1024 MB'];
+    assert.equal(rows.length, want.length, JSON.stringify(rows));
+    rows.forEach((r, i) => assert.match(r, new RegExp('^' + want[i].replace(/[()]/g, '\\$&') + '$'), r));
+    assert.deepEqual(await optionsOf(`Default · sandbox of “${chat.title}”`), ['Setup log', 'Remove']);
+    assert.deepEqual(await optionsOf('Quiet room · shared workspace'), ['Setup log', 'Reset']);
+    assert.deepEqual(await optionsOf('An environment that was deleted · sandbox of one chat'), ['Remove']);
+    // What the server offers is folded away under the list, with the buttons for all sandboxes above it.
+    assert.deepEqual(await running().locator('.pn-foot button').allInnerTexts(), ['Stop all', 'Activity log']);
+    const fold = running().locator('details.set-more');
+    assert.equal(await fold.evaluate(d => d.open), false);
+    await fold.locator('summary', { hasText: 'About this server' }).click();
+    assert.equal(await fold.locator('p').innerText(), 'Limits of this server: 3 sandboxes at a time; per sandbox at most 768 MB memory, 1 processors and 2048 MB disk; 3 stored workspaces of 4096 MB together. Images: Base, Development.');
+    // Remove of the sandbox of the terminal says what happens to it; Cancel leaves it.
+    await option('Default · terminal sandbox', 'Remove');
+    assert.deepEqual(await question(), ['Remove this sandbox?', 'Its files go. The terminal gets a new sandbox at its next command.', 'Remove sandbox']);
+    await page.click('#cfNo');
+    // Remove of the sandbox of a chat: the chat stays.
+    await option(`Default · sandbox of “${chat.title}”`, 'Remove');
+    assert.deepEqual(await question(), ['Remove this sandbox?', 'Its files go. The chat stays and gets a new sandbox at its next command.', 'Remove sandbox']);
+    await page.click('#cfYes');
+    await toast(/^The sandbox was removed\.$/);
+    // The list is drawn again; the button that was used went with it, so the focus is on Refresh. The fold that was
+    // opened stays open.
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxRefresh', null, { timeout: 5000 });
+    assert.equal(await fold.evaluate(d => d.open), true);
+    // Stop of a workspace keeps its files.
+    await button('Stop', running().locator('.pn-row[data-key="sbx-quiet"]')).click();
+    assert.deepEqual(await question(), ['Stop this workspace?', 'What runs in it stops. Its files are kept; the next command starts it again.', 'Stop workspace']);
+    await page.click('#cfYes');
+    await toast(/^Stopped\. Its files are kept; the next command starts it again\.$/);
+    // Stop all.
+    await button('Stop all', running()).click();
+    assert.deepEqual(await question(), ['Stop all sandboxes?', 'Every running sandbox stops. A chat\'s sandbox goes with its files; a shared workspace keeps its files.', 'Stop all']);
+    await page.click('#cfYes');
+    await toast(/^All your sandboxes were stopped\. Shared workspaces keep their files\.$/);
+    assert.deepEqual(stops, [{ box: 'sbx-chat', wipe: true }, { box: 'sbx-quiet' }, {}]);
+    // Open chat closes Settings and opens that chat.
+    await computer();
+    await button('Open chat', running()).click();
+    await page.waitForFunction(() => !document.getElementById('settings').open);
+    assert.equal(await S(() => window.__sl.current().id), chat.id);
+  } finally {
+    await page.unroute('**/api/sandbox/stop');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
+test('Running now says when it is loading, when the server cannot be reached, when nothing runs, and what an older server lacks', async () => {
+  let release = () => {};
+  try {
+    await computer();
+    const empty = () => running().locator('.list-empty').innerText();
+    assert.equal(await empty(), 'No sandboxes right now. One is made when a command runs.');
+    assert.equal(await page.textContent('#ss-sbxRunning'), 'Running now');
+    assert.deepEqual(await running().locator('.pn-foot button').allInnerTexts(), ['Activity log'], 'with nothing running there is nothing to stop');
+    // While the server is asked.
+    const held = new Promise(r => { release = r; });
+    await page.unroute('**/api/sandbox/status');
+    await page.route('**/api/sandbox/status', async r => { await held; await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"no answer"}' }); });
+    await button('Refresh', page.locator('#setSandbox')).click();
+    assert.equal(await empty(), 'Loading…');
+    release();
+    await page.waitForFunction(() => /could not be reached/.test(document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]').innerText));
+    assert.equal(await empty(), 'The sandbox computer could not be reached.');
+    assert.equal(await running().locator('.set-section-desc').count(), 0);
+    // An environment this server cannot run: the fold about the server opens by itself and says why.
+    await playStatus({ ...OFFERS, images: [{ key: 'base', title: 'Base' }], sandboxes: [] });
+    await button('Refresh', page.locator('#setSandbox')).click();
+    await running().locator('details.set-more[open]').waitFor();
+    assert.match(await running().locator('details.set-more').innerText(), /^About this server\s+“ARTEX” cannot run on this server as it is set up: it needs an image, a network mode, disk storage or extra packages that this server does not offer\. Run install\.sh on the server again, or edit the environment\./);
+    // An older server: no list, but a note and a way to remove what it runs.
+    await playStatus({ ok: true, sandboxes: [RUNNING({ box: 'sbx-old' })] });
+    await button('Refresh', page.locator('#setSandbox')).click();
+    await page.waitForFunction(() => /older sandbox/.test(document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]').innerText));
+    assert.equal(await running().locator('.pn-row').count(), 0);
+    assert.equal(await running().locator('details.set-more').evaluate(d => d.open), true);
+    assert.equal(await running().locator('details.set-more p').innerText(), 'This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.');
+    assert.equal(await button('Remove my sandboxes', running()).count(), 1);
+  } finally {
+    release();
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
+test('Running now keeps its list while the page is drawn again with Settings open, and says it is loading when Settings opens anew', async () => {
+  let release = () => {};
+  // From now on the server answers once release() is called.
+  const hold = async answer => {
+    const held = new Promise(r => { release = r; });
+    await page.unroute('**/api/sandbox/status');
+    await page.route('**/api/sandbox/status', async r => { await held; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) }); });
+  };
+  try {
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+    await computer();
+    assert.equal(await page.textContent('#ss-sbxRunning'), 'Running now (1)');
+    // Drawn again (after a sync, say): the list stays as it is until the server has answered.
+    await hold({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' }), RUNNING({ box: 'sbx-two' })] });
+    await S(() => window.__sl.refreshPart('setSandbox'));
+    assert.equal(await running().locator('.sbx-running').getAttribute('aria-busy'), 'true');
+    assert.equal(await page.textContent('#ss-sbxRunning'), 'Running now (1)');
+    assert.deepEqual(await running().locator('.pn-row').evaluateAll(r => r.map(x => x.dataset.key)), ['sbx-one']);
+    release();
+    await rowOf('sbx-two').waitFor();
+    assert.equal(await page.textContent('#ss-sbxRunning'), 'Running now (2)');
+    assert.equal(await running().locator('.sbx-running').getAttribute('aria-busy'), null);
+    // Settings closed and opened again: it says it is loading until the server has answered.
+    await closeSettings();
+    await hold({ ...OFFERS, sandboxes: [] });
+    await S(() => window.__sl.openSettingsTab('computer'));
+    assert.equal(await running().locator('.list-empty').innerText(), 'Loading…');
+    assert.equal(await running().locator('.pn-row').count(), 0);
+    release();
+    await computer();
+    assert.equal(await running().locator('.list-empty').innerText(), 'No sandboxes right now. One is made when a command runs.');
+  } finally {
+    release();
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
+test('the terminal of a sandbox of its own says it counts as one of the 3, and its sandbox is listed as the terminal sandbox', async () => {
+  await page.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ box: 'sbx-own-terminal', stdout: 'hi\n', stderr: '', exit: 0 }) }));
+  try {
+    await computer();
+    await option('Default', 'Terminal');
+    await page.waitForSelector('#panel[open]');
+    await page.waitForFunction(() => /It counts as one of your 3 sandboxes\./.test(document.querySelector('#pnBody .pn-note').textContent));
+    assert.equal(await page.locator('#pnBody .pn-note').first().innerText(), 'You are in a sandbox of its own, for trying things out in the default environment. It counts as one of your 3 sandboxes. What you run is in the activity log, like the commands of the model. A command may take 90 seconds; start longer work with “job start NAME COMMAND”.');
+    await page.fill('#panel .term-in input', 'echo hi'); await page.press('#panel .term-in input', 'Enter');
+    await page.waitForFunction(() => /\nhi\n/.test(document.querySelector('#pnBody .term-out').textContent));
+    await page.click('#pnClose');
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-own-terminal' })] });
+    await button('Refresh', page.locator('#setSandbox')).click();
+    await running().locator('.pn-row', { hasText: 'Default · terminal sandbox' }).waitFor();
+  } finally {
+    await page.unroute('**/api/sandbox/run');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
+test('on a phone a row of these lists takes two lines: its name and what it is over the whole width, its buttons under it', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs(); sl.saveSettings(); });
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-quiet', env: 'equiet', scope: 'shared', net: 'none', diskMb: 512, usedMb: 3 }), RUNNING({ box: 'sbx-other' })] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  try {
+    await computer();
+    const rows = await page.evaluate(() => [...document.querySelectorAll('#setSandbox .set-list .pn-row')].map(r => {
+      const m = r.querySelector('.pn-main').getBoundingClientRect(), a = r.querySelector('.pn-acts').getBoundingClientRect(), b = r.querySelector('.pn-main b');
+      return { name: b.textContent, wide: Math.round(m.width), under: a.top >= m.bottom - 1, lines: b.getBoundingClientRect().height / parseFloat(getComputedStyle(b).fontSize) };
+    }));
+    assert.ok(rows.length >= 4, JSON.stringify(rows));
+    for (const r of rows) {
+      assert.ok(r.under, `${r.name}: its buttons are under its text`);
+      assert.ok(r.wide >= 300, `${r.name}: its text has the width of the row (${r.wide}px)`);
+      assert.ok(r.lines < 4, `${r.name}: its name takes ${r.lines} em, not a letter per line`);
+    }
+  } finally {
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+});
+
+test('the index of the page still leads to its sections after the page was drawn again', async () => {
+  const marked = async () => [...new Set(await page.$$eval('#settings .set-index a.is-here', a => a.map(x => x.textContent)))];
+  try {
+    await computer();
+    await S(() => window.__sl.refreshPart('setSandbox'));
+    assert.deepEqual(await marked(), ['Computer']);
+    await page.locator('#settings .set-index a:visible', { hasText: 'Environments' }).click();
+    const off = await page.evaluate(() => document.getElementById('ss-sbxEnvs').closest('.set-section').getBoundingClientRect().top - document.getElementById('setBody').getBoundingClientRect().top);
+    assert.ok(off >= 0 && off < 120, `Environments is at the top of the page (${off}px)`);
+    assert.deepEqual(await marked(), ['Environments']);
+  } finally { await closeSettings(); }
+});
+
+test('Tools › Computer has the same switch, says where new chats run, and Manage leads to the Computer page', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs(); Object.assign(sl.S.sandbox, { on: false, env: '' }); sl.saveSettings(); sl.renderModes(); });
+  const part = page.locator('#setComputerTool'), on = page.locator('#computerToolOn');
+  try {
+    await S(() => window.__sl.openSettingsTab('tools'));
+    assert.equal(await page.textContent('#ss-setComputerTool'), 'Computer');
+    assert.equal(lines(await part.innerText()), 'Use the computer in chats | The model can run commands in a sandbox on your server; new chats use “Default”. Same as + › Computer. | Manage');
+    assert.equal(await on.isChecked(), false);
+    await on.check();
+    assert.equal(await S(() => window.__sl.S.sandbox.on), true);
+    await page.locator('#modes .pill', { hasText: 'Computer' }).waitFor();
+    assert.equal(await page.locator('#setFootNote').innerText(), 'Saved: Use the computer in chats');
+    await page.click('#setUndo');
+    assert.equal(await S(() => window.__sl.S.sandbox.on), false);
+    assert.equal(await on.isChecked(), false);
+    await button('Manage', part).click();
+    await page.waitForFunction(() => document.querySelector('#setTabs .set-tab.is-on').id === 'tab-computer' && document.getElementById('setSandbox').contains(document.activeElement));
+  } finally { await closeSettings(); }
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -168,7 +168,7 @@ test('Settings: the pages in their groups and what stands on each', async () => 
     ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
     ['AI › {key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
       '## Add a service: .field #keyBlocks #key-anthropic, #setServices', '## On this computer (Sleutel has one local model; add other servers by their address.): .field #fLocal #check-local, #setFound', foot],
-    ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
+    ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Computer: #setComputerTool', foot],
     ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
     ['AI › {coin} Usage & costs', 'Usage & costs: What your use of the AI services costs, by estimate.', '#setUsage', foot],
     ['Automation › {terminal} Computer', 'Computer: The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.', '#setSandbox', '## Agent programs: #setAgents', foot],

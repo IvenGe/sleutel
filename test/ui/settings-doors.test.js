@@ -178,10 +178,11 @@ test('after an environment edit or a task\'s Run, its rows repaint on their new 
   assert.ok(!(await rows()).includes('Garden project'), 'a part on another page does not fill this page again');
   await ui.sl(() => window.__sl.refreshPart('setSandbox'));
   await page.waitForFunction(() => [...document.querySelectorAll('#setSandbox .pn-row .pn-main b')].some(b => b.textContent === 'Garden project'));
-  // Through the editor: Edit, a new name, Save environment.
+  // Through the editor: Options › Edit, a new name, Save environment.
   if (app.sandbox) {
     const row = page.locator('#setSandbox .pn-row').filter({ hasText: 'Garden project' });
-    await row.locator('button', { hasText: 'Edit' }).click(); await page.waitForSelector('#editor[open]');
+    await row.getByRole('button', { name: 'Options for Garden project', exact: true }).click(); await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await page.waitForSelector('#editor[open]');
     await page.fill('#ed-name', 'Garden website'); await page.click('#edSave');
     await page.waitForFunction(() => [...document.querySelectorAll('#setSandbox .pn-row .pn-main b')].some(b => b.textContent === 'Garden website'), null, { timeout: 10000 });
     assert.equal((await where()).page, 'computer');

@@ -6,13 +6,16 @@ import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
 import { envGone, envName, envOfChat, envSpec } from './envs.js';
-import { sbxCall, sbxHas } from './api.js';
+import { sbxCall, sbxHas, sbxInfo, sbxLoad } from './api.js';
 import { sandboxFilesEl, sbxPause } from './tool.js';
 
 /* ---- a terminal of your own ---- */
 // The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
 // With a chat it is the sandbox of that chat; without one, a sandbox for trying things (or the shared workspace).
 const termHistory = [];
+// The sandboxes the terminal ran in without a chat, so that Settings › Computer can name them: the server only knows
+// them by a name made from the account, the environment and the session. Until the page is loaded again.
+export const termBoxes = new Set();
 // The / command: the terminal in the sandbox of the open chat.
 export const terminalCommand = { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: ({ chat }) => openTerminal(envOfChat(chat), chat) };
 export function openTerminal(e, chat) {
@@ -22,7 +25,17 @@ export function openTerminal(e, chat) {
   let busy = null, at = termHistory.length, draft = '';
   openPanel(`Terminal · ${envName(e)}`, b => {
     const note = el('p', 'pn-note'), out = el('pre', 'pn-log term-out'), form = el('form', 'term-in'), sign = el('span'), inp = el('input', 'input'), go = pbtn('Run', ev => { if (busy) { ev.preventDefault(); busy.abort(); } }, 'btn btn-primary'), state = el('p', 'pn-note term-state'), files = el('div');
-    note.textContent = `${shared ? `You are in the workspace that all chats in “${envName(e)}” share.` : chat ? 'You are in the sandbox of the chat that is open.' : `You are in a sandbox of its own, for trying things out in the ${e ? `environment “${envName(e)}”` : 'default environment'}.`} What you run is in the activity log, like the commands of the model. A command may take 90 seconds; start longer work with “job start NAME COMMAND”.`;
+    // A sandbox of its own counts towards the sandboxes a person may have at a time; the server says how many that is.
+    const says = () => {
+      const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
+      const where = shared ? `You are in the workspace that all chats in “${envName(e)}” share.` : chat ? 'You are in the sandbox of the chat that is open.'
+        : `You are in a sandbox of its own, for trying things out in the ${e ? `environment “${envName(e)}”` : 'default environment'}.`
+          + (typeof most === 'number' ? ` It counts as one of your ${most} sandboxes.` : '');
+      return `${where} What you run is in the activity log, like the commands of the model. `
+        + 'A command may take 90 seconds; start longer work with “job start NAME COMMAND”.';
+    };
+    note.textContent = says();
+    if (!shared && !chat) sbxLoad().then(() => { if (note.isConnected) note.textContent = says(); });
     out.tabIndex = 0; out.setAttribute('role', 'log'); out.setAttribute('aria-label', 'Output of your commands');
     sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
     state.setAttribute('role', 'status');
@@ -41,6 +54,7 @@ export function openTerminal(e, chat) {
           if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
           if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
         }
+        if (!chat && r.box) termBoxes.add(r.box);
         const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
         if (r.setup === 'failed') {
           print(String(r.log || '').trim() + '\n');
