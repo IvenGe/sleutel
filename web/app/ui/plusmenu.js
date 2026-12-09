@@ -35,7 +35,7 @@ export function openPillMenu(find, why, run) {
 // to the menu given as back when it is opened from a menu of its own. It opens on Back, unless it is a pick-one list
 // (pick), which opens on the current choice, or its feature asks for another focus.
 export function subMenu(items, opts = {}, back = openPlusMenu) {
-  const from = pill, at = from && from.find();
+  const from = pill, at = from && from.find(), again = from && !at ? running : null;
   if (!at) pill = null;
   const why = at && from.why ? { intro: from.why + (opts.intro ? ' ' + opts.intro : '') } : {};
   const onClose = () => {
@@ -43,5 +43,16 @@ export function subMenu(items, opts = {}, back = openPlusMenu) {
     // A line that switches something closes the menu and opens it again at once; only a menu that stays closed forgets.
     if (at) queueMicrotask(() => { if (pill === from && !(menuEl && menuEl._anchor === from.find())) pill = null; });
   };
-  openMenu(at || $('attach'), [{ label: 'Back', icon: I.back, run: back }, ...items], { focus: opts.pick ? 'checked' : 'first', ...opts, ...why, onClose });
+  let k = 0;
+  const lines = [{ label: 'Back', icon: I.back, run: back }, ...items].map(it => it.heading ? it : runs(it, k++));
+  openMenu(at || $('attach'), lines, { focus: opts.pick ? 'checked' : 'first', ...opts, ...why, onClose });
+  // The line that turned its pill off keeps the focus in the menu drawn again at the + button, as it would at the pill.
+  const b = again && menuEl && menuEl.querySelectorAll(':scope > button')[again.k];
+  if (b && lines.filter(it => !it.heading)[again.k].label === again.label) b.focus();
+}
+// The line of such a menu that runs now, by its place among the lines and its label. When it switches its feature off,
+// the pill is gone, so the menu is drawn again at the + button: there the line is known by these two.
+let running = null;
+function runs(it, k) {
+  return { ...it, run: () => { const was = running; running = { k, label: it.label }; try { it.run(); } finally { running = was; } } };
 }

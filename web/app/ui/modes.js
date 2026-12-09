@@ -4,6 +4,7 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { nowOpen } from './navigation.js';
 import { openPillMenu } from './plusmenu.js';
+import { toast } from './toast.js';
 
 // Which pills there are is not known here. main.js hands over pairs [maker, entry], in the order of the pills. A maker
 // gets what is open now and gives nothing, one pill or a list of them. A pill is { text, off, title, remove }, and may
@@ -17,19 +18,28 @@ const sized = (svg, s) => svg.replace(/width="\d+" height="\d+"/, `width="${s}" 
 // The pills on the screen, by key. Drawing them again keeps the element of a pill that stays, so that a menu opened
 // from it stays next to it, with the focus on the line that was used, and a pill with the focus keeps it.
 let shown = new Map();
+// The text of a pill, by what it does: 'menu' opens the menu of its line; 'why' is the text of a greyed pill without a
+// menu, which says why it is greyed when it is pressed, as a touch screen shows no tooltip; 'plain' does nothing.
+function textOf(kind, r) {
+  if (kind === 'plain') return el('span', 'pill-text');
+  const t = el('button', 'pill-text'); t.type = 'button';
+  if (kind === 'menu') {
+    t.setAttribute('aria-haspopup', 'menu');
+    t.addEventListener('click', () => openPillMenu(() => (shown.get(r.key) === r && r.w.isConnected ? r.t : null), r.p.off ? r.p.title || '' : '', r.line.run));
+  } else t.addEventListener('click', () => toast(r.p.title));
+  return t;
+}
 function drawPill(key, p, line) {
   let r = shown.get(key);
-  if (!r || r.opens !== !!line) {
-    r = { opens: !!line, w: el('span'), t: el(line ? 'button' : 'span', 'pill-text'), x: el('button', 'pill-x', sized(I.x, 12)) };
+  if (!r) {
+    r = { key, w: el('span'), x: el('button', 'pill-x', sized(I.x, 12)) };
     const me = r;
     r.x.type = 'button'; r.x.addEventListener('click', () => me.p.remove());
-    if (line) {
-      r.t.type = 'button'; r.t.setAttribute('aria-haspopup', 'menu');
-      r.t.addEventListener('click', () => openPillMenu(() => (shown.get(key) === me && me.w.isConnected ? me.t : null), me.p.off ? me.p.title || '' : '', me.line.run));
-    }
-    r.w.append(r.t, r.x);
+    r.w.append(r.x);
   }
   r.p = p; r.line = line;
+  const kind = line ? 'menu' : p.off && p.title ? 'why' : 'plain';
+  if (r.kind !== kind) { const t = textOf(kind, r); if (r.t) r.t.replaceWith(t); else r.w.prepend(t); r.t = t; r.kind = kind; }
   r.w.className = 'pill' + (p.off ? ' is-off' : '');
   if (p.title) r.w.title = p.title; else r.w.removeAttribute('title');
   const icon = p.icon || (line && line.icon);
@@ -50,7 +60,19 @@ export function renderModes() {
   });
   shown = next;
   // Only what changed is moved: an element taken out of the page and put back would lose the focus.
-  const want = [...next.values()].map(r => r.w);
-  for (const n of [...box.children]) if (!want.includes(n)) n.remove();
+  const want = [...next.values()].map(r => r.w), old = [...box.children];
+  const lost = old.find(n => !want.includes(n) && n.contains(document.activeElement));
+  if (lost) handOn(lost, old, want);
+  for (const n of old) if (!want.includes(n)) n.remove();
   want.forEach((w, k) => { if (box.children[k] !== w) box.insertBefore(w, box.children[k] || null); });
+}
+// A pill that goes while it has the focus (its cross was pressed, or its menu turned it off) hands the focus on before it
+// goes, to the same part of the pill after it, or else of the one before it; left alone, the focus would fall to the top
+// of the page. With no pill left, the keyboard goes on in the message box; after a click or a tap the focus is let go
+// instead, so that a phone does not open its keyboard.
+function handOn(lost, old, want) {
+  const a = document.activeElement, part = a.classList.contains('pill-x') ? 'button.pill-x' : 'button.pill-text', i = old.indexOf(lost);
+  const to = old.slice(i + 1).find(n => want.includes(n)) || old.slice(0, i).reverse().find(n => want.includes(n));
+  const target = to ? to.querySelector(part) || to.querySelector('button') : a.matches(':focus-visible') ? $('input') : null;
+  if (target) target.focus({ preventScroll: true });
 }

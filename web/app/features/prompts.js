@@ -9,6 +9,7 @@ import { autosize } from '../ui/composer.js';
 import { openEditor } from '../ui/editor.js';
 import { actButton } from '../ui/message.js';
 import { subMenu } from '../ui/plusmenu.js';
+import { kb } from '../ui/shortcuts.js';
 
 if (!Array.isArray(S.prompts)) S.prompts = [
   { id: uid(), name: 'summarize', text: 'Summarize the following text in at most 5 clear points:\n\n{{text}}' },
@@ -80,10 +81,11 @@ function usePrompt(p) {
     onSave: v => { const by = {}; fields.forEach(f => { by[f] = v[idOf(f)]; }); inp.value = fill(by) + after; autosize(); setTimeout(() => inp.focus()); } });
 }
 // The hint under the message box on the start screen (the page shows it only there). Only a pointer that can hover comes
-// with a keyboard, mostly, so only then does it name the key that shows the shortcuts.
+// with a keyboard, mostly, so only then does it name the key that shows the shortcuts: the one that works from the message
+// box, where the focus is on that screen (? there is only a question mark), written as the list of shortcuts writes it.
 function paintStartHint(fine) {
   const h = $('startHint'); if (!h) return;
-  h.textContent = 'Type / for your prompts and commands.' + (fine.matches ? ' Press ? for shortcuts.' : ''); h.hidden = false;
+  h.textContent = 'Type / for your prompts and commands.' + (fine.matches ? ` Press ${kb('Ctrl+/')} for shortcuts.` : ''); h.hidden = false;
 }
 // The list lives on the message box. It follows what is typed there, takes the arrow keys, Enter, Tab and Esc while it is
 // open, and closes a moment after the box loses the focus, unless the focus went to the list itself.
