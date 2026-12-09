@@ -38,6 +38,8 @@ const settings = ui => ui.sl(() => window.__sl.openSettingsTab('models'));
 const closeSettings = ui => ui.sl(() => document.getElementById('settings').close());
 const check = async (ui, p) => { await ui.page.click('#check-' + p); await ui.page.waitForFunction(id => !/^Checking/.test(document.getElementById(id).textContent) && document.getElementById(id).textContent, 'status-' + p, { timeout: 20000 }); return ui.page.locator('#status-' + p).innerText(); };
 const answer = async ui => ui.reply(null, 30000);
+// A key field of Models & keys, by the label it shows.
+const keyField = (ui, name) => ui.page.getByLabel(`${name} API key`, { exact: true });
 const lastSent = app => app.model.requests.filter(r => r.stream).pop();
 
 test('a server with the hand-made /anthropic/ block: Claude is included through that block, as before', async () => {
@@ -52,7 +54,7 @@ test('a server with the hand-made /anthropic/ block: Claude is included through 
   assert.equal(r.path, '/anthropic/v1/messages'); assert.equal(r.headers['x-api-key'], 'included');
   assert.ok(seen.includes('POST /anthropic/v1/messages'));
   await settings(ui);
-  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'optional — a key is already included');
+  assert.equal(await keyField(ui, 'Anthropic').getAttribute('placeholder'), 'optional — a key is already included');
   assert.match(await ui.page.locator('#keyBlocks').innerText(), /Included for everyone on this site\. Leave this empty unless you want your own key\./);
   assert.equal(await check(ui, 'anthropic'), 'Included key works.');
   await closeSettings(ui);
@@ -71,7 +73,7 @@ test('a person with a key of their own: Claude is called at api.anthropic.com it
   const seen = watch(ui);
   // The key is typed into Settings and checked there, which saves it; Done closes Settings.
   await settings(ui);
-  await ui.page.fill('#key-anthropic', 'sk-ant-own-key-for-tests');
+  await keyField(ui, 'Anthropic').fill('sk-ant-own-key-for-tests');
   assert.equal(await check(ui, 'anthropic'), 'Key works and is saved. 2 models available.');
   await ui.page.waitForFunction(() => window.__sl.S.keys.anthropic === 'sk-ant-own-key-for-tests');
   await ui.page.click('#setSave');
@@ -136,7 +138,7 @@ test('a server with neither road: Claude needs a key like every other service, a
   assert.doesNotMatch(await readable(ui), /included/i);
   await settings(ui);
   assert.doesNotMatch(await readable(ui), /included/i);
-  assert.equal(await ui.page.getAttribute('#key-anthropic', 'placeholder'), 'sk-ant-…');
+  assert.equal(await keyField(ui, 'Anthropic').getAttribute('placeholder'), 'sk-ant-…');
   assert.equal(await ui.page.locator('#check-anthropic').innerText(), 'Check key');
   assert.equal(await check(ui, 'anthropic'), 'Paste a key first.');
   await closeSettings(ui);
@@ -148,8 +150,8 @@ test('a server with neither road: Claude needs a key like every other service, a
   assert.deepEqual(app.model.requests, []);
   // With a key of another service, that service is chosen, not Claude; the model menu offers to add an Anthropic key.
   await settings(ui);
-  await ui.page.fill('#key-openai', 'sk-test-openai');
-  await ui.page.press('#key-openai', 'Enter');                      // Enter checks the key, then saves it
+  await keyField(ui, 'OpenAI').fill('sk-test-openai');
+  await keyField(ui, 'OpenAI').press('Enter');                      // Enter checks the key, then saves it
   await ui.page.waitForFunction(() => window.__sl.S.provider === 'openai', null, { timeout: 15000 });
   await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'OpenAI key saved');

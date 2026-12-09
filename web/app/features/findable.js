@@ -1,12 +1,13 @@
-// What "Found on this computer" in Settings (features/services.js) knows before it asks anything: the services that are
-// added with one key, the model servers Detect looks for, and the agent programs ("harnesses") it knows. Data and plain
-// functions only, so that they can be checked without a browser (test/unit/services.test.js).
+// What Models & keys in Settings (features/services.js) knows before it asks anything: the services that are added with
+// one key, the model servers Detect looks for, which addresses are on this computer, and the agent programs
+// ("harnesses") it knows. Data and plain functions only, so that they can be checked without a browser
+// (test/unit/services.test.js).
 
-// Services that are added with one key. A card with a model adds that model of the service to the menu.
+// Services that are added under "Add a service" with one key (their name, what they bring and where a key is got are
+// in core/providers.js). A service with a model adds that model to the menu: the one it comes with.
 export const CARDS = [
-  { id: 'gemini', title: 'Gemini (Google AI Studio)', text: 'Gemini: paste a free key from Google AI Studio', link: 'https://aistudio.google.com/apikey', service: 'gemini' },
-  { id: 'kimi', title: 'Kimi K3.1 Pro (OpenRouter)', text: 'Kimi K3.1 Pro through OpenRouter: paste your OpenRouter key', link: 'https://openrouter.ai/settings/keys', service: 'openrouter',
-    model: { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' } },
+  { id: 'gemini', service: 'gemini' },
+  { id: 'openrouter', service: 'openrouter', model: { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' } },
 ];
 
 // Model servers that run on a computer of their own, at the port they use unless told otherwise. sure: nothing else
@@ -19,6 +20,13 @@ export const LOCAL_SERVERS = [
   { name: 'KoboldCpp', port: 5001, sure: true, opening: 'Start KoboldCpp so that it lets this page connect.' },
   { name: 'llama.cpp or LocalAI', port: 8080 }, { name: 'vLLM', port: 8000 }, { name: 'text-generation-webui', port: 5000 },
 ];
+// Whether an address (as typed, or as core/providers.js addressOf makes it) is on this computer: localhost, 127.x.x.x,
+// [::1], 0.0.0.0 or a name that ends in .local. A server there can be the local model, which is free and private.
+export function onThisComputer(address) {
+  const v = String(address || '').trim(); if (!v) return false;
+  let host; try { host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : 'http://' + v).hostname.toLowerCase(); } catch { return false; }
+  return host === 'localhost' || host.endsWith('.localhost') || /^127(\.\d{1,3}){3}$/.test(host) || host === '[::1]' || host === '0.0.0.0' || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.local$/.test(host);
+}
 // The ids of the models a server lists (GET /v1/models), whatever else the answer holds.
 export const modelIdsOf = j => (j && Array.isArray(j.data) ? j.data : []).map(m => m && m.id).filter(x => typeof x === 'string' && x !== '');
 
