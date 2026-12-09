@@ -13,7 +13,7 @@ import { newChat } from './navigation.js';
 
 /* ---- keyboard shortcuts ---- */
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
+export const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
 const SHORTCUTS = [
   ['Ctrl+Shift+O', 'New chat'],
   ['Ctrl+K', 'Search chats'],

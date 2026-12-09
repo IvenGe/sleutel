@@ -54,16 +54,16 @@ async function deleteProject(pr) {
   saveProjects(); saveChats(); renderAll(); toast('Project deleted'); return true;
 }
 // The line of the + menu that opens the list of projects. It names the project the open chat is in.
-export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I.folder, right: project ? project.name : '', run: openProjectMenu });
+export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I.folder, right: project ? project.name : '', menu: true, run: openProjectMenu });
 // The project of the open chat as a pill. Its cross takes the chat out of the project, and everything is painted again
 // because the list at the side follows the project too.
-export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
+export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Take out of ${project.name}`, remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
 export function openProjectMenu() {
   const c = current(), activeId = c ? c.projectId : app.draftProject || app.filterProject;
   const assign = id => { if (c) { if (id) c.projectId = id; else delete c.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; } renderAll(); };
   subMenu([
     ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { assign(pr.id); toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
     ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(null) }] : []),
-    { label: 'New project', icon: I.plus, run: () => editProject(null, pr => assign(pr.id)) },
+    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(pr.id)) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true });
 }

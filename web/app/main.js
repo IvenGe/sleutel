@@ -113,13 +113,17 @@ on('claude-route-known', ensureModel);
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([
-  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry] },
-  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry] },
-  { heading: 'Web', entries: [researchEntry, readLinksEntry, webSearchEntry] },
+  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry] },
+  { heading: 'Project', entries: [projectEntry, projectFilesEntry] },
+  { heading: 'Web', entries: [webSearchEntry, researchEntry, readLinksEntry] },
+  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, computerEntry] },
+  { heading: 'Modes', entries: [planEntry, councilEntry, compareEntry, saveTokensEntry, maskEntry] },
   { heading: ' ', entries: [settingsEntry] },
 ], toolsNote);
-// The pills above the message box, in the order they stand in.
-setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comparePill, maskPill, webPill, skillPills, connectorPills]);
+// The pills above the message box, in the order they stand in, each with the line of the + menu whose menu it opens
+// (null: none).
+setPills([[projectPill, projectEntry], [webPill, null], [skillPills, skillsEntry], [connectorPills, connectorsEntry], [computerPill, computerEntry], [planPill, planEntry],
+  [councilPill, councilEntry], [comparePill, compareEntry], [saveTokensPill, saveTokensEntry], [maskPill, maskEntry]]);
 // The / commands, in the order of the list that opens in the message box.
 setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, privateCommand, planCommand, agentsCommand, canvasCommand, diagramCommand, imageCommand, slidesCommand, costsCommand,
   memoryCommand, compareCommand, filesCommand, tasksCommand, shareCommand, computerCommand, environmentsCommand, terminalCommand]);

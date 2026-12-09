@@ -497,13 +497,19 @@ test('labels are given from the menu, tidied, and shown with the chat and above 
   assert.ok(chips.includes('#food') && chips.includes('#green-things'), chips.join(' '));
   assert.deepEqual(chips, [...chips].sort((a, b) => a.localeCompare(b)));
   await menu('Olives');
-  assert.equal((await ui.page.locator('.menu button').nth(2).innerText()).replace(/\s+/g, ' ').trim(), 'Labels food, green-things');
+  // Labels opens a dialog, so it has no arrow; the labels of the chat are its second line.
+  const line = ui.page.locator('.menu button').nth(2);
+  assert.deepEqual(await line.evaluate(b => [b.querySelector('span').firstChild.textContent, b.querySelector('.menu-sub').textContent, b.getAttribute('aria-haspopup'), !!b.querySelector('.right')]),
+    ['Labels', 'food, green-things', 'dialog', false]);
   await choose('Labels');
   assert.equal(await ui.page.inputValue('#ed-labels'), 'food, green-things');
   await ui.page.fill('#ed-labels', Array.from({ length: 14 }, (_, i) => 'l' + i).join(',')); await ui.page.click('#edSave');   // no more than twelve
   assert.equal(await link('Olives').locator('.chat-tags').innerText(), Array.from({ length: 12 }, (_, i) => '#l' + i).join(' '));
   await stored(s => s.chats.some(c => c.title === 'Olives' && (c.labels || []).length === 12), 'the labels');
   await label('Olives', '');
+  await menu('Olives');
+  assert.equal(await ui.page.locator('.menu button').nth(2).locator('.menu-sub').count(), 0, 'a chat without labels has no second line under Labels');
+  await ui.page.keyboard.press('Escape');
 });
 
 test('choosing a label above the list shows only the chats with that label', async () => {
@@ -663,7 +669,10 @@ test('the instructions of a project go to the model with every message, after th
 
 test('a chat is put into a project from the + menu, and taken out again', async () => {
   await project('Shed'); await chat('Spades');
-  await ui.page.click('#attach'); await choose('Add to project');
+  await ui.page.click('#attach');
+  const heads = await ui.page.locator('.menu .menu-head').allInnerTexts(), all = await entries();
+  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Add to project') - 1], 'Prompts and commands');   // Project is the group after the first one
+  await choose('Add to project');
   const list = await entries();
   assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project');
   assert.ok(list.includes('Shed') && !list.includes('Remove from project'), list.join(', '));
@@ -676,7 +685,7 @@ test('a chat is put into a project from the + menu, and taken out again', async 
   await choose('Remove from project');
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await ui.page.click('#attach'); await choose('Add to project'); await choose('Shed');
-  await ui.page.click('#modes [aria-label="Turn off Shed"]');       // the cross next to the name of the project does the same
+  await ui.page.click('#modes [aria-label="Take out of Shed"]');    // the cross next to the name of the project does the same
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await stored(s => s.chats.some(c => c.title === 'Spades' && !c.projectId), 'the chat outside the project');
 });
