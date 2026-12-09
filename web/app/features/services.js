@@ -13,6 +13,7 @@
 // removeService of this module: nothing about a key is done in two ways.
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
+import { on } from '../core/events.js';
 import { addressOf, ALL, fromCatalog, nameOfId, PIDS, PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, placeServices, ready, S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
@@ -95,6 +96,9 @@ function keep(input, name) {
   return input;
 }
 const forget = (...names) => names.forEach(n => typed.delete(n));
+// Lock now empties the key fields and says Key not saved (ui/settings.js emptyKeyFields): a key typed here and not saved
+// is forgotten as well, so that no fill puts it back in its field, while the app is locked or once it is unlocked.
+on('keys-emptied', () => forget(...[...typed.keys()].filter(n => /^key-|^own-(key|edit)$/.test(n))));
 const count = n => `${n} model${n === 1 ? '' : 's'}`;
 
 // What a row of Your AI services says under it (a check, an add, a model of OpenRouter), by service: [kind, text,

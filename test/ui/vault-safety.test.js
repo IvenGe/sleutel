@@ -3,8 +3,8 @@
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
 // middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app. No field keeps the passphrase, Lock now keeps the lists of models, and a
-// page that opens locked keeps the chosen model.
+// check saves nothing into the locked app. No field keeps the passphrase or a key that was typed and not saved, Lock
+// now keeps the lists of models, and a page that opens locked keeps the chosen model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -100,6 +100,22 @@ async function unlock(page) {
 const storageOf = u => u.sl(() => Object.keys(localStorage).map(k => k + '=' + localStorage.getItem(k)).join('\n'));
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const where = text => files(app.dataDir).filter(f => fs.readFileSync(f, 'utf8').includes(text)).map(f => path.relative(app.dataDir, f));
+// AIs at made-up addresses (hosts): on both devices, every request to them is answered by the pretend local model of
+// this stack. seen(u, request, url) is told of each request first; when it gives a function, the request waits and that
+// function answers it (with the pretend model, or with { body } when given).
+async function pretendAIs(hosts, seen = () => null) {
+  for (const u of [a, b]) await u.ctx.route(hosts, async r => {
+    const req = r.request(), url = new URL(req.url());
+    if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const answer = async ({ body } = {}) => {
+      if (body) return r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+      const res = await u.ctx.request.fetch(app.url + 'local' + url.pathname + url.search, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined });
+      await r.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+    };
+    const later = seen(u, req, url);
+    if (later) later(answer); else await answer().catch(() => {});
+  });
+}
 // The ids of the fields of a page that hold text.
 const fieldsWith = (u, text) => u.sl(text => [...document.querySelectorAll('input, textarea')].filter(f => f.value.includes(text)).map(f => f.id), text);
 
@@ -362,6 +378,65 @@ test('a check of a key that ends after Lock now saves nothing: no false notice i
       `${when}: unlocked, the typed key is not back and not saved, and the chat saved just before the lock is there`);
     await a.page.evaluate(() => document.getElementById('settings').close());
   }
+});
+
+test('a key typed for an added AI and not saved: Lock now says Key not saved, and no field gets it back, locked or unlocked', async () => {
+  // An added AI with a saved key (the pretend model of this stack, at a made-up address), whose key can be replaced.
+  await pretendAIs(/^https:\/\/typed\.example\.test\//);
+  const id = 'own-typed1', services = (u, add) => u.sl(async ([id, add]) => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = (S.services || []).filter(s => s.id !== id); delete S.keys[id];
+    if (add) { S.services.push({ id, name: 'Typed AI', base: 'https://typed.example.test/v1' }); S.keys[id] = 'sk-test-typed-saved'; }
+    placeServices(); window.__sl.saveSettings();
+  }, [id, add]);
+  await services(a, true);
+  const typeIn = {
+    'the API key of Another AI': key => a.page.fill('#svcOwnKey', key),
+    'Replace key of the added AI': async key => {
+      await a.page.getByRole('button', { name: 'Options for Typed AI', exact: true }).click();
+      await a.page.getByRole('menuitem', { name: 'Replace key', exact: true }).click();
+      await a.page.fill('#svcEdit', key);
+    },
+  };
+  // Lock now, and what the toasts said meanwhile.
+  const toldAtLock = async () => {
+    await a.page.evaluate(() => {
+      const told = window.__toldAtLock = [];
+      window.__lockWatch = new MutationObserver(() => { const t = document.getElementById('toast').textContent; if (t) told.push(t); });
+      window.__lockWatch.observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+    });
+    await lockNow(a);
+    await sleep(500);
+    return a.page.evaluate(() => { window.__lockWatch.disconnect(); return window.__toldAtLock; });
+  };
+  const seen = {}, expected = {};
+  for (const [where, type] of Object.entries(typeIn)) {
+    const key = 'sk-test-typed-' + Object.keys(seen).length;
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    await type(key);
+    const notices = await toldAtLock();
+    // Models & keys drawn again while the app is locked (a pull or a check does that; anyone at the device can too).
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    const locked = await fieldsWith(a, key);
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    await unlock(a.page);
+    await a.sl(() => window.__sl.openSettingsTab('models'));
+    const unlocked = await fieldsWith(a, key);
+    await a.page.evaluate(() => document.getElementById('settings').close());
+    seen[where] = { notices, locked, unlocked }; expected[where] = { notices: ['Key not saved'], locked: [], unlocked: [] };
+  }
+  // A new address typed in Change address is no secret: Lock now does not say Key not saved about it.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.getByRole('button', { name: 'Options for Typed AI', exact: true }).click();
+  await a.page.getByRole('menuitem', { name: 'Change address', exact: true }).click();
+  await a.page.fill('#svcEdit', 'https://typed-new.example.test/v1');
+  seen['Change address of the added AI'] = { notices: await toldAtLock() };
+  expected['Change address of the added AI'] = { notices: [] };
+  await unlock(a.page);
+  await a.sl(() => window.__sl.openSettingsTab('models')); await a.page.fill('#svcOwnKey', '');
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await services(a, false); await inStep(a);
+  assert.deepEqual(seen, expected);
 });
 
 test('settings taken from a device that turned encryption off leave no password readable', async () => {
