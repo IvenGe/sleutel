@@ -114,16 +114,16 @@ function sectionNode(s) {
 // Fills the boxes of the page that is shown, and says when all of them are done. A feature calls this (or refreshPart,
 // which names its part instead of a page) after a change that its part of the page shows. skipFocused: true leaves alone
 // a box with the focus in it (the settings came back as they were); 'news' (another device's settings arrived) fills
-// that box too, as what it shows may be gone, and gives the focus back, except while a field in it is typed in: that
-// box is filled once the focus has left it, so that what is being typed there stays.
+// that box too, as what it shows may be gone, and gives the focus back to its control. A box whose control would not be
+// found again (a field being typed in, a control without an id of its own) is filled once the focus moves to one that
+// is, or leaves the box.
 export function refreshTab(skipFocused) {
   const page = pageOf(setTab); if (!page) return Promise.resolve();
   const runs = [], had = document.activeElement;
   page.sections.forEach(s => s.parts.forEach(p => {
-    const box = p.fill && $(p.box), here = !!box && box.contains(had);
-    if (here && skipFocused === 'news' && typing(had)) { fillWhenLeft(box); return; }
+    const box = p.fill && $(p.box), here = !!box && box.contains(had), news = here && skipFocused === 'news', back = news ? backOf(had) : '';
+    if (news && !back) { fillWhenLeft(box); return; }
     if (!box || (here && skipFocused === true)) return;
-    const back = here && skipFocused === 'news' ? (had.closest('[id]') || box).id : '';
     filling.set(box, (filling.get(box) || 0) + 1);
     const run = { page: page.id };
     run.done = new Promise(done => done(p.fill(box))).catch(e => { console.error(e); })      // a fill that fails leaves the others alone
@@ -137,18 +137,29 @@ export function refreshTab(skipFocused) {
 // A field that is typed in: what is typed there stays until the focus leaves it.
 const NOT_TYPED = /^(checkbox|radio|button|submit|reset|range|color|file)$/i;
 const typing = a => !!a && (a.tagName === 'TEXTAREA' || a.isContentEditable || (a.tagName === 'INPUT' && !NOT_TYPED.test(a.type)));
-// A box left alone for what is typed in it is filled once the focus has left it: a tick after, so that a move to another
-// control of the box, or to another window, is no leave.
+// The id by which the focus finds its control again once a fill has drawn the box anew: the control's own, or that of
+// its group of choices, whose chosen one then gets it. A field being typed in has none, so that what is typed stays. Nor
+// has a control without an id, or with one that settingRow (ui/controls.js) made up, as the next fill makes up another:
+// the focus would go to another control, which the next key pressed would change.
+const MADE_UP = /^row-/;
+function backOf(a) {
+  if (!a || typing(a) || !a.matches(FOCUSABLE)) return '';
+  const n = a.closest('[role=radiogroup][id]') || a;
+  return n.id && !MADE_UP.test(n.id) ? n.id : '';
+}
+// A box left alone while the focus is in it is filled once the focus moves to a control that a fill finds again, or
+// leaves the box: a tick after it moved, so that a move to another window is no move.
 const waiting = new WeakSet();
 function fillWhenLeft(box) {
   if (waiting.has(box)) return;
   waiting.add(box);
-  const left = () => setTimeout(() => {
-    if (!waiting.has(box) || box.contains(document.activeElement)) return;
-    waiting.delete(box); box.removeEventListener('focusout', left);
-    if (dlg().open && box.isConnected) refreshTab(true);
+  const moved = () => setTimeout(() => {
+    const a = document.activeElement, inside = box.contains(a);
+    if (!waiting.has(box) || (inside && !backOf(a))) return;
+    waiting.delete(box); box.removeEventListener('focusout', moved);
+    if (dlg().open && box.isConnected) refreshTab(inside ? 'news' : true);
   }, 0);
-  box.addEventListener('focusout', left);
+  box.addEventListener('focusout', moved);
 }
 // The focus that was in a box that news filled anew goes back to the control with the same id (or the chosen one of a
 // group of choices) unless it went elsewhere already; when that control is gone, to the first control of the box.

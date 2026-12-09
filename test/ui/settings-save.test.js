@@ -634,4 +634,75 @@ test('news from another device reaches the part of Settings with the focus, whic
   }
 });
 
+// A part of Settings that draws a control without an id of its own (or with one made up anew each time) cannot give
+// that control the focus back once it is drawn anew. Space or Enter would then change another setting than the one the
+// person is on. News from another device (here: B changes its name, as any change there does, also a reply that adds
+// to the costs) leaves such a control as it is; its part follows once the focus moves to a control it finds again.
+test('news from another device leaves the focus on the control that has it, also one drawn without an id of its own, and its part follows once the focus moves on', async () => {
+  const b = await second();
+  const was = await page.evaluate(() => JSON.stringify({ agents: window.__sl.S.council.agents, name: window.__sl.S.name, rate: window.__sl.S.voice.rate }));
+  await ui.sl(() => {
+    const S = window.__sl.S; S.memory.items = [{ id: 'mem-tea', text: 'Likes tea', at: Date.now() }, { id: 'mem-ghent', text: 'Lives in Ghent', at: Date.now() }];
+    window.__sl.saveSettings(); return window.__sl.sync.push();
+  });
+  await pullUntil(b, () => window.__sl.S.memory.items.length === 2);
+  let n = 0;
+  const news = async (fn = () => {}, arg) => {
+    n++; await b.sl(fn, arg);
+    await b.sl(n => { window.__sl.S.name = 'B ' + n; window.__sl.saveSettings(); return window.__sl.sync.push(); }, n);
+    await pullUntil(ui, n => window.__sl.S.name === 'B ' + n, n);
+    await sleep(400);
+  };
+  // What a screen reader says of the control with the focus: its name and, in a row, the name of that row.
+  const onto = () => page.evaluate(() => {
+    const a = document.activeElement; if (!a || a === document.body) return 'nothing';
+    const words = n => [...n.childNodes].filter(x => x.nodeType === 3).map(x => x.textContent).join('').trim(), label = a.closest('label');
+    const row = a.closest('.mem-row, .set-row'), of = row && row.querySelector('.set-row-name, b');
+    return (a.getAttribute('aria-label') || (label ? words(label) : a.textContent.trim())) + (of ? ' · ' + of.textContent : '');
+  });
+  try {
+    // Voice: the focus on Reading speed, while B makes reading faster. A sees it once the focus has left the part.
+    await openPage('voice');
+    const speed = page.locator('#setVoice label', { hasText: 'Reading speed' }).locator('select');
+    await speed.focus();
+    await news(() => { window.__sl.S.voice.rate = 1.3; });
+    assert.equal(await onto(), 'Reading speed');
+    await page.focus('#setSave');
+    await page.waitForFunction(() => [...document.querySelectorAll('#setVoice select')].some(s => s.value === '1.3'), null, { timeout: 3000 }).catch(() => {});
+    assert.equal(await speed.inputValue(), '1.3');
+    // Personalization: the focus on Delete of a memory
+    await openPage('personal');
+    await page.locator('#setMemory .mem-row', { hasText: 'Lives in Ghent' }).getByRole('button', { name: 'Delete' }).focus();
+    await news();
+    assert.equal(await onto(), 'Delete · Lives in Ghent');
+    // Modes › Multi-agent: the focus on + Add agent, while B removes the third agent and adds another. The list shows it
+    // once the focus is on the model of the first agent, which keeps it.
+    await openPage('modes');
+    const ids = await ui.sl(() => window.__sl.S.council.agents.map(a => a.id));
+    await page.locator('#settings button', { hasText: 'Add agent' }).focus();
+    await news(id => { const S = window.__sl.S, ethics = { id: 'agent-ethics', name: 'Ethics', role: 'Look at what is fair.', model: '' };
+      S.council.agents = S.council.agents.filter(x => x.id !== id).concat([ethics]); }, ids[2]);
+    assert.equal(await onto(), 'Add agent');
+    await page.focus('#councilModel-' + ids[0]);
+    await page.waitForFunction(() => !!document.querySelector('#setCouncil [data-key="agent-ethics"]'), null, { timeout: 3000 }).catch(() => {});
+    const names = () => page.$$eval('#setCouncil [data-key] .agent-name', ns => ns.map(x => x.textContent).join());
+    assert.deepEqual([await names(), await focused()], ['Analyst,Critic,Ethics', 'councilModel-' + ids[0]]);
+    // Modes › Multi-agent: the focus on Connect of No local model
+    await page.locator('#setCouncil .set-row', { hasText: 'No local model' }).getByRole('button', { name: 'Connect' }).focus();
+    await news();
+    assert.equal(await onto(), 'Connect · No local model');
+    // Usage & costs: the focus on Prices
+    await openPage('usage');
+    await page.locator('#setUsage').getByRole('button', { name: 'Prices' }).focus();
+    await news();
+    assert.equal(await onto(), 'Prices');
+  } finally {
+    await page.evaluate(w => {
+      const S = window.__sl.S; w = JSON.parse(w); S.council.agents = w.agents; S.name = w.name; S.voice.rate = w.rate; S.memory.items = []; window.__sl.saveSettings();
+    }, was);
+    await ui.sl(() => window.__sl.sync.push());
+    await pullUntil(b, w => { const S = window.__sl.S; return !S.memory.items.length && S.name === w.name && S.council.agents.length === w.agents.length; }, JSON.parse(was));
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });
