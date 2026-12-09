@@ -1,5 +1,5 @@
 // Making and changing an environment: by hand, from a Git repository, or from a file.
-import { $, uid } from '../core/dom.js';
+import { uid } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { copyText } from '../files/save.js';
@@ -8,11 +8,12 @@ import {
 } from './envs.js';
 import { imageTitle, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { openTerminal } from './terminal.js';
-import { refreshTab, setTab } from '../ui/settings-pages.js';
+import { refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 
-// e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when given.
-export async function editEnv(e, preset) {
+// e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when
+// given. A form that Sleutel filled in says so first, under a title that says where it came from (title).
+export async function editEnv(e, preset, title) {
   const info = await sbxLoad();
   if (!info) { toast('The server could not be reached.'); return; }
   if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
@@ -22,8 +23,11 @@ export async function editEnv(e, preset) {
   const values = e || preset ? forForm(e || preset) : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
   const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
   const askText = { never: 'Never: the model works on its own', risky: 'For commands that send data out or throw kept work away', always: 'Always: you approve every command' };
-  openEditor({ title: e ? 'Edit environment' : 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
+  const filledIn = !e && preset ? [{ id: 'hFrom', type: 'note', link: { label: 'Show setup script', to: 'setup' },
+    label: 'Sleutel filled this in. Read the setup script before you create it: it runs on your server.' }] : [];
+  openEditor({ title: e ? 'Edit environment' : (preset && title) || 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
     fields: [
+      ...filledIn,
       { id: 'name', label: 'Name', placeholder: 'For example: Website project' },
       { id: 'hStart', type: 'heading', label: 'What a sandbox starts with' },
       { id: 'image', label: 'Image', type: 'select', options: [...info.images.map(i => [i.key, `${i.title}${i.about ? ': ' + i.about : ''}`]), ...((e || preset) && !info.images.some(i => i.key === (values.image || 'base')) ? [[values.image, `${imageTitle(values.image)} (not installed on this server)`, true]] : [])],
@@ -47,59 +51,69 @@ export async function editEnv(e, preset) {
       { id: 'registries', label: 'Allow GitHub and the package registries (npm, PyPI, Go, Rust)', type: 'checkbox', show: v => v.net === 'limited' },
       { id: 'hosts', label: 'Other hosts it may reach', type: 'textarea', mono: true, height: 70, show: v => v.net === 'limited', placeholder: 'api.example.com\n*.example.org',
         help: 'One per line. *.example.org means every name under example.org. Ports 80 and 443, or add one: example.com:8443. This limits where a sandbox can connect; it does not make leaking data impossible, since allowed hosts such as GitHub accept uploads.' },
-      { id: 'hLimits', type: 'heading', label: 'Limits' },
-      { id: 'memMb', label: 'Memory, in MB', type: 'number', half: true, placeholder: String(d.memMb), attrs: { min: 128, max: cap.memMb, step: 128 }, help: `At most ${cap.memMb} MB on this server.` },
-      { id: 'cpus', label: 'Processors', type: 'number', half: true, placeholder: String(d.cpus), attrs: { min: 0.25, max: cap.cpus, step: 0.25 }, help: `At most ${cap.cpus}.` },
-      { id: 'pids', label: 'Processes at the same time', type: 'number', half: true, placeholder: String(d.pids), attrs: { min: 64, max: cap.pids, step: 1 }, help: `At most ${cap.pids}. Builds and test runs need more than the usual ${d.pids}.` },
-      { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
-      { id: 'hScripts', type: 'heading', label: 'Scripts and variables' },
+      // The start script and the variables were here, under 'Scripts and variables': they are in the fold at the end now.
+      { id: 'hScripts', type: 'heading', label: 'Setup' },
       { id: 'setup', label: 'Setup script', type: 'textarea', mono: true, placeholder: 'git clone https://github.com/you/project /workspace/project\ncd /workspace/project && npm ci',
         help: `Bash. Runs once when a workspace is made, in /workspace, as the sandbox user (no sudo), for at most ${cap.setupMin} minutes. It stops at the first command that fails. After changing it, reset the workspace under “On the server” to run it again.` },
-      { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
-      { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value', help: 'One per line. Every command sees them, and so does the model: do not put passwords or keys here. They are kept with your settings, also when encryption is on.' },
       { id: 'hChat', type: 'heading', label: 'In a chat' },
       { id: 'approve', label: 'Ask before a command runs', type: 'select', options: [['', `As for all environments (${askText[S.sandbox.approve || 'never'].split(':')[0].toLowerCase()})`], ...Object.entries(askText)],
         help: 'For this environment only. You get the command to read, with Run and Skip.' },
       { id: 'notes', label: 'Notes for the model', type: 'textarea', height: 90, placeholder: 'For example: the project is in /workspace/project. Run the tests with npm test.', help: 'Told to the model in every chat that uses this environment.' },
+      // What most environments leave as it is. The fold opens by itself when one of these has a value or a message.
+      { id: 'more', type: 'fold', label: 'More: limits, start script and variables', fields: [
+        { id: 'memMb', label: 'Memory, in MB', type: 'number', half: true, placeholder: String(d.memMb), attrs: { min: 128, max: cap.memMb, step: 128 }, help: `At most ${cap.memMb} MB on this server.` },
+        { id: 'cpus', label: 'Processors', type: 'number', half: true, placeholder: String(d.cpus), attrs: { min: 0.25, max: cap.cpus, step: 0.25 }, help: `At most ${cap.cpus}.` },
+        { id: 'pids', label: 'Processes at the same time', type: 'number', half: true, placeholder: String(d.pids), attrs: { min: 64, max: cap.pids, step: 1 }, help: `At most ${cap.pids}. Builds and test runs need more than the usual ${d.pids}.` },
+        { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
+        { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
+        { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value',
+          help: 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.' },
+      ] },
     ],
+    // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so.
+    actionsAt: 'top',
     actions: e ? [
-      ['Duplicate', close => { const copy = { ...JSON.parse(JSON.stringify(e)), id: 'e' + uid(), name: freeEnvName(envName(e) + ' copy') }; S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`); }],
+      ['Duplicate', (close, ed) => {
+        if (ed.changed()) { ed.say('Save your changes first.'); return; }
+        const copy = { ...JSON.parse(JSON.stringify(e)), id: 'e' + uid(), name: freeEnvName(envName(e) + ' copy') }; S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`);
+      }],
       ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
-      ['Terminal', close => { close(); openTerminal(e); }],
+      ['Terminal', (close, ed) => { if (ed.changed()) { ed.say('Save your changes first.'); return; } close(); openTerminal(e); }],
     ] : null,
+    // Cancel at the question keeps the editor open, with what was typed in it.
     onDelete: e ? async () => {
-      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return;
+      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return false;
       S.sandbox.envs = sbxEnvs().filter(x => x !== e); if (S.sandbox.env === e.id) S.sandbox.env = '';
-      envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => { if ($('settings').open && setTab === 'auto') refreshTab(); });
+      envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => refreshPart('setSandbox'));      // the list again, without its sandboxes
       toast('Environment deleted');
     } : null,
     onSave: v => {
-      if (!v.name) return 'Give the environment a name.';
-      if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return 'Another environment already has this name.';
-      if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return 'Pick an image that is installed on this server.';
+      if (!v.name) return ['name', 'Give the environment a name.'];
+      if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return ['name', 'Another environment already has this name.'];
+      if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return ['image', 'Pick an image that is installed on this server.'];
       const pk = {};
       for (const [k, kind] of PKG_KINDS) {
         const names = canPkgs ? [...new Set(v[k].split(/[\s,]+/).filter(Boolean))] : (e && e[k]) || [];
         const wrong = names.find(n => !PKG_RULE[k].test(n));
-        if (wrong) return `“${wrong.slice(0, 60)}” cannot be in the list of ${kind} packages. Write names only, with a version if you like: ${PKG_EXAMPLE[k]}.`;
-        if (names.length > maxPkgs) return `There are ${names.length} ${kind} packages in the list; an environment can have at most ${maxPkgs}.`;
+        if (wrong) return [k, `“${wrong.slice(0, 60)}” cannot be in the list of ${kind} packages. Write names only, with a version if you like: ${PKG_EXAMPLE[k]}.`];
+        if (names.length > maxPkgs) return [k, `There are ${names.length} ${kind} packages in the list; an environment can have at most ${maxPkgs}.`];
         pk[k] = names;
       }
       const workdir = canDir ? v.workdir.replace(/\/+$/, '') : (e && e.workdir) || '';
-      if (workdir && (workdir.length > 200 || !WORKDIR_RULE.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..'))) return 'The start folder has to be /workspace or a folder in it, such as /workspace/project (the home folder /home/sandbox works too). Names can have letters, digits and . _ - + @.';
+      if (workdir && (workdir.length > 200 || !WORKDIR_RULE.test(workdir) || workdir.split('/').some(x => x === '.' || x === '..'))) return ['workdir', 'The start folder has to be /workspace or a folder in it, such as /workspace/project (the home folder /home/sandbox works too). Names can have letters, digits and . _ - + @.'];
       const hosts = [...new Set(v.hosts.split(/[\s,]+/).map(cleanHost).filter(Boolean))];
       const badHost = hosts.find(h => !HOST_RULE.test(h) || /^[\d.]+(:\d+)?$/.test(h));
-      if (v.net === 'limited' && badHost) return `“${badHost.slice(0, 60)}” is not a host name. Write it like example.com or *.example.com.`;
-      if (v.net === 'limited' && !hosts.length && !v.registries) return 'List at least one host or allow the package registries. For a sandbox that reaches nothing, pick “No network”.';
+      if (v.net === 'limited' && badHost) return ['hosts', `“${badHost.slice(0, 60)}” is not a host name. Write it like example.com or *.example.com.`];
+      if (v.net === 'limited' && !hosts.length && !v.registries) return ['hosts', 'List at least one host or allow the package registries. For a sandbox that reaches nothing, pick “No network”.'];
       const vars = {};
       for (const line of v.vars.split('\n')) {
         if (!line.trim() || line.trim().startsWith('#')) continue;
         const m = /^\s*([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/.exec(line);
-        if (!m) return `“${line.trim().slice(0, 40)}” is not a variable. Write one per line, as NAME=value.`;
+        if (!m) return ['vars', `“${line.trim().slice(0, 40)}” is not a variable. Write one per line, as NAME=value.`];
         vars[m[1]] = m[2];
       }
-      if (v.setup.length > 20000) return 'The setup script is longer than 20,000 characters.';
-      if (v.start.length > 4000) return 'The start script is longer than 4,000 characters.';
+      if (v.setup.length > 20000) return ['setup', 'The setup script is longer than 20,000 characters.'];
+      if (v.start.length > 4000) return ['start', 'The start script is longer than 4,000 characters.'];
       const num = (x, lo, hi, step) => { const n = Number(x); return x !== '' && Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n)) / step) * step : undefined; };
       const out = { name: v.name.slice(0, 60), image: v.image, ...pk, workdir: workdir === '/workspace' ? '' : workdir, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
         memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
@@ -117,10 +131,10 @@ export function envFromRepo() {
     ],
     onSave: v => {
       const m = /^https:\/\/([A-Za-z0-9.-]+)(:\d{1,5})?((?:\/[A-Za-z0-9._~%+-]+)+)\/?$/.exec(v.url);
-      if (!m || !HOST_RULE.test(m[1].toLowerCase())) return 'Give the https address of the repository, such as https://github.com/owner/project, without a name or password in it.';
-      if (v.branch && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(v.branch)) return 'This cannot be the name of a branch or tag.';
-      const preset = repoEnv(`https://${m[1].toLowerCase()}${m[2] || ''}${m[3]}`, m[1].toLowerCase() + (m[2] || ''), v.branch);
-      setTimeout(() => editEnv(null, preset), 0);            // after this dialog has closed
+      if (!m || !HOST_RULE.test(m[1].toLowerCase())) return ['url', 'Give the https address of the repository, such as https://github.com/owner/project, without a name or password in it.'];
+      if (v.branch && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(v.branch)) return ['branch', 'This cannot be the name of a branch or tag.'];
+      const host = m[1].toLowerCase() + (m[2] || ''), preset = repoEnv(`https://${host}${m[3]}`, host, v.branch);
+      setTimeout(() => editEnv(null, preset, `New environment from ${host}${m[3].replace(/\.git$/, '')}`), 0);            // after this dialog has closed
     } });
 }
 export function repoEnv(url, host, branch) {
@@ -146,8 +160,8 @@ export function envImport() {
     fields: [{ id: 'json', label: 'The environment, as JSON', type: 'textarea', mono: true, height: 220, placeholder: '{ "sleutel": "environment", "name": … }',
       help: 'Paste what “Copy as JSON” in the editor of an environment gave. The next step shows all of it, to read before you create it: its scripts will run in a sandbox on your server.' }],
     onSave: v => {
-      const preset = importEnv(v.json); if (typeof preset === 'string') return preset;
+      const preset = importEnv(v.json); if (typeof preset === 'string') return ['json', preset];
       preset.name = freeEnvName(preset.name || 'Imported');
-      setTimeout(() => editEnv(null, preset), 0);
+      setTimeout(() => editEnv(null, preset, 'Imported environment'), 0);
     } });
 }
