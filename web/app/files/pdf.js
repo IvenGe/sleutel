@@ -1,10 +1,19 @@
 // A reply as a PDF.
 import { S } from '../core/settings.js';
-import { loadLib } from './libs.js';
-import { unesc } from './docx.js';
+import { loadBytes, loadLib } from './libs.js';
+import { unesc } from './escape.js';
+import { cmapRanges, fitFonts, FONT_FILES } from './glyphs.js';
 
 export const flat = tokens => (tokens || []).map(t => t.type === 'br' ? '\n' : t.type === 'image' ? unesc(t.text || '') : t.tokens ? flat(t.tokens) : unesc(t.text != null ? t.text : t.raw || '')).join('');
 /* ---- Markdown -> PDF (pdfmake, loaded the first time you use it) ---- */
+// pdfmake's own font. The others (glyphs.js) are fetched when a text first needs them and kept for the next PDF.
+const ROBOTO = { normal: 'Roboto-Regular.ttf', bold: 'Roboto-Medium.ttf', italics: 'Roboto-Italic.ttf', bolditalics: 'Roboto-MediumItalic.ttf' };
+const fontBytes = {}, fontRanges = {};
+async function rangesOf(name) {
+  if (!fontRanges[name]) fontRanges[name] = name === 'Roboto' ? cmapRanges(Uint8Array.from(atob(pdfMake.vfs[ROBOTO.normal]), ch => ch.charCodeAt(0)))
+    : cmapRanges(fontBytes[name] = await loadBytes(FONT_FILES[name]));
+  return fontRanges[name];
+}
 export async function mdToPdf(md, title) {
   await loadLib('pdf');
   const inl = (tokens, f = {}) => (tokens || []).flatMap(t => {
@@ -12,7 +21,7 @@ export async function mdToPdf(md, title) {
       case 'strong': return inl(t.tokens, { ...f, bold: true });
       case 'em': return inl(t.tokens, { ...f, italics: true });
       case 'del': return inl(t.tokens, { ...f, decoration: 'lineThrough' });
-      case 'codespan': return [{ ...f, text: unesc(t.text), background: '#f0f0f0', fontSize: 9.5 }];
+      case 'codespan': return [{ ...f, text: unesc(t.text), font: 'mono', background: '#f0f0f0', fontSize: 9.5 }];
       case 'br': return [{ text: '\n' }];
       case 'link': return /^(https?:|mailto:)/i.test(t.href || '') ? inl(t.tokens, { ...f, link: t.href, color: '#0563C1', decoration: 'underline' }) : inl(t.tokens, f);
       case 'image': return [{ ...f, text: `[Image: ${unesc(t.text || '')}]`, italics: true }];
@@ -27,7 +36,7 @@ export async function mdToPdf(md, title) {
       case 'paragraph': return [{ text: inl(t.tokens), margin: [0, 0, 0, 8] }];
       case 'text': return [{ text: t.tokens ? inl(t.tokens) : unesc(t.text), margin: [0, 0, 0, 4] }];
       case 'hr': return [{ canvas: [{ type: 'line', x1: 0, y1: 0, x2: 451, y2: 0, lineWidth: 0.6, lineColor: GREY }], margin: [0, 8, 0, 14] }];
-      case 'code': return [{ table: { widths: ['*'], body: [[{ text: t.text.replace(/\t/g, '    '), fontSize: 9, preserveLeadingSpaces: true, fillColor: '#f2f2f2', margin: [4, 3, 4, 3] }]] }, layout: 'noBorders', margin: [0, 2, 0, 10] }];
+      case 'code': return [{ table: { widths: ['*'], body: [[{ text: t.text.replace(/\t/g, '    '), font: 'mono', fontSize: 9, preserveLeadingSpaces: true, fillColor: '#f2f2f2', margin: [4, 3, 4, 3] }]] }, layout: 'noBorders', margin: [0, 2, 0, 10] }];
       case 'blockquote': return [{ table: { widths: ['*'], body: [[{ stack: blk(t.tokens), color: '#595959', italics: true }]] }, layout: { hLineWidth: () => 0, vLineWidth: i => i === 0 ? 2 : 0, vLineColor: () => GREY, paddingLeft: () => 10, paddingTop: () => 2, paddingBottom: () => 0 }, margin: [0, 0, 0, 8] }];
       case 'list': {
         const items = t.items.map(it => { const parts = blk((it.tokens || []).filter(x => x.type !== 'space'), true); if (it.task && parts[0] && parts[0].text) parts[0].text = [{ text: it.checked ? '[x] ' : '[ ] ' }].concat(parts[0].text); return parts.length === 1 ? parts[0] : { stack: parts }; });
@@ -42,9 +51,16 @@ export async function mdToPdf(md, title) {
       default: return [];
     }
   });
-  const dd = { pageSize: 'A4', pageMargins: [72, 72, 72, 72], info: { title: title || '', author: S.name || '' }, content: blk(marked.lexer(md.replace(/\r\n/g, '\n'))),
+  // Every character in a font that has it: code in a monospaced font, arrows, emoji and other scripts in the fonts that
+  // have them. What no font has stays an empty box, and the file says which those are (notShown).
+  const content = blk(marked.lexer(md.replace(/\r\n/g, '\n'))), { used, missing } = await fitFonts(content, 'Roboto', rangesOf);
+  const fonts = { Roboto: ROBOTO }, vfs = { ...pdfMake.vfs };
+  for (const name of used) { const file = name + '.ttf'; vfs[file] = fontBytes[name]; fonts[name] = { normal: file, bold: file, italics: file, bolditalics: file }; }
+  const dd = { pageSize: 'A4', pageMargins: [72, 72, 72, 72], info: { title: title || '', author: S.name || '' }, content,
     defaultStyle: { fontSize: 11, lineHeight: 1.25 },
     styles: { h1: { fontSize: 20, bold: true, color: '#1F3864', margin: [0, 10, 0, 8] }, h2: { fontSize: 15, bold: true, color: '#1F3864', margin: [0, 12, 0, 6] }, h3: { fontSize: 12.5, bold: true, color: '#2F5496', margin: [0, 10, 0, 5] }, h4: { fontSize: 11, bold: true, color: '#2F5496', margin: [0, 8, 0, 4] } },
     footer: (page, pages) => pages > 1 ? { text: `${page} / ${pages}`, alignment: 'center', fontSize: 9, color: '#888888', margin: [0, 24, 0, 0] } : '' };
-  return new Promise(ok => pdfMake.createPdf(dd).getBlob(ok));
+  const blob = await new Promise(ok => pdfMake.createPdf(dd, null, fonts, vfs).getBlob(ok));
+  if (missing.length) blob.notShown = missing;
+  return blob;
 }

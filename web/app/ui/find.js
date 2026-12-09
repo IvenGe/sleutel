@@ -2,12 +2,37 @@
 // and how labels are read. Nothing here touches the page, so it is tested without one (test/unit/find.test.js).
 import { esc } from '../core/dom.js';
 
-// Lower case and without accents, so that "cafe" finds "Café".
-export const fold = t => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+// Lower case and without accents, so that "cafe" finds "Café". A Greek word ends in ς where a letter folded on its own
+// (foldPlaces) gives σ, so ς counts as σ: else the word is found, but not marked.
+export const fold = t => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ς/g, 'σ');
+// The text folded one character at a time, with for each folded character where the character that gave it starts
+// (from) and ends (to) in the text. Folding changes the length: a Korean syllable falls apart into its letters and an
+// accent written as a character of its own goes. So a place found in the folded text is moved back to the text this way.
+function foldPlaces(text) {
+  let f = ''; const from = [], to = [];
+  for (let p = 0; p < text.length;) {
+    const c = text.charCodeAt(p), ch = c < 128 ? text[p] : String.fromCodePoint(text.codePointAt(p)), part = c < 128 ? ch.toLowerCase() : fold(ch), q = p + ch.length;
+    if (!part) for (let j = to.length - 1; j >= 0 && to[j] === p; j--) to[j] = q;   // an accent on its own belongs to the letter before it
+    for (let k = 0; k < part.length; k++) { from.push(p); to.push(q); }
+    f += part; p = q;
+  }
+  return { f, from, to };
+}
+// Where in the text the character starts that gave folded character i (a place in fold(text)).
+function placeOf(text, i) {
+  let n = 0, p = 0;
+  while (p < text.length) {
+    const c = text.charCodeAt(p), ch = c < 128 ? '' : String.fromCodePoint(text.codePointAt(p)), w = c < 128 ? 1 : fold(ch).length;
+    if (n + w > i) return p;
+    n += w; p += c < 128 ? 1 : ch.length;
+  }
+  return p;
+}
 // The text as safe HTML, with every word that was looked for inside <mark>.
 export function markHtml(text, terms) {
-  const f = fold(text), hits = [];
-  terms.forEach(t => { if (!t) return; let i = f.indexOf(t); while (i >= 0 && hits.length < 40) { hits.push([i, i + t.length]); i = f.indexOf(t, i + t.length); } });
+  text = String(text ?? '');
+  const { f, from, to } = foldPlaces(text), hits = [];
+  terms.forEach(t => { if (!t) return; let i = f.indexOf(t); while (i >= 0 && hits.length < 40) { hits.push([from[i], to[i + t.length - 1]]); i = f.indexOf(t, i + t.length); } });
   hits.sort((a, b) => a[0] - b[0]); let out = '', at = 0;
   for (const [s, e] of hits) { if (s < at) continue; out += esc(text.slice(at, s)) + '<mark>' + esc(text.slice(s, e)) + '</mark>'; at = e; }
   return out + esc(text.slice(at));
@@ -18,12 +43,18 @@ export function parseQuery(raw) {
   return { tags: parts.filter(p => p.startsWith('#') && p.length > 1).map(p => fold(p.slice(1))), terms: parts.filter(p => !p.startsWith('#')).map(fold) };
 }
 const hasLabels = (c, tags) => tags.every(t => (c.labels || []).some(l => fold(l).startsWith(t)));
+// An accent written as a character of its own, or the second half of a character outside the common range: a piece of
+// text is not cut right before one.
+const loose = ch => /[\p{M}\uDC00-\uDFFF]/u.test(ch || '');
 // A piece of the first message that holds a word the title lacks (or else the first word), with the words marked.
 function snippet(texts, folded, title, terms) {
   const k = folded.findIndex(x => x.includes(terms.find(t => !title.includes(t)) || terms[0]));
   if (k < 0) return null;
-  const i = folded[k].indexOf(terms.find(t => folded[k].includes(t))), s = Math.max(0, i - 40), piece = texts[k].slice(s, i + 110).replace(/\s+/g, ' ').trim();
-  return (s ? '…' : '') + markHtml(piece, terms) + (i + 110 < texts[k].length ? '…' : '');
+  const text = texts[k], i = placeOf(text, folded[k].indexOf(terms.find(t => folded[k].includes(t))));
+  let s = Math.max(0, i - 40), e = i + 110;
+  while (s > 0 && loose(text[s])) s--;
+  while (e < text.length && loose(text[e])) e++;
+  return (s ? '…' : '') + markHtml(text.slice(s, e).replace(/\s+/g, ' ').trim(), terms) + (e < text.length ? '…' : '');
 }
 // All words in the title counts most; after that, how often the words are in the messages.
 const scoreOf = (title, folded, terms) => (terms.every(t => title.includes(t)) ? 4 : 0)
@@ -47,13 +78,14 @@ export function findChats(list, raw, textOf) {
   return { list: out, terms, tags, snips };
 }
 // Which of the found chats the list shows, and under which headings. pool: the chats found, best first; searching:
-// something was typed; labelFilter: the label that was clicked; inProject: the project whose chats are listed.
+// something was typed; labelFilter: the label that was clicked; inProject: the project whose chats are listed (a search
+// in it says so in its heading: "1 result in Garden").
 // Gives { list: the chats shown, archived: the archived chats among the found ones, groups: [[heading, chats], ...] }.
 // A search shows archived chats between the others; without one they are a group of their own, shown when asked for.
 export function groupChats(pool, { searching, labelFilter, showArchived, inProject }) {
   if (labelFilter) pool = pool.filter(c => (c.labels || []).includes(labelFilter));
   const archived = pool.filter(c => c.archived), list = searching ? pool : pool.filter(c => !c.archived);
-  const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}`, list]]
+  const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}${inProject ? ` in ${inProject.name}` : ''}`, list]]
     : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];
   if (!searching && showArchived) groups.push(['Archived', archived]);
   return { list, archived, groups: groups.filter(([, items]) => items.length) };

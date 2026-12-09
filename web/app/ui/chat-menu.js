@@ -12,12 +12,13 @@ import { renderAll } from './navigation.js';
 
 export const pinEntry = c => ({ label: c.pinned ? 'Unpin' : 'Pin', icon: I.pin, run: () => { c.pinned = !c.pinned; saveChats(); renderList(); } });
 export const renameEntry = c => ({ label: 'Rename', icon: I.pen, run: () => renameChat(c) });
-export const labelsEntry = c => ({ label: 'Labels', icon: I.tag, right: (c.labels || []).join(', ') || ' ', run: () => editLabels(c) });
+// Labels opens a dialog, so it has no arrow; the chat's labels, when it has some, are its second line.
+export const labelsEntry = c => ({ label: 'Labels', icon: I.tag, sub: (c.labels || []).join(', '), dialog: true, run: () => editLabels(c) });
 export const archiveEntry = c => ({ label: c.archived ? 'Move out of archive' : 'Archive', icon: I.archive, run: () => toggleArchive(c) });
 // An archived chat is not pinned and not open: it is only found under Archived chats or by searching.
 function toggleArchive(c) {
   c.archived = !c.archived;
-  if (c.archived) { c.pinned = false; if (app.currentId === c.id) app.currentId = null; }
+  if (c.archived) { c.pinned = false; c.archivedAt = Date.now(); if (app.currentId === c.id) app.currentId = null; } else delete c.archivedAt;
   saveChats(); renderAll(); toast(c.archived ? 'Chat archived. Find it under Archived chats or by searching.' : 'Chat back in the list');
 }
 export const downloadEntries = c => [
@@ -25,9 +26,10 @@ export const downloadEntries = c => [
   { label: 'Download as PDF', icon: I.doc, run: () => saveAs('pdf', slug(c.title), chatToMarkdown(c), c.title) },
   { label: 'Download as Markdown', icon: I.down, run: () => { saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); } },
 ];
-export const deleteEntry = c => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c) });
-async function deleteChat(c) {
-  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}. This can't be undone.`, 'Delete chat'))) return;
+// note: one sentence more for the question, from a part that knows more of the chat (its shared links, say).
+export const deleteEntry = (c, note = '') => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c, note) });
+async function deleteChat(c, note) {
+  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}.${note ? ' ' + note : ''} This can't be undone.`, 'Delete chat'))) return;
   if (app.streaming && app.streaming.chatId === c.id) app.streaming.controller.abort();
   app.chats = app.chats.filter(x => x.id !== c.id);
   if (app.currentId === c.id) app.currentId = null;

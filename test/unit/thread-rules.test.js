@@ -25,5 +25,5 @@ test('what a reply shows of its service: only a local model runs on the computer
   assert.deepStrictEqual(having('lengthSetting'), ['anthropic']);
   // The note under a reply that was cut off names the setting as Settings shows it.
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.match(html, new RegExp(`<label for="fMax">${PROVIDERS.anthropic.lengthSetting}[,<]`));
+  assert.match(html, new RegExp(`<label[^>]* for="fMax"[^>]*>${PROVIDERS.anthropic.lengthSetting}[,<]`));
 });

@@ -1,116 +1,278 @@
-// Scheduled tasks, which the Sleutel server runs on its own.
+// Scheduled tasks, which the Sleutel server runs on its own: their list in Settings › Scheduled tasks, Run now, and
+// the editor, whose Repeat builds the schedule the server keeps and plans with (api/lib/tasks.js, api/lib/schedule.js).
 import { $, el, uid } from '../core/dom.js';
 import { PROVIDERS, SERVER_PIDS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
 import { bestModel } from './council.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
+import { sectionHead, setStatus, settingList } from '../ui/controls.js';
 
 let taskList = [];
-const DAYN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-function parseRepeat(t) {
-  t = String(t || '').toLowerCase().trim();
-  if (!t || /elke dag|iedere dag|dagelijks|daily|every ?day/.test(t)) return { repeat: 'daily' };
-  if (/werkdag|weekday/.test(t)) return { repeat: 'weekdays' };
-  if (/weekend/.test(t)) return { repeat: 'weekend' };
-  if (/uur|hour/.test(t)) return { repeat: 'hourly' };
-  if (/eenmalig|once|één keer|1 keer|een keer/.test(t)) return { repeat: 'once' };
-  const map = { ma: 1, maa: 1, mon: 1, di: 2, din: 2, tue: 2, wo: 3, woe: 3, wed: 3, do: 4, don: 4, thu: 4, vr: 5, vri: 5, fri: 5, za: 6, zat: 6, sat: 6, zo: 7, zon: 7, sun: 7 };
-  const days = [...new Set((t.match(/\p{L}+/gu) || []).map(w => map[w.slice(0, 3)] || map[w.slice(0, 2)]).filter(Boolean))].sort();
-  return days.length ? { repeat: 'weekly', days } : null;
+
+/* ---- the schedule ---- */
+// The server keeps a schedule as repeat (daily, weekdays, weekend, hourly, once or weekly) and days (1 for Monday to 7
+// for Sunday, for weekly), and plans every repeat but hourly on its days: weekdays and weekend on their own, any other
+// on the days it has, or on every day when it has none. Each choice of Repeat builds one of these; a schedule that none
+// of them builds (made through the API, or by an older Sleutel) is Custom, and is kept as it is.
+const DAY = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const REPEAT = [['daily', 'Every day'], ['weekdays', 'Weekdays'], ['weekend', 'Weekend'], ['hourly', 'Every hour'], ['once', 'Once'], ['days', 'On these days']];
+const daySet = days => [...new Set((Array.isArray(days) ? days : []).filter(d => Number.isInteger(d) && d >= 1 && d <= 7))].sort((a, b) => a - b);
+// The schedule a choice of Repeat builds (days: for On these days).
+const scheduleOf = (choice, days) => choice === 'days' ? { repeat: 'weekly', days: daySet(days) } : { repeat: choice, days: [] };
+// The choice that builds this schedule, or 'custom'.
+function choiceOf(t) {
+  const days = Array.isArray(t.days) ? t.days : [];
+  if (t.repeat === 'weekly') return daySet(days).length ? 'days' : 'custom';
+  return ['daily', 'weekdays', 'weekend', 'hourly', 'once'].includes(t.repeat) && !days.length ? t.repeat : 'custom';
 }
-const repeatText = t => ({ daily: 'every day', weekdays: 'on weekdays', weekend: 'in the weekend', hourly: 'every hour', once: 'once' }[t.repeat] || 'on ' + (t.days || []).map(d => DAYN[d]).join(', ')) + (t.repeat === 'hourly' ? ` at :${String(t.time).split(':')[1]}` : ` at ${t.time}`);
-const repeatInput = t => !t ? 'every day' : ({ daily: 'every day', weekdays: 'weekdays', weekend: 'weekend', hourly: 'every hour', once: 'once' }[t.repeat] || (t.days || []).map(d => DAYN[d]).join(', '));
-function tasksBlocked() {
-  if (!SYNC.on()) return 'Scheduled tasks run on the Sleutel server. Open Sleutel through its own web address (sleutel.schreiffaut.be) and sign in.';
-  if (S.lock) return 'Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.';
-  return '';
+// The time as the time field shows it: '7:30' (the server takes it so) is 07:30, and a time that is none is the 08:00
+// the server plans it at.
+const timeOf = s => /^\d{1,2}:\d{2}$/.test(s || '') ? s.padStart(5, '0') : '08:00';
+const listOf = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '';
+// When it runs, in words, without the time: 'every weekday', 'on Mon, Wed and Fri', 'every hour', 'once'.
+function repeatWords(t) {
+  if (t.repeat === 'hourly') return 'every hour';
+  const days = t.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : t.repeat === 'weekend' ? [6, 7] : daySet(t.days);
+  const some = days.length > 0 && days.length < 7;
+  if (t.repeat === 'once') return some ? `once, on the next ${days.map(d => DAY[d]).join(' or ')}` : 'once';
+  if (!some) return 'every day';
+  return String(days) === '1,2,3,4,5' ? 'every weekday' : 'on ' + listOf(days.map(d => DAY[d]));
 }
-async function saveTasks() { const j = await SYNC.api('PUT', '/tasks', { tasks: taskList }); taskList = j.tasks || []; }
-function editTask(t) {
-  const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
-  // The server does a task without your local model, so the privacy mask does not cover what it should do.
-  const svc = PROVIDERS[t ? t.provider : prov], unmasked = S.mask.on ? `The privacy mask does not cover this: the server sends it to ${svc ? svc.name : 'an AI service'} as you write it.` : '';
-  openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
-    values: t ? { title: t.title, prompt: t.prompt, time: t.time, when: repeatInput(t), web: t.web === false ? 'no' : 'yes' } : { time: '07:30', when: 'weekdays', web: 'yes' },
-    fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
-      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
-      { id: 'time', label: 'Time', type: 'time' },
-      { id: 'when', label: 'Repeat', placeholder: 'every day / weekdays / weekend / Mon, Wed, Fri / every hour / once', help: 'Days can be written as Mon, Tue, Wed, Thu, Fri, Sat, Sun.' },
-      { id: 'web', label: 'Search the web (yes / no)', placeholder: 'yes', help: `Uses ${t ? modelName(t.provider, t.model) : modelName(prov, prov === S.provider ? S.model : bestModel(prov))}. The result is added to the chat of this task, with a dot in the sidebar.` }],
-    onDelete: t ? async () => { taskList = taskList.filter(x => x !== t); try { await saveTasks(); } catch {} openTasks(); } : null,
-    onSave: v => {
-      if (!v.title) return 'Give the task a name.'; if (!v.prompt) return 'Write what Sleutel should do.';
-      const r = parseRepeat(v.when); if (!r) return 'Write when, for example "weekdays" or "Mon, Wed, Fri".';
-      if (!/^\d{1,2}:\d{2}$/.test(v.time || '')) return 'Pick a time.';
-      if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
-      const x = t || { id: uid(), provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
-      Object.assign(x, { title: v.title, prompt: v.prompt, time: v.time, repeat: r.repeat, days: r.days || [], web: !/^n/i.test(v.web || 'yes') });
-      if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60);
-      if (!t) taskList.push(x);
-      saveTasks().then(() => { toast('Task saved'); openTasks(); }).catch(() => toast('The task could not be saved. Try again.'));
-    } });
+// A time as this device writes it, the way the time field shows it too: 07:30 on a 24-hour clock, 07:30 AM on another.
+const clock = (h, m) => new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// With the time: 'every weekday at 07:30', 'every hour at :30'.
+function whenText(t) {
+  const time = timeOf(t.time);
+  return t.repeat === 'hourly' ? `every hour at :${time.slice(3)}` : `${repeatWords(t)} at ${clock(+time.slice(0, 2), +time.slice(3))}`;
 }
-export function openTasks() { openSettingsAt(tasksSettings.box); }
+const upper = s => s.charAt(0).toUpperCase() + s.slice(1);
+// A moment in words, on this device's clock: ['Today', '07:30'], ['Wed', '07:30'] in the coming week, else
+// ['Wed 17 Dec', '07:30'].
+function dayTime(ms, now = Date.now()) {
+  const d = new Date(ms), at = clock(d.getHours(), d.getMinutes()), name = DAY[d.getDay() || 7];
+  const days = Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 864e5);
+  return [days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days === -1 ? 'Yesterday' : days > 1 && days < 7 ? name : `${name} ${d.getDate()} ${MONTH[d.getMonth()]}`, at];
+}
+const atText = ms => { const [day, at] = dayTime(ms); return `${/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day} at ${at}`; };
+
+/* ---- the server ---- */
+// The server takes the whole list: a list it did not take leaves the one here as it was. One it has not answered for
+// within 20 seconds (a phone on a bad network) counts as not taken, and its request is stopped, so that it cannot come
+// in after a newer list.
+const WAIT = 20000;
+async function saveList(list) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
+  try { const j = await SYNC.api('PUT', '/tasks', { tasks: list }, stop.signal); taskList = j.tasks || []; }
+  finally { clearTimeout(timer); }
+}
+// Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew.
+const running = new Set();
+const isRunning = t => running.has(t.id) || t.lastResult === 'running';
+
+/* ---- the list ---- */
+const optsId = id => 'taskOpts-' + id;
+const runId = id => 'taskRun-' + id;
+const LOCKED = 'Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.';
+// The server does a task without your local model, so the privacy mask does not cover what a task should do.
+const UNMASKED = 'The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.';
+// After a change the list is drawn anew, and once more when an editor that was open closes, and the control that was
+// used goes with it. For a moment after the change, the control that takes its place gets the focus whenever the
+// focus is lost (one that shows: a search can hide rows).
+let want = null;
+const keepFocus = id => { want = { id, until: Date.now() + 3000 }; };
+const lost = () => !document.activeElement || document.activeElement === document.body;
+const shows = n => !!n && n.getClientRects().length > 0;
+function placeFocus() {
+  if (!want) return;
+  if (Date.now() > want.until) { want = null; return; }
+  const n = lost() && [want.id, 'taskNew', 'taskSecurity'].map(id => $(id)).find(shows);
+  if (n) n.focus();
+}
+// Where the focus goes once a task is gone: the Options of the task under it in the list as it shows, else of the one
+// above it, else New task.
+function nextTo(id) {
+  const rows = [...document.querySelectorAll('#setTasks .pn-row')].filter(shows), i = rows.findIndex(r => r.dataset.key === id);
+  const n = i < 0 ? null : rows[i + 1] || rows[i - 1];
+  return n ? optsId(n.dataset.key) : 'taskNew';
+}
+const again = id => { keepFocus(id); return refreshPart(tasksSettings.box); };
+
+export function openTasks() { return openSettingsAt(tasksSettings.box); }
 export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
 // What this feature has in Settings (Scheduled tasks): a box that is filled by fillTasks every time its page is shown.
 export const tasksSettings = { box: 'setTasks', fill: fillTasks };
-const openTaskChat = t => { $('settings').close(); const c = app.chats.find(x => x.id === t.chatId); if (c) openChat(c.id); else toast('The chat appears after the first run.'); };
-const pauseTask = async t => { t.enabled = !t.enabled; try { await saveTasks(); } catch {} openTasks(); };
-async function deleteTask(t) {
-  if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task'))) return;
-  const before = taskList; taskList = taskList.filter(x => x !== t);
-  try { await saveTasks(); toast('Task deleted'); } catch { taskList = before; toast('The task could not be deleted. Try again.'); }
-  openTasks();
-}
-// With encryption on, the server runs no task, but the tasks are still there and what they should do is readable on
-// the server: they are listed to be paused or deleted. Changing them would write readable text again, so not that.
-function lockedTasks(box) {
-  if (!taskList.length) return;
-  const p = el('p', 'pn-note'); p.textContent = 'What these tasks should do is kept readable on the server until you delete them.'; box.appendChild(p);
-  taskList.forEach(t => {
-    const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), acts = el('div', 'pn-acts');
-    b.textContent = t.title + (t.enabled ? '' : ' (paused)'); s.textContent = `${repeatText(t)} · ${modelName(t.provider, t.model)}`; main.append(b, s);
-    acts.append(pbtn('Open chat', () => openTaskChat(t)), pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)), pbtn('Delete', () => deleteTask(t), 'btn btn-danger'));
-    row.append(main, acts); box.appendChild(row);
-  });
-}
+
+// Fills the box with what the server has. The list that is there stays while the server is asked, so that the page
+// does not jump; of two fills at once (the settings of another device came in), the last one draws.
+let fills = 0;
 export async function fillTasks(box) {
-  const blocked = tasksBlocked(), locked = SYNC.on() && !!S.lock;
-  box.textContent = ''; const p0 = el('p', 'pn-note'); p0.textContent = blocked || 'Loading…'; box.appendChild(p0);
-  if (blocked && !locked) return;
-  try { taskList = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (!locked) p0.textContent = 'The server could not be reached.'; return; }
-  if (locked) { box.textContent = ''; box.appendChild(p0); lockedTasks(box); return; }      // drawn anew, as below: two fills at once give one list
+  const n = ++fills;
+  if (!SYNC.on()) { draw(box, 'off'); return; }
+  if (!box.querySelector('.set-list-wrap')) { box.textContent = ''; box.appendChild(setStatus(el('p'), 'busy', 'Loading')); }
+  let list;
+  try { list = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (n === fills) draw(box, 'failed'); return; }
+  if (n !== fills) return;
+  taskList = list;
+  draw(box, S.lock ? 'locked' : 'on');
+}
+// state: 'off' (no server), 'failed' (it did not answer), 'locked' (encryption is on) or 'on'.
+function draw(box, state) {
+  // What was typed in the search of a long list stays when the list is drawn anew (after Pause, a save or a run), and
+  // so does the focus in it.
+  const old = box.querySelector('.list-search input'), query = old ? old.value : '', typing = !!old && old === document.activeElement;
+  const caret = typing ? [old.selectionStart, old.selectionEnd] : null;
   box.textContent = '';
-  (body => {
-    const p = el('p', 'pn-note'); p.textContent = 'Sleutel does these on the server at the set time, also when your devices are off. Each result is added to the chat of the task.'; body.appendChild(p);
-    if (S.mask.on) { const m = el('p', 'pn-note'); m.textContent = 'The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.'; body.appendChild(m); }
-    if (!taskList.length) { const e = el('p', 'pn-note'); e.textContent = 'No tasks yet.'; body.appendChild(e); }
-    taskList.forEach(t => {
-      const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), s2 = el('span'), acts = el('div', 'pn-acts');
-      b.textContent = t.title + (t.enabled ? '' : ' (paused)');
-      s.textContent = `${repeatText(t)} · ${modelName(t.provider, t.model)}${t.web !== false ? ' · web search' : ''}`;
-      s2.textContent = [t.nextRun && t.enabled ? `next: ${new Date(t.nextRun).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '', t.lastResult ? `last: ${t.lastResult === 'ok' ? 'done' : t.lastResult === 'running' ? 'running now…' : t.lastResult}` : ''].filter(Boolean).join(' · ');
-      main.append(b, s, s2);
-      acts.append(pbtn('Run now', async e => { const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Running…';
-          try {
-            await SYNC.api('POST', `/tasks/${t.id}/run`, {});
-            let x = null; for (let k = 0; k < 60; k++) { await new Promise(r => setTimeout(r, k < 5 ? 1000 : 4000)); x = ((await SYNC.api('GET', '/tasks')).tasks || []).find(y => y.id === t.id); if (!x || x.lastResult !== 'running') break; }
-            toast(!x || x.lastResult === 'running' ? 'Still running. The result will appear in the chat of the task.' : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.' : `The task failed: ${x.lastResult.replace(/^error: /, '')}`);
-            await SYNC.pull();
-          } catch { toast('The server could not be reached.'); }
-          refreshPart(tasksSettings.box); }),
-        pbtn('Open chat', () => openTaskChat(t)),
-        pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)),
-        pbtn('Edit', () => editTask(t)));
-      row.append(main, acts); body.appendChild(row);
-    });
-    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('New task', () => editTask(null), 'btn btn-primary')); body.appendChild(foot);
-  })(box);
+  const listed = state === 'on' || (state === 'locked' && taskList.length > 0);
+  sectionHead(box, { count: listed && taskList.length ? taskList.length : null });
+  // '+ New task' is made once, so that it keeps the focus while the list is drawn anew (a sync, a run that ended); it
+  // goes while the server takes no new task.
+  if (state !== 'on') sectionHead(box, { action: null });
+  else if (!$('taskNew')) sectionHead(box, { action: { label: '+ New task', id: 'taskNew', run: () => editTask(null) } });
+  const line = (kind, text, action) => box.appendChild(setStatus(el('p', 'task-note'), kind, text, action));
+  if (state === 'off') line(null, 'Scheduled tasks run on your Sleutel server. Open Sleutel through its own web address and sign in to use them.');
+  if (state === 'failed') line('bad', 'The server could not be reached.', { label: 'Try again', id: 'taskAgain', run: () => again('taskAgain') });
+  if (state === 'locked') line('warn', LOCKED, { label: 'Security', id: 'taskSecurity', run: () => openSettingsAt('lockRow') });
+  if (state === 'on' && S.mask.on) line('warn', UNMASKED);
+  if (listed) {
+    const locked = state === 'locked', list = settingList({ id: 'setTasks', columns: ['Task', 'Next run'], rows: taskList.map(t => rowOf(t, locked)),
+      empty: 'No scheduled tasks yet.', search: 'Search tasks' });
+    list.querySelectorAll('.pn-row').forEach((r, i) => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(taskList[i].id); });
+    box.appendChild(list);
+    const search = list.querySelector('.list-search input');
+    if (search && query) { search.value = query; search.dispatchEvent(new Event('input')); }
+    if (search && typing) { search.focus(); search.setSelectionRange(...caret); }
+  }
+  placeFocus();
+}
+// A row: the name, when it runs and with what, the last run; the next run; Run now and Options for <name>. With
+// encryption on the server runs nothing, and changing a task would write readable text again: Open chat, Pause and
+// Delete stay.
+// (Its lines and its column are elements, not loose text: the search of the list reads their text.)
+function rowOf(t, locked) {
+  const detail = el('span'), add = (text, cls) => { const s = el('span', cls); s.textContent = text; detail.appendChild(s); };
+  add([upper(whenText(t)), modelName(t.provider, t.model), t.web !== false ? 'web search' : ''].filter(Boolean).join(' · '));
+  const last = lastRun(t);
+  if (last) add(last, /^Last run failed/.test(last) ? 'task-bad' : '');
+  const col = el('span'), name = el('span', 'task-col-name'); name.textContent = 'Next run: '; col.append(name, nextRun(t, locked));
+  const busy = isRunning(t);
+  return { key: t.id, name: t.title, detail, col,
+    actions: locked ? [] : [{ label: busy ? 'Running…' : 'Run now', id: runId(t.id), disabled: busy, run: b => runNow(t, b) }],
+    menu: [
+      { label: 'Open chat', run: () => openTaskChat(t) },
+      { label: t.enabled ? 'Pause' : 'Resume', run: () => pauseTask(t) },
+      ...(locked ? [] : [{ label: 'Edit', dialog: true, run: () => editTask(t) }]),
+      { label: 'Delete', danger: true, dialog: true, run: () => deleteTask(t) },
+    ] };
+}
+function nextRun(t, locked) {
+  if (!t.enabled) return t.repeat === 'once' && t.lastRun ? 'Done' : 'Paused';
+  if (locked) return 'On hold';
+  return t.nextRun ? dayTime(t.nextRun).join(' ') : 'Not planned yet';
+}
+function lastRun(t) {
+  const r = String(t.lastResult || ''), when = t.lastRun ? ', ' + atText(t.lastRun) : '';
+  if (isRunning(t)) return 'Running now…';
+  if (r === 'ok') return `Last run: done${when}`;
+  if (r.startsWith('error: ')) return `Last run failed${when}: ${r.slice(7)}`;
+  if (r.startsWith('paused: ')) return 'Last run skipped, because encryption was on';
+  return r ? `Last run${when}: ${r}` : '';
+}
+
+const openTaskChat = t => {
+  const c = app.chats.find(x => x.id === t.chatId);
+  if (!c) { toast('The chat appears after the first run.'); return; }
+  $('settings').close(); openChat(c.id);
+};
+async function pauseTask(t) {
+  const on = !t.enabled;
+  try { await saveList(taskList.map(x => x.id === t.id ? { ...x, enabled: on } : x)); toast(on ? 'Task resumed' : 'Task paused'); }
+  catch { toast('The task could not be changed. Try again.'); }
+  again(optsId(t.id));
+}
+// Asks first. Then the list without it goes to the server; a list the server does not take leaves the one here as it
+// was (the task stays) and says so. Gives 'cancelled', 'deleted' or 'failed'.
+async function deleteTask(t) {
+  if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task', { danger: true }))) return 'cancelled';
+  const next = nextTo(t.id);
+  try { await saveList(taskList.filter(x => x.id !== t.id)); }
+  catch { toast('The task could not be deleted. Try again.'); again(optsId(t.id)); return 'failed'; }
+  toast('Task deleted'); again(next);
+  return 'deleted';
+}
+// The server runs it in the background; its row says Running… until the run has ended, and a toast says how it went.
+async function runNow(t, b) {
+  if (running.has(t.id)) return;
+  running.add(t.id);
+  if (b) { b.disabled = true; b.textContent = 'Running…'; }
+  try {
+    const r = await SYNC.api('POST', `/tasks/${t.id}/run`, {});
+    if (r && r.started === false) toast('The task did not run: encryption is on.');
+    else {
+      let x = null;
+      for (let k = 0; k < 60; k++) {
+        await new Promise(ok => setTimeout(ok, k < 5 ? 1000 : 4000));
+        x = ((await SYNC.api('GET', '/tasks')).tasks || []).find(y => y.id === t.id);
+        if (!x || x.lastResult !== 'running') break;
+      }
+      toast(!x || x.lastResult === 'running' ? 'Still running. The result will appear in the chat of the task.'
+        : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.' : `The task failed: ${String(x.lastResult).replace(/^error: /, '')}`);
+      await SYNC.pull();
+    }
+  } catch { toast('The server could not be reached.'); }
+  running.delete(t.id);
+  again(runId(t.id));
+}
+
+/* ---- the editor ---- */
+// What the editor says the task will do: 'Runs on Mon, Wed and Fri at 07:30 with Claude Haiku 5.5, with web search.
+// The result goes to the chat of this task.'
+function summaryOf(v, model, custom) {
+  if (v.repeat === 'days' && !v.days.length) return 'Pick the days it runs on.';
+  if (!/^\d{1,2}:\d{2}$/.test(v.time)) return 'Pick the time it runs at.';
+  const s = v.repeat === 'custom' ? custom : scheduleOf(v.repeat, v.days);
+  return `Runs ${whenText({ ...s, time: v.time })}${model ? ` with ${model}` : ''}, ${v.web ? 'with' : 'without'} web search. The result goes to the chat of this task.`;
+}
+function editTask(t) {
+  const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
+  const model = t ? modelName(t.provider, t.model) : prov ? modelName(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
+  // Under the privacy mask the field of what the task should do says to which service the server sends it as written.
+  const svc = PROVIDERS[t ? t.provider : prov], unmasked = S.mask.on ? `The privacy mask does not cover this: the server sends it to ${svc ? svc.name : 'an AI service'} as you write it.` : '';
+  const was = t ? choiceOf(t) : null, custom = was === 'custom' ? { repeat: t.repeat, days: t.days } : null;
+  // A new task has its id from the first Save on: a save whose answer did not come may have been kept all the same, and
+  // the next one then takes its place instead of adding the task twice.
+  const id = t ? t.id : uid();
+  openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
+    values: t ? { title: t.title, prompt: t.prompt, time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
+      : { time: '07:30', repeat: 'weekdays', days: [], web: true },
+    fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
+      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
+      { id: 'time', label: 'Time', type: 'time', half: true },
+      { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [...REPEAT, ...(custom ? [['custom', 'Custom: ' + repeatWords(custom)]] : [])] },
+      { id: 'days', label: 'Days', type: 'days', show: v => v.repeat === 'days' },
+      { id: 'web', label: 'Search the web first', type: 'switch' },
+      { id: 'summary', type: 'note', label: v => summaryOf(v, model, custom) }],
+    onDelete: t ? async () => { const r = await deleteTask(t); return r === 'deleted' ? true : r === 'cancelled' ? false : 'The task could not be deleted. Try again.'; } : null,
+    onSave: async v => {
+      if (!v.title) return ['title', 'Give the task a name.'];
+      if (!v.prompt) return ['prompt', 'Write what Sleutel should do.'];
+      if (!/^\d{1,2}:\d{2}$/.test(v.time)) return ['time', 'Pick a time.'];
+      if (v.repeat === 'days' && !v.days.length) return ['days', 'Pick at least one day.'];
+      if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
+      // What was not changed is written as it was: a Custom schedule, the days in their order, the time as '7:30'.
+      const same = t && v.repeat === was && (was !== 'days' || String(daySet(t.days)) === String(daySet(v.days)));
+      const s = v.repeat === 'custom' || same ? { repeat: t.repeat, days: t.days } : scheduleOf(v.repeat, v.days);
+      const x = t ? { ...t } : { id, provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels' };
+      Object.assign(x, { title: v.title, prompt: v.prompt, time: t && timeOf(t.time) === v.time ? t.time : v.time, repeat: s.repeat, days: s.days, web: v.web });
+      if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60);
+      try { await saveList(t ? taskList.map(y => y.id === t.id ? x : y) : [...taskList.filter(y => y.id !== id), x]); } catch { return 'The task could not be saved. Try again.'; }
+      toast('Task saved');
+      again(t ? optsId(t.id) : 'taskNew');
+    } });
 }

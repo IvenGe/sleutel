@@ -326,4 +326,170 @@ test('More: limits, start script and variables is folded away until one of them 
   await page.click('#edCancel'); await closed();
 });
 
+// The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
+// them back from the server as objects of their own. A setting is changed and changed back for it, and that is tried
+// again while sync is still busy with a pull of its own (Settings asks for one when it opens). Says whether they came.
+const syncRound = () => page.evaluate(async () => {
+  const sl = window.__sl, was = sl.S.sandbox, end = Date.now() + 20000;
+  while (sl.S.sandbox === was && Date.now() < end) {
+    for (const v of [!sl.S.autoTitle, sl.S.autoTitle]) { sl.S.autoTitle = v; sl.saveSettings(); await sl.sync.push(); }
+    await sl.sync.pull();
+    if (sl.S.sandbox === was) await new Promise(r => setTimeout(r, 100));
+  }
+  return sl.S.sandbox !== was;
+});
+// The list is not drawn again while the focus is in it (as after When to ask… of a question, which opens Settings at the
+// choice of when to ask), and an editor stays open over it: both find the environment by its id when they act.
+test('after the settings came back from the server, Save, Copy as JSON and Delete reach the environment', { skip }, async () => {
+  await page.evaluate(() => window.__sl.openSettingsAt('sbxApprove'));
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxApprove');
+  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  await edit('ARTEX');
+  await page.fill('#ed-notes', 'Kept after a sync.');
+  await page.click('#edSave');
+  assert.deepEqual(await problems(), []);
+  await closed();
+  await toast(/^Environment saved$/);
+  assert.equal((await envNamed('ARTEX')).notes, 'Kept after a sync.');
+  // With the editor open: what another device changed comes with the sync, and Copy as JSON copies it as it is saved now.
+  await edit('ARTEX');
+  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'artex').notes = 'Changed on another device.'; sl.saveSettings(); });
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\./);
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.pop())).notes, 'Changed on another device.');
+  await page.click('#edDelete'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+  await closed();
+  await toast(/^Environment deleted$/);
+  assert.equal(await envNamed('ARTEX'), undefined);
+  assert.equal(await row('ARTEX').count(), 0);
+  await page.click('#sbxNewEnv');
+  await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
+  await row('ARTEX').waitFor();
+});
+
+test('after the settings came back from the server, Terminal of the list and of the editor runs in the environment as it is saved now', { skip }, async () => {
+  // The command is answered here, in place of the server: what matters is the environment it goes with.
+  const sent = [], input = '#panel .term-in input';
+  await page.route('**/api/sandbox/run', r => { sent.push(r.request().postDataJSON()); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'ok\n', stderr: '' }) }); });
+  const net = async () => {
+    await page.waitForSelector(input);
+    await page.fill(input, 'true'); await page.press(input, 'Enter');
+    await page.waitForFunction(() => /\$ true\nok\n$/.test(document.querySelector('#pnBody .term-out').textContent));
+    return sent.pop().env.net;
+  };
+  const changeElsewhere = to => page.evaluate(n => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'artex').net = n; sl.saveSettings(); }, to);
+  try {
+    // Another device turned the network of ARTEX off: the sync brings it, and the list, which has the focus, is not drawn again.
+    await page.evaluate(() => window.__sl.openSettingsAt('sbxApprove'));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxApprove');
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await changeElsewhere('none');
+    await row('ARTEX').getByRole('button', { name: 'Options for ARTEX', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
+    assert.equal(await net(), 'none');
+    await page.click('#pnClose');
+    // With the editor open while that happens.
+    await computer(); await edit('ARTEX');
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await changeElsewhere('limited');
+    await page.locator('#edBody .ed-acts button', { hasText: /^Terminal$/ }).click();
+    await closed();
+    assert.equal(await net(), 'limited');
+    await page.click('#pnClose');
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
+test('Save of an environment that was deleted while the editor was open says so, and adds nothing', { skip }, async () => {
+  await computer(); await edit('ARTEX');
+  // Deleted on another device, say: the sync brings the settings without it.
+  await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'artex'); sl.saveSettings(); });
+  await page.fill('#ed-notes', 'Typed after it was deleted.');
+  await page.click('#edSave');
+  assert.deepEqual(await problems(), ['This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.']);
+  assert.equal(await isOpen('editor'), true);
+  assert.equal(await envNamed('ARTEX'), undefined);
+  // Copy as JSON still has it, as it was last saved.
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\./);
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.pop())).name, 'ARTEX');
+  await page.click('#edCancel'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes'); await closed();
+  assert.equal(await envNamed('ARTEX'), undefined);
+  await page.click('#sbxNewEnv');
+  await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
+  await row('ARTEX').waitFor();
+});
+
+// An environment for the tests of a terminal that stays open while another device changes or deletes its environment.
+const GARDEN = { id: 'egarden', name: 'Garden', image: 'base', scope: 'chat', storage: 'ram', net: 'open', hosts: [], vars: {}, notes: '', approve: '', setup: '', start: '' };
+const deleteGarden = () => page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'egarden'); sl.saveSettings(); });
+async function gardenTerminal() {
+  await row('Garden').getByRole('button', { name: 'Options for Garden', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
+}
+// The commands of the terminal are answered here, in place of the server. Gives the list of what was sent, each command
+// with the environment that went with it.
+async function answerCommands() {
+  const sent = [];
+  await page.route('**/api/sandbox/run', r => { sent.push(r.request().postDataJSON()); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'ok\n', stderr: '' }) }); });
+  return sent;
+}
+// Types a command in the open terminal, and gives what the terminal printed under it.
+async function typeIn(command) {
+  const input = '#panel .term-in input', head = `$ ${command}\n`;
+  await page.waitForSelector(input); await page.fill(input, command); await page.press(input, 'Enter');
+  const under = h => { const t = document.querySelector('#pnBody .term-out').textContent, at = t.lastIndexOf(h); return at < 0 ? '' : t.slice(at + h.length); };
+  await page.waitForFunction(under, head);
+  return page.evaluate(under, head);
+}
+
+test('a terminal left open sends its next command with the environment as another device changed it meanwhile', { skip }, async () => {
+  const sent = await answerCommands();
+  try {
+    await seed(GARDEN); await computer(); await gardenTerminal();
+    assert.equal(await page.textContent('#pnTitle'), 'Terminal · Garden');
+    assert.equal(await typeIn('echo first'), 'ok\n');
+    assert.equal(sent.pop().env.net, 'open');
+    // Another device takes the network of Garden away while the terminal stays open here: the sync brings the settings
+    // back as objects of their own, with that change.
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'egarden').net = 'none'; sl.saveSettings(); });
+    assert.equal(await isOpen('panel'), true);
+    assert.equal(await typeIn('echo second'), 'ok\n');
+    assert.equal(sent.pop().env.net, 'none');
+    await page.click('#pnClose');
+  } finally { await page.unroute('**/api/sandbox/run'); await deleteGarden(); }
+});
+
+test('once another device deleted an environment, its open terminal, its row and its editor run nothing more in it and say so', { skip }, async () => {
+  const sent = await answerCommands();
+  try {
+    // The terminal is open when the environment is deleted: the next command is not sent.
+    await seed(GARDEN); await computer(); await gardenTerminal();
+    assert.equal(await typeIn('echo before'), 'ok\n');
+    assert.equal(sent.length, 1);
+    await deleteGarden();
+    assert.equal(await typeIn('echo after'), '[“Garden” was deleted meanwhile, so the command was not run]\n');
+    assert.equal(await page.textContent('#pnTitle'), 'Terminal · Garden');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true);
+    await page.click('#pnClose');
+    // Its row was drawn before: Terminal there opens nothing, and the focus stays on the row.
+    await seed(GARDEN); await computer();
+    await deleteGarden();
+    await gardenTerminal();
+    await toast(/^“Garden” was deleted meanwhile\.$/);
+    assert.equal(await isOpen('panel'), false);
+    assert.equal(await focusOn(), 'Options for Garden');
+    // Its editor is open: Terminal there says so, as Save does, and the editor stays open for Copy as JSON.
+    await seed(GARDEN); await computer(); await edit('Garden');
+    await deleteGarden();
+    await page.locator('#edBody .ed-acts button', { hasText: /^Terminal$/ }).click();
+    assert.deepEqual(await problems(), ['This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.']);
+    assert.deepEqual([await isOpen('editor'), await isOpen('panel')], [true, false]);
+    await page.click('#edCancel'); await closed();
+    await sleep(300);
+    assert.equal(sent.length, 1, 'nothing more was sent');
+  } finally { await page.unroute('**/api/sandbox/run'); await deleteGarden(); }
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors, []); });

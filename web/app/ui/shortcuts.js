@@ -13,7 +13,7 @@ import { newChat } from './navigation.js';
 
 /* ---- keyboard shortcuts ---- */
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
+export const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
 const SHORTCUTS = [
   ['Ctrl+Shift+O', 'New chat'],
   ['Ctrl+K', 'Search chats'],
@@ -38,6 +38,8 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+// The Stop in the line above the steps of a discussion (ui/steps.js).
+const isStop = t => !!t && !!t.classList && t.classList.contains('step-stop');
 // Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
 let listOpen = () => false;
 function onKey(e) {
@@ -57,7 +59,10 @@ function onKey(e) {
   else if (mod && e.key === 'End' && !typing(e.target)) { e.preventDefault(); toBottom(); }
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
-  else if (e.key === 'Escape' && e.target === $('input') && app.streaming && !listOpen() && !dlg && !menuEl) { e.preventDefault(); app.streaming.controller.abort(); }
+  // Esc stops a reply from the message box, and from the Stop above a discussion, whose title says so.
+  else if (e.key === 'Escape' && (e.target === $('input') || isStop(e.target)) && app.streaming && !listOpen() && !dlg && !menuEl) {
+    e.preventDefault(); app.streaming.controller.abort();
+  }
 }
 export function wireShortcuts(isListOpen = listOpen) { listOpen = isListOpen; document.addEventListener('keydown', onKey); }
 // Its part of Settings (Prompts & commands › Keyboard shortcuts). What it shows comes later; until then its section

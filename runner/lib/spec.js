@@ -45,10 +45,13 @@ module.exports = function createSpec({ images, memLimits, nets, stores, MEM, CPU
     const setup = e.setup == null ? '' : String(e.setup).replace(/\r\n/g, '\n'), start = e.start == null ? '' : String(e.start).replace(/\r\n/g, '\n');
     if (setup.length > 20000) throw bad('The setup script is longer than 20,000 characters.');
     if (start.length > 4000) throw bad('The start script is longer than 4,000 characters.');
-    const vars = [];
-    for (const [k, v] of Object.entries(e.vars && typeof e.vars === 'object' && !Array.isArray(e.vars) ? e.vars : {}).slice(0, 50)) {
+    const vars = [], askedVars = Object.entries(e.vars && typeof e.vars === 'object' && !Array.isArray(e.vars) ? e.vars : {});
+    // More are refused, not dropped: the commands would miss the ones at the end without a word.
+    if (askedVars.length > 50) throw bad(`An environment can have at most 50 variables; this one has ${askedVars.length}.`);
+    for (const [k, v] of askedVars) {
       if (!VAR.test(k)) throw bad(`"${String(k).slice(0, 40)}" is not a valid name for a variable.`);
-      if (String(v).length > 8000 || /\0/.test(String(v))) throw bad(`The value of the variable ${k} is too long.`);
+      if (String(v).length > 8000) throw bad(`The value of the variable ${k} is too long.`);
+      if (/\0/.test(String(v))) throw bad(`The value of the variable ${k} has a zero byte in it, which a variable cannot hold.`);
       vars.push(`${k}=${v}`);
     }
     // Extra packages: names only, so that nothing else can end up in a command that runs as root (see software.js).

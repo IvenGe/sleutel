@@ -85,7 +85,9 @@ test('a chat that another device deleted: sharing it says so, and stopping its l
   // Another device deletes both chats, and with them the link. This one has not heard of it yet.
   await api('POST', '/batch', { del: ['chat-peonies', 'chat-tulips'] });
   assert.equal((await fetch(app.url + 'share/' + link.id)).status, 404);
-  await menu('Tulips', 'Stop sharing'); await toast(/^Sharing stopped\. The link no longer works\.$/);
+  await menu('Tulips', 'Stop sharing');
+  assert.deepEqual(await question(), { title: 'Stop sharing “Tulips”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
+  await ui.page.click('#cfYes'); await toast(/^Sharing stopped\. The link no longer works\.$/);
   assert.ok(!(await menu('Tulips')).includes('Stop sharing'));      // this device no longer counts the link either
   await menu('Peonies', 'Share link'); await question(); await ui.page.click('#cfYes');
   await toast(/^This chat was deleted on another device, so it cannot be shared\.$/);
@@ -136,19 +138,38 @@ test('with encryption on, the tasks are still listed, to be paused or deleted, w
   await api('PUT', '/tasks', { tasks: [{ id: 'task-morning', title: 'Morning check', prompt: 'say: the secret morning prompt', time: '07:30', repeat: 'weekdays', tz: await zone(), provider: 'anthropic', model: 'claude-sonnet-5', web: true, enabled: true }] });
   await lockOn();
   await ui.sl(() => window.__sl.openTasks());
-  const box = () => ui.page.evaluate(() => ({ notes: [...document.querySelectorAll('#setTasks .pn-note')].map(p => p.textContent),
-    rows: [...document.querySelectorAll('#setTasks .pn-row')].map(r => [r.querySelector('b').textContent, ...[...r.querySelectorAll('button')].map(b => b.textContent)]), foot: !!document.querySelector('#setTasks .pn-foot') }));
+  const box = () => ui.page.evaluate(() => ({ notes: [...document.querySelectorAll('#setTasks .task-note')].map(p => [[...p.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(''), ...[...p.querySelectorAll('button')].map(b => b.textContent)]),
+    rows: [...document.querySelectorAll('#setTasks .pn-row')].map(r => [r.querySelector('b').textContent, ...[...r.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent)]), newTask: !!document.getElementById('taskNew') }));
+  // Options for <task>: its lines; or, with a line, that line picked.
+  const options = async line => {
+    await ui.page.click('#setTasks .pn-row .row-menu'); await ui.page.waitForSelector('.menu');
+    if (line) return ui.page.getByRole('menuitem', { name: line, exact: true }).click();
+    const lines = await ui.page.$$eval('.menu [role^=menuitem]', bs => bs.map(b => b.querySelector('span').firstChild.textContent)); await ui.page.keyboard.press('Escape');
+    return lines;
+  };
   await seen('the tasks under encryption', () => document.querySelectorAll('#setTasks .pn-row').length === 1);
-  assert.deepEqual(await box(), { notes: ['Encryption is on, so the server cannot use your API key and cannot run tasks. Turn encryption off in Settings to use scheduled tasks.',
-    'What these tasks should do is kept readable on the server until you delete them.'], rows: [['Morning check', 'Open chat', 'Pause', 'Delete']], foot: false });      // no Run now, Edit or New task
-  await ui.page.click('#setTasks .pn-row button:has-text("Pause")');
+  assert.deepEqual(await box(), { notes: [['Scheduled tasks run on the server, where what they do is readable. Turn encryption off in Settings › Security to use them.', 'Security']],
+    rows: [['Morning check', 'Options for Morning check']], newTask: false });      // no Run now, Edit or New task
+  // The server holds the task while encryption is on; a run that is asked for meanwhile (by an older page) is skipped,
+  // and the row says why.
+  assert.equal(await ui.page.textContent('#setTasks .pn-row .pn-col'), 'Next run: On hold');
+  assert.deepEqual(await api('POST', '/tasks/task-morning/run', {}), { started: false, paused: 'encryption is on' });
+  await ui.sl(() => window.__sl.refreshPart('setTasks'));
+  await seen('the skipped run', () => /Last run skipped, because encryption was on$/.test((document.querySelector('#setTasks .pn-row .pn-main') || {}).textContent));
+  assert.deepEqual(await options(), ['Open chat', 'Pause', 'Delete']);
+  await options('Pause');
   await until(async () => (await api('GET', '/tasks')).tasks[0].enabled === false, 'the task to be paused on the server');
-  await seen('the task to show as paused', () => (document.querySelector('#setTasks .pn-row b') || {}).textContent === 'Morning check (paused)');
-  await ui.page.click('#setTasks .pn-row button:has-text("Delete")');
+  await seen('the task to show as paused', () => (document.querySelector('#setTasks .pn-row .pn-col') || {}).textContent === 'Next run: Paused');
+  assert.deepEqual(await options(), ['Open chat', 'Resume', 'Delete']);
+  await options('Delete');
   assert.deepEqual(await question(), { title: 'Delete this task?', text: '“Morning check” and what it should do are removed from the server. The chat with its results stays.', yes: 'Delete task' });
+  assert.ok(await ui.page.$eval('#cfYes', b => b.classList.contains('btn-danger-solid')), 'Delete task is red');
   await ui.page.click('#cfYes'); await toast(/^Task deleted$/);
   assert.deepEqual((await api('GET', '/tasks')).tasks, []); assert.deepEqual(where('the secret morning prompt'), []);
   await seen('no tasks in the list', () => !document.querySelector('#setTasks .pn-row'));
+  // The note stays, and its button opens Settings › Security, where encryption is turned off.
+  await ui.page.click('#taskSecurity');
+  await seen('Settings › Security', () => { const r = document.getElementById('lockRow'); return !!r && r.getClientRects().length > 0 && !r.closest('.set-sec[hidden]'); });
   await ui.page.keyboard.press('Escape');
 });
 

@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 
 const SLOW = process.env.SLEUTEL_E2E === 'slow', ON = SLOW || process.env.SLEUTEL_E2E === '1', OFFLINE = process.env.SLEUTEL_E2E_OFFLINE === '1';
@@ -25,10 +26,10 @@ const rnd = () => [...Array(12)].map(() => Math.floor(Math.random() * 16).toStri
 const ME = rnd(), OTHER = rnd();
 const procs = [];
 
-function post(route, body, token = TOKEN) {
+function post(route, body, token = TOKEN, port = PORT) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body));
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/' + route, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': token } }, res => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/' + route, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-runner-token': token } }, res => {
       const c = []; res.on('data', d => c.push(d));
       res.on('end', () => { const buf = Buffer.concat(c); let json = null; try { json = JSON.parse(buf); } catch {} resolve({ status: res.statusCode, json, buf }); });
     });
@@ -37,9 +38,9 @@ function post(route, body, token = TOKEN) {
 }
 // Runs a command and returns the answer; waits through "setup is still running" like the app does. waited: the
 // steps it waited for (image: the extra software of the environment was being installed).
-async function run(command, extra = {}, waited = []) {
+async function run(command, extra = {}, waited = [], port = PORT) {
   for (let scripts = 0, images = 0; scripts < 20 && images < 400;) {
-    const r = await post('run', { owner: ME, session: 'chat-1', command, ...extra });
+    const r = await post('run', { owner: ME, session: 'chat-1', command, ...extra }, TOKEN, port);
     if (r.status !== 200) return { status: r.status, error: r.json && r.json.error };
     if (r.json.setup !== 'running' && r.json.setup !== 'ready') return r.json;
     waited.push(r.json.step || 'scripts');
@@ -49,18 +50,22 @@ async function run(command, extra = {}, waited = []) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+let probe = '';
+// Starts egress.js or runner.js of this checkout with the settings of this test, and more where a test needs them.
+function start(file, more = {}) {
+  const env = { ...process.env, PORT: String(PORT), RUNNER_TOKEN: TOKEN, EGRESS_DIR: path.join(dir, 'egress'), EGRESS_HOST_DIR: path.join(dir, 'egress'), DISK_PROBE: probe,
+    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048',
+    TOTAL_MEM_MB: '1000000', ...more };                                  // other sandboxes on this machine do not decide the outcome
+  const p = spawn(process.execPath, [path.join(__dirname, '..', file)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  p.stdout.on('data', () => {}); p.stderr.on('data', d => { if (process.env.SLEUTEL_E2E_VERBOSE) process.stderr.write(d); });
+  procs.push(p);
+  return p;
+}
 test.before(async () => {
   if (!ON) return;
   fs.chmodSync(dir, 0o755); fs.mkdirSync(path.join(dir, 'egress'), { mode: 0o755 });
-  const probe = process.env.DISK_PROBE || path.join(execFileSync('docker', ['info', '-f', '{{.DockerRootDir}}']).toString().trim(), 'volumes');
-  const env = { ...process.env, PORT: String(PORT), RUNNER_TOKEN: TOKEN, EGRESS_DIR: path.join(dir, 'egress'), EGRESS_HOST_DIR: path.join(dir, 'egress'), DISK_PROBE: probe,
-    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'sleutel-sandbox', SANDBOX_MEM_MB: '512', MAX_PER_USER: '3', IDLE_MIN: SLOW ? '0.2' : '60', MAX_DISK_MB: '2048',
-    TOTAL_MEM_MB: '1000000' };                                           // other sandboxes on this machine do not decide the outcome
-  for (const f of ['egress.js', 'runner.js']) {
-    const p = spawn(process.execPath, [path.join(__dirname, '..', f)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    p.stdout.on('data', () => {}); p.stderr.on('data', d => { if (process.env.SLEUTEL_E2E_VERBOSE) process.stderr.write(d); });
-    procs.push(p);
-  }
+  probe = process.env.DISK_PROBE || path.join(execFileSync('docker', ['info', '-f', '{{.DockerRootDir}}']).toString().trim(), 'volumes');
+  for (const f of ['egress.js', 'runner.js']) start(f);
   for (let i = 0; i < 50; i++) { try { const r = await post('status', { owner: ME }); if (r.status === 200 && r.json.nets.includes('limited')) return; } catch {} await sleep(200); }
   throw new Error('the runner did not come up');
 });
@@ -97,6 +102,18 @@ t('a command ends on time, also with something left running in the background', 
   assert.strictEqual(a.stdout, 'started\n'); assert.ok(a.ms < 5000, `took ${a.ms} ms`);
   const b = await run('echo a; sleep 30; echo b', { timeout: 2 });
   assert.strictEqual(b.exit, 124); assert.strictEqual(b.timedOut, true); assert.strictEqual(b.stdout, 'a\n');
+  // One that ignores TERM is killed three seconds later, with the exit code of a program killed for its memory.
+  const c = await run("trap '' TERM; echo a; sleep 30; echo b", { timeout: 2 });
+  assert.deepStrictEqual([c.exit, c.timedOut, c.stdout], [137, true, 'a\n']);
+});
+
+// Glued together with spaces and parsed again, the words of the first ran "bash -c cd" (in /workspace), the second was
+// a syntax error and the third printed an empty line before "two".
+t('a job keeps the words of its command as they were given, and one word is a shell command line', async () => {
+  const r = await run(`mkdir -p /workspace/app
+{ job start a bash -c "cd /workspace/app && pwd"; job start b python3 -c "print('a b')"; job start c sh -c 'echo one; echo two'; job start d "cd /workspace/app && echo in \\$PWD"; } >/dev/null
+for j in a b c d; do job wait $j 20 >/dev/null; echo "$j $?"; cat /tmp/.jobs/$j.log; done`);
+  assert.strictEqual(r.stdout, 'a 0\n/workspace/app\nb 0\na b\nc 0\none\ntwo\nd 0\nin /workspace/app\n', r.stderr);
 });
 
 t('a command is stopped when the one who asked for it leaves, and jobs stay', async () => {
@@ -127,6 +144,22 @@ t('a command is stopped when the one who asked for it leaves, and jobs stay', as
   assert.strictEqual((await run('ls /tmp/second 2>/dev/null | wc -l; job stop keep > /dev/null')).stdout, '0\n');
 });
 
+// The API gives up on a request after 110 seconds. A command that waited for another one in its sandbox used to run
+// on after that, unseen; now it waits as long as it can still run in full after it, and the page asks again.
+t('a command that waits for another one in its sandbox does not wait past the time of a request', async () => {
+  const session = 'chat-queue', first = run('sleep 30; echo first', { session });
+  await sleep(1500);
+  const t0 = Date.now(), second = await post('run', { owner: ME, session, command: 'touch /workspace/second-ran' });
+  assert.ok(Date.now() - t0 < 25000, `it waited ${Date.now() - t0} ms`);
+  assert.deepStrictEqual([second.status, second.json.setup, second.json.step, second.json.gen], [200, 'running', 'queue', 'none'], JSON.stringify(second.json));
+  const t1 = Date.now(), long = await post('run', { owner: ME, session, command: 'touch /workspace/second-ran', timeout: 90 });
+  assert.ok(Date.now() - t1 < 3000 && long.json.step === 'queue', 'one that may take 90 seconds does not wait at all');
+  const a = await first;
+  assert.strictEqual(a.stdout, 'first\n');
+  assert.strictEqual((await run('ls /workspace/second-ran 2>/dev/null | wc -l', { session })).stdout, '0\n', 'neither of them ran after the first one');
+  await post('stop', { owner: ME, box: a.box });
+});
+
 t('files go in and come out, and only for their owner', async () => {
   const r = await run('cat "/workspace/data/note one.txt"; mkdir -p /workspace/out/sub; echo deep > /workspace/out/sub/d.txt', { files: [{ name: '../../etc/note one.txt', b64: Buffer.from('hello\n').toString('base64') }] });
   assert.strictEqual(r.stdout, 'hello\n'); assert.deepStrictEqual(r.files, [{ path: 'sub/d.txt', size: 5 }]);
@@ -143,6 +176,25 @@ t('files go in and come out, and only for their owner', async () => {
   assert.strictEqual(again.json.resend, true); assert.strictEqual((await run('ls /workspace/ran 2>&1 | wc -l')).stdout.trim(), '1', 'and the command did not run');
 });
 
+// A runner of its own, so that the most memory it ever had (VmHWM) is what these files cost. It used to hold every
+// body and every file several times over: three downloads of 45 MB at once, or a few commands with 20 MB of files,
+// ended it for lack of memory on a server where it may have 256 MB.
+t('large files going in and out at the same time do not make the runner big', { timeout: 300000 }, async () => {
+  const port = PORT + 2, p = start('runner.js', { PORT: String(port) }), env = { id: 'big' };
+  try {
+    for (let i = 0; i < 50; i++) { try { if ((await post('status', { owner: ME }, TOKEN, port)).status === 200) break; } catch {} await sleep(200); }
+    const made = await run('head -c 47000000 /dev/urandom > /workspace/out/big.bin && sha256sum < /workspace/out/big.bin', { env }, [], port);
+    const sum = made.stdout.split(' ')[0];
+    const got = await Promise.all([1, 2, 3].map(() => post('file', { owner: ME, box: made.box, path: 'big.bin' }, TOKEN, port)));
+    for (const f of got) assert.deepStrictEqual([f.status, f.buf.length, crypto.createHash('sha256').update(f.buf).digest('hex')], [200, 47000000, sum]);
+    const b64 = crypto.randomBytes(19e6).toString('base64');
+    const sent = await Promise.all([1, 2, 3].map(i => post('run', { owner: ME, session: `chat-big-${i}`, command: 'stat -c %s /workspace/data/in.bin', files: [{ name: 'in.bin', b64 }], env }, TOKEN, port)));
+    for (const r of sent) assert.deepStrictEqual([r.status, r.json.stdout], [200, '19000000\n'], JSON.stringify(r.json).slice(0, 300));
+    const peak = +/VmHWM:\s+(\d+) kB/.exec(fs.readFileSync(`/proc/${p.pid}/status`, 'utf8'))[1] / 1024;
+    assert.ok(peak < 160, `the runner had ${Math.round(peak)} MB at most`);                // it was over 450 MB
+  } finally { await post('stop', { owner: ME, env: 'big', wipe: true }, TOKEN, port).catch(() => {}); p.kill(); }
+});
+
 t('a sandbox that runs out of processes is cleaned out and works again', async () => {
   await run('echo keep > /workspace/keep; bomb() { bomb | bomb & }; bomb; sleep 2', { timeout: 20 });
   const r = await run('cat /workspace/keep; ps -e --no-headers | wc -l', { timeout: 20 });
@@ -152,6 +204,16 @@ t('a sandbox that runs out of processes is cleaned out and works again', async (
 t('too much memory stops the program, not the sandbox', async () => {
   const r = await run('python3 -c "a=[]\nwhile True: a.append(bytearray(50*1024*1024))"; echo "exit $?"', { timeout: 40 });
   assert.match(r.stdout, /exit 137/);
+  const alone = await run('python3 -c "a=[]\nwhile True: a.append(bytearray(50*1024*1024))"', { timeout: 40 });
+  assert.deepStrictEqual([alone.exit, alone.timedOut], [137, false], 'not a command that ran out of time');
+});
+
+t('a full RAM disk says so, and the sandbox can still clean up and hand out files', async () => {
+  const session = 'chat-full', a = await run('mkdir -p /workspace/out; echo small > /workspace/out/small.txt; for d in /workspace /home/sandbox /tmp; do dd if=/dev/zero of=$d/fill bs=1M status=none 2>&1 | grep -c "No space left"; done', { session, timeout: 60 });
+  assert.deepStrictEqual([a.exit, a.stdout], [0, '1\n1\n1\n'], JSON.stringify(a));
+  assert.strictEqual((await post('file', { owner: ME, box: a.box, path: 'small.txt' })).buf.toString(), 'small\n');
+  const b = await run('ls /workspace/fill && rm /workspace/fill /home/sandbox/fill /tmp/fill && echo cleaned', { session });
+  assert.deepStrictEqual([b.exit, b.stdout, b.up], [0, '/workspace/fill\ncleaned\n', a.up], 'in the same sandbox, without a restart');
 });
 
 t('the open network reaches the internet', { skip: OFFLINE && 'offline' }, async () => {
@@ -164,8 +226,8 @@ t('the limited network reaches the listed hosts and nothing else', { skip: OFFLI
   const r = await run('for u in http://example.com https://example.com http://example.org https://example.org; do curl -s -m 10 -o /dev/null -w "%{http_code} " $u; done; curl -s -m 4 --noproxy "*" http://example.com >/dev/null; echo "direct $?"', { env, timeout: 60 });
   assert.match(r.stdout, /^200 200 403 000 direct (6|7)\n$/);
   assert.deepStrictEqual(r.blocked.sort(), ['example.org:443', 'example.org:80']);
-  // The list can change while the sandbox runs.
-  const r2 = await run('sleep 1.5; curl -s -m 10 -o /dev/null -w "%{http_code}" http://example.org', { env: { ...env, hosts: ['example.com', 'example.org'] } });
+  // The list can change while the sandbox runs, and the command that comes with the change already gets it.
+  const r2 = await run('curl -s -m 10 -o /dev/null -w "%{http_code}" http://example.org', { env: { ...env, hosts: ['example.com', 'example.org'] } });
   assert.strictEqual(r2.stdout, '200'); assert.strictEqual(r2.up, r.up, 'without a restart');
 });
 
@@ -245,6 +307,25 @@ t('a shared environment is one sandbox for all chats, with a workspace that stay
   assert.notStrictEqual(d.gen, a.gen, 'a new workspace');
 });
 
+// A command may put a file where the folders for files in and out were (rmdir out; make > out). The workspace used to
+// be unusable from the next start of its container on: every command answered 'The sandbox could not be prepared.'
+t('a workspace in which a file stands in the way of data or out still starts, and the answers say what is wrong', async () => {
+  const env = { id: 'inway', scope: 'shared', diskMb: 256 }, files = [{ name: 'f.txt', b64: Buffer.from('in\n').toString('base64') }];
+  const DATA = 'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder. Move that file away; the files come along again with the next command.';
+  const OUT = 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.';
+  const a = await run('rmdir /workspace/out /workspace/data && echo log > /workspace/out && echo x > /workspace/data && echo done', { env });
+  assert.deepStrictEqual([a.stdout, a.notes], ['done\n', [OUT]]);
+  await post('stop', { owner: ME, box: a.box });                          // the container goes, the workspace stays
+  const b = await run('cat /workspace/out', { env, files });
+  assert.deepStrictEqual([b.stdout, b.filesIn, b.notes], ['log\n', false, [DATA, OUT]], JSON.stringify(b));
+  assert.notStrictEqual(b.up, a.up, 'in a new container');
+  // The files were tried before this command ran; with the next one they come along again (the app does that).
+  assert.strictEqual((await run('rm /workspace/out /workspace/data && mkdir /workspace/out && echo cleared', { env, files })).stdout, 'cleared\n');
+  const c = await run('cat /workspace/data/f.txt && cp /workspace/data/f.txt /workspace/out/', { env, files });
+  assert.deepStrictEqual([c.stdout, c.filesIn, c.notes, c.files], ['in\n', undefined, undefined, [{ path: 'f.txt', size: 3 }]], 'a folder data that is gone is made again: ' + JSON.stringify(c));
+  await post('stop', { owner: ME, env: 'inway', wipe: true });
+});
+
 t('the disk limit stops what goes over it, and leaves room to clean up', async () => {
   const env = { id: 'quota', storage: 'disk', diskMb: 256 };
   // Temporary files are on disk too, in a real folder with a short name, and count towards the limit.
@@ -257,6 +338,35 @@ t('the disk limit stops what goes over it, and leaves room to clean up', async (
   assert.ok(!c.disk.killed && c.disk.usedMb < 256);
 });
 
+t('the disk limit holds when the workspace hides what it holds from du', async () => {
+  const env = { id: 'hide', storage: 'disk', diskMb: 256 };
+  // A du of the user's own, first on the PATH of the image.
+  const a = await run(`mkdir -p ~/.local/bin; printf '#!/bin/sh\\necho "1\\t/workspace"\\n' > ~/.local/bin/du; chmod +x ~/.local/bin/du; du; for i in 1 2 3; do dd if=/dev/zero of=/workspace/f$i bs=1M count=150 status=none; sleep 1; done; echo finished`, { env, timeout: 60 });
+  assert.match(a.stdout, /^1\t\/workspace\n/, 'the user still gets the du of the user'); assert.strictEqual(a.disk.killed, 'quota'); assert.doesNotMatch(a.stdout, /finished/);
+  assert.strictEqual((await run('rm -f /workspace/f* ~/.local/bin/du; echo cleaned', { env })).stdout, 'cleaned\n');
+  // A folder that the sandbox user may not read, closed again and again while it fills up.
+  const b = await run('mkdir /workspace/h; for i in 1 2 3; do dd if=/dev/zero of=/workspace/h/f$i bs=1M count=150 status=none; chmod 000 /workspace/h; sleep 1; chmod 700 /workspace/h; done; chmod 000 /workspace/h; sleep 3; echo finished', { env, timeout: 60 });
+  assert.strictEqual(b.disk.killed, 'quota', JSON.stringify(b)); assert.doesNotMatch(b.stdout, /finished/);
+  // Before the next command the folder is made readable again, so that it is measured and can be cleaned up.
+  const c = await run('ls -ld /workspace/h | cut -c1-10; chmod u+w /workspace/h && rm -r /workspace/h && echo cleaned', { env });
+  assert.strictEqual(c.stdout, 'dr-x------\ncleaned\n'); assert.ok(c.disk.usedMb < 256, JSON.stringify(c.disk));
+  await post('stop', { owner: ME, env: 'hide', wipe: true });
+});
+
+t('when the disk of the server is nearly full, files a program deleted but keeps open do not get past the watch', async () => {
+  // A runner of its own for which this disk is nearly full: it wants 400 MB more free than there is.
+  const st = fs.statfsSync(probe), free = Math.floor(st.bavail * st.bsize / 1048576), port = PORT + 1;
+  const p = start('runner.js', { PORT: String(port), MIN_FREE_MB: String(free - 400) });
+  try {
+    for (let i = 0; i < 50; i++) { try { if ((await post('status', { owner: ME }, TOKEN, port)).status === 200) break; } catch {} await sleep(200); }
+    const env = { id: 'floor', storage: 'disk', diskMb: 256 };
+    const r = await run(`job start hog 'exec 3>/workspace/a 4>/workspace/b 5>/workspace/c; rm /workspace/a /workspace/b /workspace/c; for f in 3 4 5; do dd if=/dev/zero bs=1M count=200 status=none >&$f; done; sleep 600'; sleep 15; echo finished`, { env, timeout: 30 }, [], port);
+    assert.strictEqual(r.disk.killed, 'server', JSON.stringify(r)); assert.doesNotMatch(r.stdout, /finished/); assert.ok(r.disk.usedMb < 10, 'du saw nothing: ' + JSON.stringify(r.disk));
+    const after = await run('job list', { env }, [], port);
+    assert.match(after.stdout, /No jobs/, 'what held the files is gone, and the room with it: ' + JSON.stringify(after));
+  } finally { await post('stop', { owner: ME, env: 'floor', wipe: true }, TOKEN, port).catch(() => {}); p.kill(); }
+});
+
 t('at most three sandboxes per person: the one unused longest makes room', async () => {
   await post('stop', { owner: ME, wipe: true });
   for (const s of ['chat-a', 'chat-b', 'chat-c']) { await run('echo hi > /workspace/f', { session: s }); await sleep(30); }
@@ -267,8 +377,22 @@ t('at most three sandboxes per person: the one unused longest makes room', async
   assert.strictEqual((await run('cat /workspace/f', { session: 'chat-a' })).stdout, 'hi\n', 'a was kept');
 });
 
+t('the first commands of eight chats at the same moment make no more than three sandboxes', async () => {
+  await post('stop', { owner: ME, wipe: true });
+  const answers = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(i => post('run', { owner: ME, session: `chat-at-once-${i}`, command: 'echo hi' })));
+  const have = (await post('status', { owner: ME })).json.sandboxes;
+  assert.ok(have.length <= 3, JSON.stringify(have));
+  for (const a of answers) assert.ok(a.status === 200 || (a.status === 429 && /All 3 of your sandboxes are running a command/.test(a.json.error)), JSON.stringify(a.json));
+  await post('stop', { owner: ME, wipe: true });
+});
+
 // The runner looks once a minute; in this run a sandbox counts as unused after 12 seconds.
 t('sandboxes that are not used are removed', { slow: true, timeout: 240000 }, async () => {
+  // A chat whose container is gone (Docker lost it, or making it again failed) gets it back at its next command. Its
+  // workspace on disk waits for that as long as its environment allows: ten minutes here.
+  const waits = { id: 'waits', storage: 'disk', diskMb: 256, idleMin: 10 };
+  const w = await run('echo mine > /workspace/work.txt', { session: 'chat-waits', env: waits });
+  execFileSync('docker', ['rm', '-f', '-v', w.box], { stdio: 'ignore' });          // -v: its volume for temporary files, not the workspace
   await run('job start work sleep 100', { session: 'chat-busy' });
   await run('true', { session: 'chat-idle' });
   await run('echo x > /workspace/kept', { session: 'chat-1', env: { id: 'keeps', scope: 'shared', diskMb: 256 } });
@@ -276,8 +400,10 @@ t('sandboxes that are not used are removed', { slow: true, timeout: 240000 }, as
   let have = (await post('status', { owner: ME })).json.sandboxes;
   assert.strictEqual(have.filter(x => x.env === 'default').length, 1, 'the idle one is gone, the one with a running job is still there: ' + JSON.stringify(have));
   assert.strictEqual(have.find(x => x.env === 'keeps').state, 'stored', 'a shared workspace stays, without its container');
+  assert.strictEqual((have.find(x => x.env === 'waits') || {}).state, 'stored', 'the workspace of a chat waits for its container');
   await sleep(90000);
   have = (await post('status', { owner: ME })).json.sandboxes;
   assert.strictEqual(have.filter(x => x.env === 'default').length, 0, 'and when the job has ended, that one goes too');
   assert.strictEqual((await run('cat /workspace/kept', { session: 'chat-9', env: { id: 'keeps', scope: 'shared', diskMb: 256 } })).stdout, 'x\n', 'the workspace comes back with its files');
+  assert.strictEqual((await run('cat /workspace/work.txt', { session: 'chat-waits', env: waits })).stdout, 'mine\n', 'and so does the one of the chat');
 });

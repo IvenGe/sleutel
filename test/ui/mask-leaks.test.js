@@ -321,11 +321,11 @@ test('under the mask a reply is read aloud only by a voice on this device', asyn
 test('under the mask, the scheduled tasks say that the mask does not cover them', async () => {
   await fresh();
   await ui.sl(() => window.__sl.openTasks());
-  const notes = () => ui.page.evaluate(() => [...document.querySelectorAll('#setTasks .pn-note')].map(p => p.textContent));
-  await until(async () => (await notes()).length > 1, 'the notes of the tasks');
-  assert.ok((await notes()).includes('The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.'), JSON.stringify(await notes()));
-  await ui.page.click('#setTasks .pn-foot button:has-text("New task")');
-  const help = await ui.page.locator('#editor .help').allInnerTexts();
+  await ui.page.waitForSelector('#setTasks .set-list-wrap');
+  const notes = await ui.page.evaluate(() => [...document.querySelectorAll('#setTasks .task-note')].map(p => p.textContent));
+  assert.ok(notes.includes('The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.'), JSON.stringify(notes));
+  await ui.page.click('#taskNew'); await ui.page.waitForSelector('#editor[open]');
+  const help = await ui.page.locator('#edf-prompt .help').allInnerTexts();
   assert.ok(help.includes('The privacy mask does not cover this: the server sends it to Anthropic as you write it.'), JSON.stringify(help));
   await ui.page.keyboard.press('Escape');
   await ui.page.keyboard.press('Escape');

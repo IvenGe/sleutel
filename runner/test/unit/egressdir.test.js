@@ -11,12 +11,15 @@ const { fakeClock, tempDir } = require('./fakes');
 
 const BOX = 'sbx-0123456789abcdef0123';
 // The shared folder is two folders deep in the folder of the test, so that a part that went wrong and removed
-// something above it could still not reach anything outside this test.
+// something above it could still not reach anything outside this test. r.proxy(n): what the proxy does during the
+// n-th wait of the runner (nothing, unless a test says so).
 function setup(t, { EGRESS_HOST = '/srv/sleutel/egress', missing = false } = {}) {
-  const clock = fakeClock(), server = path.join(tempDir(t), 'var', 'server'), dir = path.join(server, missing ? 'not-there' : 'egress');
+  const clock = fakeClock(), server = path.join(tempDir(t), 'var', 'server'), dir = path.join(server, missing ? 'not-there' : 'egress'), waits = [];
   fs.mkdirSync(server, { recursive: true }); if (!missing) fs.mkdirSync(dir);
   fs.writeFileSync(path.join(server, 'not-ours'), 'x');
-  return { clock, server, dir, ...createEgressDir({ EGRESS_DIR: dir, EGRESS_HOST, clock }) };
+  const sleep = async ms => { waits.push(ms); clock.tick(ms); r.proxy(waits.length); };
+  const r = { clock, server, dir, waits, proxy: () => {}, ...createEgressDir({ EGRESS_DIR: dir, EGRESS_HOST, clock, sleep }) };
+  return r;
 }
 // The proxy says it is alive by touching a file: this puts that moment so many ms before the clock.
 const alive = (r, ago) => { const f = path.join(r.dir, '.alive'); fs.writeFileSync(f, ''); const at = (r.clock() - ago) / 1000; fs.utimesSync(f, at, at); };
@@ -49,15 +52,35 @@ test('the list of hosts of a sandbox is written to a file of its own that the pr
   assert.deepEqual(fs.readdirSync(path.join(r.dir, BOX)), ['policy.json'], 'nothing half-written stays behind');
 });
 
-test('a list that did not change is not written again; one that changed replaces the file in one go', t => {
+test('a list that did not change is not written again; one that changed replaces the file in one go', async t => {
   const r = setup(t), file = path.join(r.dir, BOX, 'policy.json');
-  r.writePolicy(BOX, { hosts: ['example.com'] });
+  await r.writePolicy(BOX, { hosts: ['example.com'] });
   const first = fs.statSync(file).ino;
-  r.writePolicy(BOX, { hosts: ['example.com'] });
+  await r.writePolicy(BOX, { hosts: ['example.com'] });
   assert.equal(fs.statSync(file).ino, first, 'the same file');
-  r.writePolicy(BOX, { hosts: ['example.com', 'example.org'] });
+  await r.writePolicy(BOX, { hosts: ['example.com', 'example.org'] });
   assert.notEqual(fs.statSync(file).ino, first, 'a new file took its place');
   assert.equal(fs.readFileSync(file, 'utf8'), '{"hosts":["example.com","example.org"]}');
+});
+
+// The proxy looks twice a second. Without the wait, the command that came with the new list was refused once more.
+test('after a change of the list, the command waits until the proxy says that it took the new list over', async t => {
+  const r = setup(t), applied = path.join(r.dir, BOX, 'applied'), next = '{"hosts":["example.com","example.org"]}';
+  await r.writePolicy(BOX, { hosts: ['example.com'] });
+  assert.deepEqual(r.waits, [], 'a new sandbox does not wait here: preparing it waits until the proxy opened its socket');
+  fs.writeFileSync(applied, '{"hosts":["example.com"]}');
+  await r.writePolicy(BOX, { hosts: ['example.com'] });
+  assert.deepEqual(r.waits, [], 'nothing changed');
+  r.proxy = n => { if (n === 3) fs.writeFileSync(applied, next); };
+  await r.writePolicy(BOX, { hosts: ['example.com', 'example.org'] });
+  assert.deepEqual(r.waits, [50, 50, 50]);
+});
+
+test('a proxy that does not take a changed list over holds the command up for two seconds at most', async t => {
+  const r = setup(t);
+  await r.writePolicy(BOX, { hosts: ['example.com'] });
+  await r.writePolicy(BOX, { hosts: ['example.org'] });
+  assert.equal(r.waits.reduce((a, b) => a + b, 0), 2000);
 });
 
 test('what the proxy refused since a moment: every host once, in the order they were first refused, at most twenty', t => {

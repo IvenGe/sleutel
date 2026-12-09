@@ -139,6 +139,11 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 With "Computer" turned on in a chat, the model gets a `run_command` tool. Its commands run on the VPS in a
 sandbox container. What that sandbox is, is set by the **environment** of the chat.
 
+Files attached to the chat go along with the next command into `/workspace/data`, and files a command leaves in
+`/workspace/out` can be downloaded under the reply. Those two folders belong to the commands: when one put a file
+called `data` or `out` in their place, the sandbox starts all the same and the answer says what is in the way
+(the attached files then go along again with the next command).
+
 ### Environments
 
 Environments are made in *Settings › Automation* and picked per chat (the + menu › *Computer*, or `/computer`). A
@@ -151,12 +156,12 @@ every command the browser sends its description along, and the runner checks and
 | Extra packages | System (apt), Python (pip) and npm packages on top of the image, by name. The server installs them once, into an image of its own for that list (below). |
 | Start folder | Where commands start, for example `/workspace/project`. Until that folder exists they start in `/workspace`. |
 | Sandboxes | *One per chat* (thrown away with its files after a while without use) or *one shared workspace* that all chats in the environment use and that is kept on the server until you reset it. |
-| Storage | In memory (RAM disks, about 1 GB) or on disk with a size limit. A shared workspace is always on disk. |
-| Network | *No network*, *limited* (only the listed hosts, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
+| Storage | In memory (RAM disks that take their room from the sandbox's memory: /workspace up to half of it, the home folder a quarter, /tmp an eighth) or on disk with a size limit. A shared workspace is always on disk. |
+| Network | *No network*, *limited* (only the listed hosts, at most 300, optionally with the package registries of npm, PyPI, Go and Rust, and GitHub), or *open internet*. |
 | Memory, CPU, processes, idle time | Within what the server allows. |
 | Setup script | Runs once, when the workspace is made: clone a repository, install packages. Progress shows in the chat, and the log is in Settings. A script that fails is tried again at the next start of the sandbox, so write it so that it can run twice. |
 | Start script | Runs every time the sandbox starts: start a database, for example. |
-| Variables | Set for every command. Not for passwords or keys: they are stored with the settings. |
+| Variables | Set for every command, at most 50. Not for passwords or keys: they are stored with the settings. |
 | Ask before a command runs | For this environment only: never, always, or for risky commands. Left alone, the general setting counts. |
 | Notes for the model | Added to what the model is told about its sandbox: where the code is, how to build and test it. |
 
@@ -221,19 +226,29 @@ running `install.sh` again does not make every environment install its packages 
 
 - Every sandbox runs as non-root uid 1000 with all capabilities dropped, `no-new-privileges`, a read-only system
   and no setuid programs. Memory, CPU, the number of processes and the size of a file are limited.
-- A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. A sandbox is
-  removed after its idle time, unless a background job is still running in it.
+- A user has at most `MAX_PER_USER` sandboxes; all sandboxes together stay within `TOTAL_MEM_MB`. Sandboxes are
+  made and started one at a time, so commands that come at the same moment cannot pass these limits together, and
+  without an answer from Docker about the server's memory no sandbox is made. A sandbox is removed after its idle
+  time, unless a background job is still running in it. A chat's workspace on disk whose sandbox is gone (making it
+  again failed, or Docker lost it) waits just as long for the chat's next command, which makes the sandbox again.
 - **No network** sandboxes have no network interface. **Limited** ones have none either: they get a unix socket to
   `sleutel_egress`, which lets a connection through only when the host is on the list of that sandbox and resolves
   to a public address. What it refuses is shown in the chat and told to the model. **Open** sandboxes are on a
   network of their own; the `sleutel-sandbox-fw` systemd unit adds iptables rules that keep that network away from
   private ranges and the VPS itself. The egress proxy is on the same firewalled network.
 - A workspace on disk is watched: a sandbox that goes over its limit, or keeps writing when the server's disk has
-  less than `MIN_FREE_MB` left, is stopped. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
+  less than `MIN_FREE_MB` left, is stopped. The runner measures with the image's own `du` (the runner's programs
+  are looked up in the system's folders only, so a program of the user cannot stand in for them), makes folders the
+  user closed readable again before a command, and asks Docker about what `du` still cannot read. Below
+  `MIN_FREE_MB` the free space of the disk decides, not `du`: a sandbox is stopped once the disk lost more than
+  64 MB below that mark while it was at work. A user may keep `MAX_WORKSPACES` workspaces of `MAX_USER_DISK_MB`
   together.
 - A sandbox that ran out of processes (a fork bomb) is cleaned out instead of left unusable.
 - A command stops when the one who asked for it leaves (Stop in the app, a closed page), with what it started in
   the foreground. Background jobs of the `job` helper stay.
+- A sandbox runs one command at a time. One that comes while another runs (a second chat in a shared workspace,
+  the terminal) waits at most 20 seconds, less when it may take long itself, so that it still fits in the time the
+  API gives a request; then the app hears that it has not run yet and asks again a moment later.
 - Extra packages are the one thing that is installed as root, so that is kept apart: a container of its own from
   the image, without anybody's files, on the firewalled sandbox network, with only the rights a package manager
   needs, for at most `BUILD_MAX_MIN` minutes. Of the request only package names reach it, after a check that
@@ -242,6 +257,9 @@ running `install.sh` again does not make every environment install its packages 
 - Every sandbox and workspace belongs to one user; nobody else can run in it, read from it or remove it.
 - Only the runner has the Docker socket, and it runs as an ordinary user with a read-only system. Only
   `sleutel_api` can reach the runner, and it must present the shared token. The egress proxy has neither.
+- The runner keeps its memory small, so that no user can end it for everybody: the files sent along with one
+  command are at most 20 MB together (a request over 32 MB is refused), requests with files are taken in one at a
+  time, and a file fetched from `/workspace/out` (at most 50 MB) goes to the one who asked piece by piece.
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
   Activity log). With encryption turned on in the app, the log leaves out the commands themselves, and the
   commands it kept before are taken out of it at that moment.
@@ -251,7 +269,8 @@ What this does **not** do:
 - The limited network is an allowlist of hosts, not of what is sent to them. A sandbox that may reach GitHub or a
   package registry can also upload there. Use "no network" for work that must stay inside.
 - The disk limit is soft: what is written within a second or so can still get through before the sandbox is
-  stopped.
+  stopped. Files that a program deleted but keeps open count for nothing until the server's disk is down to
+  `MIN_FREE_MB`; then every sandbox with a workspace on disk that is at work while the disk shrinks is stopped.
 - The model's commands are isolated by the Linux kernel that the VPS shares with its containers, not by a virtual
   machine.
 - Extra packages come from Debian, PyPI and npm as they are: Sleutel checks their names, not what is in them. A
@@ -265,7 +284,7 @@ change.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `SANDBOX_MEM_MB` | 768 | Memory of a sandbox that asks for nothing else |
+| `SANDBOX_MEM_MB` | 768 (`install.sh` writes it; a runner without the setting gives 1024) | Memory of a sandbox that asks for nothing else |
 | `MAX_MEM_MB` | half of the server's memory, at most 4096 | The most one sandbox may get |
 | `TOTAL_MEM_MB` | 60% of the server's memory | All running sandboxes together |
 | `SANDBOX_CPUS`, `MAX_CPUS`, `MAX_PIDS` | 1, 2, 1024 | CPUs by default and at most; processes at most |

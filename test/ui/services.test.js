@@ -224,7 +224,7 @@ test('Add an AI by its address: one on this computer is asked about first; what 
 
   // Change address and Replace key: a field under its row, checked with the service before it is saved; Esc leaves it.
   await openModels();
-  assert.deepEqual(await menuOf('Example AI'), ['Change address', 'Replace key', 'Remove']);
+  assert.deepEqual(await menuOf('Example AI'), ['Change address', 'Replace key', 'Show in Passwords & keys', 'Remove']);
   await fromMenu('Example AI', 'Change address');
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
   assert.equal(await page.inputValue('#svcEdit'), 'https://ai.example.test/v1');
@@ -313,7 +313,7 @@ test('OpenRouter can be removed after its last model is taken out', async () => 
   await mine('openrouter').getByRole('button', { name: 'Take Kimi K3.1 Pro out of the menu' }).click();
   await back.waitFor();
   // OpenRouter as a whole still goes, with what goes with it.
-  assert.deepEqual(await menuOf('OpenRouter'), ['Replace key', 'Show key', 'Remove']);
+  assert.deepEqual(await menuOf('OpenRouter'), ['Replace key', 'Show key', 'Show in Passwords & keys', 'Remove']);
   await fromMenu('OpenRouter', 'Remove');
   assert.deepEqual(await question(), ['Remove OpenRouter?', 'Its key and the OpenRouter model in your menu are removed from Sleutel. Your chats stay as they are.']);
   await page.click('#cfYes');
@@ -526,6 +526,22 @@ test('an edit of an added AI that ends while its save asks the service changes n
     await page.unroute('https://ai.example.test/**');
     await closeSettings();
   }
+});
+
+test('on a touch screen the × of a model of OpenRouter is a 40px touch target, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await p.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));      // as in the first tab: nothing runs on this computer
+    // OpenRouter with two models, on this device only: each has its ×.
+    await phone.sl(() => { const S = window.__sl.S; S.keys.openrouter = 'sk-or-test';
+      S.models.openrouter = [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' }, { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro' }]; });
+    await phone.sl(() => window.__sl.openSettingsTab('models'));
+    const x = p.locator('#setMine [data-svc="openrouter"] .svc-chip button');
+    await x.first().waitFor();
+    const boxes = await x.evaluateAll(l => l.map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label'), Math.round(r.width), Math.round(r.height)]; }));
+    assert.deepEqual(boxes.map(([name]) => name), ['Take Kimi K3.1 Pro out of the menu', 'Take DeepSeek V4 Pro out of the menu']);
+    assert.deepEqual(boxes.filter(([, w, h]) => w < 40 || h < 40), []);
+  } finally { await phone.close(); }
 });
 
 // The browser itself logs every request that fails: the keys refused on purpose here, the address of an added AI that

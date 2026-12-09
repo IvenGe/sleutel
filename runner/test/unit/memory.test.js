@@ -40,16 +40,18 @@ test('Docker is asked for the memory of the server once', async () => {
   assert.deepEqual(await r.memLimits(), { one: 4096, total: 9600 });
 });
 
-// Kept from the runner as it was: a first question that fails is remembered as "unknown" for as long as the runner
-// runs. One sandbox may then get 4 GB and there is no limit for all together, unless the server has the settings.
-test('when Docker cannot say how much memory the server has, the limits are 4 GB and none, and it is not asked again', async () => {
-  const r = setup();
+// A first question that failed used to be remembered as "unknown" for as long as the runner ran: one sandbox could
+// then get 4 GB and there was no limit for all together.
+test('when Docker cannot say how much memory the server has, no sandbox is started, and it is asked again next time', async () => {
+  const r = setup(), text = 'The server cannot tell how much memory it has right now, so no sandbox can be started. Try again in a minute.';
   r.docker.answer('GET', '/info', dockerError(500, 'Docker is starting'), 1);
-  assert.deepEqual(await r.memLimits(), { one: 4096, total: Infinity });
-  assert.deepEqual(await r.memLimits(), { one: 4096, total: Infinity });
-  assert.deepEqual(r.docker.asked(), ['GET /info']);
-  const silent = setup(); silent.docker.answer('GET', '/info', {});
-  assert.deepEqual(await silent.memLimits(), { one: 4096, total: Infinity });
+  await assert.rejects(r.memLimits(), { status: 500, message: 'docker: 500 Docker is starting' }, 'what Docker said, as with any request to it');
+  assert.deepEqual(await r.memLimits(), { one: 4096, total: 9600 }, 'asked again, and now it knows');
+  assert.deepEqual(r.docker.asked(), ['GET /info', 'GET /info']);
+  const silent = setup(); silent.docker.answer('GET', '/info', {}, 1);
+  await assert.rejects(silent.memLimits(), e => e.code === 503 && e.message === text, 'no memory at all is no answer either');
+  assert.deepEqual(await silent.memLimits(), { one: 4096, total: 9600 });
   const set = setup({ MAX_MEM: 2048, TOTAL_MEM: 4096 }); set.docker.answer('GET', '/info', dockerError(500));
   assert.deepEqual(await set.memLimits(), { one: 2048, total: 4096 });
+  assert.deepEqual(set.docker.asked(), [], 'with both settings Docker is not asked');
 });

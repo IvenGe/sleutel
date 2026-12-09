@@ -74,8 +74,8 @@ const { lastUse, idleMin, started, usage, disks, making } = createNotes();
 const { docker, exec: dockerExec } = createDocker({ SOCK });
 const { exec, put } = createExec({ dockerExec });
 const { list, volumes, owned } = createInventory({ docker });
-const { queued, busy } = createQueue();
-const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock });
+const { queued, busy } = createQueue({ sleep });
+const egress = createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock, sleep });
 const freeMb = createFreeSpace({ PROBE });
 // The images and the memory of this server. The parts ask for them through `server`, so that a test can put a
 // pretend server in its place (see pretend, at the end).
@@ -99,7 +99,7 @@ const status = createStatus({ docker, images, memLimits, list, volumes, bootStat
 const reap = createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
   lastUse, idleMin, disks, usage, making, IDLE_MIN, JOB_MAX_MIN, clock });
 // Everything that can be asked of the runner is an entry in this table.
-const routes = createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued });
+const routes = createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, clock });
 const handle = createHttp({ TOKEN, routes, log });
 
 if (require.main === module) {

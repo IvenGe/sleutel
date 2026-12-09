@@ -145,3 +145,17 @@ test('liveLabel: a command that waits keeps the whole reply waiting, whatever th
   assert.strictEqual(liveLabel([cmd({ ask: true }), cmd({ wait: 'Getting the image…' }), think(false)]), 'Thinking…', 'a command that is done holds nothing up');
   assert.strictEqual(liveLabel([{ t: 'tool', ask: true, wait: 'x', done: false }]), 'Using a tool…', 'only commands ask and wait');
 });
+
+test('holding: a command that waits for an OK or for its environment holds the whole reply up, the final answer of a discussion too', async () => {
+  const { holding, rowWords } = await load();
+  const talked = PANEL.map(who => seat(who, 1, 1));
+  assert.strictEqual(holding([...talked, final(), cmd({ ask: true, done: false })]), true);
+  assert.strictEqual(holding([...talked, final(), cmd({ wait: 'Getting the image…', done: false })]), true);
+  assert.strictEqual(holding([cmd({ ask: true, done: false })]), true);
+  assert.strictEqual(holding([...talked, final()]), false, 'the final answer is being written');
+  assert.strictEqual(holding([...talked, final(), cmd({ ask: true }), think(false)]), false, 'a command that is done holds nothing up');
+  assert.strictEqual(holding([{ t: 'tool', ask: true, wait: 'x', done: false }]), false, 'only commands ask and wait');
+  assert.strictEqual(holding([]), false);
+  // what the row of the final answer says meanwhile
+  assert.deepEqual(rowWords('agent-final'), { label: 'Final answer', writing: 'Writing…', waiting: 'Waiting…', stopped: 'Stopped' });
+});

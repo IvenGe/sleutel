@@ -5,7 +5,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { reasoningOf } from '../core/chats.js';
-import { liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
+import { holding, liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -54,9 +54,10 @@ function drawAgent(st, { isLive, steps }) {
   return { label: st.who, sub: `${st.model} · ${st.place}`, dot: st.idx, state, says: w[state],
     body: st.text ? textBody(st.text) : st.failed ? textBody(w.note(st)) : null, head: st.rounds > 1 && here[0] === st ? w.round(st.round, here) : '' };
 }
-// The model that writes the final answer once the agents are done.
-function drawFinal(st, { isLive, stopped }) {
-  const w = rowWords('agent-final'), state = isLive ? 'writing' : stopped ? 'stopped' : '';
+// The model that writes the final answer once the agents are done. While a step holds the reply up (a command that
+// waits for an OK) it waits too, as the line above the steps says.
+function drawFinal(st, { isLive, stopped, steps }) {
+  const w = rowWords('agent-final'), state = isLive ? (holding(steps) ? 'waiting' : 'writing') : stopped ? 'stopped' : '';
   return { label: w.label, sub: `${st.model} · ${st.place}`, state, says: state ? w[state] : '' };
 }
 // How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the
@@ -84,11 +85,17 @@ const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state:
 
 /* ---- the line above the steps ---- */
 function headEl(steps, live, ui) {
-  const head = el('summary', 'steps-head'); const hl = el('span', 'step-label'); hl.textContent = live ? liveLabel(steps) : summary(steps);
+  const head = el('summary', 'steps-head'), hl = el('span', 'step-label'), words = live ? liveLabel(steps) : summary(steps); hl.textContent = words;
   // The clock has a span of its own, so that only its figures keep their width as it counts, not the commas of the words.
-  if (live) { if (!ui.t0) ui.t0 = Date.now(); const t = el('span', 'is-timed'); t.dataset.t0 = ui.t0; t.dataset.base = ''; t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t); }
+  // It is for the eyes: read out, it would be a new number every second.
+  if (live) {
+    if (!ui.t0) ui.t0 = Date.now();
+    const t = el('span', 'is-timed'); t.dataset.t0 = ui.t0; t.dataset.base = ''; t.setAttribute('aria-hidden', 'true');
+    t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t);
+  }
   if (live) head.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); head.appendChild(hl); head.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
-  if (steps.some(st => kindOf(st).stop)) head.classList.add('is-discussion');
+  // A discussion's line is named by its words alone: not by its clock, nor by the Stop in it, which is a button of its own.
+  if (steps.some(st => kindOf(st).stop)) { head.classList.add('is-discussion'); head.setAttribute('aria-label', words); }
   if (live && steps.some(st => !st.done && kindOf(st).stop)) head.appendChild(stopEl(ui));
   return head;
 }
@@ -115,6 +122,9 @@ function makeStop() {
   b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) stop(e); });
   b.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing) { if (e.repeat) e.preventDefault(); else stop(e, true); } });
   b.addEventListener('click', e => stop(e));
+  // Stop that still has the focus when the reply ends on its own goes with the line: the focus goes to the message box
+  // then too, as after a press of Stop. Once per reply.
+  b.addEventListener('focus', () => { if (!b.dataset.watch) { b.dataset.watch = '1'; afterStop(b.matches(':focus-visible')); } });
   return b;
 }
 // Stop had the focus, and goes once the reply has stopped. The focus then goes to the message box, not to the top of
@@ -162,7 +172,16 @@ export function stepsEl(m, live) {
     if (shown.head) { const h = el('div', 'step-round'); h.textContent = shown.head; box.appendChild(h); }
     box.appendChild(stepEl(st, shown, isLive));
   });
+  if (steps.some(st => kindOf(st).stop)) news(m, steps, live);
   return box;
+}
+// What a screen reader is told of a discussion: the words of the line above its steps, without the clock, each time
+// they change, and once it is done what it came to. In #replyNews, a status line outside the thread (index.html), as
+// the thread is drawn anew with every word of a reply. Only a discussion that was in the making in this page is told.
+function news(m, steps, live) {
+  const u = uiOf(m), line = $('replyNews'), words = live ? liveLabel(steps) : u.news ? summary(steps) : '';
+  if (!line || !words || words === u.news) return;
+  u.news = live ? words : ''; line.textContent = words;
 }
 
 /* ---- what the user opened, and the clock of a reply in the making ---- */

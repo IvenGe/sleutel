@@ -52,7 +52,7 @@ test('what is refused', async () => {
   await refuses({ start: 'x'.repeat(4001) }, /start script/);
   await refuses({ vars: { 'BAD NAME': '1' } }, /not a valid name/);
   await refuses({ vars: { A: 'x'.repeat(8001) } }, /too long/);
-  await refuses({ vars: { A: 'a\0b' } }, /too long/);
+  await refuses({ vars: { A: 'a\0b' } }, /zero byte/);
 });
 
 test('the list of hosts', async () => {

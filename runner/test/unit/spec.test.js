@@ -10,6 +10,7 @@ const createNets = require('../../lib/nets');
 const createStorage = require('../../lib/storage');
 const { hash } = require('../../lib/util');
 const { fakeEgress } = require('./fakes');
+const { REGISTRIES } = require('../../lib/hosts');
 
 const IMAGES = [{ key: 'base', ref: 'sleutel-sandbox', id: 'sha256:aaa', print: 'p-base' }, { key: 'dev', ref: 'sleutel-sandbox-dev:latest', id: 'sha256:bbb', print: 'p-dev' }];
 // A server: asked counts how often the images and the memory limits were asked for. What is not said about it:
@@ -115,10 +116,16 @@ test('what the commands of the user see: the variables of the environment, then 
     'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1', 'SLEUTEL_ENV=default', 'JOB_MAX_SEC=2700']);
 });
 
-// Kept from the runner as it was: what is over these caps is dropped without a word, not refused.
-test('hosts after the three hundredth and variables after the fiftieth are dropped silently', async () => {
-  const s = server();
-  const many = await s.normSpec({ net: 'limited', hosts: Array.from({ length: 305 }, (x, i) => `h${i}.example.com`), vars: Object.fromEntries(Array.from({ length: 55 }, (x, i) => [`V${i}`, i])) });
-  assert.deepEqual([many.hosts.length, many.hosts[299], many.vars.length, many.vars[49]], [300, 'h299.example.com', 50, 'V49=49']);
-  await refused(s.normSpec({ vars: { A: 'a\0b' } }), 400, 'The value of the variable A is too long.');
+// They used to be dropped without a word: the commands then missed the variables at the end, and the proxy refused
+// the hosts at the end of the list.
+test('more than three hundred hosts or fifty variables are refused, and the answer says why', async () => {
+  const s = server(), hosts = n => Array.from({ length: n }, (x, i) => `h${i}.example.com`), vars = n => Object.fromEntries(Array.from({ length: n }, (x, i) => [`V${i}`, i]));
+  const most = await s.normSpec({ net: 'limited', registries: true, hosts: hosts(300), vars: vars(50) });
+  assert.deepEqual([most.hosts.length, most.hosts.at(-1), most.vars.length, most.vars[49]], [REGISTRIES.length + 300, 'h299.example.com', 50, 'V49=49'], 'the package registries come on top');
+  await refused(s.normSpec({ net: 'limited', hosts: hosts(305) }), 400, 'The network list can have at most 300 hosts; this one has 305. Remove the ones that are not needed.');
+  await refused(s.normSpec({ vars: vars(55) }), 400, 'An environment can have at most 50 variables; this one has 55.');
+});
+
+test('a variable with a zero byte in its value is refused for that, not for its length', async () => {
+  await refused(server().normSpec({ vars: { A: 'a\0b' } }), 400, 'The value of the variable A has a zero byte in it, which a variable cannot hold.');
 });

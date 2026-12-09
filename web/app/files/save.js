@@ -9,6 +9,7 @@ import { canDocx, mdToDocx } from './docx.js';
 import { mdToPdf } from './pdf.js';
 import { mdToPptx } from './pptx.js';
 import { toXlsx } from './xlsx.js';
+import { closeFence } from './fences.js';
 import { mdToHtml } from '../ui/markdown.js';
 
 /* ---- Markdown -> standalone web page ---- */
@@ -22,7 +23,12 @@ export async function saveAs(kind, name, text, title, lang) {
   if (!canDocx()) { toast('The file converter could not load. Connect to the internet, reload this page and try again.'); return; }
   name = name.replace(/\.[A-Za-z0-9]{1,8}$/, '') + '.' + kind;
   toast(`Making ${name}…`);
-  try { saveFile(name, await KINDS[kind].make(text, title || name.replace(/\.\w+$/, ''), lang)); toast(`${name} downloaded`); }
+  try {
+    const data = await KINDS[kind].make(text, title || name.replace(/\.\w+$/, ''), lang); saveFile(name, data);
+    // A PDF says which characters no font of it could draw (pdf.js).
+    const boxes = data.notShown, more = boxes && boxes.length > 5 ? ` and ${boxes.length - 5} more` : '';
+    toast(boxes ? `${name} downloaded. The PDF shows ${boxes.slice(0, 5).join(' ')}${more} as empty boxes; a Word document shows them.` : `${name} downloaded`);
+  }
   catch (e) { console.error(e); toast(e && e.message === 'load' ? `The ${KINDS[kind].label} converter could not load. Check your internet connection and try again.` : `The ${KINDS[kind].label} file could not be made from this text.`); }
 }
 const fileData = f => f.kind ? KINDS[f.kind].make(f.text, f.name.replace(/\.\w+$/, ''), f.lang) : f.text;
@@ -45,7 +51,7 @@ export function chatToMarkdown(c) {
     const text = m.role === 'user' ? plainText(m) : answerOf(m);
     out.push(`## ${who}`, '');
     if (names.length) out.push(names.map(n => `_Attached: ${n}_`).join('\n'), '');
-    if (text) out.push(text, '');
+    if (text) out.push(closeFence(text), '');      // a reply that stopped inside a code block would make code of the rest
   });
   return out.join('\n');
 }

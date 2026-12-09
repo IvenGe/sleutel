@@ -29,6 +29,7 @@ function row({ harness: h, env, at }) {
   const own = env && envById(env.id);
   return { key: `${h.cmd}:${env ? env.id : ''}`, name: h.name, data: { harness: h.cmd },
     detail: [`in environment “${envName(env)}”`, h.example ? `try: ${h.example} in the terminal` : '', at ? `found at ${at}` : ''].filter(Boolean).join(' · '),
+    // The programs found keep the environment they were found in; the terminal finds it again by its id.
     actions: [{ label: 'Open terminal', run: () => openTerminal(env || null, null) }],
     menu: own ? [{ label: 'Edit environment', dialog: true, run: () => editEnv(own) }] : [] };
 }

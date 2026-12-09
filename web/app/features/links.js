@@ -5,13 +5,15 @@ import { plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { hostOf } from '../ui/steps.js';
+import { openPlusMenu } from '../ui/plusmenu.js';
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/gi;
 export function htmlToText(html) {
   const d = new DOMParser().parseFromString(html, 'text/html');
   const meta = n => { const m = d.querySelector(`meta[property="${n}"],meta[name="${n}"]`); return m ? (m.getAttribute('content') || '').trim() : ''; };
   const title = meta('og:title') || (d.title || '').trim(), desc = meta('og:description') || meta('description');
-  d.querySelectorAll('script,style,noscript,svg,iframe,form,template,button,select,nav,footer,aside,[aria-hidden="true"],[hidden],.cookie,#cookie,.advert,.ads').forEach(e => e.remove());
+  // The controls of a form go, the form stays: some sites (ASP.NET WebForms) put the whole page in one.
+  d.querySelectorAll('script,style,noscript,svg,iframe,template,input,textarea,button,select,nav,footer,aside,[aria-hidden="true"],[hidden],.cookie,#cookie,.advert,.ads').forEach(e => e.remove());
   const BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|BR|TR|UL|OL|TABLE|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|DL|DT|DD|HR)$/;
   const conv = root => { const out = []; const walk = n => { for (const c of n.childNodes) {
     if (c.nodeType === 3) { out.push(c.textContent); continue; } if (c.nodeType !== 1) continue;
@@ -45,8 +47,9 @@ async function getPage(u, signal) {
   if (/html|xml/i.test(j.type) || /^\s*</.test(j.text || '')) { const h = htmlToText(j.text || ''); return { url: j.url, title: h.title, text: h.text, cut: j.cut }; }
   return { url: j.url, title: '', text: j.text || '', cut: j.cut };
 }
-// The switch in the + menu. Links are read unless it was switched off.
-export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, checked: S.readLinks !== false, run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); } });
+// The switch in the + menu. Links are read unless it was switched off. The menu is drawn again and stays open.
+export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, on: S.readLinks !== false,
+  run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); openPlusMenu(); } });
 export async function readLinks(chat, history, step, queue, signal) {
   if (S.readLinks === false) return;
   const last = history[history.length - 1]; if (!last || last.role !== 'user') return;

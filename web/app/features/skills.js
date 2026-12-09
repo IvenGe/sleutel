@@ -16,7 +16,7 @@ function editSkill(k) {
     onSave: v => { if (!v.name) return 'Give the skill a name.'; if (!v.instructions) return 'Describe what the skill should do.'; if (k) Object.assign(k, v); else S.skills.push({ id: uid(), on: true, ...v }); saveSettings(); renderModes(); toast('Skill saved'); } });
 }
 // The line of the + menu that opens the list of skills. It says how many are on.
-export const skillsEntry = () => { const n = S.skills.filter(k => k.on).length; return { label: 'Skills', icon: I.skill, right: n ? `${n} on` : ' ', run: openSkillsMenu }; };
+export const skillsEntry = () => { const n = S.skills.filter(k => k.on).length; return { label: 'Skills', icon: I.skill, right: n ? `${n} on` : '', menu: true, run: openSkillsMenu }; };
 // Every skill that is on has a pill of its own.
 export const skillPills = () => S.skills.filter(k => k.on).map(k => ({ text: k.name, title: 'Skill', remove() { k.on = false; saveSettings(); renderModes(); } }));
 export function openSkillsMenu() {

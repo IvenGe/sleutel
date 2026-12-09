@@ -34,7 +34,10 @@ export async function makePlan(chat) {
   // not read. The step that says the plan is being made goes when it is there.
   const making = { t: 'route', label: 'Making a work plan', reason: '' }, shield = masked && { t: 'route', label: 'Masking private values', reason: '' };
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: S.provider, model: S.model, pending: true, steps: [shield || making] };
-  chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; renderAll(); toBottom();
+  // As with a reply (chat/send.js): the thread is busy while the plan is made, and sending scrolls down to it unless
+  // Settings › Appearance says to keep the place in the chat.
+  chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; $('thread').setAttribute('aria-busy', 'true');
+  renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
   let plan = null, note = '';
   try {
     // Under the mask the local model reads the conversation, its files and your own instructions for names before the
@@ -56,7 +59,7 @@ export async function makePlan(chat) {
     const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo', ...(masked && !note ? { masked: true } : {}) })).filter(s => s.title).slice(0, 30);
     if (steps.length > 1) plan = { title: unmaskText(chat, String(j.title || 'Work plan')).slice(0, 80), steps, state: S.planReview ? 'draft' : 'paused', created: Date.now() };
   } catch (e) { if (e.name === 'AbortError') { msg.stopped = true; } }
-  app.streaming = null; delete msg.pending;
+  app.streaming = null; delete msg.pending; $('thread').setAttribute('aria-busy', 'false');
   msg.steps = msg.steps.filter(st => st !== making); msg.steps.forEach(st => { if (msg.stopped && !st.done) st.stopped = true; st.done = true; }); if (!msg.steps.length) delete msg.steps;
   if (msg.stopped) { msg.content[0].text = ''; saveChats(); renderAll(); return; }
   if (!plan) { chat.messages.pop(); renderAll(); await runAssistant(chat); return; }   // small request, or no usable plan: just answer
@@ -146,7 +149,7 @@ export function paintPlan() {
 // The button that shows how far a plan is while its panel is put away brings the panel back.
 export function wirePlanButton() { $('planBtn').addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } }); }
 // The line of the + menu that opens the menu of Work plan.
-export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : ' ', run: openPlanMenu });
+export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : '', menu: true, run: openPlanMenu });
 // Work plan as a pill above the message box.
 export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
 // The / command that switches Work plan.

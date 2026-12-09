@@ -113,13 +113,17 @@ on('claude-route-known', ensureModel);
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([
-  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry, projectEntry] },
-  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, saveTokensEntry, planEntry, councilEntry, maskEntry, compareEntry, computerEntry, projectFilesEntry] },
-  { heading: 'Web', entries: [researchEntry, readLinksEntry, webSearchEntry] },
+  { heading: '', entries: [filesEntry, screenshotEntry, createEntry, promptsEntry] },
+  { heading: 'Project', entries: [projectEntry, projectFilesEntry] },
+  { heading: 'Web', entries: [webSearchEntry, researchEntry, readLinksEntry] },
+  { heading: 'Tools', entries: [skillsEntry, connectorsEntry, computerEntry] },
+  { heading: 'Modes', entries: [planEntry, councilEntry, compareEntry, saveTokensEntry, maskEntry] },
   { heading: ' ', entries: [settingsEntry] },
 ], toolsNote);
-// The pills above the message box, in the order they stand in.
-setPills([projectPill, saveTokensPill, planPill, councilPill, computerPill, comparePill, maskPill, webPill, skillPills, connectorPills]);
+// The pills above the message box, in the order they stand in, each with the line of the + menu whose menu it opens
+// (null: none).
+setPills([[projectPill, projectEntry], [webPill, null], [skillPills, skillsEntry], [connectorPills, connectorsEntry], [computerPill, computerEntry], [planPill, planEntry],
+  [councilPill, councilEntry], [comparePill, compareEntry], [saveTokensPill, saveTokensEntry], [maskPill, maskEntry]]);
 // The / commands, in the order of the list that opens in the message box.
 setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, privateCommand, planCommand, agentsCommand, canvasCommand, diagramCommand, imageCommand, slidesCommand, costsCommand,
   memoryCommand, compareCommand, filesCommand, tasksCommand, shareCommand, computerCommand, environmentsCommand, terminalCommand]);
@@ -210,7 +214,7 @@ import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
 import { setChatMenu, setListTop } from './ui/sidebar.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
 import { projectsPart } from './features/projects.js';
-import { shareEntries } from './features/shares.js';
+import { linksNote, shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
 setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
@@ -224,7 +228,7 @@ setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart
 // found (with what it read of what goes along with the messages); the copied messages lose the answers of Compare models.
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
-setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, deleteEntry]);       // the menu of a chat, top to bottom
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();

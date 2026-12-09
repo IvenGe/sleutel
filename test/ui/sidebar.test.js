@@ -497,13 +497,19 @@ test('labels are given from the menu, tidied, and shown with the chat and above 
   assert.ok(chips.includes('#food') && chips.includes('#green-things'), chips.join(' '));
   assert.deepEqual(chips, [...chips].sort((a, b) => a.localeCompare(b)));
   await menu('Olives');
-  assert.equal((await ui.page.locator('.menu button').nth(2).innerText()).replace(/\s+/g, ' ').trim(), 'Labels food, green-things');
+  // Labels opens a dialog, so it has no arrow; the labels of the chat are its second line.
+  const line = ui.page.locator('.menu button').nth(2);
+  assert.deepEqual(await line.evaluate(b => [b.querySelector('span').firstChild.textContent, b.querySelector('.menu-sub').textContent, b.getAttribute('aria-haspopup'), !!b.querySelector('.right')]),
+    ['Labels', 'food, green-things', 'dialog', false]);
   await choose('Labels');
   assert.equal(await ui.page.inputValue('#ed-labels'), 'food, green-things');
   await ui.page.fill('#ed-labels', Array.from({ length: 14 }, (_, i) => 'l' + i).join(',')); await ui.page.click('#edSave');   // no more than twelve
   assert.equal(await link('Olives').locator('.chat-tags').innerText(), Array.from({ length: 12 }, (_, i) => '#l' + i).join(' '));
   await stored(s => s.chats.some(c => c.title === 'Olives' && (c.labels || []).length === 12), 'the labels');
   await label('Olives', '');
+  await menu('Olives');
+  assert.equal(await ui.page.locator('.menu button').nth(2).locator('.menu-sub').count(), 0, 'a chat without labels has no second line under Labels');
+  await ui.page.keyboard.press('Escape');
 });
 
 test('choosing a label above the list shows only the chats with that label', async () => {
@@ -583,7 +589,7 @@ test('names and messages are shown as text in the results, never as HTML', async
   assert.equal(await found.locator('i, b, u').count(), 0);
 });
 
-test('search marks the word that was found, also in Korean and when an accent is a character of its own', { todo: 'the place of the word is looked up in the text without accents, which is longer or shorter than the text itself' }, async () => {
+test('search marks the word that was found, also in Korean and when an accent is a character of its own', async () => {
   await say('say: Answer for Seoul, 서울 여행 계획 for next year'); await titled('Seoul');
   await ui.page.click('#newChat'); await say('say: Answer for Cafe, we met Ame\u0301lie at the station'); await titled('Cafe');
   await ui.page.fill('#search', '여행');
@@ -631,8 +637,8 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
   await chat('Roses');
   assert.deepEqual((await sidebar())['Chats in Garden'], ['Roses']);
   assert.equal(await top(), 'Garden / Roses');
-  await ui.page.fill('#search', 'answer');                          // the search looks in this project only
-  assert.deepEqual((await sidebar())['1 result'], ['Roses']);
+  await ui.page.fill('#search', 'answer');                          // the search looks in this project only, and says so
+  assert.deepEqual((await sidebar())['1 result in Garden'], ['Roses']);
   await ui.page.fill('#search', '');
   await link('Garden').click();                                     // the project once more: all chats again
   const names = await listed();
@@ -663,7 +669,10 @@ test('the instructions of a project go to the model with every message, after th
 
 test('a chat is put into a project from the + menu, and taken out again', async () => {
   await project('Shed'); await chat('Spades');
-  await ui.page.click('#attach'); await choose('Add to project');
+  await ui.page.click('#attach');
+  const heads = await ui.page.locator('.menu .menu-head').allInnerTexts(), all = await entries();
+  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Add to project') - 1], 'Prompts and commands');   // Project is the group after the first one
+  await choose('Add to project');
   const list = await entries();
   assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project');
   assert.ok(list.includes('Shed') && !list.includes('Remove from project'), list.join(', '));
@@ -676,7 +685,7 @@ test('a chat is put into a project from the + menu, and taken out again', async 
   await choose('Remove from project');
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await ui.page.click('#attach'); await choose('Add to project'); await choose('Shed');
-  await ui.page.click('#modes [aria-label="Turn off Shed"]');       // the cross next to the name of the project does the same
+  await ui.page.click('#modes [aria-label="Take out of Shed"]');    // the cross next to the name of the project does the same
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await stored(s => s.chats.some(c => c.title === 'Spades' && !c.projectId), 'the chat outside the project');
 });
@@ -937,7 +946,7 @@ test('Download as PDF gives the conversation as a .pdf file', async t => {
   const errors = ui.errors.length, got = ui.page.waitForEvent('download', { timeout: 45000 }); got.catch(() => {});
   await menu('Zucchini', 'Download as PDF');
   // The PDF converter is fetched from a CDN the first time. Without it the page says so, as soon as the connection has given up.
-  const gaveUp = ui.page.waitForFunction(() => /^The PDF converter could not load/.test(document.getElementById('toast').textContent), null, { timeout: 40000, polling: 250 });
+  const gaveUp = ui.page.waitForFunction(() => /^The PDF converter could not load/.test((document.getElementById('toast') || {}).textContent), null, { timeout: 40000, polling: 250 });
   const made = await Promise.race([got.then(() => true), gaveUp.then(() => false, () => new Promise(() => {}))]);
   if (!made) { ui.errors.splice(errors); return t.skip('the PDF converter is a library from a CDN, and that could not be loaded here'); }
   const file = await got;
@@ -957,8 +966,17 @@ test('Share link gives a public page with the chat, until sharing is stopped', a
   const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
   assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
   await menu('Zinnias'); assert.deepEqual((await entries()).slice(4, 6), ['Share link', 'Stop sharing']);
-  await choose('Stop sharing'); await toast(/^Sharing stopped\. The link no longer works\.$/);
+  await ui.page.keyboard.press('Escape');
+  // Settings › Data controls lists the link, with its address; Stop sharing there asks first, as in the menu of the chat.
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-data');
+  const link = ui.page.locator('#setShares .pn-row').filter({ hasText: 'Zinnias' });
+  assert.equal(await link.locator('a').getAttribute('href'), new URL('share/' + mine.id, app.url).href);
+  await link.locator('button', { hasText: /^Stop sharing$/ }).click();
+  assert.deepEqual(await question(), { title: 'Stop sharing “Zinnias”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
+  await ui.page.click('#cfYes'); await toast(/^Sharing stopped\. The link no longer works\.$/);
   assert.equal((await fetch(app.url + 'share/' + mine.id)).status, 404);
+  await seen(ui, 'the link to leave the list', () => ![...document.querySelectorAll('#setShares .pn-row')].some(r => /Zinnias/.test(r.textContent)));
+  await ui.page.keyboard.press('Escape');
   await menu('Zinnias'); assert.ok(!(await entries()).includes('Stop sharing'));
 });
 

@@ -122,7 +122,7 @@ test('a switch saves the moment it changes, and the foot says what was saved, wi
   assert.deepEqual(await foot(), RULE);
   const was = await page.isChecked('#fFiles');
   await page.click('#fFiles');
-  assert.deepEqual(await foot(), { note: 'Saved: Name the files in replies', acts: ['Undo', 'Done'] });
+  assert.deepEqual(await foot(), { note: 'Saved: Ask models to name the files they write', acts: ['Undo', 'Done'] });
   assert.equal((await stored()).fileHint, !was, 'kept in this browser at once');
   await page.click('#setUndo');
   assert.deepEqual(await foot(), RULE);
