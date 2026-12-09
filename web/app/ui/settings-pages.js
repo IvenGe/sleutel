@@ -278,9 +278,12 @@ export async function openSettingsAt(target) {
   if (ctl) ctl.focus({ preventScroll: true });
   flash(at.closest('.set-row, .key-block, .svc-card, .svc-own-row, .svc-form, [data-part], .set-section') || at);
 }
+// A part marked again while its mark still shows keeps the new mark its full time: the timer of the first one goes.
+const flashing = new WeakMap();
 function flash(n) {
+  clearTimeout(flashing.get(n));
   n.classList.remove('is-flash'); void n.offsetWidth; n.classList.add('is-flash');
-  setTimeout(() => n.classList.remove('is-flash'), 1200);
+  flashing.set(n, setTimeout(() => n.classList.remove('is-flash'), 1200));
 }
 // Fills the page again if Settings shows the page that holds this part: what a feature calls after a change that its
 // part shows (an environment saved, a task run).

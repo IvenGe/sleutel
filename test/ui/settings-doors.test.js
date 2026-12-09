@@ -204,4 +204,37 @@ test('after an environment edit or a task\'s Run, its rows repaint on their new 
   await sleep(100);
 });
 
+test('a door right after Settings closed keeps its field focused, and closing gives the focus back to what opened Settings', async () => {
+  // The browser tells a dialog that it closed a moment after it closed. A door in that moment opens Settings again, and
+  // that late word of the close before must not take the focus away from the door's field. The button that opened
+  // Settings is gone by then (as when the card it was on is drawn again), so the focus is still in Settings as it closes.
+  const focus = await page.evaluate(async () => {
+    const b = document.createElement('button'); b.textContent = 'Open settings'; document.body.appendChild(b); b.focus();
+    await window.__sl.openKeyFor('openai');
+    b.remove();
+    document.getElementById('setClose').click();
+    await window.__sl.openKeyFor('deepseek');
+    await new Promise(r => setTimeout(r, 100));
+    return document.activeElement && document.activeElement.id;
+  });
+  assert.equal(focus, 'key-deepseek');
+  await closeSettings();
+  // What opened Settings is gone: on a computer the message box gets the focus.
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+});
+
+test('a field that a door marks again while its mark still shows keeps the new mark its full time', async () => {
+  const marks = await page.evaluate(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms)), marked = () => !!document.querySelector('#settings .is-flash #key-openai');
+    await window.__sl.openKeyFor('openai');
+    const first = marked();
+    await wait(600);
+    await window.__sl.openKeyFor('openai');
+    await wait(700);                                   // past the end of the first mark, within the second
+    return { first, second: marked() };
+  });
+  assert.deepEqual(marks, { first: true, second: true });
+  await closeSettings();
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

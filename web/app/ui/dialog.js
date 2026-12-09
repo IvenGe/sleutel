@@ -3,11 +3,20 @@
 import { $, isSmall } from '../core/dom.js';
 
 const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+// What opened each dialog. A dialog has one listener for its close: the browser sends the close event a moment after
+// the dialog closed, so a dialog that opens again in that moment (a door right after Settings closed) gets the event
+// of the close before it, which must not move the focus.
+const openers = new WeakMap();
 export function showModal(dialog, opener = document.activeElement) {
   if (dialog.open) return;
+  if (!openers.has(dialog)) dialog.addEventListener('close', () => giveFocusBack(dialog));
+  // In that moment the focus can still be on a field of the dialog that closed: what opened it before stays its opener.
+  if (!openers.has(dialog) || !(opener && dialog.contains(opener))) openers.set(dialog, opener);
   dialog.showModal();
-  dialog.addEventListener('close', () => {
-    if (usable(opener)) opener.focus();
-    else if (!isSmall()) $('input').focus();
-  }, { once: true });
+}
+function giveFocusBack(dialog) {
+  if (dialog.open) return;                    // the event of an earlier close, come after the dialog opened again
+  const opener = openers.get(dialog);
+  if (usable(opener)) opener.focus();
+  else if (!isSmall()) $('input').focus();
 }
