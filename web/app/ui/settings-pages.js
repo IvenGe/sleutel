@@ -24,8 +24,10 @@ import { dropUndo } from './settings-save.js';
 //                                             to one of them finds the page before it is drawn.
 // A section is left out while it has no block of the dialog and its boxes have no fill or are empty after it; a page
 // is left out only through when(). An unknown page, or one that is left out, shows General instead.
-let pages = [], inView = null, indexMade = '';    // inView: what tells the index which section is in view; indexMade: what it lists
+let pages = [], indexMade = '', indexHeads = [];  // indexMade: what the index lists; indexHeads: the headings it links to
+let picked = null;                            // the heading of the index link last clicked, and how far that scrolled the page
 const filling = new Map();                    // a box that is being filled: how many of its fills are running
+const running = new Set();                    // the fills that are running, each { page, done }
 export let setTab = ''; app.setTabNext = null;
 // The page ids of before, which features, links and tests may still name.
 export const PAGE_ALIAS = { memory: 'personal', auto: 'computer', privacy: 'security' };
@@ -72,6 +74,7 @@ function build() {
   nav.addEventListener('keydown', railKeys);
   body.addEventListener('scroll', onScroll, { passive: true });
   matchMedia('(max-width:820px)').addEventListener('change', () => { if (!isSmall() && listShown() && dlg().open) showTab(setTab); else paintHead(); });     // wider than a phone: a page
+  addEventListener('resize', () => { if (dlg().open) placeIndex(); });
   $('editor').addEventListener('close', () => { if (dlg().open) setTimeout(refreshTab, 0); });
 }
 // A button of the rail: the icon, the name of the page and, in the list of pages on a phone, what is on it.
@@ -117,11 +120,18 @@ export function refreshTab(skipFocused) {
     const box = p.fill && $(p.box);
     if (!box || (skipFocused === true && box.contains(document.activeElement))) return;
     filling.set(box, (filling.get(box) || 0) + 1);
-    runs.push(new Promise(done => done(p.fill(box))).catch(e => { console.error(e); })      // a fill that fails leaves the others alone
-      .finally(() => { const n = filling.get(box) - 1; if (n) filling.set(box, n); else filling.delete(box); }));
+    const run = { page: page.id };
+    run.done = new Promise(done => done(p.fill(box))).catch(e => { console.error(e); })      // a fill that fails leaves the others alone
+      .finally(() => { const n = filling.get(box) - 1; if (n) filling.set(box, n); else filling.delete(box); running.delete(run); });
+    running.add(run); runs.push(run.done);
   }));
   paintSections(page); paintIndex(page);
   return Promise.all(runs).then(() => { if (setTab === page.id) { paintSections(page); paintIndex(page); } });
+}
+// Resolves once no box of the page is being filled, also by a fill that started while it waited (the page filled again
+// after a sync, say): a control that a door focuses before then would be drawn anew, and the focus lost.
+async function filled(id) {
+  for (let left; (left = [...running].filter(r => r.page === id)).length;) await Promise.all(left.map(r => r.done));
 }
 // A section shows while it has a block of the dialog in sight, or a box that is being filled or has something in it
 // after its fill. A box that nothing fills leaves its section out.
@@ -206,45 +216,56 @@ function railKeys(e) {
   const next = items[e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
   items.forEach(x => { x.tabIndex = x === next ? 0 : -1; }); next.focus();
 }
-// The index of a long page: its sections that are in sight, in the rail right after the button of the page and, for a
-// phone, on the page under its intro. A click brings the heading of that section to the top. It is made anew only when
-// those sections change.
+// The index of a long page: its sections that are in sight, in the rail right after the button of the page and on the
+// page under its intro, of which one shows (placeIndex; on a phone always the one on the page). A click brings the
+// heading of that section to the top. It is made anew only when those sections change.
 const titleOf = h => [...h.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
 function paintIndex(page) {
   const sec = page && page.index ? $('sec-' + page.id) : null;
   const heads = sec ? [...sec.querySelectorAll('.set-section-title[id]')].filter(h => !h.closest('[hidden]')) : [];
   const made = heads.length < 2 ? '' : page.id + ':' + heads.map(h => h.id + '=' + titleOf(h)).join(',');
-  if (made === indexMade) return;
-  indexMade = made;
-  document.querySelectorAll('#settings .set-index').forEach(n => n.remove());
-  if (inView) { inView.disconnect(); inView = null; }
-  if (!made) return;
-  const make = rail => {
-    const nav = el('nav', 'set-index'); nav.setAttribute('aria-label', 'On this page');
-    heads.forEach((h, i) => {
-      const a = el('a', i ? '' : 'is-here'); a.href = '#' + h.id; a.textContent = titleOf(h);
-      if (rail) a.tabIndex = -1;
-      a.addEventListener('click', e => { e.preventDefault(); (h.closest('.set-section') || h).scrollIntoView({ block: 'start' }); });
-      nav.appendChild(a);
+  if (made !== indexMade) {
+    indexMade = made; indexHeads = made ? heads : []; picked = null;
+    document.querySelectorAll('#settings .set-index').forEach(n => n.remove());
+    if (made) { $('tab-' + page.id).after(indexNav(heads, true)); sec.querySelector('.set-intro').after(indexNav(heads, false)); }
+  }
+  placeIndex(); markSection();
+}
+function indexNav(heads, rail) {
+  const nav = el('nav', 'set-index'); nav.setAttribute('aria-label', 'On this page');
+  heads.forEach(h => {
+    const a = el('a'); a.href = '#' + h.id; a.textContent = titleOf(h);
+    if (rail) a.tabIndex = -1;
+    a.addEventListener('click', e => {
+      e.preventDefault(); (h.closest('.set-section') || h).scrollIntoView({ block: 'start' });
+      picked = { head: h, top: $('setBody').scrollTop }; markSection();
     });
-    return nav;
-  };
-  $('tab-' + page.id).after(make(true));
-  sec.querySelector('.set-intro').after(make(false));
-  watchSections(heads);
+    nav.appendChild(a);
+  });
+  return nav;
 }
-// The index marks the section in view: the first of the sections that reaches into the top part of the page.
-function watchSections(heads) {
-  const secs = heads.map(h => h.closest('.set-section') || h), shown = new Set();
-  inView = new IntersectionObserver(seen => {
-    seen.forEach(e => { if (e.isIntersecting) shown.add(e.target); else shown.delete(e.target); });
-    const at = secs.findIndex(s => shown.has(s)); if (at < 0) return;
-    document.querySelectorAll('#settings .set-index a').forEach(a => a.classList.toggle('is-here', a.getAttribute('href') === '#' + heads[at].id));
-  }, { root: $('setBody'), rootMargin: '0px 0px -60% 0px' });
-  secs.forEach(x => inView.observe(x));
+// The index stands in the rail while the rail has room for it beside every page; otherwise it stands on the page under
+// the intro, as on a phone, so that the rail never has to scroll for it. With 17 pages the rail is about full.
+function placeIndex() {
+  const d = dlg(), rail = $('setTabs');
+  d.classList.remove('index-on-page');
+  if (!isSmall() && rail.querySelector('.set-index') && rail.scrollHeight > rail.clientHeight) d.classList.add('index-on-page');
 }
-// Once the page is scrolled, its head gets a line under it.
-function onScroll() { const sec = $('sec-' + setTab); if (sec) sec.classList.toggle('is-scrolled', $('setBody').scrollTop > 8); }
+// The index marks the section in view: the one whose link was clicked, until the page is scrolled on; else the last one
+// whose top has come up to the head of the page (64px: the head and a little), or the last one of all once the page is
+// scrolled to its end, as a short last section never gets to the top.
+function markSection() {
+  if (!indexHeads.length) return;
+  const body = $('setBody'), line = body.getBoundingClientRect().top + 64, end = body.scrollHeight - body.clientHeight;
+  if (picked && Math.abs(body.scrollTop - picked.top) > 1) picked = null;
+  let at = 0;
+  if (picked) at = Math.max(0, indexHeads.indexOf(picked.head));
+  else if (end > 2 && body.scrollTop >= end - 2) at = indexHeads.length - 1;
+  else indexHeads.forEach((h, i) => { if ((h.closest('.set-section') || h).getBoundingClientRect().top <= line) at = i; });
+  document.querySelectorAll('#settings .set-index a').forEach(a => a.classList.toggle('is-here', a.getAttribute('href') === '#' + indexHeads[at].id));
+}
+// Once the page is scrolled, its head gets a line under it, and the index marks the section that is now in view.
+function onScroll() { const sec = $('sec-' + setTab); if (sec) sec.classList.toggle('is-scrolled', $('setBody').scrollTop > 8); markSection(); }
 
 // Which page holds a part, only main.js says. A feature therefore names its own part, by an id (or the element), never
 // a page: pageWith gives the id of the page that holds it, looking first at what is on the pages, and then at what
@@ -269,13 +290,18 @@ export async function openSettingsAt(target) {
   const page = pageWith(target);
   await openSettingsTab(page || pages[0].id);
   if (!page || setTab !== page) return;
+  await filled(page);
+  if (setTab !== page || !dlg().open) return;
   const id = typeof target === 'string' ? target : target && target.id, part = id ? holder(id) : null;
   let at = typeof target === 'string' ? $(target) : target;
   if (!visible(at)) at = part && visible(part.section.node) ? part.section.node : null;
   if (!at) { $('setBody').scrollTop = 0; focusPage(); return; }
-  at.scrollIntoView({ block: 'center' });
+  // A part taller than half the page comes in at its top, under the heading of its section, so that its first control
+  // is in sight; a smaller part comes to the middle. A first control further down is then brought into sight as well.
+  const tall = at.offsetHeight > $('setBody').clientHeight / 2;
+  (tall && at.closest('.set-section') || at).scrollIntoView({ block: tall ? 'start' : 'center' });
   const ctl = at.matches(FOCUSABLE) ? at : [...at.querySelectorAll(FOCUSABLE)].find(visible);
-  if (ctl) ctl.focus({ preventScroll: true });
+  if (ctl) { ctl.focus({ preventScroll: true }); ctl.scrollIntoView({ block: 'nearest' }); }
   flash(at.closest('.set-row, .key-block, .svc-card, .svc-own-row, .svc-form, [data-part], .set-section') || at);
 }
 // A part marked again while its mark still shows keeps the new mark its full time: the timer of the first one goes.

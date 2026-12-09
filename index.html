@@ -163,6 +163,7 @@ svg{display:block;flex:none}
 .set-sec > .set-intro{margin:2px 0 20px;font-size:13.5px;color:var(--muted)}
 .set-section{margin:0 0 28px;scroll-margin-top:56px}
 .set-plain{margin:0 0 28px} .set-plain > .set-box > .set-section:last-child{margin-bottom:0}
+.set-box{scroll-margin-top:56px}
 .set-section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 0 8px;border-bottom:1px solid var(--line)}
 .set-section-title{margin:0;font:600 15px/1.35 var(--sans)}
 .set-count{font-weight:400;color:var(--muted)}
@@ -172,6 +173,9 @@ svg{display:block;flex:none}
 .set-index a:hover{background:var(--hover);color:var(--text)}
 .set-index a.is-here{color:var(--text);font-weight:500}
 .set-sec > .set-index{display:none}
+#settings.index-on-page .set-tabs .set-index{display:none}
+#settings.index-on-page .set-sec > .set-index{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+#settings.index-on-page .set-sec > .set-index a{border:1px solid var(--line);border-radius:var(--r-pill);padding:4px 10px}
 .is-flash{outline:2px solid var(--accent);outline-offset:4px;border-radius:var(--r-m);animation:setFlash 1.2s ease-out forwards}
 @keyframes setFlash{to{outline-color:transparent}}
 .set-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;min-height:56px;padding:12px 0;border-bottom:1px solid var(--line-soft)}

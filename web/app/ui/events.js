@@ -14,8 +14,7 @@ import { addFiles } from './attachments.js';
 import { autosize } from './composer.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
-import { hasAnyKey } from '../core/settings.js';
-import { bindStaticFields, closeSettingsDialog, openKeyFor, openSettings, settingsClosed } from './settings.js';
+import { bindStaticFields, closeSettingsDialog, openKeyFor, openSettingsHome, settingsClosed } from './settings.js';
 
 export const input = $('input');
 // The buttons and boxes of the page itself, part by part. A feature wires its own controls (the plan button, the
@@ -32,7 +31,7 @@ function wireSidebar() {
 // Esc do. Esc goes first to a field that puts back its saved value, and to a menu that is open.
 function wireSettingsDialog() {
   const d = $('settings');
-  $('openSettings').addEventListener('click', () => hasAnyKey() ? openSettings() : openKeyFor('anthropic'));      // no service yet: its key first
+  $('openSettings').addEventListener('click', () => openSettingsHome());                // no service yet: its key first
   $('keyHintBtn').addEventListener('click', () => openKeyFor('anthropic'));
   $('setClose').addEventListener('click', closeSettingsDialog);
   $('setSave').addEventListener('click', closeSettingsDialog);

@@ -26,12 +26,13 @@ export function saveSetting(setting, value) {
   paintFoot();
   return kept;
 }
-// Undo writes the old value back, but only while the setting still holds the value this device gave it.
+// Undo writes the old value back, but only while the setting still holds the value this device gave it. The focus goes
+// to the field it changed, or to Done when that field is on another page than the one shown.
 function undoLast() {
   const l = last; last = null; clearTimeout(footTimer);
   if (l && same(l.setting.get(), l.after)) { l.setting.set(l.before); full = !saveSettings(); repaintOpenPage(); }
   paintFoot();
-  const f = l && l.setting.el; ($(f && f.id) || $('setSave')).focus();
+  const f = l && l.setting.el, t = f && $(f.id); (t && t.getClientRects().length ? t : $('setSave')).focus();
 }
 // Undo is offered no longer: its time is up, or another device's settings arrived.
 export function dropUndo() { last = null; clearTimeout(footTimer); paintFoot(); }

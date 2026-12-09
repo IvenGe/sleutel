@@ -86,10 +86,11 @@ export function openCosts() { openSettingsAt(costsSettings.box); }
 export const costsCommand = { name: 'costs', note: 'show what you spent', run: () => openCosts() };
 // What this feature has in Settings: a box filled by fillCosts.
 export const costsSettings = { box: 'setUsage', fill: fillCosts };
-// Shows the costs with what is known at once, and again when the server's count has come in.
+// Shows the costs with what is known at once, and again when the server's count has come in. Says when that is done,
+// so that a way into Settings gives the focus to a button of the second drawing, not of the first.
 export function fillCosts(body) {
   paintCosts(body);
-  loadServerSpend().then(got => { if (got && body.isConnected) paintCosts(body); });
+  return loadServerSpend().then(got => { if (got && body.isConnected) paintCosts(body); });
 }
 function paintCosts(body) {
   body.textContent = ''; {

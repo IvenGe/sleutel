@@ -227,6 +227,71 @@ test('a typed key that is not saved: a dot on its page, Discard and Save key in 
   await page.evaluate(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); });
 });
 
+test('a key typed while the key before it is being checked is not saved: its line says it changed, and it stays marked as not saved', async () => {
+  // The model list of OpenAI comes a second and a half late, so that there is time to type another key meanwhile.
+  const MODELS = /^https:\/\/api\.openai\.com\/v1\/models/, late = async r => { await sleep(1500); await r.fallback(); };
+  await page.route(MODELS, late);
+  try {
+    await openPage('models');
+    await page.fill('#key-openai', 'sk-test-openai'); await page.click('#check-openai');
+    await page.waitForFunction(() => document.getElementById('status-openai').textContent === 'Checking…');
+    await page.fill('#key-openai', 'sk-test-second');
+    await page.waitForFunction(() => document.getElementById('status-openai').textContent !== 'Checking…', null, { timeout: 15000 });
+    const now = () => page.evaluate(() => ({ field: document.getElementById('key-openai').value, key: window.__sl.S.keys.openai || null,
+      dot: document.getElementById('tab-models').classList.contains('has-unsaved'), status: document.getElementById('status-openai').textContent }));
+    assert.deepEqual(await now(), { field: 'sk-test-second', key: null, dot: true, status: 'The key changed since you checked it. Check it again.' });
+    assert.equal((await stored()).keys.openai, undefined, 'neither key is kept in this browser');
+    assert.deepEqual(await foot(), { note: 'Unsaved: OpenAI key', acts: ['Discard', 'Save key', 'Done'] });
+    // Done asks, as for any key that is not saved; Keep editing stays.
+    await page.click('#setSave'); await page.waitForSelector('#confirm[open]');
+    assert.equal(await page.textContent('#cfTitle'), 'Discard the OpenAI key you typed?');
+    await page.click('#cfNo'); await page.waitForFunction(() => !document.getElementById('confirm').open);
+    // Checked again, the key in the field is saved.
+    await page.click('#check-openai');
+    await page.waitForFunction(() => /^Key works and is saved\./.test(document.getElementById('status-openai').textContent), null, { timeout: 15000 });
+    assert.deepEqual({ ...await now(), status: undefined }, { field: 'sk-test-second', key: 'sk-test-second', dot: false, status: undefined });
+    assert.equal((await stored()).keys.openai, 'sk-test-second');
+    assert.deepEqual(await foot(), RULE);
+  } finally {
+    await page.unroute(MODELS, late);
+    await page.evaluate(() => { delete window.__sl.S.keys.openai; delete window.__sl.S.models.openai; window.__sl.saveSettings(); });
+  }
+});
+
+test('an address of the local model typed while the address before it is being checked is not saved either', async () => {
+  const LIST = /\/local\/v1\/models/, late = async r => { await sleep(1500); await r.fallback(); };
+  await page.route(LIST, late);
+  try {
+    await openPage('models');
+    const was = await page.evaluate(() => window.__sl.S.localUrl || '');
+    await page.fill('#fLocal', app.url + 'local/v1'); await page.click('#check-local');
+    await page.waitForFunction(() => document.getElementById('status-local').textContent === 'Connecting…');
+    await page.fill('#fLocal', 'http://127.0.0.1:9/v1');
+    await page.waitForFunction(() => document.getElementById('status-local').textContent !== 'Connecting…', null, { timeout: 15000 });
+    assert.equal(await page.textContent('#status-local'), 'The address changed since you checked it. Check it again.');
+    const saved = await page.evaluate(() => window.__sl.S.localUrl || '');
+    assert.deepEqual({ field: await page.inputValue('#fLocal'), saved }, { field: 'http://127.0.0.1:9/v1', saved: was });
+    assert.deepEqual(await foot(), { note: 'Unsaved: Local model address', acts: ['Discard', 'Save key', 'Done'] });
+    // Discard puts back the saved address.
+    await page.click('#setDiscard');
+    assert.deepEqual({ field: await page.inputValue('#fLocal'), status: await page.textContent('#status-local') }, { field: was, status: '' });
+    assert.deepEqual(await foot(), RULE);
+  } finally { await page.unroute(LIST, late); }
+});
+
+test('Undo gives the focus to the field it changed, or to Done when that field is on a page that is no longer shown', async () => {
+  await openPage('general');
+  const was = await page.isChecked('#fTitles');
+  await page.click('#fTitles'); await page.click('#setUndo');
+  assert.deepEqual({ on: await page.isChecked('#fTitles'), focus: await focused() }, { on: was, focus: 'fTitles' });
+  // Changed on General, undone on Personalization.
+  await page.click('#fTitles'); await page.click('#tab-personal');
+  assert.deepEqual(await foot(), { note: 'Saved: Name chats automatically', acts: ['Undo', 'Done'] });
+  await page.click('#setUndo');
+  assert.deepEqual({ on: await page.evaluate(() => window.__sl.S.autoTitle), focus: await focused() }, { on: was, focus: 'setSave' });
+  assert.equal((await stored()).autoTitle, was);
+});
+
 test('a close from code never asks, keeps the typed key in its field and says Key not saved', async () => {
   await openPage('models');
   await page.fill('#key-deepseek', 'sk-test-deepseek');

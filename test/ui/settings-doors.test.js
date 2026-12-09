@@ -1,7 +1,8 @@
 'use strict';
 // The ways into Settings at one of its parts (ui/settings-pages.js openSettingsAt, ui/settings.js openKeyFor): a button
 // that names a setting opens Settings on the page that holds it, once that page is filled, with the focus on the field
-// and the field marked for a moment. With a Sleutel of its own (see lib.js):
+// and the field marked for a moment. And the ways through it: the rail beside every page, the keyboard, and the index
+// of a long page. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/settings-doors.test.js
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -234,6 +235,217 @@ test('a field that a door marks again while its mark still shows keeps the new m
     return { first, second: marked() };
   });
   assert.deepEqual(marks, { first: true, second: true });
+  await closeSettings();
+});
+
+test('while no service is ready, + › Settings and the gear open the Anthropic key field, on a computer and on a phone', async () => {
+  // A Sleutel of its own whose site includes no Claude: no key of the site and no hand-made road (see claude.test.js).
+  const bare = await stack({ env: { SITE_ANTHROPIC_KEY: '' } });
+  bare.model.handMade(false);
+  try {
+    for (const viewport of [{ width: 1280, height: 860 }, { width: 390, height: 844 }]) {
+      const u = await open(bare, { viewport }), p = u.page, size = `${viewport.width}x${viewport.height}`;
+      try {
+        await p.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+        await p.waitForFunction(() => !window.__sl.claude || window.__sl.claude.state !== 'asking', null, { timeout: 20000 });
+        assert.equal(await p.locator('#userState').innerText(), 'Add API key', size + ': no service is ready');
+        await p.click('#attach'); await item('Settings', p).click();
+        await focusOn('key-anthropic', p);
+        assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': + › Settings');
+        assert.equal(await p.evaluate(() => document.getElementById('settings').classList.contains('is-index')), false, size + ': a page, not the list of pages');
+        await closeSettings(p);
+        // The gear is at the foot of the sidebar, which a phone keeps closed until it is shown.
+        if (viewport.width < 800) { await p.click('#openSide'); await p.waitForFunction(() => document.getElementById('side').getBoundingClientRect().left >= -0.5); }
+        await p.click('#openSettings');
+        await focusOn('key-anthropic', p);
+        assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': the gear');
+        await closeSettings(p);
+        // The site has no road to Claude, which the page asks for once: those answers are 404.
+        assert.deepEqual(u.errors.filter(e => !LOAD.test(e) && !/status of 404/.test(e)), [], size);
+      } finally { await u.close(); }
+    }
+  } finally { await bare.stop(); }
+});
+
+// The element with the focus as a stop of the walk with Tab through Settings: the X, the rail, the page or the foot.
+const stop = (p = page) => p.evaluate(() => {
+  const a = document.activeElement;
+  if (!a || a === document.body) return 'none';
+  return a.id === 'setClose' ? 'X' : a.closest('#setTabs') ? 'rail' : a.closest('#setBody') ? 'page' : a.closest('#settings .dlg-foot') ? 'foot' : 'elsewhere';
+});
+const focusedId = (p = page) => p.evaluate(() => document.activeElement && document.activeElement.id);
+// The rail: how many pages and group headings it shows, whether it scrolls, and what of it is cut off.
+const rail = (p = page) => p.evaluate(() => {
+  const n = document.getElementById('setTabs'), r = n.getBoundingClientRect();
+  const shown = [...n.querySelectorAll('.set-tab, .set-group')].filter(x => x.getClientRects().length > 0);
+  const cut = shown.filter(x => { const b = x.getBoundingClientRect(); return b.top < r.top - 1 || b.bottom > r.bottom + 1; });
+  return { tabs: shown.filter(x => x.classList.contains('set-tab')).length, groups: shown.filter(x => x.classList.contains('set-group')).length,
+    scrolls: n.scrollHeight > n.clientHeight, cut: cut.map(x => x.id || x.textContent) };
+});
+
+test('the keyboard goes X, rail, page, foot; arrows move in the rail; Esc puts back a field, then closes; at 1280x860 the rail shows every page', async () => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  try {
+    // The gear from the keyboard: General, with the focus on its button in the rail.
+    await page.focus('#openSettings'); await page.keyboard.press('Enter');
+    await focusOn('tab-general');
+    // Tab: the X, the rail as one stop, the fields of the page, the foot.
+    await page.keyboard.press('Shift+Tab');
+    const walk = [await stop()];
+    for (let i = 0; i < 30 && walk[walk.length - 1] !== 'foot'; i++) { await page.keyboard.press('Tab'); walk.push(await stop()); }
+    assert.deepEqual(walk.filter((s, i) => s !== walk[i - 1]), ['X', 'rail', 'page', 'foot'], walk.join(' '));
+    assert.equal(walk.filter(s => s === 'rail').length, 1, 'the rail is one stop');
+    // The arrows, Home and End move through the rail, and around at its ends; Enter shows the page.
+    const tabs = await page.$$eval('#setTabs .set-tab', b => b.filter(x => x.getClientRects().length > 0).map(x => x.id));
+    await page.focus('#tab-general');
+    const went = [];
+    for (const k of ['ArrowDown', 'End', 'Home', 'ArrowUp']) { await page.keyboard.press(k); went.push(await focusedId()); }
+    assert.deepEqual(went, [tabs[1], tabs.at(-1), tabs[0], tabs.at(-1)]);
+    await page.keyboard.press('Home'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+    await page.waitForFunction(id => !document.getElementById('sec-' + id.slice(4)).hidden, tabs[1]);
+    assert.equal(await focusedId(), tabs[1]);
+    // Esc in a text field puts back what it held; the next Esc closes Settings, and the gear has the focus again.
+    await page.keyboard.press('Tab');
+    assert.equal(await focusedId(), 'fName');
+    const name = await page.inputValue('#fName');
+    await page.keyboard.type('Zed'); await page.keyboard.press('Escape');
+    assert.equal(await page.inputValue('#fName'), name);
+    assert.equal(await page.evaluate(() => document.getElementById('settings').open), true);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('settings').open);
+    await focusOn('openSettings');
+    // Beside every page, also one with an index of its sections, the rail shows its 17 pages and 4 headings and does
+    // not scroll.
+    for (const id of tabs) {
+      await ui.sl(t => window.__sl.openSettingsTab(t), id.slice(4));
+      assert.deepEqual(await rail(), { tabs: 17, groups: 4, scrolls: false, cut: [] }, id);
+    }
+    await closeSettings();
+  } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
+});
+
+test('the index of a long page stands on the page while the rail is full, and in the rail when it has room; it marks the section it took you to', async () => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  let roomy = null;
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('models'));
+    // The headings of the sections in sight, as the index names them, and the index as it can be seen.
+    const heads = await page.$$eval('#sec-models .set-section-title[id]', h => h.filter(x => !x.closest('[hidden]'))
+      .map(x => [...x.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim()));
+    const index = () => page.evaluate(() => {
+      const texts = sel => [...document.querySelectorAll(sel)].filter(a => a.getClientRects().length > 0).map(a => a.textContent);
+      const r = document.getElementById('setTabs');
+      return { rail: texts('#setTabs .set-index a'), page: texts('#sec-models > .set-index a'), here: texts('#settings .set-index a.is-here'),
+        railScrolls: r.scrollHeight > r.clientHeight };
+    });
+    const here = async () => { await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); return (await index()).here; };
+    const scrollTo = top => page.evaluate(t => { const b = document.getElementById('setBody'); b.scrollTop = t === 'end' ? b.scrollHeight : t; }, top);
+    assert.ok(heads.length >= 2, 'Models & keys has an index');
+    // The rail is full: the index stands on the page, under its intro.
+    assert.deepEqual(await index(), { rail: [], page: heads, here: [heads[0]], railScrolls: false });
+    // A link takes the page to its section and marks it, also the last one, whose section is too short to reach the top.
+    await page.locator('#sec-models > .set-index a').last().click();
+    assert.deepEqual(await here(), [heads.at(-1)]);
+    const shown = await page.evaluate(() => {
+      const b = document.getElementById('setBody'), secs = [...document.querySelectorAll('#sec-models .set-section')].filter(s => !s.closest('[hidden]'));
+      const top = secs.at(-1).getBoundingClientRect().top - b.getBoundingClientRect().top;
+      return b.scrollTop >= b.scrollHeight - b.clientHeight - 2 || (top >= 0 && top <= 80);
+    });
+    assert.ok(shown, 'the last section is in view');
+    // Scrolled to the top the first section is marked, scrolled to the end the last one.
+    await scrollTo(0);
+    assert.deepEqual(await here(), [heads[0]]);
+    assert.ok(await page.evaluate(() => { const b = document.getElementById('setBody'); return b.scrollHeight - b.clientHeight > 100; }), 'the page scrolls');
+    await scrollTo('end');
+    assert.deepEqual(await here(), [heads.at(-1)]);
+    // With room in the rail (its rows made a little lower here), the index stands in the rail right under its page, and
+    // the arrow keys go through its links; Enter on one takes the page to its section.
+    roomy = await page.addStyleTag({ content: '#setTabs .set-tab{min-height:26px}' });
+    await page.evaluate(() => dispatchEvent(new Event('resize')));
+    const inRail = await index();
+    assert.deepEqual({ rail: inRail.rail, page: inRail.page, railScrolls: inRail.railScrolls }, { rail: heads, page: [], railScrolls: false });
+    await scrollTo(0);
+    await page.focus('#tab-models');
+    const went = [], at = () => page.evaluate(() => { const a = document.activeElement; return a.closest('.set-index') ? a.textContent : a.id; });
+    for (let i = 0; i <= heads.length; i++) { await page.keyboard.press('ArrowDown'); went.push(await at()); }
+    assert.deepEqual(went, [...heads, 'tab-tools']);
+    await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter');
+    assert.deepEqual(await here(), [heads.at(-1)]);
+    assert.ok(await page.evaluate(() => document.getElementById('setBody').scrollTop > 0), 'Enter took the page down');
+    // The rail full again: the index goes back to the page.
+    await roomy.evaluate(s => s.remove()); roomy = null;
+    await page.evaluate(() => dispatchEvent(new Event('resize')));
+    const back = await index();
+    assert.deepEqual({ rail: back.rail, page: back.page, railScrolls: back.railScrolls }, { rail: [], page: heads, railScrolls: false });
+    await closeSettings();
+  } finally {
+    if (roomy) await roomy.evaluate(s => s.remove());
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+});
+
+test('a door to a part taller than the page shows the top of its section, with its first control focused and in view', async () => {
+  // Forty things to remember make the memory box taller than the page, on a computer and on a phone.
+  await ui.sl(() => {
+    const S = window.__sl.S; window.memoryBefore = JSON.stringify(S.memory);
+    S.memory.on = true;
+    for (let i = 0; i < 40; i++) S.memory.items.push({ id: 'm-tall-' + i, text: 'Something to remember, number ' + (i + 1), at: Date.now() });
+    window.__sl.saveSettings(); return window.__sl.sync.push();
+  });
+  const phone = await open(app, { viewport: { width: 390, height: 844 } });
+  try {
+    for (const p of [page, phone.page]) {
+      await p.waitForFunction(() => window.__sl.S.memory.items.length >= 40);
+      await p.evaluate(() => window.__sl.openSettingsAt('setMemory'));
+      const at = await p.evaluate(() => {
+        const body = document.getElementById('setBody').getBoundingClientRect(), box = document.getElementById('setMemory');
+        // The heading of the section is in view under the sticky head of the page.
+        const h3 = document.querySelector('#settings .set-sec:not([hidden]) > h3');
+        const under = h3 && h3.getClientRects().length ? h3.getBoundingClientRect().bottom : body.top;
+        const title = box.closest('.set-section').querySelector('.set-section-title').getBoundingClientRect();
+        return { tall: box.offsetHeight > body.height, inBox: box.contains(document.activeElement), title: title.top >= under - 1 && title.bottom <= body.bottom };
+      });
+      const w = await where(p); delete w.focus;
+      assert.deepEqual({ ...w, ...at }, { open: true, page: 'personal', marked: true, seen: true, tall: true, inBox: true, title: true },
+        p === page ? 'computer' : 'phone');
+      await closeSettings(p);
+    }
+    assert.deepEqual(phone.errors.filter(e => !LOAD.test(e)), []);
+  } finally {
+    await phone.close();
+    await ui.sl(() => { window.__sl.S.memory = JSON.parse(window.memoryBefore); window.__sl.saveSettings(); return window.__sl.sync.push(); });
+  }
+});
+
+test('a door to a part that is drawn again while the door waits (Usage & costs, Scheduled tasks) focuses a control of the last drawing', async () => {
+  const inBox = box => page.evaluate(b => document.getElementById(b).contains(document.activeElement), box);
+  const until = async (fn, ms = 10000) => { for (const end = Date.now() + ms; !fn() && Date.now() < end;) await sleep(50); };
+  // Usage & costs is drawn with what this device knows, and again once the server's count has come in: here a second later.
+  const SPEND = /\/api\/spend(\?|$)/;
+  let spent = 0;
+  const lateSpend = async r => { await sleep(1000); spent++; await r.fallback(); };
+  await page.route(SPEND, lateSpend);
+  try {
+    await ui.sl(() => window.__sl.openCosts());
+    await page.waitForFunction(() => document.getElementById('setUsage').contains(document.activeElement), null, { timeout: 10000 });
+    await until(() => spent > 0); await sleep(300);
+    const w = await where();
+    assert.deepEqual({ count: spent > 0, page: w.page, inBox: await inBox('setUsage'), seen: w.seen }, { count: true, page: 'usage', inBox: true, seen: true });
+  } finally { await page.unroute(SPEND, lateSpend); }
+  await closeSettings();
+  // Scheduled tasks: a second fill starts while the first one waits for the server, as when the settings of another
+  // device arrive meanwhile. The door waits for both.
+  const TASKS = /\/api\/tasks(\?|$)/;
+  let listed = 0;
+  const lateTasks = async r => { if (r.request().method() === 'GET') { await sleep(800); listed++; } await r.fallback(); };
+  await page.route(TASKS, lateTasks);
+  try {
+    await page.evaluate(async () => { window.__sl.openTasks(); await new Promise(r => setTimeout(r, 200)); window.__sl.refreshPart('setTasks'); });
+    await page.waitForFunction(() => document.getElementById('setTasks').contains(document.activeElement), null, { timeout: 10000 });
+    await until(() => listed >= 2); await sleep(300);
+    const w = await where();
+    assert.deepEqual({ fills: listed >= 2, page: w.page, inBox: await inBox('setTasks'), seen: w.seen }, { fills: true, page: 'tasks', inBox: true, seen: true });
+  } finally { await page.unroute(TASKS, lateTasks); }
   await closeSettings();
 });
 
