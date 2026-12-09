@@ -70,7 +70,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.error(...a);
 const randomHex = n => crypto.randomBytes(n).toString('hex');
 
-const { lastUse, idleMin, started, usage, disks, making } = createNotes();
+const { lastUse, idleMin, started, usage, disks, making, replaced } = createNotes();
 const { docker, exec: dockerExec } = createDocker({ SOCK });
 const { exec, put } = createExec({ dockerExec });
 const { list, volumes, owned } = createInventory({ docker });
@@ -88,16 +88,16 @@ const { normSpec, userEnv } = createSpec({ images, memLimits, nets, stores, MEM,
 const boxConfig = createContainer({ nets, stores });
 const { boot, bootState, waitBoot, bootLog } = createSetup({ exec, put, userEnv, owned, SETUP_MAX_MIN, clock, sleep });
 const { ensure, removeBox, forget, stop } = createBoxes({ docker, exec, list, volumes, memLimits, nets, stores, boxConfig, boot, egress, busy,
-  lastUse, idleMin, started, disks, usage, making, MAX_PER_USER, MEM, clock });
+  lastUse, idleMin, started, disks, usage, making, replaced, MAX_PER_USER, MEM, clock });
 const { builtReady, tidy: tidySoftware } = createSoftware({ docker, images, memLimits, freeMb, NET, MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, MIN_FREE, clock, sleep, log, randomHex });
 const { crowded, sweep } = createSweep({ docker, exec, boot, started, log });
 const { putFiles, outFiles, readFile } = createFiles({ exec, owned, lastUse, clock });
 const run = createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
-  disks, started, lastUse, clock, randomHex });
+  disks, started, lastUse, replaced, clock, randomHex });
 const status = createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks,
   MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_DISK, MAX_USER_DISK, MAX_STORED, IDLE_MIN, MAX_IDLE, MAX_PER_USER, JOB_MAX_MIN, SETUP_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN });
 const reap = createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
-  lastUse, idleMin, disks, usage, making, IDLE_MIN, JOB_MAX_MIN, clock });
+  lastUse, idleMin, disks, usage, making, replaced, IDLE_MIN, JOB_MAX_MIN, clock });
 // Everything that can be asked of the runner is an entry in this table.
 const routes = createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, clock });
 const handle = createHttp({ TOKEN, routes, log });

@@ -27,7 +27,7 @@ function setup() {
   const clock = fakeClock(), exec = fakeExec(), egress = fakeEgress(), notes = createNotes(), did = [];
   const r = { clock, exec, egress, notes, did, built: null, builtFor: [], boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
   r.run = createRun({ exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
-    disks: notes.disks, started: notes.started, lastUse: notes.lastUse, clock, randomHex: n => 'ab'.repeat(n),
+    disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock, randomHex: n => 'ab'.repeat(n),
     ensure: async (owner, session, spec) => { did.push('ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
     builtReady: async (spec, owner) => { did.push('builtReady'); r.builtFor.push([spec.id, owner]); return r.built; },
     bootState: async () => { did.push('bootState'); return r.boot; },
@@ -273,6 +273,77 @@ test('software that waits for its turn: the answer says its place in the line', 
   assert.deepEqual(await r.run(ask(), spec), { env: 'tools', step: 'image', setup: 'running', place: 3, log: 'Waiting until the software of other environments is installed. This one is number 3 in line.' });
   r.built = { state: 'running', log: 'Unpacking jq' };
   assert.equal('place' in await r.run(ask(), spec), false, 'once it is being installed there is no line');
+});
+
+/* ---------------- why the sandbox was replaced ---------------- */
+
+// A note as boxes.js and cleanup.js leave it in notes.replaced.
+const note = (reason, jobs = []) => ({ reason, jobs, at: 0, idleMin: 60 });
+
+test('the first answer after the sandbox of a chat was removed or made again says why, once', async () => {
+  const r = setup();
+  r.notes.replaced.set(NAME, note('room', ['web', 'build']));
+  assert.deepEqual(await r.run(ask(), aSpec()), { ...ABOUT, stdout: '', stderr: '', exit: 0, timedOut: false, cut: false, ms: 0, files: [], replaced: { reason: 'room', jobs: ['web', 'build'] } });
+  assert.equal(r.notes.replaced.has(NAME), false, 'then it is forgotten');
+  assert.equal('replaced' in await r.run(ask(), aSpec()), false, 'the next answer does not say it again');
+});
+
+test('every reason is told as it was noted', async () => {
+  for (const reason of ['room', 'settings', 'idle', 'disk', 'gone']) {
+    const r = setup();
+    r.notes.replaced.set(NAME, note(reason, reason === 'settings' ? ['web'] : []));
+    assert.deepEqual((await r.run(ask(), aSpec())).replaced, { reason, jobs: reason === 'settings' ? ['web'] : [] }, reason);
+  }
+});
+
+test('a sandbox made again for this very command says so in the answer to it', async () => {
+  const r = setup();
+  r.ensure = () => { r.notes.replaced.set(NAME, note('settings', ['web'])); };     // boxes.js: a setting changed
+  assert.deepEqual((await r.run(ask(), aSpec())).replaced, { reason: 'settings', jobs: ['web'] });
+  r.ensure = null;
+  assert.equal('replaced' in await r.run(ask(), aSpec()), false);
+});
+
+test('whatever the first answer from the sandbox says, it carries the note: also one that asks for files again or waits for the scripts', async () => {
+  const r = setup();
+  r.notes.replaced.set(NAME, note('idle'));
+  assert.deepEqual(await r.run(ask({ has: 2, gen: 'files-0' }), aSpec()), { ...ABOUT, resend: true, replaced: { reason: 'idle', jobs: [] } });
+  const s = setup(); fresh(s);
+  s.notes.replaced.set(NAME, note('room', ['web']));
+  s.boot = { state: 'running', log: '' }; s.afterWait = { state: 'running', log: 'installing' }; s.waited = 20000;
+  assert.deepEqual(await s.run(ask(), aSpec()), { ...ABOUT, setup: 'running', log: 'installing', replaced: { reason: 'room', jobs: ['web'] } });
+  assert.equal('replaced' in await s.run(ask(), aSpec()), false);
+});
+
+test('an answer that does not come from the sandbox leaves the note for the next one: the image is still being installed, or the request failed', async () => {
+  const r = setup(), tools = aSpec({ id: 'tools', build: { apt: ['jq'], pip: [], npm: [], hash: 'h' } }), name = boxName(ANN, tools, 'chat-1');
+  r.notes.replaced.set(name, note('room'));
+  r.built = { state: 'waiting', place: 1, log: '' };
+  assert.equal('replaced' in await r.run(ask(), tools), false);
+  r.built = null; r.ensure = () => { throw fail(503, 'The server has no memory left for another sandbox right now. Try again in a few minutes.'); };
+  await assert.rejects(r.run(ask(), tools), { code: 503 });
+  assert.equal(r.notes.replaced.has(name), true);
+  r.ensure = null;
+  assert.deepEqual((await r.run(ask(), tools)).replaced, { reason: 'room', jobs: [] });
+});
+
+test('an answer the caller left before it came tells nobody: the note waits for the next one', async () => {
+  const r = setup(), ctl = { gone: false, stop: null };
+  r.notes.replaced.set(NAME, note('room', ['web']));
+  let end; r.exec.answer('timeout -k 3', () => new Promise(done => { end = done; }), 1);
+  const running = r.run(ask({ command: 'sleep 600' }), aSpec(), ctl);
+  await settle();
+  ctl.gone = true; ctl.stop(); end({ exit: 143 });                                  // the user pressed Stop: the page does not wait for this answer
+  assert.equal('replaced' in await running, false);
+  assert.deepEqual((await r.run(ask(), aSpec())).replaced, { reason: 'room', jobs: ['web'] });
+});
+
+test('a note about one sandbox never goes with the answer of another', async () => {
+  const r = setup(), other = boxName(ANN, aSpec(), 'chat-2');
+  r.notes.replaced.set(other, note('room'));
+  assert.equal('replaced' in await r.run(ask(), aSpec()), false);
+  assert.equal('replaced' in await r.run(ask({ owner: 'bbbbbbbb2222', session: 'chat-2' }), aSpec()), false, 'nor with that of the same chat of somebody else');
+  assert.deepEqual((await r.run(ask({ session: 'chat-2' }), aSpec())).replaced, { reason: 'room', jobs: [] });
 });
 
 /* ---------------- stopping ---------------- */
