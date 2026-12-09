@@ -97,3 +97,71 @@ test('locked away, the settings in memory keep of the secrets only what the old 
     exactly(now, was, JSON.stringify(make()));
   }
 });
+
+// Saved passwords (core/passwords.js): made up, like everything here.
+const PASSWORDS = () => ({ items: [{ id: 'item-1', kind: 'login', name: 'Example', url: 'https://example.com', user: 'me@example.com', pass: 'made-up-pass-1', updatedAt: 1 },
+  { id: 'item-2', kind: 'secret', name: 'TOKEN', pass: 'made-up-token-2', env: '*', updatedAt: 2 }], gone: [{ id: 'item-0', at: 1 }] });
+const NAMES = ['keys', 'localKey', 'connectors', 'memory'];
+
+test('saved passwords are a secret only where they are: the four functions add them last when the settings or the vault has them', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    // Settings without saved passwords: none of the four adds them (the tests above hold them to the old code).
+    const S = frozen(make()), what = JSON.stringify(S);
+    for (const f of ['secretsIn', 'emptySecrets', 'withoutSecrets']) assert.ok(!('passwords' in s[f](S)), f + ' ' + what);
+    // With them: last, after the other secrets; secretsIn gives the very object the settings hold.
+    const W = frozen({ ...make(), passwords: PASSWORDS() });
+    same(Object.keys(s.secretsIn(W)), [...NAMES, 'passwords'], what);
+    is(s.secretsIn(W).passwords, W.passwords);
+    same(Object.keys(s.emptySecrets(W)), [...NAMES, 'passwords'], what);
+    // withoutSecrets: the settings in their own order, the saved passwords in their place, empty.
+    exactly(s.withoutSecrets(W), { ...OLD.stored(W), passwords: { items: [], gone: [] } }, what);
+  }
+  // From a vault without them: what it gave before. From one with them: the same and the saved passwords last.
+  for (const v of VAULTS) {
+    const without = s.secretsFrom(frozen(copy(v))), got = s.secretsFrom(frozen({ ...copy(v), passwords: PASSWORDS() })), what = JSON.stringify(v);
+    assert.ok(!('passwords' in without), what);
+    same(Object.keys(got), [...Object.keys(without), 'passwords'], what);
+    same(got.passwords, PASSWORDS(), what);
+    const { passwords, ...rest } = got;
+    exactly(rest, without, what);
+  }
+  // Taken from a vault: those of the vault replace those of the settings; a vault without any leaves those of the settings.
+  const S = { ...SETTINGS[0](), passwords: { items: [], gone: [] } };
+  Object.assign(S, s.secretsFrom(frozen({ passwords: PASSWORDS() })));
+  same(S.passwords, PASSWORDS());
+  Object.assign(S, s.secretsFrom(frozen({ keys: { openai: 'sk-v' } })));
+  same(S.passwords, PASSWORDS(), 'a vault from before there were saved passwords');
+  // What a vault from another device or an older version holds is tidied: lists of items with an id of their own.
+  const empty = { items: [], gone: [] };
+  for (const [given, want] of [[undefined, empty], [null, empty], ['x', empty], [[], empty], [{ items: 'x', gone: {} }, empty],
+    [{ items: [null, 1, 'x', [], {}, { id: '' }, { id: 7 }, { id: 'ok', pass: 'made-up' }], gone: [null, { id: 'g', at: 1 }, { at: 2 }] },
+      { items: [{ id: 'ok', pass: 'made-up' }], gone: [{ id: 'g', at: 1 }] }]]) {
+    same(s.secretsFrom(frozen({ passwords: copy(given) })).passwords, want, JSON.stringify(given));
+    same(s.tidyPasswords(frozen(copy(given))), want, JSON.stringify(given));
+  }
+});
+
+test('saved passwords are sealed: withoutSecrets and emptySecrets empty them', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    const S = frozen({ ...make(), passwords: PASSWORDS() }), what = JSON.stringify(make());
+    for (const got of [s.withoutSecrets(S), s.emptySecrets(S)]) {
+      same(got.passwords, { items: [], gone: [] }, what);
+      assert.doesNotMatch(JSON.stringify(got), /made-up|example\.com|item-/, what);
+    }
+    same(S.passwords, PASSWORDS(), 'the settings given keep them');
+    const a = s.emptySecrets(S), b = s.emptySecrets(S);
+    assert.notStrictEqual(a.passwords, b.passwords, 'new empty lists every time: the settings may change them');
+    assert.notStrictEqual(a.passwords.items, b.passwords.items);
+    // Sent with encryption on: the settings but the sidebar, with every secret empty.
+    const { sideClosed, ...d } = S;
+    assert.doesNotMatch(JSON.stringify(s.withoutSecrets(d)), /made-up|example\.com|item-/, what);
+  }
+  // Locked away (ui/lock.js lockNow): the settings in memory keep none of them.
+  const now = { ...SETTINGS[0](), passwords: PASSWORDS() };
+  Object.assign(now, s.emptySecrets(now));
+  same(now.passwords, { items: [], gone: [] });
+  // And settings without saved passwords are stored and sent byte for byte as before there were any.
+  for (const make of SETTINGS) { const S = frozen(make()); is(JSON.stringify(s.withoutSecrets(S)), JSON.stringify(OLD.stored(S))); }
+});

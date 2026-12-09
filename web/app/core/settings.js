@@ -11,7 +11,9 @@ function bringUpToDate() {
   if (S.apiKey) { S.keys.anthropic = S.keys.anthropic || S.apiKey; }           // settings from the first version
   delete S.apiKey;
   if (Array.isArray(S.models)) S.models = { anthropic: S.models };
-  if (S.lock) { S.keys = {}; S.localKey = ''; S.connectors = []; }             // with encryption on the keys are in the vault, never among the settings
+  // With encryption on the keys and the saved passwords are in the vault, never among the settings. Without it there are
+  // no saved passwords at all: they are only ever kept sealed. (S.passwords is made by core/passwords.js and taken from a vault.)
+  if (S.lock) { S.keys = {}; S.localKey = ''; S.connectors = []; if ('passwords' in S) S.passwords = { items: [], gone: [] }; } else delete S.passwords;
   if (!EFFORTS.some(e => e.id === S.effort)) S.effort = 'medium';
   if (!Array.isArray(S.skills)) S.skills = [
     { id: 'plain', name: 'Plain language', on: false, instructions: 'Explain things in plain language. Use short sentences and everyday words. When a technical term is needed, define it the first time. Prefer a concrete example over an abstract description.' },

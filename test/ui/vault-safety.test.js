@@ -1,0 +1,229 @@
+'use strict';
+// Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
+// not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
+// does not send its settings over the lock, and no copy that can be read ever holds a saved password.
+//
+// The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
+// server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
+// it was. The pages say they are in the background, so that they only pull when a test says so; they push when a test
+// says so and, as they do in use, shortly after something changed on them (a reply, a saved password). Saved passwords
+// are added and deleted through core/passwords.js, as the pages that come later do it. Every value is made up.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), path = require('path'), http = require('http'), { pathToFileURL } = require('url');
+const { stack, open, done, sleep, ROOT } = require('./lib');
+
+let app, a, b, c;
+const PASS = 'correct horse battery staple';
+const MARK = 'zq-fake';                        // in every made-up password and note, to find a copy of one wherever it lands
+const sentByB = [];                            // the body of every request the tabs of device B sent
+const tabErrors = [];                          // what the second tab of B logged as errors
+const background = () => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
+
+before(async () => {
+  app = await stack();
+  a = await open(app); b = await open(app); c = await open(app);
+  for (const u of [a, b, c]) { await u.ctx.addInitScript(background); await u.page.evaluate(background); }
+  b.page.on('request', r => { const body = r.postData(); if (body) sentByB.push(body); });
+  await inStep(c);
+  await encryptionOn();
+});
+after(async () => { for (const u of [c, b, a]) if (u) await u.close(); if (app) await app.stop(); await done(); });
+
+/* ================= what the tests share ================= */
+
+async function until(what, see, ms = 30000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
+}
+// A request of the same person to the API, as another device of theirs makes it.
+const api = (method, route, body) => new Promise((resolve, reject) => {
+  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {} }, res => {
+    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
+  });
+  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
+});
+// The settings the server keeps ({ rev, data }), null before any were sent.
+const serverRecord = async () => (await api('GET', '/sync?since=0')).settings || null;
+// The saved passwords in the vault of the server's settings (rec), opened with the passphrase (with the app's own
+// sealing): the names of the items and the number of deletions. null when the settings have no vault.
+const keys = new Map();
+async function vaultIn(rec) {
+  const d = rec && rec.data;
+  if (!d || !d.lock || !d.vault) return null;
+  const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+  if (!keys.has(d.lock.salt)) keys.set(d.lock.salt, await seal.deriveKey(PASS, d.lock.salt));
+  const p = (await seal.unseal(d.vault, keys.get(d.lock.salt))).passwords || { items: [], gone: [] };
+  return { items: p.items.map(x => x.name), gone: p.gone.length };
+}
+const onServer = async () => vaultIn(await serverRecord());
+// The names of the saved passwords a device holds, and how many deletions it keeps.
+const held = u => u.sl(async () => { const P = await import('/app/core/passwords.js'), S = window.__sl.S;
+  return { items: P.listItems().map(x => x.name), gone: S.passwords ? S.passwords.gone.length : 0 }; });
+const put = (u, item) => u.sl(async item => { const P = await import('/app/core/passwords.js'); if (!P.putItem(item)) throw new Error('the item was not kept'); }, item);
+const drop = (u, name) => u.sl(async name => { const P = await import('/app/core/passwords.js'), x = P.listItems().find(i => i.name === name); if (!x || !P.dropItem(x.id)) throw new Error('not deleted'); }, name);
+const pull = u => u.sl(() => window.__sl.sync.pull());
+const push = u => u.sl(() => window.__sl.sync.push());
+// Device u has sent what it changed and taken what the server has: nothing of its settings waits to go up, and it pulled
+// after the server's last change of them.
+const inStep = u => until('a device in step with the server', async () => {
+  await u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+  const rec = await serverRecord();
+  return u.sl(async rev => {
+    const m = await import('/app/core/sync-merge.js'), S = window.__sl.S;
+    const k = Object.keys(localStorage).find(n => /\.sync\.v1$/.test(n)), meta = k ? JSON.parse(localStorage.getItem(k)) : {};
+    return m.signature(m.lockTag(S), m.syncedSettings(S)) === meta.set && meta.since >= rev;
+  }, rec ? rec.rev : 0);
+});
+// A reply on device u (a page or a tab): what it cost changes the settings, which go up whole, with the push that this
+// schedules. replies(spend): how many such replies the spend of some settings counts.
+const reply = u => u.evaluate(() => window.__sl.addSpend('anthropic', 'claude-haiku-5-5', { in: 1200, out: 300 }));
+const replies = spend => Object.values((spend && spend.days) || {}).reduce((n, day) => n + ((day['anthropic::claude-haiku-5-5'] || {}).n || 0), 0);
+// Waits until the settings with n replies counted are on the server. Every look at the server's vault on the way, from
+// the moment the reply was made, is checked with ok: what was there may not go missing, not even for a moment.
+async function sentWith(n, ok) {
+  await until('the settings with the reply on the server', async () => {
+    const rec = await serverRecord();
+    ok(await vaultIn(rec));
+    return replies(rec.data.spend) === n;
+  });
+}
+// The passphrase is asked on a page (it is locked), and given.
+async function unlock(page) {
+  await page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 20000 });
+  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+}
+// Everything in a device's browser storage, and every file in the data folder of the server that holds this text.
+const storageOf = u => u.sl(() => Object.keys(localStorage).map(k => k + '=' + localStorage.getItem(k)).join('\n'));
+const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+const where = text => files(app.dataDir).filter(f => fs.readFileSync(f, 'utf8').includes(text)).map(f => path.relative(app.dataDir, f));
+
+/* ================= encryption on, on A and B ================= */
+
+// On A as server-work.test.js turns it on, through Settings › Privacy; B then asks for the passphrase and is unlocked.
+async function encryptionOn() {
+  await a.sl(() => window.__sl.openSettingsTab('privacy'));
+  await a.page.click('#lockRow button.btn-primary');
+  await a.page.fill('#ed-p1', PASS); await a.page.fill('#ed-p2', PASS); await a.page.click('#edSave');
+  await a.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+  await push(a);
+  await until('encryption on the server', async () => { const rec = await serverRecord(); return !!rec && !!rec.data.lock && !!rec.data.vault; });
+  await until('the passphrase asked on B', async () => { await pull(b); return b.sl(() => document.getElementById('unlock').open); });
+  await unlock(b.page);
+  await inStep(b); await inStep(a);
+}
+
+/* ================= the tests ================= */
+
+test('an item added on B survives when A sends its settings before it pulled: it stays on B and on the server, and reaches A', async () => {
+  await put(b, { kind: 'login', name: 'Example login', url: 'https://example.com/login', user: 'me@example.com', pass: 'zq-fake-pass-added-on-b' });
+  await push(b);
+  await until('the item on the server', async () => (await onServer()).items.includes('Example login'));
+  // A has not pulled since. A reply changes what it spent, and the push that this schedules goes by itself: it takes
+  // what the server has first, so that the vault A sends holds the item.
+  assert.deepEqual((await held(a)).items, []);
+  const n = replies(await a.sl(() => window.__sl.S.spend)) + 1;
+  await reply(a.page);
+  await sentWith(n, s => assert.ok(s.items.includes('Example login'), 'the server never lost the item'));
+  assert.deepEqual((await held(a)).items, ['Example login'], 'A took the item in before it sent its settings');
+  await inStep(b); await inStep(a);
+  assert.deepEqual([(await held(a)).items, (await held(b)).items, (await onServer()).items], [['Example login'], ['Example login'], ['Example login']]);
+  assert.equal(replies((await serverRecord()).data.spend), n, 'what A spent is on the server');
+  assert.equal(replies(await b.sl(() => window.__sl.S.spend)), n, 'and on B');
+});
+
+test('an item deleted on B stays deleted when A sends its settings before it pulled', async () => {
+  await put(b, { kind: 'note', name: 'Example note', note: 'zq-fake-note-deleted-on-b' });
+  await push(b);
+  await until('the note on A', async () => { await pull(a); return (await held(a)).items.includes('Example note'); });
+  await inStep(a);
+  // B deletes it. A has not pulled since, and a reply there sends its settings: they had the note.
+  await drop(b, 'Example note'); await push(b);
+  await until('the deletion on the server', async () => { const s = await onServer(); return !s.items.includes('Example note') && s.gone === 1; });
+  const n = replies(await a.sl(() => window.__sl.S.spend)) + 1;
+  await reply(a.page);
+  await sentWith(n, s => assert.ok(!s.items.includes('Example note') && s.gone === 1, 'the server never showed the deleted note again'));
+  assert.deepEqual(await held(a), { items: ['Example login'], gone: 1 }, 'A took the deletion in before it sent its settings');
+  await inStep(b); await inStep(a);
+  assert.deepEqual([await held(a), await held(b), await onServer()], [{ items: ['Example login'], gone: 1 }, { items: ['Example login'], gone: 1 }, { items: ['Example login'], gone: 1 }]);
+});
+
+test('two tabs of one browser: an item saved in one survives a reply that ends in the other, the closing of the first and a reload', async () => {
+  // A second tab of B: the browser storage is the one of the first tab, what the page holds in memory is its own.
+  const tab = await b.ctx.newPage();
+  tab.on('request', r => { const body = r.postData(); if (body) sentByB.push(body); });
+  tab.on('console', m => { if (m.type() === 'error') tabErrors.push(m.text()); });
+  tab.on('pageerror', e => tabErrors.push('PAGE ERROR ' + e.message));
+  await tab.goto(app.url);
+  await unlock(tab);
+  await tab.evaluate(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+  // The item is saved in the second tab, and goes up with the push that this schedules.
+  await tab.evaluate(async () => {
+    const P = await import('/app/core/passwords.js');
+    if (!P.putItem({ kind: 'login', name: 'Saved in a second tab', pass: 'zq-fake-pass-second-tab' })) throw new Error('not kept');
+  });
+  await until('the item on the server', async () => (await onServer()).items.includes('Saved in a second tab'));
+  // A reply ends in the first tab, which never had the item in memory: its settings go up by themselves.
+  const n = replies(await b.sl(() => window.__sl.S.spend)) + 1;
+  await reply(b.page);
+  await sentWith(n, s => assert.ok(s.items.includes('Saved in a second tab'), 'the server never lost the item'));
+  assert.deepEqual((await held(b)).items.sort(), ['Example login', 'Saved in a second tab'], 'the first tab took it in before it sent its settings');
+  // The second tab is closed, and the first one is loaded again and unlocked.
+  await tab.close();
+  await b.page.reload();
+  await unlock(b.page);
+  await inStep(b);
+  assert.deepEqual((await held(b)).items.sort(), ['Example login', 'Saved in a second tab'], 'B still has it');
+  assert.deepEqual((await onServer()).items.sort(), ['Example login', 'Saved in a second tab'], 'and so has the server');
+  await inStep(a);
+  assert.deepEqual((await held(a)).items.sort(), ['Example login', 'Saved in a second tab'], 'and A');
+});
+
+test('a device that missed encryption being turned on takes the lock instead of sending its settings over it, and asks for the passphrase', async () => {
+  const was = (await serverRecord()).data, items = (await onServer()).items.sort();
+  assert.ok(was.lock && was.vault && items.length === 2, 'the server has the lock and the vault, with two saved passwords');
+  assert.equal(await c.sl(() => !!window.__sl.S.lock), false, 'C has no lock: it has not pulled since encryption was turned on');
+  // A setting is changed on C before it pulls: the push that this schedules takes the news in first.
+  const theme = await c.sl(() => { const S = window.__sl.S; S.theme = S.theme === 'light' ? 'dark' : 'light'; window.__sl.saveSettings(); return S.theme; });
+  assert.notEqual(theme, was.theme, 'the setting changed on C is not the one on the server');
+  await until('the passphrase asked on C', () => c.sl(() => document.getElementById('unlock').open));
+  await sleep(2000);                                        // what C would still send has had the time to go
+  const now = await serverRecord();
+  assert.deepEqual([now.data.lock, now.data.theme], [was.lock, was.theme], 'the lock is still on the server, and the change made on C gave way');
+  assert.deepEqual((await vaultIn(now)).items.sort(), items, 'and so are the saved passwords');
+  assert.equal(await c.sl(() => window.__sl.S.theme), was.theme, 'C took the settings of the account');
+  // Unlocked with the passphrase, C has them.
+  await unlock(c.page);
+  await inStep(c);
+  assert.deepEqual((await held(c)).items.sort(), items);
+  assert.deepEqual((await onServer()).items.sort(), items);
+});
+
+test('settings taken from a device that turned encryption off leave no password readable', async () => {
+  assert.ok((await held(b)).items.length > 0, 'B holds saved passwords');
+  // Another device turned encryption off: its settings come without a lock and without the vault.
+  const { lock, vault, passwords, ...readable } = (await serverRecord()).data;
+  assert.ok(lock && vault, 'the server had the lock and the vault');
+  await api('PUT', '/settings', { data: readable });
+  for (const u of [b, a]) {
+    await until('the settings without a lock taken', async () => { await pull(u); return u.sl(() => !window.__sl.S.lock); });
+    await inStep(u);
+    assert.equal(await u.sl(() => 'passwords' in window.__sl.S), false, 'no saved passwords are left in memory');
+    assert.deepEqual(await held(u), { items: [], gone: 0 });
+    const kept = await storageOf(u);
+    assert.ok(!kept.includes(MARK), 'no saved password is in the browser storage');
+    assert.ok(!/\.vault\.v1=/.test(kept), 'nor is the sealed vault, now that encryption is off');
+  }
+  assert.ok(sentByB.length > 0, 'B sent requests');
+  assert.deepEqual(sentByB.filter(body => body.includes(MARK)), [], 'no request B sent holds a saved password readable');
+  assert.deepEqual(where(MARK), [], 'no file of the server holds one');
+  assert.ok(!('passwords' in (await serverRecord()).data), 'the settings on the server have no saved passwords');
+});
+
+test('the pages logged no errors', () => {
+  const real = l => l.filter(e => !/Failed to load resource/.test(e));
+  assert.deepEqual(real(a.errors), []);
+  assert.deepEqual(real(b.errors), []);
+  assert.deepEqual(real(c.errors), []);
+  assert.deepEqual(real(tabErrors), []);
+});
