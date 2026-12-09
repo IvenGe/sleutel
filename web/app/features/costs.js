@@ -7,7 +7,7 @@ import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
-import { openSettingsTab } from '../ui/settings-pages.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 
 const PRICE_DEFAULT = `# Price per million tokens in dollars. The first line whose name appears in the model name is used.
@@ -82,14 +82,15 @@ async function loadServerSpend() {
 }
 setTimeout(loadServerSpend, 4500);
 setInterval(() => { if (document.visibilityState === 'visible') loadServerSpend(); }, 10 * 60e3);
-export function openCosts() { openSettingsTab('usage'); }
+export function openCosts() { openSettingsAt(costsSettings.box); }
 export const costsCommand = { name: 'costs', note: 'show what you spent', run: () => openCosts() };
 // What this feature has in Settings: a box filled by fillCosts.
 export const costsSettings = { box: 'setUsage', fill: fillCosts };
-// Shows the costs with what is known at once, and again when the server's count has come in.
+// Shows the costs with what is known at once, and again when the server's count has come in. Says when that is done,
+// so that a way into Settings gives the focus to a button of the second drawing, not of the first.
 export function fillCosts(body) {
   paintCosts(body);
-  loadServerSpend().then(got => { if (got && body.isConnected) paintCosts(body); });
+  return loadServerSpend().then(got => { if (got && body.isConnected) paintCosts(body); });
 }
 function paintCosts(body) {
   body.textContent = ''; {

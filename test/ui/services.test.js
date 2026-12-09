@@ -1,9 +1,9 @@
 'use strict';
 // The services besides the three with a key field (features/services.js): the cards under "Found on this computer"
-// (Gemini with a key from Google AI Studio, Kimi K3.1 Pro through OpenRouter), Detect (model servers on this computer,
-// agent programs on the sandbox computer) and an AI added by its address. Gemini and OpenRouter are the pretend ones of
-// test/mock/server.js; this computer and the address of the added AI are played with page.route. No real service is
-// reached and no real key is used.
+// (Gemini with a key from Google AI Studio, Kimi K3.1 Pro through OpenRouter), Detect (model servers on this computer)
+// and an AI added by its address. The agent programs on the sandbox computer are in computer-page.test.js. Gemini and
+// OpenRouter are the pretend ones of test/mock/server.js; this computer and the address of the added AI are played with
+// page.route. No real service is reached and no real key is used.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -22,7 +22,6 @@ async function openModels() {
   await page.click('#tab-models'); await page.waitForSelector('#setServices .svc-card');
 }
 const closeSettings = () => page.evaluate(() => { const d = document.querySelector('#settings'); if (d.open) d.close(); });
-const tabs = () => page.$$eval('#setServices .svc-bar .seg-btn', b => b.map(x => x.textContent));
 const card = id => page.locator(`#setServices [data-card="${id}"]`);
 const statusOf = async loc => (await loc.locator('.key-status').first().textContent()).trim();
 // The text of the model menu, as it reads.
@@ -35,7 +34,6 @@ async function modelMenu(p = page) {
 
 test('Found on this computer: two cards with a key field, and the menu names neither service before it is added', async () => {
   await openModels();
-  assert.deepEqual(await tabs(), ['Providers (2)', 'Harnesses (0)']);
   assert.deepEqual(await page.$$eval('#setServices .svc-card .svc-title', t => t.map(x => x.textContent)), ['Gemini (Google AI Studio)', 'Kimi K3.1 Pro (OpenRouter)']);
   assert.match(await card('gemini').locator('.svc-text').textContent(), /Gemini: paste a free key from Google AI Studio \(aistudio\.google\.com\/apikey\)/);
   assert.equal(await card('gemini').locator('a').getAttribute('href'), 'https://aistudio.google.com/apikey');
@@ -63,8 +61,9 @@ test('Gemini: a key Google refuses says so; a good key adds its chat models, new
   assert.deepEqual(got.models.map(m => m.id), ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview']);
   assert.equal(got.models[1].name, 'Gemini 3.8 Flash');
 
-  // Save changes of the form does not touch a key that has no field in it.
+  // Done closes Settings and does not touch a key that has no field in it.
   await page.click('#setSave');
+  await page.waitForFunction(() => !document.querySelector('#settings').open);
   assert.equal(await S(() => window.__sl.S.keys.gemini), 'AIza-test-key');
 
   // The older generation of a family and the preview wait behind "Show older and dated models".
@@ -192,7 +191,6 @@ test('Detect: a model server that lets this page in can be used as the local mod
     await page.click('#svcDetect');
     await page.waitForFunction(() => /^Found/.test(document.querySelector('#svcFound').textContent));
     assert.match(await page.locator('#svcFound').textContent(), /^Found 1 model server on this computer \(and 1 that does not let this page connect\)/);
-    assert.deepEqual(await tabs(), ['Providers (4)', 'Harnesses (0)']);
     const ollama = page.locator('#setServices [data-server="11434"]'), lms = page.locator('#setServices [data-server="1234"]');
     assert.match(await ollama.textContent(), /Ollama on this computer.*http:\/\/localhost:11434\/v1 · 2 models: llama3\.3, qwen3/);
     assert.match(await lms.textContent(), /LM Studio on this computer.*does not let this page connect.*Enable CORS/);
@@ -203,32 +201,6 @@ test('Detect: a model server that lets this page in can be used as the local mod
     assert.equal(await page.inputValue('#fLocal'), 'http://localhost:11434/v1');
   } finally {
     await S(() => { window.__sl.S.localUrl = ''; delete window.__sl.S.models.local; window.__sl.saveSettings(); });
-    await closeSettings();
-  }
-});
-
-test('Harnesses: what an environment brings and what Detect finds on the sandbox computer, each with a terminal', async () => {
-  await S(() => { const s = window.__sl.S.sandbox; s.on = true; s.envs = [...(s.envs || []), { id: 'agents', name: 'Agents', image: 'base', npm: ['@anthropic-ai/claude-code@2'] }]; window.__sl.saveSettings(); });
-  // The sandbox computer is played here: it answers the look for agent programs with one.
-  await page.route('**/api/sandbox/run', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stdout: 'codex /usr/local/bin/codex\n', stderr: '', exit: 0 }) }));
-  try {
-    await openModels();
-    assert.equal((await tabs())[1], 'Harnesses (1)');           // (the model servers the last Detect found stay until the next one)
-    await page.click('#setServices .seg-btn[data-tab="harnesses"]');
-    assert.match(await page.locator('#setServices [data-harness="claude"]').textContent(), /Claude Code.*on the sandbox computer, environment “Agents”/);
-    await page.click('#svcDetect');
-    await page.waitForFunction(() => /^Found/.test(document.querySelector('#svcFound').textContent));
-    assert.match(await page.locator('#svcFound').textContent(), /and 2 agent programs on the sandbox computer/);
-    assert.deepEqual(await page.$$eval('#setServices [data-harness]', c => c.map(x => x.dataset.harness)), ['codex', 'claude']);
-    assert.match(await page.locator('#setServices [data-harness="codex"]').textContent(), /\/usr\/local\/bin\/codex, on the sandbox computer, environment “Default”\. Try codex exec "Say hello"/);
-    await page.locator('#setServices [data-harness="codex"] button', { hasText: 'Open terminal' }).click();
-    await page.waitForSelector('#panel[open]');
-    assert.match(await page.locator('#panel').textContent(), /Terminal · Default/);
-    await page.evaluate(() => document.querySelector('#panel').close());
-  } finally {
-    await page.unroute('**/api/sandbox/run');
-    await S(() => { const s = window.__sl.S.sandbox; s.on = false; s.envs = s.envs.filter(e => e.id !== 'agents'); window.__sl.saveSettings(); });
-    await page.click('#setServices .seg-btn[data-tab="providers"]').catch(() => {});
     await closeSettings();
   }
 });

@@ -68,3 +68,5 @@ export function openCompareMenu() {
       run: () => { const l = (S.compare.models || []).filter(x => x !== key); if (!chosen.includes(key)) { l.push(key); if (l.length > 2) l.shift(); S.compare.on = true; } S.compare.models = l; saveSettings(); renderModes(); openCompareMenu(); } }); }));
   subMenu(items.slice(0, 80), { note: 'Your chat model answers as usual; the chosen models answer the same question next to it. With Privacy mask on, only models of the same service (or your local model) are asked.' });
 }
+// Its part of Settings (Modes › Compare models). What it shows comes later; until then its section is left out.
+export const compareSettings = { box: 'setCompare' };

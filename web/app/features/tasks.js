@@ -9,7 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
 import { bestModel } from './council.js';
-import { openSettingsTab, refreshTab, setTab } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 
 let taskList = [];
@@ -55,10 +55,10 @@ function editTask(t) {
       saveTasks().then(() => { toast('Task saved'); openTasks(); }).catch(() => toast('The task could not be saved. Try again.'));
     } });
 }
-export function openTasks() { openSettingsTab('auto'); }
+export function openTasks() { openSettingsAt(tasksSettings.box); }
 export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
-// What this feature has in Settings: a box under its own heading, filled by fillTasks.
-export const tasksSettings = { heading: 'Scheduled tasks', box: 'setTasks', fill: fillTasks };
+// What this feature has in Settings (Scheduled tasks): a box that is filled by fillTasks every time its page is shown.
+export const tasksSettings = { box: 'setTasks', fill: fillTasks };
 const openTaskChat = t => { $('settings').close(); const c = app.chats.find(x => x.id === t.chatId); if (c) openChat(c.id); else toast('The chat appears after the first run.'); };
 const pauseTask = async t => { t.enabled = !t.enabled; try { await saveTasks(); } catch {} openTasks(); };
 async function deleteTask(t) {
@@ -102,7 +102,7 @@ export async function fillTasks(box) {
             toast(!x || x.lastResult === 'running' ? 'Still running. The result will appear in the chat of the task.' : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.' : `The task failed: ${x.lastResult.replace(/^error: /, '')}`);
             await SYNC.pull();
           } catch { toast('The server could not be reached.'); }
-          if ($('settings').open && setTab === 'auto') refreshTab(); }),
+          refreshPart(tasksSettings.box); }),
         pbtn('Open chat', () => openTaskChat(t)),
         pbtn(t.enabled ? 'Pause' : 'Resume', () => pauseTask(t)),
         pbtn('Edit', () => editTask(t)));

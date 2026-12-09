@@ -12,7 +12,7 @@ import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
 import { unmaskText } from './mask.js';
 import { askOnce } from './council.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 
 let canvasBusy = false, canvasView = 'edit';
 export function openCanvas(chat, { title, kind, lang, text, file }) {
@@ -91,7 +91,7 @@ export function paintCanvas() {
 }
 async function canvasAsk(q) {
   const c = current(); if (!c || !c.canvas || canvasBusy) return;
-  if (!ready(S.provider)) { openSettings(); return; }
+  if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   const cv = c.canvas, ta = $('cvText'), full = cv.versions[cv.vi].text;
   const sel = ta && ta.selectionEnd > ta.selectionStart ? [ta.selectionStart, ta.selectionEnd] : null, part = sel ? full.slice(sel[0], sel[1]) : '';
   canvasBusy = true; paintCanvas();

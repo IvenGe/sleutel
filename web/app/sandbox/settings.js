@@ -43,8 +43,12 @@ export function fillSandbox(box) {
   const h2 = el('div', 'set-sub'); h2.textContent = 'On the server'; box.appendChild(h2);
   const srv = el('div'); box.appendChild(srv); fillSandboxServer(srv);
 }
-// What the sandbox has in Settings: a box under its own heading, filled by fillSandbox.
-export const sandboxSettings = { heading: 'Sandbox computer', box: 'setSandbox', fill: fillSandbox };
+// What the sandbox has in Settings (Computer): a box that draws its own headings, filled by fillSandbox. holds names the
+// fields it draws, so that a way to one of them finds the page.
+export const sandboxSettings = { box: 'setSandbox', holds: ['sbxApprove', /^sbx/], fill: fillSandbox };
+// Its part of Settings › Tools › Computer: the same switch as + › Computer, with a way to this page. What it shows
+// comes later; until then its section is left out.
+export const computerToolSettings = { box: 'setComputerTool' };
 // The / command that opens the page this is on.
 export const environmentsCommand = { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsAt(sandboxSettings.box) };
 async function fillSandboxServer(box) {

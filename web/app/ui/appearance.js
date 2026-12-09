@@ -1,11 +1,11 @@
 // Appearance: accent colour, text size and the like.
-import { $, el } from '../core/dom.js';
+import { el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { pbtn } from './panel.js';
 import { applyTheme } from './theme.js';
 import { installApp, isStandalone } from './install.js';
-import { openSettingsTab, refreshTab } from './settings-pages.js';
+import { openSettingsAt, refreshTab } from './settings-pages.js';
 
 const ACCENTS = { gold: ['#d2a95a', '#8a6316'], blue: ['#7aa7f7', '#2c5fc4'], green: ['#62c08f', '#1d7a4b'], purple: ['#b394f2', '#6a43c4'], coral: ['#ee8e6f', '#b9502f'], gray: ['#bdb9b0', '#55524c'] };
 const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
@@ -21,7 +21,7 @@ export function applyLook() {
   st.textContent = css;
 }
 applyLook();
-export function openAppearance() { openSettingsTab('look'); }
+export function openAppearance() { openSettingsAt(appearanceSettings.box); }
 // What stands on the Appearance page of Settings: a box filled by fillAppearance.
 export const appearanceSettings = { box: 'setLook', fill: fillAppearance };
 export function fillAppearance(body) {
@@ -33,7 +33,7 @@ export function fillAppearance(body) {
       w.append(lab, row); body.appendChild(w);
     };
     const look = (key, def) => [L[key] || def, v => { if (v === def) delete L[key]; else L[key] = v; }];
-    group('Theme', S.theme, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']], v => { S.theme = v; if ($('fTheme')) $('fTheme').value = v; });
+    group('Theme', S.theme, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']], v => { S.theme = v; });
     group('Accent colour', ...(([c, s]) => [c, Object.entries(ACCENTS).map(([k, x]) => [k, k[0].toUpperCase() + k.slice(1), x[document.documentElement.dataset.theme === 'light' ? 1 : 0]]), s])(look('accent', 'gold')));
     group('Font of replies', ...(([c, s]) => [c, [['serif', 'Serif'], ['sans', 'Sans-serif']], s])(look('font', 'serif')));
     group('Text size', ...(([c, s]) => [c, [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large'], ['xl', 'Extra large']], s])(look('size', 'normal')));
@@ -43,3 +43,6 @@ export function fillAppearance(body) {
     if (!isStandalone()) { const h = el('div', 'set-sub'); h.textContent = 'Install as an app'; const t = el('p', 'pn-note'); t.textContent = 'Put Sleutel on your home screen or in your computer\'s app list. It opens in its own window and also without a connection.'; body.append(h, t, pbtn('Install Sleutel', installApp, 'btn')); }
   }
 }
+// Its part of Settings (Appearance › Accessibility: motion, contrast, popups). What it shows comes later; until then
+// its section is left out.
+export const accessibilitySettings = { box: 'setAccess' };

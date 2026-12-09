@@ -54,7 +54,7 @@ test('a new browser stores its settings with their keys in the same order as bef
 
 const PLUS_TOP = ['{clip} Add files or photos [Ctrl+U]', '{camera} Take a screenshot', '{spark} Create · Diagrams, presentations, images, charts and more',
   '{slashIco} Prompts · Your own commands, type / in the box'];
-const PLUS_END = ['#  ', '{gear} Settings · Memory, usage and costs, appearance, voice, scheduled tasks'];
+const PLUS_END = ['#  ', '{gear} Settings · Models and keys, memory, appearance, privacy'];
 test('the + menu: its lines, group by group, before anything is switched on', async () => {
   assert.deepEqual(await plusMenu(), [...PLUS_TOP,
     '{folder} Add to project',
@@ -134,7 +134,7 @@ test('picking a line of the / list: a command, the start of a request, a saved p
   } finally { await page.fill('#input', ''); await closeAll(); }
 });
 
-test('Settings: the pages in the order of their tabs, what stands on each, and whether changes wait for Save', async () => {
+test('Settings: the pages in their groups and what stands on each', async () => {
   await closeAll(); await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   const pages = [];
   for (const id of await page.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].map(b => b.id))) {
@@ -143,25 +143,41 @@ test('Settings: the pages in the order of their tabs, what stands on each, and w
       const { I } = await import('/app/core/icons.js');
       const shape = html => { const t = document.createElement('template'); t.innerHTML = html; const s = t.content.querySelector('svg'); return s ? s.innerHTML : ''; };
       const icons = new Map(Object.entries(I).map(([k, v]) => [shape(typeof v === 'function' ? v() : v), k]));
-      const b = document.getElementById(tab), sec = document.querySelector(`#settings .set-sec:not([hidden])`), q = s => document.querySelector(s);
-      // A part as '(hidden) [width] what', where width is a width the part is kept within.
-      const part = n => (n.hidden ? '(hidden) ' : '') + (n.style.maxWidth ? `[${n.style.maxWidth}] ` : '')
-        + (n.className === 'set-sub' ? '## ' + n.textContent : n.id ? '#' + n.id : '.' + n.className + ' ' + [...n.querySelectorAll('[id]')].map(x => '#' + x.id).slice(0, 2).join(' '));
-      return [`{${icons.get(b.querySelector('svg').innerHTML)}} ${b.textContent}`, sec.querySelector('h3').textContent + ': ' + sec.querySelector('.set-intro').textContent,
-        ...[...sec.children].slice(2).map(part), `${q('#setCancel').hidden ? '' : 'Cancel, '}${q('#setSave').textContent}${q('#setFootNote').textContent ? ' — ' + q('#setFootNote').textContent : ''}`];
+      const b = document.getElementById(tab), sec = document.querySelector('#settings .set-sec:not([hidden])'), q = s => document.querySelector(s);
+      let group = b.previousElementSibling; while (!group.matches('.set-group')) group = group.previousElementSibling;
+      // A block of the dialog as '[width] .class #id #id' (width: a width it is kept within), a box as '#id'.
+      const part = n => (n.style.maxWidth ? `[${n.style.maxWidth}] ` : '') + (n.id ? '#' + n.id : '.' + n.className + ' ' + [...n.querySelectorAll('[id]')].map(x => '#' + x.id).slice(0, 2).join(' '));
+      // A section in sight as '## heading (what it is for): its parts'; one without a heading as its parts.
+      const section = s => {
+        const t = s.querySelector(':scope > .set-section-head .set-section-title'), d = s.querySelector(':scope > .set-section-head .set-section-desc');
+        return (t ? `## ${t.textContent}${d ? ` (${d.textContent})` : ''}: ` : '') + [...s.children].filter(n => !n.matches('.set-section-head')).map(part).join(', ');
+      };
+      return [`${group.textContent} › {${icons.get(b.querySelector('svg').innerHTML)}} ${b.querySelector('.set-tab-name').textContent}`, sec.querySelector('h3').textContent + ': ' + sec.querySelector('.set-intro').textContent,
+        ...[...sec.querySelectorAll(':scope > .set-section, :scope > .set-plain')].filter(x => !x.hidden).map(section), `${q('#setSave').textContent} — ${q('#setFootNote').textContent}`];
     }, id));
   }
   await closeAll();
-  const live = 'Done — Changes on this page are saved right away.';
+  // The sections whose part is not there yet (a box that nothing fills) are left out, so a page can show only its foot.
+  const foot = 'Done — Changes are saved as you make them.';
   assert.deepEqual(pages, [
-    ['{gear} General', 'General: Your name, instructions for every chat, replies and voice.', '[420px] .field #fName', '.field #fSystem', '.two #fMax #fTitles', '.field #fFiles', '#setVoice', 'Cancel, Save changes'],
-    ['{key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer.', '.field #keyBlocks #key-anthropic', '.field #fLocal #check-local', '#setServices', 'Cancel, Save changes'],
-    ['{palette} Appearance', 'Appearance: Theme, colour, text size and width.', '#setLook', '(hidden) .field #fTheme', live],
-    ['{brain} Memory', 'Memory: What Sleutel remembers about you across chats.', '#setMemory', live],
-    ['{coin} Usage & costs', 'Usage & costs: What your use of the AI services costs.', '#setUsage', live],
-    ['{clock} Automation', 'Automation: The sandbox computer and its environments, scheduled tasks and shared links.', '## Sandbox computer', '#setSandbox', '## Scheduled tasks', '#setTasks', '## Shared links', '#setShares', live],
-    ['{shield} Privacy & data', 'Privacy & data: Encryption, backups and deleting your chats.', '.field #lockRow #lockHelp', '.field #exportBtn #importBtn', live],
-    ['{globe} Account', 'Account: Your account and sync between devices.', '#acctField', live],
+    ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## Replies: .two #fMax #fTitles, .field #fFiles', foot],
+    ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .field #fName, .field #fSystem', '## Memory: #setMemory', foot],
+    ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook', foot],
+    ['App › {speaker} Voice', 'Voice: Reading replies aloud, and speaking instead of typing.', '#setVoice', foot],
+    ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', foot],
+    ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
+    ['AI › {key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
+      '## Add a service: .field #keyBlocks #key-anthropic, #setServices', '## On this computer (Sleutel has one local model; add other servers by their address.): .field #fLocal #check-local, #setFound', foot],
+    ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
+    ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', foot],
+    ['AI › {coin} Usage & costs', 'Usage & costs: What your use of the AI services costs, by estimate.', '#setUsage', foot],
+    ['Automation › {terminal} Computer', 'Computer: The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.', '#setSandbox', '## Agent programs: #setAgents', foot],
+    ['Automation › {clock} Scheduled tasks', 'Scheduled tasks: What Sleutel does on the server at a set time, also when your devices are off.', '## Tasks: #setTasks', foot],
+    ['Data & privacy › {shield} Security', 'Security: Encryption with your passphrase, and locking Sleutel.', '## Encryption: .field #lockRow #lockHelp', foot],
+    ['Data & privacy › {lock} Passwords & keys', 'Passwords & keys: Every key and password Sleutel keeps, in one place. Never sent to an AI service.', foot],
+    ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, backups and deleting your chats.', '## Shared links: #setShares', '## Your chats: .field #exportBtn #importBtn', foot],
+    ['Data & privacy › {storage} Storage', 'Storage: How much this browser keeps for Sleutel, and what takes the space.', foot],
+    ['Data & privacy › {globe} Account', 'Account: Your account and sync between devices.', '## Account: #acctField', foot],
   ]);
 });
 
@@ -177,7 +193,8 @@ test('without the server Settings has no Account page, and asking for that page 
       return { open: document.querySelector('#settings').open, tabs: [...document.querySelectorAll('#setTabs .set-tab')].filter(b => !b.hidden).map(b => b.id),
         on: (document.querySelector('#setTabs .set-tab.is-on') || {}).id, shown: [...document.querySelectorAll('#settings .set-sec')].filter(s => !s.hidden).map(s => s.dataset.tab) }; });
     assert.equal(await off.evaluate(() => window.__sl.sync.on()), false);
-    const general = { open: true, tabs: ['tab-general', 'tab-models', 'tab-look', 'tab-memory', 'tab-usage', 'tab-auto', 'tab-privacy'], on: 'tab-general', shown: ['general'] };
+    const general = { open: true, tabs: ['tab-general', 'tab-personal', 'tab-look', 'tab-voice', 'tab-notify', 'tab-prompts', 'tab-models', 'tab-tools', 'tab-modes', 'tab-usage',
+      'tab-computer', 'tab-tasks', 'tab-security', 'tab-vault', 'tab-data', 'tab-storage'], on: 'tab-general', shown: ['general'] };
     assert.deepEqual(await ask(), general, 'Settings opened on the Account page');
     await off.click('#tab-models');
     assert.deepEqual(await ask(), general, 'Settings, open on another page, went to the Account page');
@@ -185,14 +202,15 @@ test('without the server Settings has no Account page, and asking for that page 
 });
 
 // The buttons around the key fields: Show keys shows and hides every key, the Check button asks the local model for its
-// models, and a preset fills in the address of a local model server and checks it (Turn off empties it). The Ollama
-// address is answered here, by the test. Nothing is saved: the dialog is cancelled at the end.
+// models and then saves its address, and a preset fills in the address of a local model server, checks it and saves it
+// (Turn off empties it at once). The Ollama address is answered here, by the test. The settings are put back at the end.
 test('Settings › Models & keys: Show keys, and the Check button and the presets of the local model', async () => {
   const OLLAMA = 'http://localhost:11434/**';
   const keys = () => page.evaluate(() => ({ types: [...document.querySelectorAll('#keyBlocks input, #fLocalKey')].map(i => i.type), button: document.querySelector('#keyShow').textContent }));
   const local = () => page.evaluate(() => ({ url: document.querySelector('#fLocal').value, status: document.querySelector('#status-local').textContent }));
   const checked = () => page.waitForFunction(() => /^Connected/.test(document.querySelector('#status-local').textContent), null, { timeout: 15000 });
-  const had = await S(() => JSON.stringify(window.__sl.S.models.local ?? null));
+  const had = await S(() => JSON.stringify({ url: window.__sl.S.localUrl, key: window.__sl.S.localKey, models: window.__sl.S.models.local ?? null }));
+  const saved = () => S(() => window.__sl.S.localUrl);
   await closeAll(); await page.route(OLLAMA, r => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data: [{ id: 'llama-on-ollama' }] }) }));
   try {
     await S(() => window.__sl.openSettingsTab('models')); await page.waitForSelector('#settings[open]');
@@ -201,15 +219,18 @@ test('Settings › Models & keys: Show keys, and the Check button and the preset
     await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('text'), button: 'Hide keys' });
     await page.click('#keyShow'); assert.deepEqual(await keys(), { types: Array(n).fill('password'), button: 'Show keys' });
     await page.fill('#fLocal', app.url + 'local/v1'); await page.click('#check-local'); await checked();
-    assert.deepEqual(await local(), { url: app.url + 'local/v1', status: 'Connected. 1 model found: local-test-model' });
+    assert.deepEqual(await local(), { url: app.url + 'local/v1', status: 'Connected and saved. 1 model found: local-test-model' });
+    assert.equal(await saved(), app.url + 'local/v1');
     await page.click('[data-preset=""]');
-    assert.deepEqual(await local(), { url: '', status: 'Local model turned off. Save changes to apply.' });
+    assert.deepEqual(await local(), { url: '', status: 'Local model turned off.' });
+    assert.equal(await saved(), '');
     await page.click('[data-preset="http://localhost:11434/v1"]'); await checked();
-    assert.deepEqual(await local(), { url: 'http://localhost:11434/v1', status: 'Connected. 1 model found: llama-on-ollama' });
+    assert.deepEqual(await local(), { url: 'http://localhost:11434/v1', status: 'Connected and saved. 1 model found: llama-on-ollama' });
+    assert.equal(await saved(), 'http://localhost:11434/v1');
   } finally {
-    if (await page.evaluate(() => document.querySelector('#settings').open)) await page.click('#setCancel');
+    if (await page.evaluate(() => document.querySelector('#settings').open)) await page.click('#setClose');
     await closeAll(); await page.unroute(OLLAMA);
-    await S(m => { const s = window.__sl.S; if (m === null) delete s.models.local; else s.models.local = m; }, JSON.parse(had));
+    await S(h => { const s = window.__sl.S; s.localUrl = h.url; s.localKey = h.key; if (h.models === null) delete s.models.local; else s.models.local = h.models; window.__sl.saveSettings(); }, JSON.parse(had));
   }
 });
 

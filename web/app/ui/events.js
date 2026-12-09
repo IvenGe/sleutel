@@ -14,7 +14,7 @@ import { addFiles } from './attachments.js';
 import { autosize } from './composer.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
-import { openSettings, saveSettingsForm } from './settings.js';
+import { bindStaticFields, closeSettingsDialog, openKeyFor, openSettingsHome, settingsClosed } from './settings.js';
 
 export const input = $('input');
 // The buttons and boxes of the page itself, part by part. A feature wires its own controls (the plan button, the
@@ -27,13 +27,18 @@ function wireSidebar() {
   $('newChat').addEventListener('click', newChat);
   $('search').addEventListener('input', renderList);
 }
-// Opening, closing and saving the Settings dialog.
+// Opening and closing the Settings dialog. Every change in it is saved as it is made, so Done only closes it, as X and
+// Esc do. Esc goes first to a field that puts back its saved value, and to a menu that is open.
 function wireSettingsDialog() {
-  $('openSettings').addEventListener('click', openSettings);
-  $('keyHintBtn').addEventListener('click', openSettings);
-  $('setClose').addEventListener('click', () => $('settings').close());
-  $('setCancel').addEventListener('click', () => $('settings').close());
-  $('setSave').addEventListener('click', saveSettingsForm);
+  const d = $('settings');
+  $('openSettings').addEventListener('click', () => openSettingsHome());                // no service yet: its key first
+  $('keyHintBtn').addEventListener('click', () => openKeyFor('anthropic'));
+  $('setClose').addEventListener('click', closeSettingsDialog);
+  $('setSave').addEventListener('click', closeSettingsDialog);
+  d.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.defaultPrevented) return; e.preventDefault(); if (!document.querySelector('.menu')) closeSettingsDialog(); });
+  d.addEventListener('cancel', e => { e.preventDefault(); closeSettingsDialog(); });
+  d.addEventListener('close', settingsClosed);
+  bindStaticFields();
 }
 // All chats at once: export, import, and deleting them.
 function wireChatData() {

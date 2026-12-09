@@ -9,7 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
 import { copyText } from '../files/save.js';
 import { stripMemory } from './memory.js';
-import { openSettingsTab, refreshTab } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshTab } from '../ui/settings-pages.js';
 
 export let shares = [];
 export const sharesOf = id => shares.filter(x => x.chatId === id);
@@ -44,9 +44,9 @@ export async function unshare(list) {
 // stop sharing it once it has one. A private chat is never shared.
 export const shareEntries = c => [...(c.private ? [] : [{ label: 'Share link', icon: I.share, run: () => shareChat(c) }]),
   ...(!c.private && sharesOf(c.id).length ? [{ label: 'Stop sharing', icon: I.x, run: () => unshare(sharesOf(c.id)) }] : [])];
-export function openShares() { openSettingsTab('auto'); }
-// What this feature has in Settings: a box under its own heading, filled by fillShares.
-export const sharesSettings = { heading: 'Shared links', box: 'setShares', fill: fillShares };
+export function openShares() { openSettingsAt(sharesSettings.box); }
+// What this feature has in Settings (Data controls › Shared links): a box filled by fillShares every time its page is shown.
+export const sharesSettings = { box: 'setShares', fill: fillShares };
 export async function fillShares(body) {
   body.textContent = '';
   if (!SYNC.on()) { const p = el('p', 'pn-note'); p.textContent = 'Sharing needs the Sleutel server: open Sleutel through its own web address.'; body.appendChild(p); return; }

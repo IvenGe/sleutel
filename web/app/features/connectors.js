@@ -34,3 +34,5 @@ export function openConnectorsMenu() {
     ...(S.connectors.length ? [{ label: 'Edit a connector', icon: I.pen, right: ' ', run: () => subMenu(S.connectors.map(k => ({ label: k.name, icon: I.pen, run: () => editConnector(k) }))) }] : []),
   ], { note: 'Connectors are remote MCP servers that give the model tools, such as your own data or services. They work with Claude and OpenAI models.' });
 }
+// Its part of Settings (Tools › Connectors). What it shows comes later; until then its section is left out.
+export const connectorsSettings = { box: 'setConnectors' };

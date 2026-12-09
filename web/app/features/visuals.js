@@ -13,7 +13,7 @@ import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
 import { maskOn, maskText } from './mask.js';
 import { subMenu } from '../ui/plusmenu.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 
 export const VISUAL_HINT = `This app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:
 - Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with \`\`\`html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.
@@ -185,7 +185,7 @@ export function imageCard(raw, final, ctx = null) {
     btn('New version', I.retry, () => { ctx.m.images = { ...ctx.m.images }; start(); });
   } else if (res && res.error) {
     const er = el('div', 'vis-err'); er.textContent = res.error; body.appendChild(er);
-    if (res.needKey) { const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => { openSettings(); $('key-openai').focus(); }); er.appendChild(b); }
+    if (res.needKey) { const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => openKeyFor('openai')); er.appendChild(b); }
     btn('Try again', I.retry, start);
   } else {
     const fresh = Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;          // old messages wait for a click, so a second device doesn't pay twice
@@ -193,7 +193,7 @@ export function imageCard(raw, final, ctx = null) {
       body.innerHTML = `<div class="vis-wait"><span class="live-dot"></span>Creating the picture${S.imageModel ? ` with ${esc(S.imageModel)}` : ''}…</div>`;
       if (!imgBusy.has(key)) setTimeout(() => makeImage(ctx.chat, ctx.m, key, prompt, size));
     } else if (!ready('openai')) {
-      const er = el('div', 'vis-err'); er.textContent = 'Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'; const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => { openSettings(); $('key-openai').focus(); }); er.appendChild(b); body.appendChild(er);
+      const er = el('div', 'vis-err'); er.textContent = 'Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'; const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => openKeyFor('openai')); er.appendChild(b); body.appendChild(er);
     } else { const w = el('div', 'vis-wait'), b = el('button', 'btn btn-small btn-primary'); b.textContent = 'Create this picture'; b.addEventListener('click', start); w.appendChild(b); body.appendChild(w); }
   }
   card.append(body, pr);
@@ -230,8 +230,11 @@ export const diagramCommand = { name: 'diagram', note: 'make a diagram', run: ()
 export const imageCommand = { name: 'image', note: 'make an image', run: () => starter('Make an image of: ') };
 export const slidesCommand = { name: 'slides', note: 'make a presentation', run: () => starter('Make a presentation with nicely designed slides (HTML slides) about: ') };
 async function openImageModelMenu() {
-  if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), run: () => { closeMenu(); openSettings(); $('key-openai').focus(); } }], { note: 'Images are made by OpenAI, with your own key.' }); return; }
+  if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }); return; }
   try { await imageModel(true); } catch (e) { toast(e.message); }
   openMenu($('attach'), [{ label: 'Back', icon: I.back, run: openCreateMenu }, ...(S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } }))],
     { note: 'The best model is picked automatically when you add a key.' });
 }
+// Its part of Settings (Tools › Pictures: the image model). What it shows comes later; until then its section is left
+// out.
+export const picturesSettings = { box: 'setPictures' };

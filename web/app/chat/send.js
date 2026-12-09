@@ -1,5 +1,6 @@
 // Sending a message and receiving the reply as it is written.
 import { $, uid } from '../core/dom.js';
+import { emit } from '../core/events.js';
 import { capEffort, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
@@ -31,13 +32,13 @@ import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
 import { RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
-import { openSettings } from '../ui/settings.js';
+import { openKeyFor } from '../ui/settings.js';
 
 export async function submit() {
   if (app.streaming) { app.streaming.controller.abort(); return; }
   const input = $('input'), text = input.value.trim();
   if (!text && !app.pendingFiles.length) return;
-  if (!ready(S.provider)) { openSettings(); return; }
+  if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast('No model found on your local server. Load one there, then check the connection in Settings.'); return; }
   let chat = current();
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
@@ -241,6 +242,7 @@ export async function runAssistant(chat, opts = {}) {
   }
   if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
+  emit('reply-done', chat.id);           // last, so that what hears it comes after the rest of the reply
 }
 async function nameChat(chat) {
   chat.titled = true;

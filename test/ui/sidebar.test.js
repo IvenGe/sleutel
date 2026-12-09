@@ -289,7 +289,9 @@ test('a chat keeps the start of its first message when the model has no name for
 
 test('with "Name chats automatically" off, a chat keeps the start of its first message and the model is not asked', async () => {
   await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
-  await ui.page.uncheck('#fTitles'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  await ui.page.uncheck('#fTitles');                                // saved the moment it changes; Done only closes
+  await ui.page.waitForFunction(() => window.__sl.S.autoTitle === false);
+  await ui.page.click('#setSave'); await ui.page.waitForFunction(() => !document.getElementById('settings').open);
   try {
     const first = 'say: Answer for Nobody, because names are switched off now';
     await say(first); await ended(); await ask('say: Once more');
@@ -643,8 +645,9 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
 
 test('the instructions of a project go to the model with every message, after the general instructions', async () => {
   await project('Greenhouse', 'Always answer as a gardener.');
-  await ui.page.click('#openSettings'); await ui.page.click('#tab-general');
-  await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave'); await toast(/^Changes saved$/);
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-personal');
+  await ui.page.fill('#fSystem', 'Answer briefly.'); await ui.page.click('#setSave');      // Done saves what was typed and closes
+  await ui.page.waitForFunction(() => window.__sl.S.system === 'Answer briefly.' && !document.getElementById('settings').open);
   try {
     await link('Greenhouse').click(); await chat('Tomatoes');
     const inside = told(asked().pop());
@@ -810,7 +813,7 @@ test('a private chat is not told what Sleutel remembers, and nothing in it is re
 test('a private chat is not in the file of exported chats', async () => {
   await chat('Onlooker');
   await ui.page.click('#newChat'); await ui.page.click('#privBtn'); await say('say: Answer for Undertone'); await titled('Undertone');
-  await ui.page.click('#openSettings'); await ui.page.click('#tab-privacy');
+  await ui.page.click('#openSettings'); await ui.page.click('#tab-data');
   const got = ui.page.waitForEvent('download'); got.catch(() => {});
   await ui.page.click('#exportBtn'); await toast(/^Chats exported$/);
   const file = JSON.parse(fs.readFileSync(await (await got).path(), 'utf8'));
@@ -884,8 +887,9 @@ test('a result that came in on the server is marked as new, on every device, unt
 test('the menu of a chat: its entries, the keyboard, and how it closes', async () => {
   await chat('Walnuts');
   const r = row('Walnuts'), more = r.locator('.chat-more'), m = ui.page.locator('.menu');
-  assert.ok(await more.isHidden());                                 // the ⋯ shows when the chat is pointed at
-  await r.hover(); await more.click();
+  const seen = () => more.evaluate(b => getComputedStyle(b).opacity);
+  assert.equal(await seen(), '0');                                  // the ⋯ shows when the chat is pointed at
+  await r.hover(); assert.equal(await seen(), '1'); await more.click();
   assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 9);
   assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
   assert.match(await r.getAttribute('class'), /\bis-menu\b/);

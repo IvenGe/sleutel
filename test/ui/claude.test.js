@@ -69,12 +69,12 @@ test('a person with a key of their own: Claude is called at api.anthropic.com it
     await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
   });
   const seen = watch(ui);
-  // The key is typed into Settings and checked there, then saved.
+  // The key is typed into Settings and checked there, which saves it; Done closes Settings.
   await settings(ui);
   await ui.page.fill('#key-anthropic', 'sk-ant-own-key-for-tests');
-  assert.equal(await check(ui, 'anthropic'), 'Key works. 2 models available.');
-  await ui.page.click('#setSave');
+  assert.equal(await check(ui, 'anthropic'), 'Key works and is saved. 2 models available.');
   await ui.page.waitForFunction(() => window.__sl.S.keys.anthropic === 'sk-ant-own-key-for-tests');
+  await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'Anthropic key saved');
   await ui.say('say: Hello with my own key.');
   assert.match(await answer(ui), /Hello with my own key\./);
@@ -149,8 +149,9 @@ test('a server with neither road: Claude needs a key like every other service, a
   // With a key of another service, that service is chosen, not Claude; the model menu offers to add an Anthropic key.
   await settings(ui);
   await ui.page.fill('#key-openai', 'sk-test-openai');
-  await ui.page.click('#setSave');
+  await ui.page.press('#key-openai', 'Enter');                      // Enter checks the key, then saves it
   await ui.page.waitForFunction(() => window.__sl.S.provider === 'openai', null, { timeout: 15000 });
+  await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'OpenAI key saved');
   await ui.page.click('#modelBtn');
   assert.match(await ui.page.evaluate(() => document.body.innerText), /Add an Anthropic key/);

@@ -135,3 +135,5 @@ export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see 
 // Privacy mask as a pill.
 export const maskPill = () => S.mask.on && { text: 'Privacy mask', title: 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', remove() { S.mask.on = false; saveSettings(); renderModes(); } };
 export function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
+// Its part of Settings (Modes › Privacy mask). What it shows comes later; until then its section is left out.
+export const maskSettings = { box: 'setMask' };
