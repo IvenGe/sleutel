@@ -1942,7 +1942,7 @@ test('under the mask, a text about which the local model only answers in words i
     asks.push(sent('names').filter(r => /hedge|fence/.test(r.said)).length);
   }
   assert.ok(asks[0] > 0, 'the turns that stayed on this computer are asked about');
-  assert.deepEqual(asks.slice(1), [0, 0], 'and then not again');
+  assert.deepEqual(asks.slice(1), [1, 0], 'once more, and then not again');
   assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave no usable answer, so only the built-in patterns were used']);
 });
 
@@ -2169,6 +2169,64 @@ test('under the mask, a work plan made while the local model did not look for na
   await planButton('Start').click();
   await planIs(/2 of 2 done$/);
   assert.deepEqual(leaks(away(), /Janssens/), []);
+});
+
+/* ---- how often the local model is asked ---- */
+// A small local model: when there are no names it says so in a sentence, not with [].
+const inWords = { text: 'There are no personal names in this text.' };
+// One turn on the service: how many requests for names it made, and how many of them were about texts that fit about.
+async function turn(q, about) {
+  app.model.requests.length = 0;
+  await ui.say('say: ' + q);
+  await ui.reply(new RegExp(esc(q)));
+  return [sent('names').length, sent('names').filter(r => about.test(r.said)).length];
+}
+
+test('under the mask, earlier texts about which the local model only answers in words are asked about together, and not again after the page is loaded again', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(r => kind(r) === 'names' ? inWords : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
+  for (let i = 1; i <= 6; i++) { await ui.say(`Garden note ${i}: the hedge by the shed needs trimming.`); await ui.reply(/Noted\./); }
+  await ui.use('anthropic', 'claude-sonnet-5');
+  const turns = [await turn('What first?', /Garden note/), await turn('And then?', /Garden note/), await turn('Anything else?', /Garden note/)];
+  const id = await ui.sl(() => window.__sl.current().id);
+  await ui.reload();
+  await ui.sl(id => window.__sl.openChat(id), id);
+  turns.push(await turn('After the reload?', /Garden note/));
+  // each turn: the new message on its own and the earlier texts together; a text asked about twice is not asked again
+  assert.deepEqual(turns, [[2, 1], [2, 1], [2, 0], [2, 0]]);
+});
+
+test('under the mask, what is remembered about which the local model only answers in words is not asked about again in every new chat', async () => {
+  const facts = Array.from({ length: 8 }, (_, i) => ({ id: 'f' + i, text: `The user waters raised bed number ${i} on Mondays.`, at: 1 }));
+  await fresh({ local: true, set: { mask: { on: true }, memory: { on: true, items: facts } } });
+  app.model.script(r => kind(r) === 'names' ? inWords : null);
+  const asked = [];
+  for (const q of ['Hello.', 'Good morning.', 'Hi there.']) {
+    await ui.page.click('#newChat');
+    asked.push((await turn(q, /raised bed/))[1], (await turn('Thanks.', /raised bed/))[1]);
+  }
+  // in the first chat they are asked about together, on two turns; after that they count as read, also in a new chat
+  assert.deepEqual(asked, [1, 1, 0, 0, 0, 0]);
+});
+
+test('under the mask, a local server that gives an error is not asked more often on every turn', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'model failed to load' } } : null);
+  const asked = [];
+  for (const q of ['Question 1?', 'Question 2?', 'Question 3?', 'Question 4?']) asked.push((await turn(q, /./))[0]);
+  // the new message on its own, then the earlier texts together: they stay unread, to be read once the server works
+  assert.deepEqual(asked, [1, 2, 2, 2]);
+});
+
+test('under the mask, a file about which the local model only answers in words is not read again on every turn', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) === 'names' ? inWords : null);
+  const weeks = Array.from({ length: 40 }, (_, i) => `Week ${i + 1}: the hedge was trimmed, the roses got water and the fence got a new coat of paint.`).join('\n');
+  await attach('garden.txt', 'text/plain', Buffer.from(weeks));
+  const reads = [];
+  for (const q of ['What did we do in the garden?', 'Thanks.', 'And now?', 'One more.']) reads.push((await turn(q, /Week 1:/))[1]);
+  assert.deepEqual(reads, [1, 1, 0, 0]);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

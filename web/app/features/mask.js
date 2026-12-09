@@ -78,7 +78,8 @@ export async function maskFiles(chat, sendChat, progress) {
 // that it is read again only when it changes, also after the page is loaded again: a message its namesRead (a short hash
 // of its text), a file how far it was read (namesUpTo, namesRead), a text that goes along its mark in chat.namesSeen, and
 // your own texts, which every chat sends, their mark with the names found in them in S.maskSeen, so that a new chat
-// has those names without asking again.
+// has those names without asking again. A text the local model answered about twice with no list of names counts as
+// read too: asking it again does not help.
 const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM = 3000, BATCH = 150, TRIES = 2;
 // The names found in your own texts, by the mark of each text. They are a secret like the texts they were found in
 // (core/secrets.js): with encryption on they go to the server sealed. They were kept in S.mask.seen before, which the
@@ -101,7 +102,8 @@ export const cameMasked = m => !!m && m.role === 'assistant' && m.provider !== '
 const readable = m => !!m && !m.pending && (m.role === 'user' || (m.role === 'assistant' && !cameMasked(m)));
 const unreadForNames = msgs => msgs.filter(m => readable(m) && namesText(m).trim() && m.namesRead !== textMark(namesText(m)));
 // A text the local model answered about twice with no list of names (a small model that says in words that there are
-// none) is not asked about again in that chat in this session: the step says that only the built-in patterns covered it.
+// none) counts as read, and keeps its mark like one: it is not asked about a third time, also not after the page is
+// loaded again or in another chat. A text read only for this once (keep: false) has no mark; this session remembers it.
 const tries = new Map(), tried = (chat, th) => chat.id + ' ' + th.mark;
 // A text in pieces as long as the local model reads at once. They overlap a little: a name cut at the end of one
 // piece is whole at the start of the next.
@@ -120,7 +122,9 @@ function partsOf(things) {
   return parts;
 }
 // A part the local server would not read, or answered about with no list of names, is read again bit by bit: a text
-// it cannot read then does not keep the texts read together with it unread.
+// it cannot read then does not keep the texts read together with it unread. Not when a bit read on its own in this
+// reading failed the same way already: then the server or the model most likely fails on each bit as well, and asking
+// them one by one would only make every reply wait longer, more so as the chat grows.
 const apart = part => part.bits.map(b => ({ text: b.text, bits: [b] }));
 // A list of marks kept to max: the oldest go first, but never one of what goes out now (now).
 const trim = (list, max, now) => { const out = list.slice(); for (let i = 0; out.length > max && i < out.length;) { if (now.has(out[i])) i++; else out.splice(i, 1); } return out; };
@@ -151,7 +155,8 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
   // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
   if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
   signal = signal || new AbortController().signal;
-  const tally = { read: 0, why: '', slow: false, gone: false };
+  // alone: how a text asked about on its own failed in this reading (apart)
+  const tally = { read: 0, why: '', slow: false, gone: false, alone: new Set() };
   const unread = unreadForNames(msgs), newest = chat.messages.filter(m => m.role === 'user').pop();
   const message = m => { const text = namesText(m), mark = textMark(text); return { text, mark, done: () => { m.namesRead = mark; } }; };
   // your own texts: the names found in each are kept with its mark
@@ -162,18 +167,20 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
   const otherThings = other.filter(p => !known.has(textMark(p))).map(p => { const mark = textMark(p); return { text: p, mark, done: () => fresh.push(mark) }; });
   const groups = [unread.includes(newest) ? [message(newest)] : [], ownThings, otherThings, unread.filter(m => m !== newest).reverse().map(message)];
   const givenUp = th => (tries.get(tried(chat, th)) || 0) >= TRIES;
-  if (groups.some(g => g.some(givenUp))) tally.why = WHY.useless;
   const parts = groups.map(g => g.filter(th => !givenUp(th))).flatMap(partsOf);
-  if (tooSlow.has(signal)) { if (parts.length) { missed.add(signal); return noteOf(WHY.slow, 0); } if (tally.why) missed.add(signal); return noteOf(tally.why, 0); }
+  if (tooSlow.has(signal)) { if (!parts.length) return ''; missed.add(signal); return noteOf(WHY.slow, 0); }
   if (parts.length) {
     if (say) say(reading);
     const limit = limitSignal(signal, 45000);
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i], got = await attempt(part.text, limit, signal);
       if (typeof got === 'string') {
-        if (got === 'useless') new Set(part.bits.map(b => b.th)).forEach(th => tries.set(tried(chat, th), (tries.get(tried(chat, th)) || 0) + 1));
-        if (part.bits.length > 1 && !STOPS.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
+        const things = new Set(part.bits.map(b => b.th));
+        if (got === 'useless') things.forEach(th => tries.set(tried(chat, th), (tries.get(tried(chat, th)) || 0) + 1));
+        if (part.bits.length > 1 && !STOPS.has(got) && !tally.alone.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
+        if (part.bits.length === 1) tally.alone.add(got);
         if (tells(tally, got)) break;
+        things.forEach(th => { if (givenUp(th)) th.done(); });
         continue;
       }
       keepNames(chat, got); tally.read++;
@@ -242,10 +249,16 @@ async function readFiles(chat, signal, tally, say) {
         if (say && now !== was) say(was = now);
         // a name in the answer about a batch counts where it really occurs in the file
         const got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '');
-        if (typeof got === 'string') { if (tells(tally, got)) return; break; }
+        // A piece the local model answered about in words on two turns counts as read, as a message does (readForNames).
+        // One the server gave an error on stays unread, to be read once it works again.
+        if (typeof got === 'string') {
+          if (tells(tally, got)) return;
+          if (got !== 'useless' || b.namesTried !== i) { if (got === 'useless') b.namesTried = i; break; }
+          b.namesUpTo = i + 1; continue;
+        }
         keepNames(chat, got); tally.read++; b.namesUpTo = i + 1;
       }
-      if ((b.namesUpTo || 0) >= todo.length) { b.namesRead = true; delete b.namesUpTo; }
+      if ((b.namesUpTo || 0) >= todo.length) { b.namesRead = true; delete b.namesUpTo; delete b.namesTried; }
     }
   }
 }
