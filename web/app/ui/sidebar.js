@@ -53,11 +53,15 @@ export function renderList() {
 }
 // The control with this data-key in the list as it is drawn now.
 const keyed = key => key ? [...$('chatList').querySelectorAll('[data-key]')].find(n => n.dataset.key === key) : null;
-// Gives the focus back to the control that had it before the list was drawn again; when that one is gone (All chats,
-// after it was used), to the first chat, so that a keyboard user goes on from the list instead of the top of the page.
-// A rename box that takes the place of the name gets it with the name selected, or with what was typed and the cursor.
+// The name of the row whose ⋯ has this key (the rename box, while the name is being changed, has the same key).
+const nameOf = key => key && key.replace(/^(chat|project)-more:/, '$1:');
+// Gives the focus back to the control that had it before the list was drawn again. When that one is gone, it goes to
+// the same row: Rename picked in the menu of the ⋯ puts a box in place of the whole row, and the focus goes straight
+// into it, past no other chat. When the row is gone too (All chats, after it was used), it goes to the first chat, so
+// that a keyboard user goes on from the list instead of the top of the page. A rename box that takes the place of the
+// name gets it with the name selected, or with what was typed and the cursor.
 function refocus(box, key, typed) {
-  const to = keyed(key) || box.querySelector('.chat-link[data-key^="chat:"]');
+  const to = keyed(key) || keyed(nameOf(key)) || box.querySelector('.chat-link[data-key^="chat:"]');
   if (!to) return;
   to.focus({ preventScroll: true });
   if (!to.matches('.chat-rename')) return;
@@ -134,29 +138,40 @@ const isMenuKey = e => (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu
 // aria-expanded while it is open); Shift+F10 or the Menu key on the row opens the same menu. Esc gives the focus back to
 // where the menu was opened from, the name of the row or its ⋯, and so does a picked line, before it runs: what the
 // line does next (a dialog, the rename box) then comes back there too. Both are found again by their data-key, because
-// the list may have been drawn anew while the menu was open. items: a function that makes the lines when it opens.
+// the list may have been drawn anew while the menu was open. items: a function that makes the lines when it opens, given
+// the ⋯ (a line that opens a menu of its own opens it there). A list drawn anew while the menu of a row is open (a
+// command that starts to wait, news from the server) leaves that menu open: the new row takes over the ⋯ the menu
+// belongs to, and shows that its menu is open, and a click on that ⋯ still closes it. The ⋯ knows the row it stands in
+// now (_row), and marks that one.
 export function menuOnRow(row, more, items) {
-  more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
-  const open = from => {
-    const back = from.dataset.key, home = () => { const to = keyed(back); if (to) to.focus(); };
-    openMenu(more, items(), {
-      onOpen: () => { row.classList.add('is-menu'); more.setAttribute('aria-expanded', 'true'); },
-      onClose: () => {
-        row.classList.remove('is-menu'); more.setAttribute('aria-expanded', 'false');
-        if (!document.activeElement || document.activeElement === document.body) home();
-      },
-    });
-    // ui/menu.js gives the focus to the ⋯ on Esc: a menu opened from the name of its row gives it back to that name.
-    if (from !== more && menuEl && menuEl._anchor === more) {
-      menuEl.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.stopPropagation(); closeMenu(); home(); });
-    }
-  };
-  more.addEventListener('click', () => open(more));
+  const held = menuEl && menuEl._anchor;
+  const keep = !!held && held !== more && !!held._row && !held.isConnected && held.dataset.key === more.dataset.key;
+  const btn = keep ? held : more;
+  if (keep) { held.setAttribute('aria-label', more.getAttribute('aria-label')); more.replaceWith(held); row.classList.add('is-menu'); }
+  else {
+    btn.setAttribute('aria-haspopup', 'menu'); btn.setAttribute('aria-expanded', 'false');
+    btn.addEventListener('click', () => openRowMenu(btn, btn));
+  }
+  btn._row = { row, items };
   row.addEventListener('keydown', e => {
     if (!isMenuKey(e) || e.defaultPrevented) return;
     e.preventDefault();                                             // and so no menu of the browser
-    if (!(menuEl && menuEl._anchor === more)) open(e.target.closest('[data-key]') || more);
+    if (!(menuEl && menuEl._anchor === btn)) openRowMenu(btn, e.target.closest('[data-key]') || btn);
   });
+}
+function openRowMenu(more, from) {
+  const back = from.dataset.key, home = () => { const to = keyed(back); if (to) to.focus(); };
+  openMenu(more, more._row.items(more), {
+    onOpen: () => { more._row.row.classList.add('is-menu'); more.setAttribute('aria-expanded', 'true'); },
+    onClose: () => {
+      more._row.row.classList.remove('is-menu'); more.setAttribute('aria-expanded', 'false');
+      if (!document.activeElement || document.activeElement === document.body) home();
+    },
+  });
+  // ui/menu.js gives the focus to the ⋯ on Esc: a menu opened from the name of its row gives it back to that name.
+  if (from !== more && menuEl && menuEl._anchor === more) {
+    menuEl.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.stopPropagation(); closeMenu(); home(); });
+  }
 }
 
 // On a phone the open list lies over the chat. Esc puts it away and gives the focus to the button that brings it back,

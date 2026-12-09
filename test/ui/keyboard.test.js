@@ -1,7 +1,8 @@
 'use strict';
 // The list of chats with the keyboard, and the ways back to every chat: the menu of a chat or a project row opened with
 // Shift+F10 or the Menu key, the focus that comes back where it was, the open chat marked as the current page, the All
-// chats button of a project or label view, and Esc that puts the list away on a phone.
+// chats button of a project or label view, Esc that puts the list away on a phone, and the question of a command that
+// gets the focus back from the Settings it opened.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -85,6 +86,18 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   await page.keyboard.press('Escape'); assert.equal(await focused(), 'chat-more:' + id);
   await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
   await page.keyboard.press('Escape'); assert.equal(await focused(), 'chat-more:' + id);
+  // Rename picked in the menu of the ⋯ puts a box in place of the whole row: the focus goes from the menu straight into
+  // it, past no other chat, and Esc in the box gives it back to the name.
+  await page.evaluate(() => {
+    window.__went = []; window.__on = e => window.__went.push(e.target.closest('.menu') ? 'menu' : e.target.dataset.key || e.target.id || e.target.tagName);
+    document.addEventListener('focusin', window.__on, true);
+  });
+  for (const key of ['Enter', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+  await page.waitForFunction(() => document.activeElement.matches('.chat-rename'));
+  const went = await page.evaluate(() => { document.removeEventListener('focusin', window.__on, true); return window.__went; });
+  assert.deepEqual([...new Set(went)].filter(k => k !== 'menu'), ['chat-more:' + id, 'chat:' + id], went.join(' > '));
+  await page.keyboard.press('Escape'); assert.equal(await focused(), 'chat:' + id);
+  await page.keyboard.press('Tab'); assert.equal(await focused(), 'chat-more:' + id);
   // A line picked with the keyboard: Rename, a new name, Enter, and the focus is on the chat again, under its new name.
   // The list may be drawn anew while the name is typed (a reply that starts to wait, news from the server): the box
   // stays, with what was typed and the cursor where it was. Enter keeps the name and does not open the chat.
@@ -101,6 +114,20 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   // The list drawn anew (here by news from elsewhere) keeps the focus where it is.
   await ui.sl(() => window.__sl.renderAll());
   assert.equal(await focused(), 'chat:' + id);
+  // So it does with a menu that is open: the menu stays, the row and its ⋯ still say that it is open, and Esc gives the
+  // focus back as before. Opened with the mouse, a click on the ⋯ still closes it, and does not open it again.
+  const now = page.locator(`#chatList [data-key="chat-more:${id}"]`), isMenu = async () => /\bis-menu\b/.test(await row('Juniper berries').getAttribute('class'));
+  await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
+  await ui.sl(() => window.__sl.renderAll());
+  assert.equal(await page.locator('.menu').count(), 1); assert.equal(await focused(), 'menu: Pin');
+  assert.equal(await now.getAttribute('aria-expanded'), 'true'); assert.equal(await isMenu(), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await focused(), 'chat:' + id); assert.equal(await now.getAttribute('aria-expanded'), 'false'); assert.equal(await isMenu(), false);
+  await now.click(); assert.equal(await page.locator('.menu').count(), 1);
+  await ui.sl(() => window.__sl.renderAll());
+  await now.click();
+  assert.equal(await page.locator('.menu').count(), 0, 'closed, not opened again');
+  assert.equal(await now.getAttribute('aria-expanded'), 'false'); assert.equal(await isMenu(), false);
   // A project row works the same way.
   await page.click('[aria-label="New project"]'); await page.fill('#ed-name', 'Larder'); await page.click('#edSave');
   const pmore = row('Larder').locator('.chat-more');
@@ -111,6 +138,20 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   assert.equal(await pmore.getAttribute('aria-expanded'), 'true');
   await page.keyboard.press('Escape');
   assert.equal(await focused(), pkey); assert.equal(await pmore.getAttribute('aria-expanded'), 'false');
+  // Project files opens a menu of its own next to the ⋯, also after the list was drawn anew while the menu of the row
+  // was open.
+  const files = async () => {
+    await link('Larder').focus();
+    for (const key of ['Shift+F10', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+    await page.locator('.menu', { hasText: 'Add files' }).waitFor();
+    const box = await page.locator('.menu').boundingBox(); await page.keyboard.press('Escape'); return box;
+  };
+  const before = await files();
+  await link('Larder').focus(); await page.keyboard.press('Shift+F10');
+  await ui.sl(() => window.__sl.renderAll());
+  assert.equal(await pmore.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Escape'); assert.equal(await focused(), pkey);
+  assert.deepEqual(await files(), before);
 });
 
 test('the open chat is marked as the current page', async () => {
@@ -187,6 +228,41 @@ test('on a phone Esc closes the sidebar', async () => {
     assert.equal(await focused(p), 'openSide');
     assert.deepEqual(p.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await p.close(); }
+});
+
+// What the page asks of the sandbox on the server, answered here: a question needs no runner, and nothing runs.
+const SANDBOX = { images: [{ key: 'base', title: 'Base' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], features: ['packages', 'workdir'], defaults: {}, limits: {}, sandboxes: [] };
+test('Settings opened from a question gives the focus back to the question when it closes', async () => {
+  await page.route('**/api/sandbox/status', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(SANDBOX) }));
+  try {
+    await page.click('#newChat');
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.approve = 'always'; window.__sl.saveSettings(); });
+    await page.fill('#input', 'run: echo waits-for-an-ok'); await page.press('#input', 'Enter');
+    const ask = page.locator('#thread .cmd-ask'), at = () => page.evaluate(() => document.activeElement.textContent);
+    await ask.getByRole('button', { name: 'When to ask…', exact: true }).focus();
+    await page.evaluate(() => { window.__opener = document.activeElement; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => { const t = document.querySelector('#settings[open] #setTabs .set-tab.is-on'); return !!t && t.id === 'tab-computer'; });
+    // While Settings is open the thread is drawn anew (news from the server does that), so the button that opened it goes.
+    await ui.sl(() => window.__sl.renderAll());
+    assert.equal(await page.evaluate(() => window.__opener.isConnected), false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => { const a = document.activeElement; return !document.getElementById('settings').open && !!a && (a.id === 'input' || !!a.closest('#thread')); });
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('#thread .cmd-ask')), true, 'on the question');
+    assert.equal(await at(), 'When to ask…');
+    // The thread drawn anew once more (what the server sends can come after Settings closed) leaves the focus there.
+    await ui.sl(() => window.__sl.renderAll());
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('#thread .cmd-ask')), true, 'still on the question');
+    assert.equal(await at(), 'When to ask…');
+    // From there the question is answered with the keyboard.
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab'); assert.equal(await at(), 'Skip');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .cmd-ask'));
+    assert.equal(await page.locator('#chatList .is-waiting').count(), 0);
+  } finally {
+    await page.unroute('**/api/sandbox/status');
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = false; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
 });
 
 test('the page logged no errors', () => {

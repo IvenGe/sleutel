@@ -22,9 +22,9 @@ export function projectItem(pr) {
   link.addEventListener('click', () => { app.filterProject = app.filterProject === pr.id ? null : pr.id; app.draftProject = null; if (current() && app.filterProject && current().projectId !== app.filterProject) app.currentId = null; renderAll(); });
   const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${pr.name}`); more.dataset.key = 'project-more:' + pr.id;
   row.append(link, more);
-  menuOnRow(row, more, () => [
+  menuOnRow(row, more, at => [
     { label: 'Edit name and instructions', icon: I.pen, run: () => editProject(pr) },
-    { label: `Project files${pr.kb && pr.kb.length ? ` (${pr.kb.length})` : ''}`, icon: I.doc, run: () => openKnowledge(pr, more) },
+    { label: `Project files${pr.kb && pr.kb.length ? ` (${pr.kb.length})` : ''}`, icon: I.doc, run: () => openKnowledge(pr, at) },
     { label: 'Delete project', icon: I.trash, danger: true, run: () => deleteProject(pr) },
   ]);
   return row;

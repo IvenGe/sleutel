@@ -587,6 +587,31 @@ test('a reply whose only command was skipped does not say that it ran a command'
   assert.equal(await page.locator('#chatList .is-waiting, #chatList .chat-wait').count(), 0, 'and the chat no longer waits');
 });
 
+test('the question says where the command runs when it is answered, also after a change in Settings', { skip }, async () => {
+  const n = runs().length, context = () => question().locator('.sbx-context').innerText();
+  await say('run: echo after-a-change');
+  await question().waitFor();
+  assert.equal(await context(), 'Runs in “Default”: open internet · a sandbox for this chat.');
+  // Changed in Settings, reached from the question: the question says it as soon as Settings closes.
+  await button('When to ask…', question()).click();
+  const row = page.locator('#setSandbox .pn-row', { hasText: 'A fresh sandbox for every chat' });
+  await button('Turn internet off', row).click();
+  await button('Turn internet on', row).waitFor();
+  await page.click('#setClose');
+  assert.equal(await context(), 'Runs in “Default”: no network · a sandbox for this chat.');
+  // Changed where the question does not see it: Run first says where the command would run now, and runs nothing.
+  await ui.sl(() => { window.__sl.S.sandbox.internet = true; window.__sl.saveSettings(); });
+  await button('Run', question()).click();
+  await toast(/^Where this command runs has changed\. Check it, then choose again\.$/);
+  assert.equal(await context(), 'Runs in “Default”: open internet · a sandbox for this chat.');
+  assert.equal(runs().length, n, 'nothing ran yet');
+  await button('Run', question()).click();
+  await ended();
+  assert.equal(runs().length, n + 1);
+  assert.equal(runs().pop().body.internet, true, 'where the question said');
+  assert.deepEqual(results().map(main), [ok('after-a-change\n')]);
+});
+
 test('"Run all in this reply" ends the questions for that reply', { skip }, async () => {
   const n = runs().length;
   await say('run2: echo one ;; ls /workspace/out/skipped.txt');
@@ -833,6 +858,29 @@ test('an environment picked in the menu shows in the pill and decides what the s
   const t = told(sent().pop());
   for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in memory (about 1 GB).\n',
     '\n- It has 512 MB of memory; a program that needs more is killed (exit code 137).\n', '\n- About this environment, from the user:\nThe project is in /workspace/project.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
+});
+
+test('the question names the environment it was asked for, where Run sends the command, also after another one is picked', { skip }, async () => {
+  const id = await chatId(), context = () => question().locator('.sbx-context').innerText();
+  await say('run: echo asked-in-the-quiet-room');
+  await question().waitFor();
+  assert.equal(await context(), 'Runs in “Quiet room”: no network · a sandbox for this chat.');
+  // Another environment for the chat while the question waits, then another chat and back, which draws the question anew.
+  await menu('Computer', 'Shared desk');
+  assert.equal(await pillText(), 'Computer: Shared desk');
+  await page.locator('#chatList .chat-item:not(.is-active) .chat-link[data-key^="chat:"]').first().click();
+  await page.locator(`#chatList [data-key="chat:${id}"]`).click();
+  await question().waitFor();
+  assert.equal(await context(), 'Runs in “Quiet room”: no network · a sandbox for this chat.');
+  const n = runs().length;
+  await button('Run', question()).click();
+  await ended();
+  assert.equal(runs().length, n + 1);
+  assert.equal(runs().pop().body.env.id, 'etest1', 'where the question said');
+  assert.deepEqual(results().map(main), [ok('asked-in-the-quiet-room\n')]);
+  // The next command of the chat runs where the chat is now. The tests below want it back in “Quiet room”.
+  await menu('Computer', 'Quiet room');
+  assert.equal(await pillText(), 'Computer: Quiet room');
 });
 
 test('on a server that only knows the default environment, a chat in another one runs nothing and says why', { skip }, async () => {
