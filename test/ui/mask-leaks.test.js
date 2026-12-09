@@ -6,6 +6,7 @@
 // cannot go, the screen says so: reading aloud, and the tasks the server does.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('http');
 const { stack, open, done } = require('./lib');
 
 let app, ui, start;
@@ -125,6 +126,46 @@ test('a name found in what Sleutel remembers is counted in the step about the ma
   await ui.reply(/Hello there\./);
   assert.match(sysOf(sent('chat')[0]), /- My sister is ⟦NAME-1⟧\./);
   assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
+});
+
+test('a remembered fact that is forgotten or changed takes the names found in it along, whichever way that is done', async () => {
+  const facts = ['My sister is Els Peeters.', 'My brother is Tom Maes.', 'My uncle is Jan Claes.', 'My aunt is Lies Wouters.', 'My cousin is An Smets.'];
+  const names = ['Els Peeters', 'Tom Maes', 'Jan Claes', 'Lies Wouters', 'An Smets'];
+  await fresh({ memory: { on: true, items: facts.map((text, i) => ({ id: 'f' + i, text, at: 1 })) } });
+  // asked to, the service says in its reply which fact to forget: the one about the brother, as it saw it
+  app.model.script(r => kind(r) === 'names' ? finds(...names)(r)
+    : r.stream && /forget my brother/.test(r.said) ? { text: 'Done.\n\n```forget\n- ' + /My brother is ⟦NAME-\d+⟧\./.exec(raw(r))[0] + '\n```' } : null);
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  // the names found in what is remembered are kept with the mark of the fact they were found in
+  const seen = await ui.sl(() => JSON.stringify([window.__sl.S.maskSeen || null, window.__sl.S.mask.seen || null]));
+  names.forEach(n => assert.ok(seen.includes(n), n + ' kept with its fact'));
+  // anywhere in the settings, the remembered facts included
+  const kept = name => ui.sl(n => JSON.stringify(window.__sl.S).includes(n), name);
+  await ui.say('Please forget my brother.');
+  await ui.reply(/Done\./);
+  assert.deepEqual(await ui.sl(() => window.__sl.S.memory.items.map(x => x.text)), [facts[0], facts[2], facts[3], facts[4]]);
+  assert.equal(await kept('Tom Maes'), false, 'forgotten at the request of the reply');
+  await ui.sl(() => window.__sl.openSettingsAt('setMemory'));
+  await ui.page.locator('#setMemory .mem-row', { hasText: facts[0] }).getByRole('button', { name: 'Delete' }).click();
+  await until(() => ui.sl(() => window.__sl.S.memory.items.length === 3), 'the fact deleted');
+  assert.equal(await kept('Els Peeters'), false, 'deleted in Settings › Memory');
+  await ui.page.locator('#setMemory .mem-row', { hasText: facts[2] }).getByRole('button', { name: 'Edit' }).click();
+  await ui.page.waitForSelector('#editor[open]');
+  await ui.page.click('#edDelete');
+  await ui.page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await kept('Jan Claes'), false, 'deleted in its editor');
+  await ui.page.locator('#setMemory .mem-row', { hasText: facts[3] }).getByRole('button', { name: 'Edit' }).click();
+  await ui.page.waitForSelector('#editor[open]');
+  await ui.page.fill('#editor textarea', 'My aunt lives in Ghent.');
+  await ui.page.click('#edSave');
+  await ui.page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await kept('Lies Wouters'), false, 'changed in its editor');
+  await ui.page.locator('#setMemory').getByRole('button', { name: 'Forget everything' }).click();
+  await ui.page.click('#cfYes');
+  await until(() => ui.sl(() => !window.__sl.S.memory.items.length), 'the memory cleared');
+  assert.equal(await kept('An Smets'), false, 'with Forget everything');
+  await ui.page.evaluate(() => document.getElementById('settings').close());
 });
 
 test('your own instructions and those of the project are read for names before they go to a service', async () => {
@@ -367,6 +408,41 @@ test('a branch of a chat keeps the names the local model found there', async () 
   await ui.say('say: What now?');
   await ui.reply(/What now/);
   assert.deepEqual(leaks(away(), /sofie|janssens/i), [], 'in the branch');
+});
+
+/* ---- encryption ---- */
+
+// What the server holds of the settings, asked the way another device would ask: the readable part, and the vault.
+const serverSettings = () => new Promise((resolve, reject) => {
+  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } }); }).on('error', reject);
+});
+
+test('with encryption on, the names found in what Sleutel remembers do not reach the server readable', async () => {
+  await fresh({ memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } });
+  app.model.script(r => kind(r) === 'names' ? finds('Els Peeters')(r) : null);
+  const PASS = 'correct horse battery staple';
+  await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
+  await ui.page.click('#lockRow button:has-text("Encrypt with a passphrase")');
+  await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave');
+  await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
+  await ui.page.evaluate(() => document.getElementById('settings').close());
+  try {
+    await ui.say('say: Hello there.');
+    await ui.reply(/Hello there\./);
+    assert.match(sysOf(sent('chat')[0]), /- My sister is ⟦NAME-1⟧\./, 'the name was found in what is remembered');
+    // the settings as they went up after the reply: with the lock, and with what the local model found in your own texts
+    let s = null;
+    await until(async () => { await ui.sl(() => window.__sl.sync.push()); s = await serverSettings(); return !!(s && s.lock && ('maskSeen' in s || (s.mask && s.mask.seen))); }, 'the settings on the server');
+    const { vault, ...readable } = s;
+    assert.ok(vault, 'the secrets went up sealed');
+    assert.doesNotMatch(JSON.stringify(readable), /Els Peeters/);
+  } finally {
+    // encryption off again, for the test after this one
+    await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
+    await ui.page.click('#lockRow button:has-text("Turn encryption off")'); await ui.page.click('#cfYes');
+    await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
+    await ui.page.evaluate(() => document.getElementById('settings').close());
+  }
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

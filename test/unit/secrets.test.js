@@ -165,3 +165,29 @@ test('saved passwords are sealed: withoutSecrets and emptySecrets empty them', a
   // And settings without saved passwords are stored and sent byte for byte as before there were any.
   for (const make of SETTINGS) { const S = frozen(make()); is(JSON.stringify(s.withoutSecrets(S)), JSON.stringify(OLD.stored(S))); }
 });
+
+// The names the local model found in your own texts (features/mask.js readForNames): they come from the memory, the
+// instructions and the projects, which are secrets, so they are one too. Made up, like everything here.
+const SEEN = () => ({ '19.abc': ['Els Peeters'], '27.def': [] });
+test('the names found in your own texts are a secret where the settings have them: sealed with the others, empty in the readable settings', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    const S = frozen({ ...make(), maskSeen: SEEN() }), what = JSON.stringify(make());
+    same(Object.keys(s.secretsIn(S)), [...NAMES, 'maskSeen'], what);
+    is(s.secretsIn(S).maskSeen, S.maskSeen, what);
+    same(Object.keys(s.emptySecrets(S)), [...NAMES, 'maskSeen'], what);
+    same(s.withoutSecrets(S).maskSeen, {}, what);
+    const { sideClosed, ...d } = S;
+    assert.doesNotMatch(JSON.stringify(s.withoutSecrets(d)), /Els Peeters/, what);
+    assert.notStrictEqual(s.emptySecrets(S).maskSeen, s.emptySecrets(S).maskSeen, 'a new empty one every time: the settings may change it');
+    // With saved passwords too: those stay last.
+    same(Object.keys(s.secretsIn({ ...S, passwords: PASSWORDS() })), [...NAMES, 'maskSeen', 'passwords'], what);
+  }
+  // From a vault: those of the vault; a vault without them, or with something that is not a list of them, leaves those of the settings.
+  same(s.secretsFrom(frozen({ maskSeen: SEEN() })).maskSeen, SEEN());
+  for (const v of [...VAULTS, { maskSeen: null }, { maskSeen: 'x' }, { maskSeen: [] }]) assert.ok(!('maskSeen' in s.secretsFrom(frozen(copy(v)))), JSON.stringify(v));
+  // Locked away (ui/lock.js lockNow): the settings in memory keep none of them.
+  const now = { ...SETTINGS[0](), maskSeen: SEEN() };
+  Object.assign(now, s.emptySecrets(now));
+  same(now.maskSeen, {});
+});

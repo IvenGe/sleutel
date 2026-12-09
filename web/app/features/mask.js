@@ -77,9 +77,13 @@ export async function maskFiles(chat, sendChat, progress) {
 // agents, the canvas, the work plan, passages of project files, what a command printed). What was read keeps a mark, so
 // that it is read again only when it changes, also after the page is loaded again: a message its namesRead (a short hash
 // of its text), a file how far it was read (namesUpTo, namesRead), a text that goes along its mark in chat.namesSeen, and
-// your own texts, which every chat sends, their mark with the names found in them in S.mask.seen, so that a new chat
+// your own texts, which every chat sends, their mark with the names found in them in S.maskSeen, so that a new chat
 // has those names without asking again.
 const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM = 3000, BATCH = 150, TRIES = 2;
+// The names found in your own texts, by the mark of each text. They are a secret like the texts they were found in
+// (core/secrets.js): with encryption on they go to the server sealed. They were kept in S.mask.seen before, which the
+// server can read: what is there moves here.
+const ownSeen = () => { if (S.mask.seen) { S.maskSeen = { ...S.mask.seen, ...(S.maskSeen || {}) }; delete S.mask.seen; } return S.maskSeen || {}; };
 const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
 // A name as it stands in a text, whatever space is in it: a line break, a non-breaking space.
 const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
@@ -142,7 +146,7 @@ export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'
 // makes it fail.
 export async function readForNames(chat, signal, { msgs = [], mine = [], texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true } = {}) {
   if (!chat) return '';
-  const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = S.mask.seen || {};
+  const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
   own.forEach(p => keepNames(chat, had[textMark(p)] || []));
   // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
   if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
@@ -182,8 +186,8 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
   if (keep) {
     if (other.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !now.has(x)), ...[...now].filter(x => known.has(x) || fresh.includes(x))], SEEN, now);
     if (ownRead.length) {
-      const all = { ...had }; ownRead.forEach(th => { delete all[th.mark]; all[th.mark] = [...new Set(th.found)]; });
-      S.mask.seen = Object.fromEntries(trim(Object.keys(all), MINE, ownNow).map(k => [k, all[k]])); saveSettings();
+      const all = { ...ownSeen() }; ownRead.forEach(th => { delete all[th.mark]; all[th.mark] = [...new Set(th.found)]; });
+      S.maskSeen = Object.fromEntries(trim(Object.keys(all), MINE, ownNow).map(k => [k, all[k]])); saveSettings();
     }
   }
   return noteOf(tally.why, tally.read);
@@ -196,6 +200,12 @@ export function markSeen(chat, texts) {
   if (marks.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !marks.includes(x)), ...marks], SEEN, new Set(marks));
 }
 export const markRead = m => { m.namesRead = textMark(namesText(m)); return m; };
+// Your own texts that are forgotten (a remembered fact deleted or changed) take the names found in them along, here and,
+// with the settings, on your other devices. The caller saves the settings.
+export function forgetSeen(texts) {
+  const had = ownSeen(), marks = new Set(texts.filter(t => t && t.trim()).flatMap(pieces).map(textMark));
+  if (Object.keys(had).some(k => marks.has(k))) S.maskSeen = Object.fromEntries(Object.entries(had).filter(([k]) => !marks.has(k)));
+}
 // Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
 // stands for all that was left.
 function tells(tally, why) {
