@@ -122,6 +122,9 @@ function makeStop() {
   b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) stop(e); });
   b.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing) { if (e.repeat) e.preventDefault(); else stop(e, true); } });
   b.addEventListener('click', e => stop(e));
+  // Stop that still has the focus when the reply ends on its own goes with the line: the focus goes to the message box
+  // then too, as after a press of Stop. Once per reply.
+  b.addEventListener('focus', () => { if (!b.dataset.watch) { b.dataset.watch = '1'; afterStop(b.matches(':focus-visible')); } });
   return b;
 }
 // Stop had the focus, and goes once the reply has stopped. The focus then goes to the message box, not to the top of

@@ -313,6 +313,35 @@ test('the line above a discussion is named by its words alone, and Stop in it st
   assert.equal((await heard('summary.steps-head')).name, '3 agents discussed in 2 rounds');
 });
 
+test('a Stop that has the focus when the discussion ends by itself gives the focus to the message box', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => final.count() === 1, 'the final answer');
+  await answer().locator('.steps-head .step-stop').focus();
+  await final.release();
+  await ui.reply(/The final answer\./);
+  assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
+});
+
+test('Esc on Stop stops the discussion, as its title says, and the focus goes to the message box', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  const gate = await hold(agentIn('Critic', 1));
+  await ui.say('Should we move the office?');
+  await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic to be the last one at work');
+  const stop = answer().locator('.steps-head .step-stop');
+  assert.equal(await stop.getAttribute('title'), 'Stop this reply (Esc)');
+  await stop.focus();
+  await ui.page.keyboard.press('Escape');
+  await ui.reply(/You stopped this reply/, 5000);
+  await gate.drop();
+  assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
+});
+
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {
   // without a local model, the agent's menu leads to connecting one
   await fresh({ set: { council: { on: true, rounds: 1 } } });
