@@ -5,29 +5,36 @@ import { app } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveProjects } from '../core/save.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
+import { menuOnRow } from '../ui/sidebar.js';
 import { kbForget, openKnowledge } from './kb.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 
+// A project in the list at the side. A click shows only its chats, and a second click all of them again; the project
+// that is shown is the current one of the projects (aria-current). Its ⋯ works as the one of a chat (ui/sidebar.js).
 export function projectItem(pr) {
-  const row = el('div', 'chat-item' + (app.filterProject === pr.id ? ' is-active' : ''));
-  const link = el('button', 'chat-link', I.folder); link.appendChild(document.createTextNode(pr.name)); link.title = app.filterProject === pr.id ? 'Show all chats' : `Show chats in ${pr.name}`;
+  const shown = app.filterProject === pr.id;
+  const row = el('div', 'chat-item' + (shown ? ' is-active' : ''));
+  const link = el('button', 'chat-link', I.folder); link.appendChild(document.createTextNode(pr.name));
+  link.title = shown ? 'Show all chats' : `Show chats in ${pr.name}`;
+  link.dataset.key = 'project:' + pr.id; if (shown) link.setAttribute('aria-current', 'true');
   link.addEventListener('click', () => { app.filterProject = app.filterProject === pr.id ? null : pr.id; app.draftProject = null; if (current() && app.filterProject && current().projectId !== app.filterProject) app.currentId = null; renderAll(); });
-  const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${pr.name}`);
-  more.addEventListener('click', () => openMenu(more, [
+  const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${pr.name}`); more.dataset.key = 'project-more:' + pr.id;
+  row.append(link, more);
+  menuOnRow(row, more, () => [
     { label: 'Edit name and instructions', icon: I.pen, run: () => editProject(pr) },
     { label: `Project files${pr.kb && pr.kb.length ? ` (${pr.kb.length})` : ''}`, icon: I.doc, run: () => openKnowledge(pr, more) },
     { label: 'Delete project', icon: I.trash, danger: true, run: () => deleteProject(pr) },
-  ], { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
-  row.append(link, more); return row;
+  ]);
+  return row;
 }
 // For the list at the side (a list that main.js gives to ui/sidebar.js): the projects above the chats, under a heading
 // whose + starts a new one.
 export function projectsPart() {
   const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
-  const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.addEventListener('click', () => editProject(null));
+  const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
+  add.addEventListener('click', () => editProject(null));
   headRow.append(ph, add);
   const rows = app.projects.map(pr => projectItem(pr));
   if (!app.projects.length) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; rows.push(e); }

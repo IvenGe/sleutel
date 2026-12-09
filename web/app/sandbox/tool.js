@@ -2,13 +2,16 @@
 // running the command, and showing what came out.
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { uiOf } from '../ui/steps.js';
+import { renderList } from '../ui/sidebar.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 import { maskOn, maskText, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
-import { envGone, envName, envNet, envOfChat, envPkgs, envSpec, PKG_KINDS } from './envs.js';
+import { envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 
@@ -44,10 +47,20 @@ export function sandboxHint(chat) {
   ].filter(Boolean).join('\n');
 }
 const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
+// Where a command would run, in the words of the environment list: its name, what it may reach, and whether the
+// workspace is shared. Those decide what a command can do, so the question says them. Drawn from the environment as it
+// is now, never stored with the step.
+const runsIn = e => `Runs in “${envName(e)}”: ${NET_TEXT[envNet(e)]} · `
+  + (e && e.scope === 'shared' ? 'one workspace for all chats.' : 'a sandbox for this chat.');
 export function sandboxAskEl(st) {
   const w = el('div', 'cmd-ask'), why = el('span'), go = v => () => { const a = uiOf(st).answer; if (a) a(v); };
   why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
-  w.append(why, pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), pbtn('Run all in this reply', go('all')));
+  w.appendChild(why);
+  const chat = uiOf(st).chat;
+  if (chat) { const p = el('p', 'sbx-context'); p.textContent = runsIn(envOfChat(chat)); w.appendChild(p); }
+  // The box of sandbox/settings.js, named here by its id: that module imports this one.
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), pbtn('Run all in this reply', go('all')),
+    pbtn('When to ask…', () => openSettingsAt('setSandbox'), 'btn-link'));
   return w;
 }
 /* ---- running a command ---- */
@@ -73,14 +86,16 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     sbxInfo ? `the environment “${envName(e)}” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.` : 'the Sleutel server could not be reached to check the environment of this chat. Try again in a moment.');
   if (e && envPkgs(e) && !sbxHas('packages')) await sbxLoad(true);
   if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
-    `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings (Automation).`);
+    `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings › Computer.`);
   const mode = (e && e.approve) || S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
   if (why && !sbxAllow.has(msg)) {
-    st.ask = why; queue();
+    // While the question waits, the chat is marked in the list at the side, so that it is found from any other chat.
+    // Run, Skip, Run all, Stop and every other end of the reply take the mark away again.
+    st.ask = why; uiOf(st).chat = chat; app.waiting.add(chat.id); queue(); renderList();
     let answer;
     try {
       answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
-    } finally { delete st.ask; uiOf(st).answer = null; }
+    } finally { delete st.ask; uiOf(st).answer = null; app.waiting.delete(chat.id); renderList(); }
     if (answer === 'all') sbxAllow.add(msg);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
     queue();
@@ -120,11 +135,11 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
   if (r.setup === 'failed' && r.step === 'image') {
     Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), done: true }); queue();
-    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.`);
+    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer. The server tries again by itself after a few minutes.`);
   }
   if (r.setup === 'failed') {
     Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
-    return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings (Automation), and restart the sandbox there to run the setup again.`);
+    return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings › Computer, and restart the sandbox there to run the setup again.`);
   }
   const d = r.disk || null, killed = d ? d.killed : '', notes = [];
   if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
@@ -134,7 +149,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
   if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
   if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
-  if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).`);
+  if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
     note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : ''].filter(Boolean).join(' · ') });

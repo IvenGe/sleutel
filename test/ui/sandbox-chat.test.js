@@ -541,15 +541,33 @@ test('with "always" in Settings a command waits for the user, and Run lets it go
   await say('run: echo needs-an-ok');
   await question().waitFor();
   assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
-  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply']);
+  assert.equal(await question().locator('.sbx-context').innerText(), 'Runs in “Default”: open internet · a sandbox for this chat.');
+  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'When to ask…']);
   assert.match(await head(), /^Waiting for your OK… \d+:\d\d$/);
   assert.equal((await steps())[0].label, 'Wants to run a command');
   assert.equal(await reply().locator('.cmd-in').isVisible(), true, 'the command is there to read');
+  assert.equal(runs().length, n, 'nothing ran yet');
+  // The chat is marked in the list at the side, also while another chat is open, and is found there again.
+  const id = await chatId(), marked = page.locator('#chatList .chat-item.is-waiting');
+  const marks = async () => (await marked.locator('.chat-link').evaluateAll(ls => ls.map(l => [l.dataset.key, l.querySelector('.chat-wait').textContent])));
+  assert.deepEqual(await marks(), [['chat:' + id, 'Waits for your OK']]);
+  await page.click('#newChat');
+  assert.deepEqual(await marks(), [['chat:' + id, 'Waits for your OK']]);
+  await marked.locator('.chat-link').click();
+  await question().waitFor();
+  assert.equal(await chatId(), id);
+  // 'When to ask…' opens Settings on the page that has the choice; the question waits until it is answered.
+  await button('When to ask…', question()).click();
+  const onPage = () => { const t = document.querySelector('#settings[open] #setTabs .set-tab.is-on'); return !!t && t.id === 'tab-computer'; };
+  await page.waitForFunction(onPage, null, { polling: 50 });
+  assert.equal(await page.locator('#sbxApprove').isVisible(), true);
+  await page.click('#setClose');
   assert.equal(runs().length, n, 'nothing ran yet');
   await button('Run', question()).click();
   await ended();
   assert.deepEqual(results().map(main), [ok('needs-an-ok\n')]);
   assert.equal((await steps())[0].label, 'Ran a command');
+  assert.deepEqual(await marks(), [], 'the mark goes when the question is answered');
 });
 
 test('Skip leaves the command out and tells the model that the user refused', { skip }, async () => {
@@ -563,8 +581,10 @@ test('Skip leaves the command out and tells the model that the user refused', { 
   assert.deepEqual([s.label, s.exit, s.bad], ['Command not run', 'You chose not to run this command', false]);
 });
 
-test('a reply whose only command was skipped does not say that it ran a command', { skip, todo: 'the line above the steps reads "Ran 1 command"' }, async () => {
+test('a reply whose only command was skipped does not say that it ran a command', { skip }, async () => {
   assert.doesNotMatch(await head(), /^Ran /);
+  assert.equal(await head(), 'Skipped 1 command');
+  assert.equal(await page.locator('#chatList .is-waiting, #chatList .chat-wait').count(), 0, 'and the chat no longer waits');
 });
 
 test('"Run all in this reply" ends the questions for that reply', { skip }, async () => {
@@ -803,6 +823,7 @@ test('an environment picked in the menu shows in the pill and decides what the s
   await say('run: echo "$GREETING"; ls /sys/class/net');
   await question().waitFor();                                  // this environment asks before every command, whatever Settings says
   assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
+  assert.equal(await question().locator('.sbx-context').innerText(), 'Runs in “Quiet room”: no network · a sandbox for this chat.');
   await button('Run', question()).click();
   await ended();
   assert.deepEqual(results(), [ok('hello there\nlo\n')]);
@@ -882,6 +903,7 @@ test('an environment that asks about risky commands asks before the whole worksp
   await say('run: rm -rf /workspace');
   await question().waitFor();
   assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command deletes a whole workspace or home folder.');
+  assert.equal(await question().locator('.sbx-context').innerText(), 'Runs in “Shared desk”: no network · one workspace for all chats.');
   await button('Skip', question()).click();
   await ended();
   assert.deepEqual(results(), [REFUSED]);
@@ -920,7 +942,7 @@ const bare = (exit, more) => ({ exit, stdout: '', stderr: '', ...more }), plain 
 const TROUBLE = [
   ['a program that was killed', bare(137), 'exit code 137', '', 'Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.\n' + plain(137)],
   ['hosts that the network list refused', bare(6, { blocked: ['example.org:443', 'example.org:443', 'npm.example:8080'] }), 'exit code 6', 'Refused by the network list: example.org, npm.example:8080',
-    'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings (Automation).\n' + plain(6)],
+    'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.\n' + plain(6)],
   ['a sandbox that ran out of processes', bare(0, { swept: true }), 'exit code 0', 'The sandbox was out of processes and was cleaned out', 'Note: the sandbox had run out of processes, so everything that was running in it was stopped.\n' + plain(0)],
   ['a workspace that went over its disk limit', bare(1, { disk: { killed: 'quota', quotaMb: 512, usedMb: 530 } }), 'exit code 1', 'Stopped: the workspace went over its limit of 512 MB',
     'Note: the sandbox was stopped, with everything running in it, because its workspace went over the disk limit of 512 MB. The files are kept (530 MB now). Remove what is not needed before you write more.\n' + plain(1)],
@@ -930,7 +952,7 @@ const TROUBLE = [
   ['a workspace that is over its limit', bare(0, { disk: { quotaMb: 512, usedMb: 520 } }), 'exit code 0', '', 'Note: the workspace holds 520 MB, more than its limit of 512 MB. Remove files first: anything that makes it grow further is stopped.\n' + plain(0)],
   ['extra packages that could not be installed', { setup: 'failed', step: 'image', log: 'E: Unable to locate package nope\n' }, 'The extra packages of this environment could not be installed', '',
     'The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\nE: Unable to locate package nope\n\nNo command can run in this environment until that is solved, so do not try again. '
-    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings (Automation). The server tries again by itself after a few minutes.'],
+    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer. The server tries again by itself after a few minutes.'],
   ['a sandbox as it was', bare(0, { gen: 'g1', up: 'u1' }), 'exit code 0', '', plain(0)],
   ['a sandbox that was started again since', bare(0, { gen: 'g1', up: 'u2' }), 'exit code 0', '', 'Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone.\n' + plain(0)],
 ];

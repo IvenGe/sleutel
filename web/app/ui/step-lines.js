@@ -3,6 +3,12 @@
 
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
+// Commands the person chose not to run are counted apart, so that a reply never says it ran a command it did not.
+function commands(mine) {
+  const skipped = mine.filter(x => x.skipped).length, ran = mine.length - skipped;
+  if (!ran) return `Skipped ${plural(skipped, 'command')}`;
+  return `Ran ${plural(ran, 'command')}${skipped ? `, skipped ${skipped}` : ''}`;
+}
 const nothing = () => '';
 const unlessDone = text => st => st.done ? '' : text;
 // What each kind of step has to say in that line. To add a kind of step, add a line here (and one in ui/steps.js,
@@ -18,7 +24,7 @@ const LINES = [
     live: nothing, hold: nothing },
   { t: 'search', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}`, live: unlessDone('Searching the web…'), hold: nothing },
   { t: 'tool', sum: mine => `Used ${plural(mine.length, 'tool')}`, live: unlessDone('Using a tool…'), hold: nothing },
-  { t: 'cmd', sum: mine => `Ran ${plural(mine.length, 'command')}`, live: unlessDone('Running a command…'),
+  { t: 'cmd', sum: commands, live: unlessDone('Running a command…'),
     hold: mine => mine.some(x => x.ask && !x.done) ? 'Waiting for your OK…' : mine.some(x => x.wait && !x.done) ? 'Setting up the environment…' : '' },
   { t: 'think', sum: () => 'Thought it through', live: unlessDone('Thinking…'), hold: nothing },
 ];

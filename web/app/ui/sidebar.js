@@ -5,12 +5,12 @@ import { app } from '../core/app.js';
 import { projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { openMenu } from './menu.js';
+import { closeMenu, menuEl, openMenu } from './menu.js';
 import { setSide } from './theme.js';
 import { groupChats, labelsOf } from './find.js';
 import { decorateItem, searchChats } from './search.js';
 import { paintTop } from './thread.js';
-import { openChat } from './navigation.js';
+import { openChat, renderAll } from './navigation.js';
 
 // What stands above the chats, top to bottom (the projects, for example): functions that give an element, a list of
 // elements, or nothing. Handed over by main.js; asked each time the list is drawn.
@@ -21,12 +21,17 @@ export function setListTop(list) { listTop = list; }
 let chatMenu = [];
 export function setChatMenu(list) { chatMenu = list; }
 
-let renamingId = null;
+let renamingId = null, drawing = false;
 // Turns the name of this chat in the list into a box to type a new one in.
 export function renameChat(c) { renamingId = c.id; renderList(); }
 
 export function renderList() {
-  const box = $('chatList'); box.textContent = '';
+  // The list is drawn anew for every change, also while someone works in it with the keyboard: the control that had the
+  // focus gets it back afterwards (refocus). The browser says blur when it takes out a rename box that has the focus;
+  // that is no click elsewhere, so the box is drawn again with what was typed in it.
+  const box = $('chatList'), had = box.contains(document.activeElement) ? document.activeElement : null;
+  const typed = had && had.matches('.chat-rename') ? { value: had.value, start: had.selectionStart, end: had.selectionEnd } : null;
+  drawing = true; box.textContent = ''; drawing = false;
   if (app.filterProject && !projectById(app.filterProject)) app.filterProject = null;
   for (const part of listTop) for (const e of [].concat(part() || [])) box.appendChild(e);
   const inProject = projectById(app.filterProject);
@@ -34,20 +39,47 @@ export function renderList() {
   const labels = labelsOf(all).sort((a, b) => a.localeCompare(b));
   if (app.labelFilter && !labels.includes(app.labelFilter)) app.labelFilter = null;       // the last chat with that label is gone
   if (labels.length) box.appendChild(labelRow(labels));
+  if (inProject || app.labelFilter) box.appendChild(allChats(inProject));
   const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length);
   const { list, archived, groups } = groupChats(found.list, { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject });
   if (!list.length) box.appendChild(emptyNote(searching, inProject));
   groups.forEach(([name, items]) => {
     const h = el('div', 'list-head'); h.textContent = name; box.appendChild(h);
-    items.forEach(c => box.appendChild(decorateItem(chatItem(c), c, found)));
+    items.forEach(c => box.appendChild(markWaiting(decorateItem(chatItem(c, typed), c, found), c)));
   });
   if (!searching && archived.length) box.appendChild(archiveToggle(archived.length));
+  if (renamingId && !box.querySelector('.chat-rename')) renamingId = null;                // that chat left the list
+  if (had) refocus(box, had.dataset.key, typed);
+}
+// The control with this data-key in the list as it is drawn now.
+const keyed = key => key ? [...$('chatList').querySelectorAll('[data-key]')].find(n => n.dataset.key === key) : null;
+// Gives the focus back to the control that had it before the list was drawn again; when that one is gone (All chats,
+// after it was used), to the first chat, so that a keyboard user goes on from the list instead of the top of the page.
+// A rename box that takes the place of the name gets it with the name selected, or with what was typed and the cursor.
+function refocus(box, key, typed) {
+  const to = keyed(key) || box.querySelector('.chat-link[data-key^="chat:"]');
+  if (!to) return;
+  to.focus({ preventScroll: true });
+  if (!to.matches('.chat-rename')) return;
+  if (typed) to.setSelectionRange(typed.start, typed.end); else to.select();
 }
 // One chip per label in use; a click shows only the chats with that label, a second click all of them again.
 function labelRow(labels) {
   const row = el('div', 'label-row');
-  labels.forEach(l => { const b = el('button', 'label-chip' + (app.labelFilter === l ? ' is-on' : '')); b.type = 'button'; b.textContent = '#' + l; b.title = app.labelFilter === l ? 'Show all chats' : `Only chats labelled ${l}`; b.addEventListener('click', () => { app.labelFilter = app.labelFilter === l ? null : l; renderList(); }); row.appendChild(b); });
+  labels.forEach(l => { const b = el('button', 'label-chip' + (app.labelFilter === l ? ' is-on' : '')); b.type = 'button'; b.dataset.key = 'label:' + l; b.textContent = '#' + l; b.title = app.labelFilter === l ? 'Show all chats' : `Only chats labelled ${l}`; b.addEventListener('click', () => { app.labelFilter = app.labelFilter === l ? null : l; renderList(); }); row.appendChild(b); });
   return row;
+}
+// A list that shows part of the chats (those of a project, or with a label) has a visible way back to all of them, right
+// above the chats. The project row and the label chip still toggle as well. Leaving a project also leaves it for the
+// next chat, as a second click on the project does, so the pill of the message box goes with it.
+function allChats(inProject) {
+  const b = el('button', 'list-exit', I.back); b.type = 'button'; b.dataset.key = 'all-chats'; b.append('All chats');
+  b.addEventListener('click', () => {
+    app.labelFilter = null;
+    if (!inProject) { renderList(); return; }
+    app.filterProject = null; app.draftProject = null; renderAll();
+  });
+  return b;
 }
 function emptyNote(searching, inProject) {
   const p = el('p', 'list-empty');
@@ -55,28 +87,88 @@ function emptyNote(searching, inProject) {
   return p;
 }
 function archiveToggle(n) {
-  const b = el('button', 'archive-toggle'); b.type = 'button'; b.textContent = app.showArchived ? 'Hide archived chats' : `Archived chats (${n})`;
+  const b = el('button', 'archive-toggle'); b.type = 'button'; b.dataset.key = 'archived';
+  b.textContent = app.showArchived ? 'Hide archived chats' : `Archived chats (${n})`;
   b.addEventListener('click', () => { app.showArchived = !app.showArchived; renderList(); });
   return b;
 }
-// The box in which a chat gets a new name: Enter or a click elsewhere keeps it, Escape does not.
-function renameBox(c) {
-  const inp = el('input', 'chat-rename'); inp.value = c.title; inp.setAttribute('aria-label', 'Chat name');
+// The box in which a chat gets a new name: Enter or a click elsewhere keeps it, Escape does not. Drawn again while it
+// is in use (typed), it keeps what was typed, and refocus puts the cursor back where it was.
+function renameBox(c, typed) {
+  const inp = el('input', 'chat-rename'); inp.value = typed ? typed.value : c.title; inp.setAttribute('aria-label', 'Chat name');
+  inp.dataset.key = 'chat:' + c.id;
   let finished = false;
   const finish = save => { if (finished) return; finished = true; const v = inp.value.trim(); if (save && v) { c.title = v; c.titled = true; saveChats(); } renamingId = null; renderList(); paintTop(); };
-  inp.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
-  inp.addEventListener('blur', () => finish(true));
-  setTimeout(() => { inp.focus(); inp.select(); });
+  // The key is used up here: the focus goes back to the name of the chat at once, and Enter must not press that too.
+  inp.addEventListener('keydown', e => { if (e.key !== 'Enter' && e.key !== 'Escape') return; e.preventDefault(); finish(e.key === 'Enter'); });
+  inp.addEventListener('blur', () => { if (!drawing) finish(true); });
+  // Opened with the mouse, the focus is not in the list yet: the box takes it once it is drawn. When refocus gave it the
+  // focus already, what may have been typed since stays as it is.
+  if (!typed) setTimeout(() => { if (document.activeElement !== inp) { inp.focus(); inp.select(); } });
   return inp;
 }
-function chatItem(c) {
+function chatItem(c, typed) {
   const row = el('div', 'chat-item' + (c.id === app.currentId ? ' is-active' : ''));
-  if (renamingId === c.id) { row.appendChild(renameBox(c)); return row; }
+  if (renamingId === c.id) { row.appendChild(renameBox(c, typed)); return row; }
   const link = el('button', 'chat-link' + (c.unread ? ' is-unread' : '')); link.textContent = c.title; link.title = c.title + (c.unread ? ' (new result)' : '');
+  link.dataset.key = 'chat:' + c.id;
+  if (c.id === app.currentId) link.setAttribute('aria-current', 'page');
   link.addEventListener('click', () => { openChat(c.id); if (isSmall()) setSide(true); });
-  const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${c.title}`);
-  const entries = () => chatMenu.flatMap(make => make(c) || []);
-  more.addEventListener('click', () => openMenu(more, entries(), { onOpen: () => row.classList.add('is-menu'), onClose: () => row.classList.remove('is-menu') }));
+  const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${c.title}`); more.dataset.key = 'chat-more:' + c.id;
   row.append(link, more);
+  menuOnRow(row, more, () => chatMenu.flatMap(make => make(c) || []));
   return row;
 }
+// A chat whose command waits for Run or Skip says so under its name, wherever it is in the list (app.waiting, kept by
+// sandbox/tool.js). The line is added after the search has marked the name, which writes the name anew.
+function markWaiting(row, c) {
+  const link = row.querySelector('.chat-link');
+  if (!link || !app.waiting.has(c.id)) return row;
+  const w = el('span', 'chat-wait'); w.textContent = 'Waits for your OK';
+  row.classList.add('is-waiting'); link.appendChild(w);
+  return row;
+}
+
+const isMenuKey = e => (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu';
+// The ⋯ of a row in the list (a chat, a project) opens the menu of that row and says so (aria-haspopup, and
+// aria-expanded while it is open); Shift+F10 or the Menu key on the row opens the same menu. Esc gives the focus back to
+// where the menu was opened from, the name of the row or its ⋯, and so does a picked line, before it runs: what the
+// line does next (a dialog, the rename box) then comes back there too. Both are found again by their data-key, because
+// the list may have been drawn anew while the menu was open. items: a function that makes the lines when it opens.
+export function menuOnRow(row, more, items) {
+  more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
+  const open = from => {
+    const back = from.dataset.key, home = () => { const to = keyed(back); if (to) to.focus(); };
+    openMenu(more, items(), {
+      onOpen: () => { row.classList.add('is-menu'); more.setAttribute('aria-expanded', 'true'); },
+      onClose: () => {
+        row.classList.remove('is-menu'); more.setAttribute('aria-expanded', 'false');
+        if (!document.activeElement || document.activeElement === document.body) home();
+      },
+    });
+    // ui/menu.js gives the focus to the ⋯ on Esc: a menu opened from the name of its row gives it back to that name.
+    if (from !== more && menuEl && menuEl._anchor === more) {
+      menuEl.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.stopPropagation(); closeMenu(); home(); });
+    }
+  };
+  more.addEventListener('click', () => open(more));
+  row.addEventListener('keydown', e => {
+    if (!isMenuKey(e) || e.defaultPrevented) return;
+    e.preventDefault();                                             // and so no menu of the browser
+    if (!(menuEl && menuEl._anchor === more)) open(e.target.closest('[data-key]') || more);
+  });
+}
+
+// On a phone the open list lies over the chat. Esc puts it away and gives the focus to the button that brings it back,
+// unless something on top of it takes Esc first: a menu, a dialog, or a field with text in it (the rename box cancels
+// with Esc). It listens before everything else, so that one Esc does one thing. main.js wires no keys of the list, so
+// the list listens from the moment it is loaded.
+function phoneEsc(e) {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || !isSmall() || $('app').classList.contains('side-closed')) return;
+  if (menuEl || document.querySelector('dialog[open]')) return;
+  const t = e.target;
+  if (t instanceof Element && (t.matches('.chat-rename') || (/^(INPUT|TEXTAREA)$/.test(t.tagName) && t.value))) return;
+  e.preventDefault(); e.stopPropagation();
+  setSide(true); $('openSide').focus();
+}
+document.addEventListener('keydown', phoneEsc, true);
