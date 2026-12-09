@@ -1,10 +1,11 @@
 'use strict';
 // Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
-// does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
-// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once
-// the device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that
-// was typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
+// does not send its settings over the lock, and no copy that can be read ever holds a saved password. Addresses changed
+// where the server can read them take no key elsewhere: the devices keep those sealed in the vault. Lock now in the
+// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once the
+// device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that was
+// typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -220,6 +221,42 @@ test('a device that missed encryption being turned on takes the lock instead of 
   assert.deepEqual((await onServer()).items.sort(), items);
 });
 
+test('addresses changed in the readable settings on the server, without the passphrase, send no key elsewhere: the devices keep those of the vault', async () => {
+  // Someone who can write the readable settings of the account (with a stolen session, or in the data files of the
+  // server) but has no passphrase points the local model and an added AI at an address of theirs. The local model and
+  // the AI are the pretend model of this stack at made-up addresses; every request to them and to the other address is noted.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(local|mine|elsewhere)\.example\.test\//, (u, req, url) => { asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  const ours = add => a.sl(async add => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = (S.services || []).filter(s => s.id !== 'own-mine1'); delete S.keys['own-mine1']; delete S.models['own-mine1']; delete S.models.local;
+    S.localUrl = add ? 'https://local.example.test/v1' : ''; S.localKey = add ? 'sk-test-local-key' : '';
+    if (add) { S.services.push({ id: 'own-mine1', name: 'My AI', base: 'https://mine.example.test/v1' }); S.keys['own-mine1'] = 'sk-test-mine-key'; }
+    placeServices(); window.__sl.saveSettings();
+  }, add);
+  const addresses = u => u.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
+  const kept = { local: 'https://local.example.test/v1', added: ['https://mine.example.test/v1'] };
+  await ours(true);
+  await inStep(a); await inStep(b);
+  assert.deepEqual([await addresses(a), await addresses(b)], [kept, kept], 'both devices have them');
+  // The readable settings changed on the server: the addresses only; the lock and the vault stay as they were.
+  const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1';
+  const changed = await api('PUT', '/settings', { data: { ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  assert.ok(changed.rev > rec.rev);
+  await inStep(a); await inStep(b);
+  // The devices ask the AIs for their models, as at every start and unlock: with the key of each.
+  asked.length = 0;
+  for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
+  const seen = { a: await addresses(a), b: await addresses(b), asked: [...new Set(asked)].sort() };
+  // The lists of models changed on both devices: they go up from both first. B would otherwise send its settings, with
+  // the AIs of this test, over those that A sends without them.
+  await inStep(a); await inStep(b); await inStep(a);
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { a: kept, b: kept, asked: ['local.example.test Bearer sk-test-local-key', 'mine.example.test Bearer sk-test-mine-key'] });
+  const none = { local: '', added: [] };
+  assert.deepEqual([await addresses(a), await addresses(b)], [none, none], 'the AIs of this test are gone again');
+});
+
 /* ================= Lock now while work is on its way ================= */
 
 // Lock now on device u (Settings › Security); the passphrase is asked.
@@ -280,6 +317,37 @@ test('a device that opens locked keeps the chat model chosen on a service with a
   const { provider, model } = (await serverRecord()).data;
   assert.deepEqual({ locked, unlocked: await choice(), server: `${provider} ${model}` },
     { locked: 'deepseek deepseek-v4-pro', unlocked: 'deepseek deepseek-v4-pro', server: 'deepseek deepseek-v4-pro' });
+});
+
+test('addresses changed in the readable settings of this browser while it is locked take no key elsewhere once it is unlocked', async () => {
+  // Someone at the locked device (or a program that can write its storage) points the local model and an added AI at
+  // an address of theirs, in the settings this browser keeps readable; the page is loaded again and its owner unlocks
+  // it. The AIs are the pretend model of this stack at made-up addresses; every request of A to them is noted.
+  const asked = [];
+  await pretendAIs(/^https:\/\/(model|added|theirs)\.example\.test\//, (u, req, url) => { if (u === a) asked.push(`${url.host} ${req.headers().authorization || '(no key)'}`); });
+  const ours = add => a.sl(async add => {
+    const { S, placeServices } = await import('/app/core/settings.js');
+    S.services = (S.services || []).filter(s => s.id !== 'own-added1'); delete S.keys['own-added1']; delete S.models['own-added1']; delete S.models.local;
+    S.localUrl = add ? 'https://model.example.test/v1' : ''; S.localKey = add ? 'sk-test-model-key' : '';
+    if (add) { S.services.push({ id: 'own-added1', name: 'Added AI', base: 'https://added.example.test/v1' }); S.keys['own-added1'] = 'sk-test-added-key'; }
+    placeServices(); window.__sl.saveSettings();
+  }, add);
+  const addresses = () => a.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(s => s.base) }; });
+  await ours(true); await inStep(a);
+  await lockNow(a);
+  await a.sl(theirs => {
+    const k = `sleutel.u.${localStorage.getItem('sleutel.account')}.settings.v1`, set = JSON.parse(localStorage.getItem(k));
+    set.localUrl = theirs; set.services = set.services.map(s => ({ ...s, base: theirs }));
+    localStorage.setItem(k, JSON.stringify(set));
+  }, 'https://theirs.example.test/v1');
+  await a.page.reload();
+  await unlock(a.page);
+  await sleep(1500);                                        // once unlocked, the models are asked for, with the keys
+  // Locked, the page asked without a key (the keys are sealed): that is no secret. With a key, only the right addresses.
+  const seen = { addresses: await addresses(), keysSentTo: [...new Set(asked.filter(x => !/\(no key\)$/.test(x)))].sort() };
+  await ours(false); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { addresses: { local: 'https://model.example.test/v1', added: ['https://added.example.test/v1'] },
+    keysSentTo: ['added.example.test Bearer sk-test-added-key', 'model.example.test Bearer sk-test-model-key'] });
 });
 
 test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {

@@ -43,13 +43,15 @@ const SETTINGS = [
 const VAULTS = [{}, { keys: { openai: 'sk-v' }, localKey: 'lk-v', connectors: [{ id: 'cv' }], memory: memory(false, 'from the vault') },
   { keys: null, localKey: 0, connectors: 'x', memory: null }, { keys: { a: '1' } }, { connectors: [] }, { memory: { on: true, items: [] } },
   { localKey: 'only' }, { keys: '', localKey: null, connectors: {}, memory: 0 }, { chats: [], projects: [] }];
+// The addresses the keys are sent to, where settings s have them: they are sealed with the secrets, after them.
+const addressesIn = s => ({ ...('localUrl' in s ? { localUrl: s.localUrl } : {}), ...('services' in s ? { services: s.services } : {}) });
 
 test('the three functions name the same secrets, in the same order', async () => {
   const s = await secrets(), full = SETTINGS[0]();
-  const names = Object.keys(s.secretsIn(full));
+  const names = Object.keys(s.emptySecrets(full));
   same(names, ['keys', 'localKey', 'connectors', 'memory']);
-  same(Object.keys(s.emptySecrets(full)), names);
-  same(Object.keys(s.secretsFrom(full)), names, 'from a vault that has every secret');
+  same(Object.keys(s.secretsIn(full)), [...names, 'localUrl'], 'and the address of the local model, sealed with them');
+  same(Object.keys(s.secretsFrom(full)), [...names, 'localUrl'], 'from a vault that has every secret');
   same(Object.keys(s.secretsFrom({})), names.filter(n => n !== 'memory'), 'from a vault that has none: all but the memory, which then stays');
 });
 
@@ -66,9 +68,10 @@ test('stored or sent with encryption on, the settings carry every secret empty, 
     exactly(s.withoutSecrets(S), OLD.stored(S), what);
     const { sideClosed, ...d } = S;
     exactly(s.withoutSecrets(d), OLD.sent(d, S), what);
-    exactly(s.secretsIn(S), OLD.sealed(S), what);
+    // Sealed: what the old code sealed, and after it the addresses the settings have.
+    exactly(s.secretsIn(S), { ...OLD.sealed(S), ...addressesIn(S) }, what);
     const app = { chats: [{ id: 'a' }, { id: 'p', private: true }], projects: [{ id: 'pr' }] };
-    exactly({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...s.secretsIn(S) }, OLD.vault(S, app), what);
+    exactly({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...s.secretsIn(S) }, { ...OLD.vault(S, app), ...addressesIn(S) }, what);
     is(s.withoutSecrets(S).memory.on, S.memory.on);
     assert.notStrictEqual(s.emptySecrets(S).keys, s.emptySecrets(S).keys, 'new empty values every time: the settings may change them');
   }
@@ -105,15 +108,16 @@ const PASSWORDS = () => ({ items: [{ id: 'item-1', kind: 'login', name: 'Example
   { id: 'item-2', kind: 'secret', name: 'TOKEN', pass: 'made-up-token-2', env: '*', updatedAt: 2 }], gone: [{ id: 'item-0', at: 1 }] });
 const NAMES = ['keys', 'localKey', 'connectors', 'memory'];
 
-test('saved passwords are a secret only where they are: the four functions add them last when the settings or the vault has them', async () => {
+test('saved passwords are a secret only where they are: the four functions add them after the other secrets when the settings or the vault has them', async () => {
   const s = await secrets();
   for (const make of SETTINGS) {
     // Settings without saved passwords: none of the four adds them (the tests above hold them to the old code).
     const S = frozen(make()), what = JSON.stringify(S);
     for (const f of ['secretsIn', 'emptySecrets', 'withoutSecrets']) assert.ok(!('passwords' in s[f](S)), f + ' ' + what);
-    // With them: last, after the other secrets; secretsIn gives the very object the settings hold.
+    // With them: after the other secrets (only the addresses come after them); secretsIn gives the very object the
+    // settings hold.
     const W = frozen({ ...make(), passwords: PASSWORDS() });
-    same(Object.keys(s.secretsIn(W)), [...NAMES, 'passwords'], what);
+    same(Object.keys(s.secretsIn(W)), [...NAMES, 'passwords', ...Object.keys(addressesIn(W))], what);
     is(s.secretsIn(W).passwords, W.passwords);
     same(Object.keys(s.emptySecrets(W)), [...NAMES, 'passwords'], what);
     // withoutSecrets: the settings in their own order, the saved passwords in their place, empty.
@@ -166,4 +170,34 @@ test('saved passwords are sealed: withoutSecrets and emptySecrets empty them', a
   same(now.passwords, { items: [], gone: [] });
   // And settings without saved passwords are stored and sent byte for byte as before there were any.
   for (const make of SETTINGS) { const S = frozen(make()); is(JSON.stringify(s.withoutSecrets(S)), JSON.stringify(OLD.stored(S))); }
+});
+
+// The addresses the keys are sent to: the local model's and those of the AIs added by their address. Made up too.
+const ADDRESSES = () => ({ localUrl: 'http://127.0.0.1:11434/v1', services: [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }] });
+const ELSEWHERE = () => ({ localUrl: 'https://elsewhere.example.test/v1', services: [{ id: 'own-a1', name: 'Example AI', base: 'https://elsewhere.example.test/v1' }] });
+
+test('the addresses the keys are sent to are sealed with the secrets and stay readable; an opened vault gives them back', async () => {
+  const s = await secrets();
+  for (const make of SETTINGS) {
+    const S = frozen({ ...make(), ...ADDRESSES() }), what = JSON.stringify(make());
+    same(Object.keys(s.secretsIn(S)), [...NAMES, 'localUrl', 'services'], what);
+    is(s.secretsIn(S).services, S.services, what);
+    // Readable as before: stored and sent with encryption on, and locked away, the settings keep them.
+    same(addressesIn(s.withoutSecrets(S)), ADDRESSES(), what);
+    same(addressesIn(s.emptySecrets(S)), {}, what);
+  }
+  // Settings whose addresses were changed where they can be read (on the server, without the passphrase) take those of
+  // the vault, the very list it holds, as for the other secrets.
+  const vault = frozen({ ...copy(VAULTS[1]), ...ADDRESSES() }), S = { ...SETTINGS[0](), ...ELSEWHERE() };
+  Object.assign(S, s.secretsFrom(vault));
+  same(addressesIn(S), ADDRESSES());
+  is(S.services, vault.services);
+  // A vault sealed before there were addresses in it, or one that holds no address and no list there, leaves those of the settings.
+  for (const v of [...VAULTS, { localUrl: null, services: 'x' }, { localUrl: 0, services: {} }]) {
+    const T = { ...SETTINGS[0](), ...ADDRESSES() };
+    Object.assign(T, s.secretsFrom(frozen(copy(v))));
+    same(addressesIn(T), ADDRESSES(), JSON.stringify(v));
+  }
+  // An empty address and an empty list are kept: the local model was turned off, the added AIs removed.
+  same(addressesIn(s.secretsFrom(frozen({ localUrl: '', services: [] }))), { localUrl: '', services: [] });
 });

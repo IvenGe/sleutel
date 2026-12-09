@@ -2,7 +2,7 @@
 import { $, el } from '../core/dom.js';
 import { ACCT, LS_CHATS, LS_PROJ } from '../core/storage.js';
 import { app } from '../core/app.js';
-import { S } from '../core/settings.js';
+import { placeServices, S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
@@ -85,6 +85,7 @@ export function showUnlock() {
       const key = await deriveKey(inp.value, S.lock.salt); await unseal(S.lock.check, key);
       const v = JSON.parse(localStorage.getItem(LS_VAULT) || 'null'); const data = v ? await unseal(v, key) : {};
       app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; Object.assign(S, secretsFrom(data));
+      placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
       app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
       // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
       d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); SYNC.resume();

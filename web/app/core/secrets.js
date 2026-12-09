@@ -4,21 +4,32 @@
 // The functions below each name every secret, in the same order; a secret added later goes into all of them.
 // (core/settings.js empties the keys once more when it reads settings with encryption on. Settings are only ever
 // stored with every secret empty, so a new secret needs nothing there.)
-// Saved passwords (core/passwords.js) come last, and only where the settings or the vault already have them: they exist
+// Saved passwords (core/passwords.js) come next, and only where the settings or the vault already have them: they exist
 // only while encryption is on, and settings without them come out exactly as they did before there were any. They are
 // the one secret core/settings.js also drops from settings without a lock, and sync merges them item by item.
+// Last come the addresses the keys are sent to: of the local model, and of the AIs added by their address (the list of
+// them). They are no secret, so the readable settings keep them as they are: a locked device and an older version of
+// the app read them there. But they are sealed with the keys as well, where the settings have them, and a device that
+// opens the vault takes them from there. So whoever can change the readable settings on the server without the
+// passphrase cannot have the keys, or what only goes to the local model, sent to an address of theirs. A vault without
+// them (sealed by an older version) leaves the addresses of the readable settings.
+const addressesIn = s => ({ ...('localUrl' in s ? { localUrl: s.localUrl } : {}), ...('services' in s ? { services: s.services } : {}) });
+const addressesFrom = vault => ({ ...(typeof vault.localUrl === 'string' ? { localUrl: vault.localUrl } : {}),
+  ...(Array.isArray(vault.services) ? { services: vault.services } : {}) });
 
-// The secrets of the settings s, as they are.
+// The secrets of the settings s, as they are, and the addresses they are sent to.
 export const secretsIn = s => ({ keys: s.keys, localKey: s.localKey, connectors: s.connectors, memory: s.memory,
-  ...('passwords' in s ? { passwords: s.passwords } : {}) });
-// What the readable settings carry in their place. The memory keeps its switch: that it is on or off is no secret.
+  ...('passwords' in s ? { passwords: s.passwords } : {}), ...addressesIn(s) });
+// What the readable settings carry in their place. The memory keeps its switch: that it is on or off is no secret. The
+// addresses stay as they are.
 export const emptySecrets = s => ({ keys: {}, localKey: '', connectors: [], memory: { on: s.memory.on, items: [] },
   ...('passwords' in s ? { passwords: { items: [], gone: [] } } : {}) });
 // What an opened vault gives: each secret as the vault has it, or empty where the vault has nothing that can be used.
-// The memory and the saved passwords are left out when the vault has none, so that those the settings have stay.
+// The memory and the saved passwords are left out when the vault has none, so that those the settings have stay; so is
+// an address, when the vault has no address of the local model or no list of added AIs.
 export const secretsFrom = vault => ({ keys: vault.keys || {}, localKey: vault.localKey || '',
   connectors: Array.isArray(vault.connectors) ? vault.connectors : [], ...(vault.memory ? { memory: vault.memory } : {}),
-  ...('passwords' in Object(vault) ? { passwords: tidyPasswords(vault.passwords) } : {}) });
+  ...('passwords' in Object(vault) ? { passwords: tidyPasswords(vault.passwords) } : {}), ...addressesFrom(vault) });
 
 export const withoutSecrets = s => ({ ...s, ...emptySecrets(s) });
 

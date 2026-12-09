@@ -318,6 +318,28 @@ test('taking the settings: a secret that secrets.js names is taken from the vaul
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('taking the settings with encryption on: the addresses the keys go to come from the vault, not from what the server can read', async () => {
+  // Someone who can write the readable settings on the server, but has no passphrase, changed the address of the local
+  // model and of an added AI. Taken as core/sync.js takes them, a device that opens the vault keeps those it holds.
+  const r = await rules();
+  const here = { localUrl: 'http://127.0.0.1:11434/v1', services: [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }] };
+  const changed = { localUrl: 'https://elsewhere.example.test/v1', services: [{ id: 'own-a1', name: 'Example AI', base: 'https://elsewhere.example.test/v1' }] };
+  const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };   // what the server can read
+  const take = (opened, mix = false) => {
+    const S = { ...copy(sealed), keys: { 'own-a1': 'sk-own' }, localKey: 'lk', ...copy(here), lock: copy(LOCK_A), sideClosed: false };
+    const mine = r.secretsOf(S), { values, vault } = r.settingsToTake(S, frozen({ ...sealed, ...changed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }));
+    Object.assign(S, values);
+    if (S.lock) Object.assign(S, r.secretsToUse(vault ? opened : null, mine));
+    if (mix) S.keys = r.keysOfBoth(mine.keys, S.keys);
+    return { localUrl: S.localUrl, services: S.services };
+  };
+  const vault = frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk', ...copy(here) });
+  same(take(vault), here, 'the vault was opened here: its addresses');
+  same(take(vault, true), here);
+  same(take(null), here, 'the vault could not be opened here: the addresses of this device stay');
+  same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' })), changed, 'a vault sealed by an older version has none: the readable ones, as before');
+});
+
 test('taking the settings: used as core/sync.js uses them, the rules leave the settings exactly as the old code did', async () => {
   const r = await rules();
   const memory = text => ({ on: true, items: [{ text }] });
