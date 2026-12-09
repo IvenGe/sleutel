@@ -3,7 +3,7 @@
 // for names by the local model first. Your own instructions and what Sleutel remembers, the instructions of a project,
 // the canvas, the passages of project files, the description of a picture, what a command printed, and a branch of a
 // chat. Each test has a local model that finds names, and shows that none of them reaches a service. Where the mask
-// cannot go, the screen says so: reading aloud.
+// cannot go, the screen says so: reading aloud, and the tasks the server does.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
@@ -286,7 +286,7 @@ test('while the local model reads what a command printed, a step says so', { ski
   assert.deepEqual((await steps()).filter(s => /command printed/.test(s)), ['Looked for names in what the command printed']);
 });
 
-/* ---- reading aloud ---- */
+/* ---- reading aloud, and the tasks the server does ---- */
 
 test('under the mask a reply is read aloud only by a voice on this device', async () => {
   await fresh();
@@ -316,6 +316,19 @@ test('under the mask a reply is read aloud only by a voice on this device', asyn
   } finally {
     await ui.sl(() => { const was = window.__voices; speechSynthesis.speak = was.speak; speechSynthesis.getVoices = was.getVoices; window.SpeechSynthesisUtterance = was.Utterance; });
   }
+});
+
+test('under the mask, the scheduled tasks say that the mask does not cover them', async () => {
+  await fresh();
+  await ui.sl(() => window.__sl.openTasks());
+  const notes = () => ui.page.evaluate(() => [...document.querySelectorAll('#setTasks .pn-note')].map(p => p.textContent));
+  await until(async () => (await notes()).length > 1, 'the notes of the tasks');
+  assert.ok((await notes()).includes('The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.'), JSON.stringify(await notes()));
+  await ui.page.click('#setTasks .pn-foot button:has-text("New task")');
+  const help = await ui.page.locator('#editor .help').allInnerTexts();
+  assert.ok(help.includes('The privacy mask does not cover this: the server sends it to Anthropic as you write it.'), JSON.stringify(help));
+  await ui.page.keyboard.press('Escape');
+  await ui.page.keyboard.press('Escape');
 });
 
 /* ---- a branch ---- */

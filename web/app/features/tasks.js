@@ -1,6 +1,6 @@
 // Scheduled tasks, which the Sleutel server runs on its own.
 import { $, el, uid } from '../core/dom.js';
-import { SERVER_PIDS } from '../core/providers.js';
+import { PROVIDERS, SERVER_PIDS } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
@@ -35,10 +35,12 @@ function tasksBlocked() {
 async function saveTasks() { const j = await SYNC.api('PUT', '/tasks', { tasks: taskList }); taskList = j.tasks || []; }
 function editTask(t) {
   const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
+  // The server does a task without your local model, so the privacy mask does not cover what it should do.
+  const svc = PROVIDERS[t ? t.provider : prov], unmasked = S.mask.on ? `The privacy mask does not cover this: the server sends it to ${svc ? svc.name : 'an AI service'} as you write it.` : '';
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task',
     values: t ? { title: t.title, prompt: t.prompt, time: t.time, when: repeatInput(t), web: t.web === false ? 'no' : 'yes' } : { time: '07:30', when: 'weekdays', web: 'yes' },
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
-      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
+      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
       { id: 'time', label: 'Time', type: 'time' },
       { id: 'when', label: 'Repeat', placeholder: 'every day / weekdays / weekend / Mon, Wed, Fri / every hour / once', help: 'Days can be written as Mon, Tue, Wed, Thu, Fri, Sat, Sun.' },
       { id: 'web', label: 'Search the web (yes / no)', placeholder: 'yes', help: `Uses ${t ? modelName(t.provider, t.model) : modelName(prov, prov === S.provider ? S.model : bestModel(prov))}. The result is added to the chat of this task, with a dot in the sidebar.` }],
@@ -88,6 +90,7 @@ export async function fillTasks(box) {
   box.textContent = '';
   (body => {
     const p = el('p', 'pn-note'); p.textContent = 'Sleutel does these on the server at the set time, also when your devices are off. Each result is added to the chat of the task.'; body.appendChild(p);
+    if (S.mask.on) { const m = el('p', 'pn-note'); m.textContent = 'The privacy mask does not cover scheduled tasks: the server does them without your local model, so what a task should do goes to its AI service as you wrote it.'; body.appendChild(m); }
     if (!taskList.length) { const e = el('p', 'pn-note'); e.textContent = 'No tasks yet.'; body.appendChild(e); }
     taskList.forEach(t => {
       const row = el('div', 'pn-row'), main = el('div', 'pn-main'), b = el('b'), s = el('span'), s2 = el('span'), acts = el('div', 'pn-acts');
