@@ -6,19 +6,31 @@ const fs = require('fs');
 const path = require('path');
 const { BOX } = require('./sandbox');
 
+// How long a command waits at most for the proxy to take over a changed list of hosts. It looks twice a second.
+const TAKE_MS = 2000;
+
 // EGRESS_DIR: the folder as this service sees it. EGRESS_HOST: the same folder as the host sees it (for mounting
 // it into a sandbox); empty when the limited network is not installed. clock(): the time now, in milliseconds.
-module.exports = function createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock }) {
+// sleep(ms): a promise that ends after ms.
+module.exports = function createEgressDir({ EGRESS_DIR, EGRESS_HOST, clock, sleep }) {
   // "limited" needs the egress proxy: its folder must be shared with this container and the proxy must be running.
   function up() {
     if (!EGRESS_HOST) return false;
     try { return clock() - fs.statSync(path.join(EGRESS_DIR, '.alive')).mtimeMs < 15000; } catch { return false; }
   }
-  function writePolicy(name, spec) {
+  // Writes the list of hosts of a sandbox for the proxy. When it replaced another list, the proxy still lets the old
+  // one through until it looks again: wait until it says that it took the new one over (it writes the list it took to
+  // "applied"), so that the command that follows already gets it. A new sandbox does not wait here: preparing it
+  // waits until the proxy has opened its socket, which it does with the list (see nets.js).
+  async function writePolicy(name, spec) {
     const dir = path.join(EGRESS_DIR, name), file = path.join(dir, 'policy.json'), text = JSON.stringify({ hosts: spec.hosts });
     fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
-    try { if (fs.readFileSync(file, 'utf8') === text) return; } catch {}
+    let before = null; try { before = fs.readFileSync(file, 'utf8'); } catch {}
+    if (before === text) return;
     fs.writeFileSync(file + '.tmp', text, { mode: 0o644 }); fs.renameSync(file + '.tmp', file);
+    if (before === null) return;
+    const taken = () => { try { return fs.readFileSync(path.join(dir, 'applied'), 'utf8') === text; } catch { return false; } };
+    for (const until = clock() + TAKE_MS; !taken() && clock() < until;) await sleep(50);
   }
   // Destinations the egress proxy refused since a moment in time, for the answer to the model.
   function blockedSince(name, t0) {

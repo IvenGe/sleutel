@@ -50,7 +50,7 @@ export function openTerminal(e, chat) {
         for (;;) {
           r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}), files: [] }, ctl.signal);
           if (r.setup !== 'running' && r.setup !== 'ready') break;
-          state.textContent = r.setup !== 'running' ? 'Setup finished.' : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
+          state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
           if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
           if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
         }

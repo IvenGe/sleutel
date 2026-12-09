@@ -20,19 +20,20 @@ kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
 exit 0`;
 // r.did: what the other parts were asked, in order. What they say: r.built (the image with extra software),
 // r.boot (how the scripts stand), r.afterWait (how they stand after waiting, which takes r.waited ms), r.crowded
-// (the sandbox is out of processes), r.out (the files the command left), r.ensure (a function, when making sure of
-// the sandbox has to do something else than give it).
+// (the sandbox is out of processes), r.missed (what putting the files in has to say), r.out (the files the command
+// left) and r.outNote (what listing them has to say), r.ensure (a function, when making sure of the sandbox has to
+// do something else than give it).
 function setup() {
   const clock = fakeClock(), exec = fakeExec(), egress = fakeEgress(), notes = createNotes(), did = [];
-  const r = { clock, exec, egress, notes, did, built: null, boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, out: [], ensure: null };
+  const r = { clock, exec, egress, notes, did, built: null, boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
   r.run = createRun({ exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
     disks: notes.disks, started: notes.started, lastUse: notes.lastUse, clock, randomHex: n => 'ab'.repeat(n),
     ensure: async (owner, session, spec) => { did.push('ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
     builtReady: async () => { did.push('builtReady'); return r.built; },
     bootState: async () => { did.push('bootState'); return r.boot; },
     waitBoot: async (name, ms) => { did.push(`waitBoot ${ms}`); clock.tick(r.waited); return r.afterWait; },
-    putFiles: async (name, files) => { did.push(`putFiles ${files.map(f => f.name)}`); },
-    outFiles: async () => { did.push('outFiles'); if (r.out instanceof Error) throw r.out; return r.out; },
+    putFiles: async (name, files) => { did.push(`putFiles ${files.map(f => f.name)}`); return r.missed; },
+    outFiles: async () => { did.push('outFiles'); if (r.out instanceof Error) throw r.out; return { files: r.out, ...(r.outNote ? { note: r.outNote } : {}) }; },
     diskReport: async w => { did.push('diskReport'); return { usedMb: w.used, limitMb: w.quota }; },
     diskWhy: w => w.killed === 'quota' ? 'its workspace went over the disk limit' : 'the disk of the server is nearly full',
     crowded: async () => { did.push('crowded'); return r.crowded; },
@@ -78,6 +79,17 @@ test('a command that ran out of time says so', async () => {
   assert.deepEqual(await r.run(ask(), aSpec()), { ...ABOUT, stdout: '', stderr: '', exit: 3, timedOut: false, cut: false, ms: 0, files: [] });
 });
 
+// "timeout -k 3" kills a command that ignores TERM three seconds after its time; the page then told the model that
+// the program needed more memory than the sandbox has.
+test('a command that was killed because it did not stop when its time was up ran out of time; one killed before did not', async () => {
+  const r = setup(), spec = aSpec();
+  r.exec.answer('timeout -k 3', () => { r.clock.tick(63000); return { exit: 137 }; }, 1);
+  assert.deepEqual(await r.run(ask(), spec), { ...ABOUT, stdout: '', stderr: '', exit: 137, timedOut: true, cut: false, ms: 63000, files: [] });
+  r.exec.answer('timeout -k 3', () => { r.clock.tick(5000); return { exit: 137 }; }, 1);
+  const r2 = await r.run(ask({ timeout: 10 }), spec);
+  assert.deepEqual([r2.exit, r2.timedOut], [137, false], 'killed for its memory after five of its ten seconds');
+});
+
 test('files that came along are put in the sandbox before the command; when the files it left cannot be listed, there are none', async () => {
   const r = setup(); r.out = new Error('the sandbox does not answer');
   const answer = await r.run(ask({ files: [{ name: 'a.csv', b64: 'YQ==' }, { name: 'b.csv', b64: 'Yg==' }] }), aSpec());
@@ -85,6 +97,18 @@ test('files that came along are put in the sandbox before the command; when the 
   assert.deepEqual(answer.files, []);
   r.did.length = 0; await r.run(ask({ files: [] }), aSpec());
   assert.deepEqual(r.did, ['ensure', 'outFiles'], 'an empty list is nothing to put');
+});
+
+// The files that came along take memory of the runner until they are in the sandbox; the next request with files
+// waits for that (http.js). So they are let go of at once, also while the command still has to run.
+test('once the files that came along are in the sandbox, they are let go of and the request says so', async () => {
+  const r = setup(), b = ask({ files: [{ name: 'a.csv', b64: 'YQ==' }] }), told = [];
+  r.exec.answer('timeout -k 3', () => { told.push(['the command runs', b.files]); return {}; });
+  await r.run(b, aSpec(), { gone: false, stop: null, filesIn: () => told.push(['the files are in', b.files]) });
+  assert.deepEqual(told, [['the files are in', null], ['the command runs', null]]);
+  const none = ask(), also = [];
+  await r.run(none, aSpec(), { gone: false, stop: null, filesIn: () => also.push('in') });
+  assert.deepEqual(also, ['in'], 'a request without files is done with them at once');
 });
 
 test('files the page left out because it sent them before, to a workspace that is gone by now, are asked for again', async () => {
@@ -100,6 +124,27 @@ test('files the page left out because it sent them before, to a workspace that i
 
 // The sandbox was started just now: its scripts have not been seen ready yet.
 const fresh = r => { r.notes.started.set(NAME, { since: r.clock(), booted: false }); return r.notes.started.get(NAME); };
+
+test('files that could not be put in do not stop the command; every answer says so, and that they are not in', async () => {
+  const r = setup(), files = [{ name: 'a.csv', b64: 'YQ==' }];
+  r.missed = 'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder.';
+  const a = await r.run(ask({ files }), aSpec());
+  assert.deepEqual([a.exit, a.filesIn, a.notes], [0, false, [r.missed]]);
+  assert.equal(r.commands().length, 1, 'the command ran');
+  const s = setup(), st = fresh(s);                                                   // the scripts of the environment still run
+  s.missed = r.missed; s.boot = { state: 'running', log: '' }; s.afterWait = { state: 'running', log: 'installing' }; s.waited = 20000;
+  assert.deepEqual(await s.run(ask({ files }), aSpec()), { ...ABOUT, filesIn: false, notes: [r.missed], setup: 'running', log: 'installing' });
+  assert.equal(st.booted, false);
+});
+
+test('what listing the files in /workspace/out has to say comes along with the answer', async () => {
+  const r = setup();
+  r.outNote = 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder.';
+  const a = await r.run(ask(), aSpec());
+  assert.deepEqual([a.files, a.notes, 'filesIn' in a], [[], [r.outNote], false]);
+  r.missed = 'Some files could not be put in.'; r.outNote = 'And none can come out.';
+  assert.deepEqual((await r.run(ask({ files: [{ name: 'a.csv', b64: 'YQ==' }] }), aSpec())).notes, ['Some files could not be put in.', 'And none can come out.']);
+});
 
 test('a sandbox whose scripts are ready runs the command, and is not asked about them again', async () => {
   const r = setup(), st = fresh(r);
@@ -125,6 +170,14 @@ test('when the scripts get ready during the wait, the command runs if it still f
   s.boot = { state: 'running', log: '' }; s.afterWait = { state: 'ok', log: 'done' }; s.waited = 5001;
   assert.deepEqual(await s.run(ask({ timeout: 80 }), aSpec()), { ...ABOUT, setup: 'ready', log: 'done' }, 'the page asks again, and then it runs');
   assert.deepEqual([s.exec.calls, st.booted], [[], false]);
+});
+
+test('the time a request may take counts from when it came in, so also the time it waited for its turn', async () => {
+  const r = setup(); fresh(r);
+  r.boot = { state: 'running', log: '' }; r.afterWait = { state: 'ok', log: 'done' }; r.waited = 5000;
+  const ctl = { gone: false, stop: null, came: r.clock() - 15000 };                  // it waited 15 seconds for another command
+  assert.deepEqual(await r.run(ask({ timeout: 70 }), aSpec(), ctl), { ...ABOUT, setup: 'ready', log: 'done' }, '15 + 5 + 70 is more than 85');
+  assert.deepEqual(r.exec.calls, []);
 });
 
 test('scripts that failed are reported once, with their exit code and what they wrote; after that commands run', async () => {

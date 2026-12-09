@@ -10,16 +10,17 @@ const { fakeClock, fakeDocker, fakeExec, fakeEgress, dockerError } = require('./
 
 const ANN = 'aaaaaaaa1111', A1 = 'sbx-000000000000000000a1', A2 = 'sbx-000000000000000000a2', A3 = 'sbx-000000000000000000a3', MIN = 60000;
 const STILL_WORKING = 'for p in /tmp/.sleutel/boot.pid /tmp/.jobs/*.pid; do [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null && [ ! -f "${p%.pid}.exit" ] && exit 0; done; exit 1';
-// did: what the pass did, in order: the sandboxes it had removed, what it had forgotten, the watches it picked
-// up, the step for extra software, and what it removed from Docker itself. The server: 60 minutes without use by
-// default, background jobs of at most 120 minutes. Nothing in a sandbox is still working, unless a test says so.
+// did: what the pass did, in order: the sandboxes it had removed, what it had forgotten (and whether the workspace
+// of that sandbox waits for it), the watches it picked up, the step for extra software, and what it removed from
+// Docker itself. The server: 60 minutes without use by default, background jobs of at most 120 minutes. Nothing in a
+// sandbox is still working, unless a test says so.
 function setup() {
   const clock = fakeClock(), memory = fakeDocker({ clock }), exec = fakeExec().answer('/tmp/.jobs/', { exit: 1 }), egress = fakeEgress(), notes = createNotes(), busy = new Set(), did = [];
   const docker = (method, path, ...more) => { if (method === 'DELETE') did.push(`DELETE ${path}`); return memory(method, path, ...more); };
   const { list, volumes } = createInventory({ docker });
   const reap = createCleanup({ docker, exec, list, volumes, egress, busy, ...notes, IDLE_MIN: 60, JOB_MAX_MIN: 120, clock,
     removeBox: async (name, how) => { did.push(`remove ${name} as ${how.scope}`); memory.containers.delete(name); },
-    forget: name => { did.push(`forget ${name}`); notes.lastUse.delete(name); },
+    forget: (name, { kept = false } = {}) => { did.push(`forget ${name}${kept ? ', its workspace waits' : ''}`); if (!kept) { notes.lastUse.delete(name); notes.idleMin.delete(name); } },
     armDisk: async (name, owner, quota) => { did.push(`watch ${name} ${owner} ${quota}`); notes.disks.set(name, { quota }); },
     tidySoftware: async now => { did.push(`software ${now}`); } });
   const software = () => `software ${clock()}`;
@@ -88,13 +89,13 @@ test('a sandbox in which nothing works any more goes, and so does one that stopp
   assert.deepEqual(r.exec.calls.map(c => c.name), [A1, A3]);
 });
 
-test('workspaces of chats whose sandbox is gone are removed; those of shared environments and of sandboxes that are there stay', async () => {
+test('workspaces of chats whose sandbox is gone are removed once it was not used for longer than allowed; those of shared environments and of sandboxes that are there stay', async () => {
   const r = setup();
   box(r, A1, { used: 0 }); workspace(r, A1);
-  workspace(r, A2); r.notes.usage.set(A2, 700);
+  workspace(r, A2); r.notes.usage.set(A2, 700); r.notes.lastUse.set(A2, r.clock() - 61 * MIN);
   workspace(r, A3, { 'sleutel.scope': 'shared' }); r.notes.usage.set(A3, 900);
   await r.reap();
-  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software()]);
+  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software(), `forget ${A2}`]);
   assert.deepEqual([...r.docker.volumes.keys()], [`${A1}-ws`, `${A1}-home`, `${A3}-ws`, `${A3}-home`]);
   assert.deepEqual([...r.notes.usage], [[A3, 900]], 'what was known about the size of a removed workspace goes with it');
 });
@@ -102,12 +103,15 @@ test('workspaces of chats whose sandbox is gone are removed; those of shared env
 test('a workspace that is being made, or that Docker will not remove now, is left for the next time', async () => {
   const r = setup();
   workspace(r, A1); r.notes.making.add(A1);
-  workspace(r, A2); r.notes.usage.set(A2, 700);
-  r.docker.answer('DELETE', /^\/volumes\//, dockerError(409, 'volume is in use'));
+  workspace(r, A2); r.notes.usage.set(A2, 700); r.notes.lastUse.set(A2, r.clock() - 61 * MIN);
+  r.docker.answer('DELETE', /^\/volumes\//, dockerError(409, 'volume is in use'), 2);
   await r.reap();
-  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software()]);
+  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software(), `forget ${A2}, its workspace waits`]);
   assert.equal(r.docker.volumes.size, 4);
   assert.equal(r.notes.usage.get(A2), 700);
+  r.did.length = 0; r.clock.tick(MIN); await r.reap();
+  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software(), `forget ${A2}`], 'the next time');
+  assert.equal(r.docker.volumes.size, 2);
 });
 
 test('a sandbox that was removed in this pass does not keep its workspace', async () => {
@@ -115,6 +119,35 @@ test('a sandbox that was removed in this pass does not keep its workspace', asyn
   box(r, A1, { used: 61 * MIN }); workspace(r, A1);
   await r.reap();
   assert.deepEqual(r.did, [`remove ${A1} as chat`, `DELETE /volumes/${A1}-ws`, `DELETE /volumes/${A1}-home`, r.software(), `forget ${A1}`]);
+});
+
+// A chat whose sandbox could not be made again (a changed setting, and then no room, or the proxy was not ready), or
+// whose container Docker lost, gets it back at its next command: until then its workspace on disk waits for it.
+test('the workspace of a chat whose sandbox is gone waits for it as long as the sandbox would have stayed unused', async () => {
+  const r = setup();
+  workspace(r, A1); r.notes.lastUse.set(A1, r.clock() - 60 * MIN);                       // the default of the server: an hour
+  workspace(r, A2); r.notes.lastUse.set(A2, r.clock() - 11 * MIN); r.notes.idleMin.set(A2, 10);
+  workspace(r, A3); r.notes.lastUse.set(A3, r.clock() - 300 * MIN); r.notes.idleMin.set(A3, 600);
+  r.egress.dirs = [A1];
+  await r.reap();
+  assert.deepEqual(r.did, [`DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, r.software(), `forget ${A1}, its workspace waits`, `forget ${A2}`, `forget ${A3}, its workspace waits`]);
+  assert.deepEqual([...r.docker.volumes.keys()], [`${A1}-ws`, `${A1}-home`, `${A3}-ws`, `${A3}-home`]);
+  assert.deepEqual([r.notes.lastUse.get(A1), r.notes.lastUse.get(A3), r.notes.idleMin.get(A3)], [r.clock() - 60 * MIN, r.clock() - 300 * MIN, 600], 'what decides it is kept');
+  r.did.length = 0; r.clock.tick(1); await r.reap();
+  assert.deepEqual(r.did.filter(d => d.startsWith('DELETE')), [`DELETE /volumes/${A1}-ws`, `DELETE /volumes/${A1}-home`]);
+  r.did.length = 0; r.clock.tick(300 * MIN); await r.reap();
+  assert.deepEqual(r.did.filter(d => d.startsWith('DELETE')), [`DELETE /volumes/${A3}-ws`, `DELETE /volumes/${A3}-home`]);
+  assert.deepEqual([r.docker.volumes.size, r.notes.lastUse.size, r.notes.idleMin.size], [0, 0, 0]);
+});
+
+test('after a restart of the runner, a workspace without its sandbox gets a full period from the first pass that sees it', async () => {
+  const r = setup();
+  workspace(r, A2);                                                                      // nothing is known about it
+  await r.reap();
+  assert.deepEqual(r.did, [r.software(), `forget ${A2}, its workspace waits`]);
+  assert.equal(r.notes.lastUse.get(A2), r.clock());
+  r.clock.tick(60 * MIN); await r.reap(); assert.equal(r.docker.volumes.size, 2);
+  r.clock.tick(1); await r.reap(); assert.equal(r.docker.volumes.size, 0);
 });
 
 test('volumes for temporary files that stayed behind go when they are older than ten minutes', async () => {
@@ -146,6 +179,30 @@ test('what is remembered about sandboxes that are gone is dropped, with their fo
   assert.deepEqual([...r.notes.lastUse.keys()], [A1, A3]);
 });
 
+// It would lose its folder for the egress proxy (its network is dead then) and the watch on its workspace.
+test('a sandbox that is made while the pass runs is not forgotten at its end', async () => {
+  const r = setup(), began = r.clock();
+  box(r, A1, { used: 61 * MIN });
+  r.notes.lastUse.set(A3, began - 2000); r.notes.making.add(A3); r.egress.dirs.push(A3);   // A3 is being made, without its container yet
+  r.exec.answer('/tmp/.jobs/', () => {                                         // while the pass asks around, it is done
+    r.clock.tick(5000); box(r, A3); r.notes.making.delete(A3); r.notes.started.set(A3, { at: 'now' });
+    return { exit: 1 };
+  });
+  await r.reap();
+  assert.deepEqual(r.did, [`remove ${A1} as chat`, `software ${began}`, `forget ${A1}`]);
+  assert.equal(r.notes.lastUse.has(A3), true);
+});
+
+test('when Docker does not say which sandboxes are there at the end of a pass, nothing is forgotten', async () => {
+  const r = setup();
+  r.notes.lastUse.set(A3, 5); r.egress.dirs.push(A3);                         // gone long ago
+  let asked = 0;
+  r.docker.answer('GET', '/containers/json', () => { if (++asked === 2) throw dockerError(500, 'Docker is restarting'); return []; });
+  await r.reap();
+  assert.deepEqual(r.did, [r.software()]);
+  assert.equal(r.notes.lastUse.has(A3), true);
+});
+
 test('after a restart of the runner, the watch on a workspace on disk is picked up again', async () => {
   const r = setup();
   box(r, A1, { used: 0, 'sleutel.disk': '2048' });
@@ -171,10 +228,10 @@ test('the watch is not picked up on a sandbox that has work, and a watch that fa
 test('the steps run in a fixed order, and all of them see the moment the pass began', async () => {
   const r = setup(), began = r.clock();
   box(r, A1, { used: 61 * MIN }); workspace(r, A2); r.docker.tmpVolume('old-one', { createdAt: new Date(began - 11 * MIN).toISOString() });
-  r.notes.lastUse.set(A3, 5);
+  r.notes.lastUse.set(A2, began - 60 * MIN - 1).set(A3, 5);
   r.exec.answer('/tmp/.jobs/', () => { r.clock.tick(20000); return { exit: 1 }; });  // asking around takes time
   await r.reap();
-  assert.deepEqual(r.did, [`remove ${A1} as chat`, `DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, 'DELETE /volumes/old-one', `software ${began}`, `forget ${A1}`, `forget ${A3}`]);
+  assert.deepEqual(r.did, [`remove ${A1} as chat`, `DELETE /volumes/${A2}-ws`, `DELETE /volumes/${A2}-home`, 'DELETE /volumes/old-one', `software ${began}`, `forget ${A1}`, `forget ${A2}`, `forget ${A3}`]);
 });
 
 test('when Docker cannot say which sandboxes there are, nothing is removed or forgotten', async () => {

@@ -7,16 +7,23 @@
 //   /log     what the setup and start scripts of a sandbox wrote
 //   /run     runs a command in the sandbox of a chat, one command at a time per sandbox
 // Who may ask, and how the answer travels, is not decided here (see http.js).
-const { BOX, boxName } = require('./sandbox');
+const { BOX, boxName, commandSec } = require('./sandbox');
 
 const SESSION = /^[A-Za-z0-9_-]{4,64}$/, ENV_ID = /^[A-Za-z0-9_-]{1,40}$/;
+// A command waits for the one before it in the same sandbox, but only as long as it can still run in full after that
+// within the time the API gives a request (110 seconds): at most 20 seconds, less for a long command. Then it is not
+// run, and the answer says so the way it does while the scripts of an environment run: the page asks again a moment
+// later. gen 'none' because nothing of this request reached the sandbox: a page that took the files it sent along as
+// being there now sends them again, as run.js asks for them when the gen it is given is not the one of the sandbox.
+const turnWait = b => Math.max(0, Math.min(20000, 90000 - commandSec(b) * 1000));
+const notYet = spec => ({ env: spec.id, setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' });
 
 // status, stop, readFile, bootLog: the parts behind the routes (status.js, boxes.js, files.js, setup.js).
 // normSpec(env, legacyInternet): checks the environment of a command (spec.js). run(b, spec, ctl): runs it
-// (run.js). queued(name, fn): one at a time per sandbox (queue.js).
+// (run.js). queued(name, fn, how): one at a time per sandbox (queue.js). clock(): the time now.
 // Returns a Map of path -> route(b, answer). b: the body of the request, which names a valid owner.
-// answer: { json(code, obj), bytes(buf), onLeave(fn) }, see http.js.
-module.exports = function createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued }) {
+// answer: { json(code, obj), download(size), onLeave(fn), bodyDone() }, see http.js.
+module.exports = function createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, clock }) {
   return new Map([
     ['/status', async (b, answer) => answer.json(200, await status(b))],
     ['/stop', async (b, answer) => {
@@ -27,7 +34,7 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
     ['/file', async (b, answer) => {
       // An older page names the chat instead of the sandbox; that means the chat's sandbox of the default environment.
       if (b.box == null && SESSION.test(b.session || '')) b.box = boxName(b.owner, { id: 'default', scope: 'chat' }, b.session);
-      return answer.bytes(await readFile(b));
+      return readFile(b, answer.download);
     }],
     ['/log', async (b, answer) => answer.json(200, await bootLog(b))],
     ['/run', async (b, answer) => {
@@ -35,10 +42,11 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
       if (typeof b.command !== 'string' || !b.command.trim() || b.command.length > 100000) return answer.json(400, { error: 'command' });
       const spec = await normSpec(b.env, !!b.internet);
       // The one who asked can leave while the command waits for its turn or runs: ctl tells run.js, which then
-      // does not start the command, or stops it.
-      const ctl = { gone: false, stop: null };
+      // does not start the command, or stops it. run.js also says through it when the files that came along are in
+      // the sandbox, so that the next request with files can be read.
+      const ctl = { gone: false, stop: null, filesIn: answer.bodyDone, came: clock() };
       answer.onLeave(() => { ctl.gone = true; if (ctl.stop) ctl.stop(); });
-      return answer.json(200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec, ctl)));
+      return answer.json(200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec, ctl), { waitMs: turnWait(b), late: () => notYet(spec) }));
     }],
   ]);
 };

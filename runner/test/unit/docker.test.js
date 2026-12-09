@@ -8,6 +8,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { PassThrough } = require('stream');
 const createDocker = require('../../lib/docker');
 
 // The path of a socket can be about a hundred characters at most, and the temp folder of a machine can be deeper
@@ -195,6 +196,27 @@ test('a program that takes longer than it may is left; the answer says so, with 
   assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['started\n', true, null]);
   const silent = await pretend(t, { answers: { ...made('e8'), 'GET /exec/e8/json': [500, {}] }, programs: { e8: { never: true } } });
   assert.deepEqual(await silent.exec('sbx-1', WHAT, { timeoutMs: 50 }), { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), cut: false, late: true, exit: undefined }, 'when its exit code cannot be asked either, there is none');
+});
+
+// A file on its way to the one who asked goes through the runner piece by piece, so it never needs its size in memory.
+test('the output of a program can go straight into a stream, at the pace of that stream, without being kept', async t => {
+  const big = Buffer.alloc(300000, 'x'), parts = [frame(1, 'head\n'), frame(2, 'warning\n'), frame(1, big), frame(1, 'tail\n')];
+  const r = await pretend(t, { answers: { ...made('s1'), 'GET /exec/s1/json': [200, { Running: false, ExitCode: 0, Pid: 3 }] }, programs: { s1: { frames: parts } } });
+  const sink = new PassThrough({ highWaterMark: 1024 }), got = [];
+  // A slow reader: the program has long ended when it starts, and what the program wrote must still all come.
+  const reading = (async () => { await new Promise(done => setTimeout(done, 1500)); for await (const c of sink) got.push(c); })();
+  const answer = await r.exec('sbx-1', WHAT, { stdout: sink });
+  sink.end(); await reading;
+  assert.equal(Buffer.concat(got).toString(), 'head\n' + big.toString() + 'tail\n');
+  assert.deepEqual({ ...answer, stdout: answer.stdout.toString(), stderr: answer.stderr.toString() }, { stdout: '', stderr: 'warning\n', cut: false, late: false, exit: 0, sent: 300010 });
+});
+
+test('when the stream that takes the output goes away, the output is not read any longer', async t => {
+  const r = await pretend(t, { answers: { ...made('s2'), 'GET /exec/s2/json': [200, { Running: true, ExitCode: null, Pid: 4 }] }, programs: { s2: { frames: [frame(1, 'first')], hold: true } } });
+  const sink = new PassThrough(); sink.once('data', () => sink.destroy());
+  const t0 = Date.now(), answer = await r.exec('sbx-1', WHAT, { stdout: sink, timeoutMs: 20000 });
+  assert.deepEqual([answer.sent, answer.late], [5, false]);
+  assert.ok(Date.now() - t0 < 5000, 'at once, not after the twenty seconds it was given');
 });
 
 test('a program that ended while something it started keeps its output open is not waited for any longer', async t => {

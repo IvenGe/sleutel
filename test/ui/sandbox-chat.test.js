@@ -222,7 +222,7 @@ test('the model is told what its sandbox is and gets the run_command tool, in ev
     '\n- Working folder: /workspace. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.',
     '\n- It has internet access (public websites only).', '\n- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND”',
     '\n- It cannot see the user\'s own computer or the server.', '\n- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing.']) assert.ok(t.includes(line), `${line} is not in ${t}`);
-  assert.match(t, /\n- The sandbox is deleted after \d+ minutes without use, with its files, which live in memory \(about 1 GB\)\./);
+  assert.match(t, /\n- The sandbox is deleted after \d+ minutes without use, with its files, which live in its memory \(\/workspace can hold about \d+ MB, the home folder \d+ MB\)\./);
   assert.match(t, /\n- It has \d+ MB of memory; a program that needs more is killed \(exit code 137\)\./);
   assert.deepEqual(first.body.tools.find(x => x.name === 'run_command'), { name: 'run_command', description: DOES, input_schema: TAKES });
   assert.equal(told(second), t);
@@ -748,6 +748,49 @@ test('when a sandbox was replaced behind the back of the page, the files are sen
   assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('5\n') + '\n--- files in /workspace/out ---\nagain.txt (11 bytes)']);
 });
 
+// The server lets a command wait for one that runs in the same sandbox (of another chat in a shared environment, or
+// of the terminal) for twenty seconds at most; then it tells the page to ask again, as while a setup script runs.
+test('a command that had to wait for another one in its sandbox is asked for again, with the files of the first try', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'waited.txt', mimeType: 'text/plain', buffer: Buffer.from('it waited\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  let first = true;
+  await page.route('**/api/sandbox/run', route => {
+    if (!first) return route.continue();
+    first = false;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ env: 'default', setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' }) });
+  });
+  try {
+    const n = runs().length;
+    await say('run: cat /workspace/data/waited.txt');
+    await page.waitForFunction(() => /^Another command is still running in this sandbox\. This one runs when it is done\.$/.test(([...document.querySelectorAll('.msg-assistant')].pop().querySelector('.cmd-body pre:not(.cmd-in)') || {}).textContent || ''), null, { timeout: 10000, polling: 50 });
+    await ended();
+    const mine = runs().slice(n).map(c => c.body);
+    assert.deepEqual(mine.map(b => [b.files.map(f => f.name), b.has]), [[['waited.txt'], 5], [['waited.txt'], 5]], 'the second try is the first one again');
+    assert.deepEqual(results().map(main), [ok('it waited\n')]);
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
+// When /workspace/data cannot take them (a file of that name is in the way, the workspace is full), the command runs
+// all the same and the server says that the files are not in.
+test('files the server could not put in the sandbox go along again with the next command', { skip }, async () => {
+  await page.setInputFiles('#file', [{ name: 'in-the-way.txt', mimeType: 'text/plain', buffer: Buffer.from('later\n') }]);
+  await page.locator('#chips .chip').waitFor();
+  const note = 'The files that came along with this command could not be put in /workspace/data: a file of that name is in the way of the folder. Move that file away; the files come along again with the next command.';
+  let first = true;
+  await page.route('**/api/sandbox/run', async route => {
+    if (!first) return route.continue();
+    first = false;
+    const real = await route.fetch();
+    return route.fulfill({ response: real, json: { ...(await real.json()), filesIn: false, notes: [note] } });
+  });
+  try {
+    await ask('run: echo first');
+    assert.deepEqual([runs().pop().body.files.map(f => f.name), results().map(main)], [['in-the-way.txt'], ['Note: ' + note + '\n' + ok('first\n')]]);
+    await ask('run: cat /workspace/data/in-the-way.txt');
+    assert.deepEqual([runs().pop().body.files.map(f => f.name), results().map(main)], [['in-the-way.txt'], [ok('later\n')]], 'it goes along once more');
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
 test('a second device of the same person sees the steps of a reply and gets its files', { skip }, async () => {
   // The page saves a chat on the server a moment after its reply has ended; the other device is opened after that.
   const saved = page.waitForRequest(r => /\/api\/batch$/.test(r.url()) && (r.postData() || '').includes('for-another-device.txt ('), { timeout: 20000 });
@@ -903,7 +946,7 @@ test('an environment picked in the menu shows in the pill and decides what the s
   assert.deepEqual(sentAlong.env, { id: 'etest1', image: 'base', net: 'none', hosts: [], registries: false, scope: 'chat', storage: 'ram', memMb: 512, idleMin: 30, setup: '', start: '', vars: { GREETING: 'hello there' } });
   assert.equal(await ui.sl(() => window.__sl.current().envId), 'etest1');
   const t = told(sent().pop());
-  for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in memory (about 1 GB).\n',
+  for (const line of ['sandbox that belongs to this chat.', '\n- It has NO internet access.\n', '\n- The sandbox is deleted after 30 minutes without use, with its files, which live in its memory (/workspace can hold about 256 MB, the home folder 128 MB).\n',
     '\n- It has 512 MB of memory; a program that needs more is killed (exit code 137).\n', '\n- About this environment, from the user:\nThe project is in /workspace/project.\n']) assert.ok(t.includes(line), `${line} is not in ${t}`);
 });
 
@@ -1062,6 +1105,8 @@ test('the hint follows the environment: a limited network, a start folder, a sta
 const bare = (exit, more) => ({ exit, stdout: '', stderr: '', ...more }), plain = exit => `exit code: ${exit}\n--- stdout ---\n\n--- stderr ---\n`;
 const TROUBLE = [
   ['a program that was killed', bare(137), 'exit code 137', '', 'Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.\n' + plain(137)],
+  ['a program that did not stop when its time was up', bare(137, { timedOut: true }), 'exit code 137 (stopped: took too long)', '', plain('137 (stopped because it took too long)')],
+  ['a folder of the user that a file is in the way of', bare(0, { notes: ['Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.'] }), 'exit code 0', 'Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.', 'Note: Files left in /workspace/out cannot be offered for download: a file of that name is in the way of the folder. Move that file away and make the folder again.\n' + plain(0)],
   ['hosts that the network list refused', bare(6, { blocked: ['example.org:443', 'example.org:443', 'npm.example:8080'] }), 'exit code 6', 'Refused by the network list: example.org, npm.example:8080',
     'Note: the network list of this environment refused: example.org, npm.example:8080. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.\n' + plain(6)],
   ['a sandbox that ran out of processes', bare(0, { swept: true }), 'exit code 0', 'The sandbox was out of processes and was cleaned out', 'Note: the sandbox had run out of processes, so everything that was running in it was stopped.\n' + plain(0)],

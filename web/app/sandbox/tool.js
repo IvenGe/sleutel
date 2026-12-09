@@ -38,7 +38,7 @@ export function sandboxHint(chat) {
     info ? '- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND” runs it in the background, “job wait NAME [SECONDS]” waits and prints its new output (exit code 75 means it is still running), and there are “job log NAME”, “job list” and “job stop NAME”.'
       : '- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.',
     disk ? `- ${shared ? `The workspace is kept on the server between chats: after ${idle} minutes without use the programs in it stop, the files stay.` : `The sandbox and its files are deleted after ${idle} minutes without use.`} /workspace and the home folder may hold ${room} MB together; going over that stops everything that runs in the sandbox.`
-      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in memory (about 1 GB).`,
+      : `- The sandbox is deleted after ${idle} minutes without use, with its files, which live in its memory${mem ? ` (/workspace can hold about ${Math.floor(mem / 2)} MB, the home folder ${Math.floor(mem / 4)} MB)` : ''}.`,
     mem ? `- It has ${mem} MB of memory; a program that needs more is killed (exit code 137).` : '',
     '- It cannot see the user\'s own computer or the server.',
     e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
@@ -157,10 +157,12 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
         files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
-      if (r.step !== 'image') { send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
+      // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
+      // filesIn false: the files could not be put in /workspace/data, so they go along again with the next command.
+      if (r.step !== 'image' && r.step !== 'queue') { if (r.filesIn !== false) send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
       // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
-      st.wait = r.setup !== 'running' ? 'Setup finished.'
+      st.wait = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? 'Another command is still running in this sandbox. This one runs when it is done.'
         : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
       if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
       if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
@@ -190,11 +192,14 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
   if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
-  if (r.exit === 137 && !killed) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
+  // A command that did not stop when its time was up is killed too (timedOut then says so): that is not about memory.
+  if (r.exit === 137 && !killed && !r.timedOut) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
+  const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
+  said.forEach(n => notes.push('Note: ' + n));
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : ''].filter(Boolean).join(' · ') });
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);

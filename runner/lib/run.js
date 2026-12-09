@@ -3,7 +3,7 @@
 // then the sandbox, the files that came along, the scripts of the environment, and then the command itself, with
 // a time limit and a way to stop it. It also says what happened when things went wrong on the way (the workspace
 // over its disk limit, the sandbox out of processes, the network proxy refusing a host).
-const { boxName, TMP } = require('./sandbox');
+const { boxName, commandSec, TMP } = require('./sandbox');
 const { fail } = require('./util');
 
 // Stops a command that is running: its shell wrote "<mark> <pid>" before it became "timeout", which leads a process
@@ -25,7 +25,8 @@ exit 0`;
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
   disks, started, lastUse, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
-  // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped.
+  // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped. ctl.came:
+  // when the request came in, before it waited for its turn; the time it may take in all counts from then.
   const cancelled = ctl => { if (ctl && ctl.gone) throw fail(499, 'The request was cancelled.'); };
   async function run(b, spec, ctl) {
     const name = boxName(b.owner, spec, b.session);
@@ -44,12 +45,17 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     }
   }
   async function runOnce(b, spec, swept, ctl) {
-    const began = clock(), { name, gen, up } = await ensure(b.owner, b.session, spec);
+    const began = (ctl && ctl.came) || clock(), { name, gen, up } = await ensure(b.owner, b.session, spec);
     const about = { box: name, env: spec.id, gen, up }, w = disks.get(name);
     // The client left files out because it sent them before, but to a workspace that is gone by now: ask for them.
     if (+b.has > 0 && b.gen !== gen) return { ...about, resend: true };
-    if (b.files && b.files.length) await putFiles(name, b.files);
-    const t = Math.max(1, Math.min(+b.timeout || 60, 600));
+    // Files that cannot be put in (/workspace/data is not a folder, the workspace is full) do not stop the command: it
+    // may be the one that clears the way. Every answer to this request says so, and filesIn: false tells the page
+    // that they are not in the sandbox, so it sends them again with the next command.
+    const missed = b.files && b.files.length ? await putFiles(name, b.files) : '';
+    if (missed) Object.assign(about, { filesIn: false, notes: [missed] });
+    b.files = null; if (ctl && ctl.filesIn) ctl.filesIn();               // done with them: their memory is free
+    const t = commandSec(b);
     // Scripts first. Waiting for them and running the command must fit in one request together; if not, the
     // command is left for the next request, so that every request ends in time.
     const st = started.get(name);
@@ -68,7 +74,9 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const script = (spec.workdir !== '/workspace' ? `cd '${spec.workdir}' 2>/dev/null\n` : '') + String(b.command);
     // The shell only notes who it is (without starting anything, which a sandbox that is out of processes could not) and then becomes "timeout".
     const mark = randomHex(8), pidFile = `${TMP}/cmd.pid`;
-    const t0 = clock(), go = () => exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) });
+    const t0 = clock();
+    let from = t0;                                                       // when the last try began
+    const go = () => { from = clock(); return exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) }); };
     cancelled(ctl);
     if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
     let r;
@@ -78,11 +86,16 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       await sweep(name, spec); swept = true;
       if (untouched && !(ctl && ctl.gone)) r = await go();
     }
+    // A command that ignores TERM is killed three seconds after its time was up, and then ends with 137, as one that was
+    // killed because it needed more memory than the sandbox has. Only the first ran for its whole time.
+    const outOfTime = r.exit === 124 || r.late || (r.exit === 137 && clock() - from >= t * 1000);
     lastUse.set(name, clock());
     const disk = w ? await diskReport(w) : null, killed = !!(w && w.killed);
-    const blocked = nets.get(spec.net).refused(name, t0);
-    return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && (r.exit === 124 || r.late), cut: r.cut, ms: clock() - t0,
-      files: killed ? [] : await outFiles(name).catch(() => []), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
+    const blocked = nets.get(spec.net).refused(name, t0), out = killed ? { files: [] } : await outFiles(name).catch(() => ({ files: [] }));
+    // notes: sentences for the user and the model about what went otherwise than asked, apart from the command itself.
+    const notes = [...(about.notes || []), ...(out.note ? [out.note] : [])];
+    return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && outOfTime, cut: r.cut, ms: clock() - t0,
+      files: out.files, ...(notes.length ? { notes } : {}), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
   }
   return run;
 };
