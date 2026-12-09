@@ -9,7 +9,7 @@ import { toast } from '../ui/toast.js';
 import { runAssistant } from '../chat/send.js';
 import { toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
-import { lookForNames, maskOn, unmaskText } from './mask.js';
+import { maskFiles, maskOn, readForNames, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -21,6 +21,9 @@ Each step gets a short title in the user's language (at most 8 words) and, where
 Reply with JSON only, nothing else: {"title":"<short name for the whole job, in the user's language>","steps":[{"title":"…","detail":"…"}]}`;
 const planText = p => `**Work plan: ${p.title}**\n\n${p.steps.map((s, i) => `${i + 1}. ${s.title}`).join('\n')}`;
 let planRunning = null;   // id of the chat whose plan is being worked on
+// What a plan note says that the person may have written: the name of the plan and of its steps, with their details.
+// Under the privacy mask the local model reads it for names once, not again at every step (chat/send.js).
+export const planWords = p => [p.title, ...p.steps.map(s => `${s.title}${s.detail ? ` (${s.detail})` : ''}`)].join('\n');
 export function planNote(p, i) {
   return `You are working through a work plan for the user, one step per reply.\nPlan: ${p.title}\n${p.steps.map((s, j) => `${j + 1}. ${s.title}${s.detail ? ` (${s.detail})` : ''}${j < i ? ' [done]' : j === i ? ' [now]' : ''}`).join('\n')}\n\nDo only step ${i + 1} now, completely, and give its full result. Do not start later steps and do not ask whether to continue: the app moves on to the next step by itself.${i === p.steps.length - 1 ? ' This is the last step.' : ''}`;
 }
@@ -30,8 +33,9 @@ export async function makePlan(chat) {
   chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; renderAll(); toBottom();
   let plan = null;
   try {
-    // Under the mask the local model reads the conversation for names before the plan is asked for on a service.
-    if (maskOn(chat, S.provider)) { try { await lookForNames(chat, chat.messages, controller.signal); } catch (e) { if (e.name === 'AbortError') throw e; } }
+    // Under the mask the local model reads the conversation, its files and your own instructions for names before the
+    // plan is asked for on a service (features/mask.js readForNames). A PDF is read on this device first.
+    if (maskOn(chat, S.provider)) { await maskFiles(chat, chat); await readForNames(chat, controller.signal, { msgs: chat.messages, texts: [S.system], files: true }); }
     const raw = await askOnce(chat, chat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
     const m = raw.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
     const steps = (j && Array.isArray(j.steps) ? j.steps : []).map(s => ({ title: unmaskText(chat, String(s.title || s || '').trim()).slice(0, 140), detail: unmaskText(chat, String(s.detail || '').trim()).slice(0, 400), status: 'todo' })).filter(s => s.title).slice(0, 30);

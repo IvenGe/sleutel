@@ -11,7 +11,7 @@ import { loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
 import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
-import { maskOn, maskText } from './mask.js';
+import { maskOn, maskText, readForNames } from './mask.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { openKeyFor } from '../ui/settings.js';
 
@@ -154,7 +154,11 @@ async function makeImage(chat, m, key, prompt, size) {
     if (!ready('openai')) throw Object.assign(new Error('Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'), { needKey: true });
     const model = await imageModel(), dalle = /^dall-e/i.test(model);
     const sz = /wide|landscape/.test(size) ? (dalle ? '1792x1024' : '1536x1024') : /tall|portrait/.test(size) ? (dalle ? '1024x1792' : '1024x1536') : '1024x1024';
-    const sent = maskOn(chat, 'openai') ? maskText(chat, prompt) : prompt;
+    // Under the privacy mask the local model reads the description for names first: a reply written on this computer
+    // was not read before (features/mask.js readForNames).
+    const masked = maskOn(chat, 'openai');
+    if (masked) await readForNames(chat, null, { texts: [prompt] });
+    const sent = masked ? maskText(chat, prompt) : prompt;
     const res = await fetch(baseOf('openai') + '/images/generations', { method: 'POST', headers: headers('openai', keyOf('openai')),
       body: JSON.stringify({ model, prompt: sent, size: sz, n: 1, ...(dalle ? { response_format: 'b64_json' } : {}) }) });
     if (!res.ok) throw await apiError(res, 'openai');

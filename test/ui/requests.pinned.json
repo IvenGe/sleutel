@@ -4253,7 +4253,7 @@
    "max_tokens": 400,
    "messages": [
     {"role":"system","content":"«text 678b126c3d»"},
-    {"role":"user","content":"Candidate words and phrases found in a document, one per line:\nContact\nPiet Janssens\nBrussels Office"}
+    {"role":"user","content":"<file name=\"team.txt\">\nContact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n\n</file>"}
    ]
   }
  },
@@ -4354,7 +4354,7 @@
    "max_tokens": 400,
    "messages": [
     {"role":"system","content":"«text 678b126c3d»"},
-    {"role":"user","content":"Candidate words and phrases found in a document, one per line:\nContact\nPiet Janssens\nBrussels Office"}
+    {"role":"user","content":"<file name=\"team.txt\">\nContact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n\n</file>"}
    ]
   }
  },

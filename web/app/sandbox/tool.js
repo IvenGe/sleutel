@@ -9,7 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
-import { maskOn, maskText, unmaskText } from '../features/mask.js';
+import { maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
 import { envById, envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
@@ -172,7 +172,15 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   }
   delete st.wait;
   if (r.box) msg.sandboxBox = r.box;
-  const masked = t => maskOn(chat, prov) ? maskText(chat, t) : t;
+  // Under the privacy mask, what goes back to the service is read for names by the local model first, as a message is
+  // (features/mask.js readForNames): a command can print what is in a file the mask held back. The step of the command
+  // says what was not read.
+  const masked = async t => {
+    if (!maskOn(chat, prov)) return t;
+    const note = await readForNames(chat, signal, { texts: [t], keep: false });
+    if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
+    return maskText(chat, t);
+  };
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
   if (r.setup === 'failed' && r.step === 'image') {

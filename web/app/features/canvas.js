@@ -10,7 +10,7 @@ import { explain } from '../chat/api.js';
 import { copyText, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
-import { unmaskText } from './mask.js';
+import { maskOn, readForNames, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openKeyFor } from '../ui/settings.js';
 
@@ -42,6 +42,9 @@ export function canvasNote(chat) {
   const cv = chat.canvas, t = cv.versions[cv.vi].text;
   return `The user has "${cv.title}" open in a canvas next to the chat (${cv.kind === 'code' ? 'code' + (cv.lang ? ', ' + cv.lang : '') : 'document'}). Its current text:\n<canvas>\n${t.slice(0, 60000)}\n</canvas>\nWhen the user asks to change it, the app's canvas editor applies changes; in the chat, answer questions about it or suggest changes.`;
 }
+// What of the canvas goes out with a message or with a change: its title and its text. Under the privacy mask the local
+// model reads it for names first, once for each version (chat/send.js, canvasAsk).
+export const canvasWords = chat => { const cv = chat.canvas; return [cv.title, cv.versions[cv.vi].text]; };
 function canvasSave(text, note) {
   const c = current(); if (!c || !c.canvas) return; const cv = c.canvas;
   if (cv.versions[cv.vi].text === text) return;
@@ -98,11 +101,12 @@ async function canvasAsk(q) {
   try {
     const sys = `You edit a ${cv.kind === 'code' ? `code file${cv.lang ? ` (${cv.lang})` : ''}` : 'document written in Markdown'} for the user. Apply the user's instruction exactly and keep everything else the same.\nReply with ONLY the ${sel ? 'new version of the selected part' : 'complete new version of the whole text'}: no explanation, no greeting, no code fences around it.`;
     const msg = sel ? `Instruction: ${q}\n\nThe whole text, for context:\n<<<\n${full}\n>>>\n\nThe selected part to change:\n<<<\n${part}\n>>>` : `Instruction: ${q}\n\nThe text:\n<<<\n${full}\n>>>`;
+    const note = maskOn(c, S.provider) ? await readForNames(c, null, { texts: [q, ...canvasWords(c)] }) : '';
     let out = await askOnce(c, { messages: [{ role: 'user', content: [{ type: 'text', text: msg }] }] }, S.provider, S.model, sys, undefined, 16000);
     out = unmaskText(c, out).replace(/^```[\w.-]*\s*\n([\s\S]*?)\n```\s*$/, '$1').replace(/^<<<\n?|\n?>>>$/g, '');
     if (!out.trim()) throw new Error('The model returned nothing.');
     const next = sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out;
-    canvasSave(next, q.slice(0, 80)); toast('Canvas updated');
+    canvasSave(next, q.slice(0, 80)); toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
   } catch (e) { toast(e.message ? explain(e, S.provider) : 'The change did not work'); }
   finally { canvasBusy = false; paintCanvas(); }
 }

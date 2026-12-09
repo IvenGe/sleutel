@@ -13,18 +13,18 @@ import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
 import { readEvents } from './stream.js';
-import { systemText } from './system.js';
+import { ownTexts, systemText } from './system.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
-import { lookForNames, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText, unreadForNames } from '../features/mask.js';
+import { MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { runCouncil } from '../features/council.js';
-import { makePlan, planNote } from '../features/plan.js';
+import { makePlan, planNote, planWords } from '../features/plan.js';
 import { speak } from '../features/voice.js';
-import { canvasNote } from '../features/canvas.js';
+import { canvasNote, canvasWords } from '../features/canvas.js';
 import { MEMORY_HINT, memoryAfter } from '../features/memory.js';
 import { knowledgeNote } from '../features/kb.js';
 import { readLinks } from '../features/links.js';
@@ -137,20 +137,23 @@ export async function runAssistant(chat, opts = {}) {
     if (maskOn(chat, prov)) {
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
       const say = t => { st.reason = t; queue(); };
-      // The local model reads every message it has not read yet, also of the earlier turns that stayed on this computer,
-      // and what is sent in their place when the conversation was shortened (features/mask.js lookForNames).
-      const read = [...new Set([...chat.messages, ...sendChat.messages])];
-      let slowNote = '';
-      if (S.mask.detect && ready('local') && unreadForNames(read).length) { say('your local model looks for names'); try { slowNote = await lookForNames(chat, read, controller.signal); } catch (e) { if (e.name === 'AbortError') throw e; } }
       const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
+      // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
+      // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
+      // conversation was shortened; your own instructions, what is remembered, those of the project, the work plan and
+      // the canvas; and the files. A PDF is read on this device first, so that it can be read for names.
+      const msgs = [...new Set([...chat.messages, ...sendChat.messages])];
       sendChat = await maskFiles(chat, sendChat, say);
-      try { slowNote = (await scanAttachments(chat, controller.signal, say)) || slowNote; } catch (e) { if (e.name === 'AbortError') throw e; }
+      const note = await readForNames(chat, controller.signal, { msgs, files: true, say,
+        texts: [...ownTexts(chat), opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : [])] });
+      msg.masked = true;                                                // the reply comes back with placeholders, so it is not read for names
       const before = maskCount(chat);
       sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); (m.content || []).forEach(b => { if (b.type === 'text' && b.fileName) maskText(chat, b.text); }); });
       const now = maskCount(chat);
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
       st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', slowNote].filter(Boolean).join(', '); st.done = true; queue();
+      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note].filter(Boolean).join(', ');
+      st.done = true; queue();
     }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
     let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));

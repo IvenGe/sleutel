@@ -1,0 +1,158 @@
+'use strict';
+// The privacy mask beyond the message box: what else goes to a service along with a message, or on its own, is read
+// for names by the local model first. Your own instructions and what Sleutel remembers, the instructions of a project,
+// the canvas, the passages of project files, the description of a picture and what a command printed. Each test has a
+// local model that finds names, and shows that none of them reaches a service.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, start;
+before(async () => {
+  app = await stack(); ui = await open(app);
+  // The page asks the server for news every 30 seconds while its tab is in view; here the tab is in the background.
+  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ---- what left the page ---- */
+const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// What a request was for: the first words of its system text tell them apart.
+const kind = r => { const s = sysOf(r); return /^List the personal names/.test(s) ? 'names' : /^You edit a /.test(s) ? 'canvas' : r.stream ? 'chat' : 'other'; };
+const sent = what => app.model.requests.filter(r => kind(r) === what);
+const raw = r => JSON.stringify(r.body);
+// Where in these requests something shows that should not be in them, with a little of what is around it.
+const leaks = (reqs, re) => [].concat(reqs).flatMap(r => { const m = new RegExp('.{0,40}(?:' + re.source + ').{0,40}', re.flags).exec(raw(r)); return m ? [`${r.provider}, ${kind(r)}: ${m[0]}`] : []; });
+// Everything that went to a service, not to the model on this computer.
+const away = () => app.model.requests.filter(r => r.provider !== 'local');
+// A pretend local model that finds these names wherever they stand whole in what it reads.
+const finds = (...names) => r => ({ text: JSON.stringify(names.filter(n => r.said.includes(n))) });
+
+/* ---- the screen ---- */
+const answer = () => ui.page.locator('.msg-assistant').last();
+const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
+const until = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
+
+// Every test starts with the settings of a new account, the privacy mask on, a local model that finds names, Claude
+// Sonnet 5 as the chat model, an empty new chat and no requests remembered. set: settings on top of that.
+async function fresh(set = {}) {
+  app.model.script(null);
+  await ui.page.keyboard.press('Escape');
+  await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(([was, more]) => {
+    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+    window.__sl.saveSettings();
+  }, [start, { mask: { on: true }, ...set }]);
+  await ui.use('local', 'local-test-model');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+}
+
+/* ---- the system text ---- */
+
+test('what Sleutel remembers is read for names before it goes to a service, once for each chat', async () => {
+  await fresh({ memory: { on: true, items: [{ id: 'm1', text: 'The user is called Sofie Janssens.', at: 1 }] } });
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  assert.match(sysOf(sent('chat')[0]), /- The user is called ⟦NAME-1⟧\./);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+  // the next message of the same chat: what is remembered has not changed, so it is not read again
+  app.model.requests.length = 0;
+  await ui.say('say: Hello again.');
+  await ui.reply(/Hello again\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Hello again.']);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+test('your own instructions and those of the project are read for names before they go to a service', async () => {
+  await fresh({ system: 'I am Sofie Janssens, a nurse in Gent.' });
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Tom Maes')(r) : null);
+  await ui.sl(() => { const sl = window.__sl; if (!sl.projects.some(p => p.id === 'care')) sl.projects.push({ id: 'care', name: 'Care', instructions: 'Write every letter on behalf of Tom Maes.' }); sl.saveProjects(); sl.app.draftProject = 'care'; });
+  await ui.say('say: Hello.');
+  await ui.reply(/Hello\./);
+  assert.equal(await ui.sl(() => window.__sl.current().projectId), 'care');
+  assert.match(sysOf(sent('chat')[0]), /I am ⟦NAME-\d⟧, a nurse in Gent\.[\s\S]*Write every letter on behalf of ⟦NAME-\d⟧\./);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+});
+
+test('the text of the canvas is read for names before it goes to a service, with a question and with a change', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : kind(r) === 'canvas' ? { text: 'Dear neighbour, thank you.' } : null);
+  await ui.say('say: Hi.');
+  await ui.reply(/Hi\./);
+  await ui.sl(() => { const sl = window.__sl, c = sl.current(); c.canvas = { open: true, title: 'Letter', kind: 'doc', versions: [{ text: 'Dear Sofie Janssens,\n\nThank you for the tulips.', at: Date.now(), note: '' }], vi: 0 }; sl.saveChats(); sl.renderAll(); });
+  app.model.requests.length = 0;
+  await ui.say('say: Is the letter polite?');
+  await ui.reply(/polite/);
+  assert.match(sysOf(sent('chat')[0]), /<canvas>\nDear ⟦NAME-1⟧,/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), [], 'the question about the canvas');
+  app.model.requests.length = 0;
+  await ui.page.fill('.cv-foot textarea', 'Make it shorter.');
+  await ui.page.press('.cv-foot textarea', 'Enter');
+  await until(() => sent('canvas').length, 'the request to change the canvas');
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), [], 'the change of the canvas');
+  await until(() => ui.sl(() => window.__sl.current().canvas.versions.length === 2), 'the changed canvas');
+});
+
+test('passages of project files longer than the local model reads at once are read for names in full', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
+  await ui.sl(async () => {
+    const sl = window.__sl;
+    if (!sl.projects.some(p => p.id === 'legal')) sl.projects.push({ id: 'legal', name: 'Legal', instructions: '' });
+    const pr = sl.projects.find(p => p.id === 'legal'), filler = 'The parties agree to the terms below and keep them in force. '.repeat(150);
+    if (!(pr.kb || []).length) await sl.kbAdd(pr, [new File([filler + '\nSigned for the buyer by Sofie Janssens.\n'], 'contract.txt', { type: 'text/plain' })]);
+    sl.saveProjects(); sl.app.draftProject = 'legal';
+  });
+  await ui.say('say: Who signed the contract?');
+  await ui.reply(/Who signed/);
+  assert.match(raw(sent('chat')[0]), /Signed for the buyer by ⟦NAME-1⟧\./);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+  assert.deepEqual((await steps()).filter(s => /project files/.test(s)), ['Used 1 passage from the project files | contract.txt']);
+});
+
+/* ---- on their own ---- */
+
+test('the description of a picture is read for names before it goes to OpenAI', async () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await fresh({ keys: { openai: 'sk-test-openai' }, imageModel: 'gpt-image-1', imageModels: ['gpt-image-1'] });
+  await ui.use('local', 'local-test-model');                     // the reply that describes the picture is written on this computer
+  const asked = [];
+  const draw = async route => { try { asked.push(route.request().postDataJSON()); } catch {} await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [{ b64_json: PNG }] }) }); };
+  await ui.page.route('**/images/generations', draw);
+  try {
+    app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : r.stream ? { text: 'Here she is.\n\n```image\nA portrait of Sofie Janssens with her dog in the garden\n```' } : null);
+    await ui.say('Draw my neighbour Sofie Janssens with her dog.');
+    await ui.reply(/Here she is/);
+    await until(() => asked.length, 'the request for the picture');
+  } finally { await ui.page.unroute('**/images/generations', draw); }
+  assert.deepEqual(asked.map(b => b.prompt), ['A portrait of ⟦NAME-1⟧ with her dog in the garden']);
+  await ui.page.locator('.vis-img').waitFor();
+});
+
+// A PNG with a text chunk in it, as a camera or a photo editor writes one ("Comment", "Author").
+const chunk = (type, data) => { const t = Buffer.from(type, 'latin1'), len = Buffer.alloc(4), crc = Buffer.alloc(4); len.writeUInt32BE(data.length); crc.writeUInt32BE(require('zlib').crc32(Buffer.concat([t, data]))); return Buffer.concat([len, t, data, crc]); };
+const withText = (png, key, text) => Buffer.concat([png.subarray(0, png.length - 12), chunk('tEXt', Buffer.from(key + '\0' + text, 'latin1')), png.subarray(png.length - 12)]);
+
+test('what a command prints is read for names before it goes to the service', { skip: process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner' }, async () => {
+  await fresh({ sandbox: { on: true, approve: 'never' } });
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  // the picture is held back from the service by the mask, but the sandbox has it, and a command reads what is in it
+  await attach('garden.png', 'image/png', withText(PNG, 'Comment', 'Photo by Sofie Janssens, Gent'));
+  await ui.say("run: tr -c '[:print:]' '\\n' < /workspace/data/garden.png | grep 'Photo by'");
+  await ui.reply(/Result:/, 90000);
+  const [, after] = sent('chat');
+  assert.match(raw(after), /Photo by ⟦NAME-1⟧, Gent/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

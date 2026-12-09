@@ -10,8 +10,8 @@ import { saveSettings } from '../core/save.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
-import { systemText } from '../chat/system.js';
-import { lookForNames, MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, scanAttachments, unmaskText, unreadForNames } from './mask.js';
+import { ownTexts, systemText } from '../chat/system.js';
+import { MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -96,32 +96,29 @@ function seatsOf(agents, sendChat, reply) {
 // Under the privacy mask the local model looks for names before anything leaves this computer. chat/send.js does that
 // when the model that writes the reply is on a service. When that model runs on this computer nothing was looked at,
 // and an agent on a service would send the names of the whole conversation as they are. Then the discussion looks,
-// once, before its first request: in every message it has not read yet, also of the earlier turns that stayed here
-// (features/mask.js lookForNames), and in the files.
+// once, before its first request: in all it has not read yet of what the agents get (features/mask.js readForNames):
+// every message, also of the earlier turns that stayed here, your own instructions, those of the project, and the files.
 async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   if (maskOn(chat, reply ? reply.provider : S.provider) || !seats.some(s => maskOn(chat, s.prov)) || !S.mask.detect || !ready('local')) return;
-  const read = [...new Set([...chat.messages, ...sendChat.messages])];
-  const st = step({ t: 'route', label: 'Masking private values', reason: unreadForNames(read).length ? 'your local model looks for names' : '' });
+  const st = step({ t: 'route', label: 'Masking private values', reason: '' });
   const before = maskCount(chat), say = t => { st.reason = t; queue(); };
-  let slow = '';
-  try { slow = await lookForNames(chat, read, signal); } catch (e) { if (e.name === 'AbortError') throw e; }
-  try {
-    await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
-    slow = (await scanAttachments(chat, signal, say)) || slow;
-  } catch (e) { if (e.name === 'AbortError') throw e; }
+  await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
+  const note = await readForNames(chat, signal, { msgs: [...new Set([...chat.messages, ...sendChat.messages])], texts: ownTexts(chat), files: true, say });
   sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); });
   const now = maskCount(chat);
   st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
-  st.reason = [now > before ? `${now - before} new` : '', slow].filter(Boolean).join(', '); st.done = true; queue();
+  st.reason = [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '); st.done = true; queue();
 }
 // What an agent on this computer said goes on to the agents of the next round and to the final answer. When one of those
-// is on a service under the mask, the local model reads it for names first, as it reads a reply written on this computer.
-async function hideSaid(chat, heard, seats, reply, more, signal) {
+// is on a service under the mask, the local model reads it for names first, as it reads a reply written on this
+// computer, and a step says so and what it could not read.
+async function hideSaid(chat, heard, seats, reply, more, step, queue, signal) {
   const onward = (more && seats.some(s => maskOn(chat, s.prov))) || maskOn(chat, reply ? reply.provider : S.provider);
-  if (!onward || !S.mask.detect || !ready('local')) return;
-  const here = heard.map((x, i) => x && PROVIDERS[seats[i].prov] && PROVIDERS[seats[i].prov].onDevice
-    ? { role: 'assistant', provider: seats[i].prov, content: [{ type: 'text', text: x.text }] } : null).filter(Boolean);
-  try { await lookForNames(chat, here, signal); } catch (e) { if (e.name === 'AbortError') throw e; }
+  const here = heard.filter((x, i) => x && PROVIDERS[seats[i].prov] && PROVIDERS[seats[i].prov].onDevice).map(x => x.text);
+  if (!onward || !here.length || !S.mask.detect || !ready('local')) return;
+  const st = step({ t: 'route', label: 'Masking private values', reason: '' });
+  const note = await readForNames(chat, signal, { texts: here, keep: false, say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in what was said' });
+  st.label = 'Looked for names in what was said'; st.reason = note; st.done = true; queue();
 }
 // Why an agent could not answer, without the advice to choose Retry: the discussion went on without it.
 const whyNot = (e, prov) => explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim().slice(0, 300);
@@ -151,7 +148,7 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
       // read is then the same however fast each service was.
       heard.forEach(x => { if (x) said.push(x); });
       if (!said.some(x => x.round === r)) break;
-      await hideSaid(chat, heard, seats, reply, r < rounds, signal);
+      await hideSaid(chat, heard, seats, reply, r < rounds, step, queue, signal);
     }
   } catch (e) {
     if (e.name === 'AbortError') mine.forEach(st => { if (!st.done) st.stopped = true; });       // stopped: the agents still at work did not answer
