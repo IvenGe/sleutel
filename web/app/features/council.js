@@ -11,7 +11,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { ownTexts, systemText } from '../chat/system.js';
-import { MASK_HINT, maskCount, maskFiles, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
+import { MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -31,6 +31,9 @@ const COUNCIL_ROLES = [
 ];
 if (!Array.isArray(S.council.agents) || S.council.agents.length < 2) S.council.agents = COUNCIL_ROLES.map(r => ({ id: uid(), ...r, model: '' }));
 const MAX_AGENTS = 5;
+// The names and roles of the agents that you wrote yourself: every agent gets them, so under the privacy mask the
+// local model reads them for names before they go out (chat/send.js, hideNames).
+export const agentTexts = () => S.council.on ? S.council.agents.slice(0, MAX_AGENTS).filter(a => !COUNCIL_ROLES.some(r => r.name === a.name && r.role === a.role)).map(a => `${a.name}\n${a.role}`) : [];
 const roundsNow = () => Math.min(3, Math.max(1, +S.council.rounds || 2));
 // "Mix AI services": the agents are spread over OpenAI, Anthropic and DeepSeek, as far as there are keys, over the
 // services set up from their card (Gemini, OpenRouter, an AI added by its address) once they are set up, and over the
@@ -97,16 +100,18 @@ function seatsOf(agents, sendChat, reply) {
 // when the model that writes the reply is on a service. When that model runs on this computer nothing was looked at,
 // and an agent on a service would send the names of the whole conversation as they are. Then the discussion looks,
 // once, before its first request: in all it has not read yet of what the agents get (features/mask.js readForNames):
-// every message, also of the earlier turns that stayed here, your own instructions, those of the project, and the files.
+// every message, also of the earlier turns that stayed here, your own instructions, those of the project and of the
+// agents, and the files.
 async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   if (maskOn(chat, reply ? reply.provider : S.provider) || !seats.some(s => maskOn(chat, s.prov)) || !S.mask.detect || !ready('local')) return;
   const st = step({ t: 'route', label: 'Masking private values', reason: '' });
-  const before = maskCount(chat), say = t => { st.reason = t; queue(); };
+  const before = maskCount(chat), say = t => { st.reason = t; queue(); }, mine = [...ownTexts(chat), ...agentTexts()];
   await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
-  const note = await readForNames(chat, signal, { msgs: [...new Set([...chat.messages, ...sendChat.messages])], texts: ownTexts(chat), files: true, say });
+  const note = await readForNames(chat, signal, { msgs: [...new Set([...chat.messages, ...sendChat.messages])], mine, files: true, say });
   sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); });
+  mine.forEach(t => maskText(chat, t));
   const now = maskCount(chat);
-  st.label = now ? `Masked ${now} private value${now === 1 ? '' : 's'}` : 'Nothing private found to mask';
+  st.label = maskLabel(now);
   st.reason = [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '); st.done = true; queue();
 }
 // What an agent on this computer said goes on to the agents of the next round and to the final answer. When one of those

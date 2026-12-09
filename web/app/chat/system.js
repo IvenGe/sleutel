@@ -12,9 +12,10 @@ const RESEARCH_HINT = 'Research mode is on. Treat this request as a research tas
 export const WANTS_FILE = /docx|word\b|pdf|pptx|powerpoint|presentat|excel|xlsx|spreadsheet|csv|\bfile|bestand|document|download|slides?\b|rapport|report/i;
 // What of the text above the person wrote themselves, or Sleutel remembered for them, one text for each fact, the
 // project and each skill. Under the privacy mask the local model reads it for names before it goes out (chat/send.js).
+// The name of the project goes out also without instructions: with the passages of its files (features/kb.js).
 export function ownTexts(chat) {
   const pr = chat && projectById(chat.projectId);
-  return [S.system, ...(memoryFacts(chat) ? S.memory.items.map(x => x.text) : []), pr && pr.instructions ? `${pr.name}\n${pr.instructions}` : '',
+  return [S.system, ...(memoryFacts(chat) ? S.memory.items.map(x => x.text) : []), pr ? [pr.name, pr.instructions].filter(Boolean).join('\n') : '',
     ...S.skills.filter(k => k.on && k.instructions.trim()).map(k => `${k.name}\n${k.instructions}`)].filter(t => t && String(t).trim());
 }
 export function systemText(chat, lean, latest) {

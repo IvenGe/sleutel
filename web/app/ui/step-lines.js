@@ -73,7 +73,7 @@ const LINES = [
   { t: 'agent', sum: agentsSum, live: agentsLive, hold: nothing, row: AGENT_ROW },
   { t: 'agent-final', sum: nothing, live: st => st.done ? '' : `Writing the final answer with ${st.model}…`, hold: nothing, lasting: true, row: FINAL_ROW },
   { t: 'route', sum: (mine, all) => mine[0].done && !all.some(x => x.t === 'agent') ? mine[0].label : '',      // which model was chosen says little once agents discussed
-    live: nothing, hold: nothing },
+    live: nothing, hold: nothing, row: { stopped: 'Stopped' } },
   { t: 'search', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}`, live: unlessDone('Searching the web…'), hold: nothing },
   { t: 'tool', sum: mine => `Used ${plural(mine.length, 'tool')}`, live: unlessDone('Using a tool…'), hold: nothing },
   { t: 'cmd', sum: commands, live: unlessDone('Running a command…'),

@@ -11,7 +11,7 @@ import { loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
 import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
-import { maskOn, maskText, readForNames } from './mask.js';
+import { cameMasked, maskOn, maskText, readForNames } from './mask.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { openKeyFor } from '../ui/settings.js';
 
@@ -155,9 +155,10 @@ async function makeImage(chat, m, key, prompt, size) {
     const model = await imageModel(), dalle = /^dall-e/i.test(model);
     const sz = /wide|landscape/.test(size) ? (dalle ? '1792x1024' : '1536x1024') : /tall|portrait/.test(size) ? (dalle ? '1024x1792' : '1024x1536') : '1024x1024';
     // Under the privacy mask the local model reads the description for names first: a reply written on this computer
-    // was not read before (features/mask.js readForNames).
+    // was not read before (features/mask.js readForNames). One in a reply that came back under the mask holds no name the
+    // mask does not know. What the local model could not read, the screen says.
     const masked = maskOn(chat, 'openai');
-    if (masked) await readForNames(chat, null, { texts: [prompt] });
+    if (masked && !cameMasked(m)) { const note = await readForNames(chat, null, { texts: [prompt] }); if (note) toast(`Privacy mask: ${note}.`); }
     const sent = masked ? maskText(chat, prompt) : prompt;
     const res = await fetch(baseOf('openai') + '/images/generations', { method: 'POST', headers: headers('openai', keyOf('openai')),
       body: JSON.stringify({ model, prompt: sent, size: sz, n: 1, ...(dalle ? { response_format: 'b64_json' } : {}) }) });

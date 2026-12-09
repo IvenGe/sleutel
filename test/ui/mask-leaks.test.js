@@ -36,14 +36,37 @@ const answer = () => ui.page.locator('.msg-assistant').last();
 const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
 async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
 const until = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
+const toast = () => ui.page.locator('#toast').textContent();
+// A request to the local model that asks for names. hold(pick) keeps the requests to a model whose body fits pick in
+// the browser until release() lets them go on.
+const forNames = b => /^List the personal names/.test(typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || '');
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+const gates = [];
+async function hold(pick) {
+  const waiting = []; let open = false;
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (open || !b || !pick(b)) return route.fallback(); waiting.push(route); };
+  await ui.page.route(MODEL, handler);
+  const gate = { count: () => waiting.length, release: async () => { open = true; for (const r of waiting.splice(0)) await r.fallback().catch(() => {}); await ui.page.unroute(MODEL, handler); } };
+  gates.push(gate); return gate;
+}
+// The same picture each time: a dot of one pixel.
+const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+// Lets OpenAI draw pictures: each request for one is kept in asked and answered with the dot.
+async function drawing(asked) {
+  const draw = async route => { try { asked.push(route.request().postDataJSON()); } catch {} await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [{ b64_json: DOT }] }) }); };
+  await ui.page.route('**/images/generations', draw);
+  return () => ui.page.unroute('**/images/generations', draw);
+}
 
 // Every test starts with the settings of a new account, the privacy mask on, a local model that finds names, Claude
 // Sonnet 5 as the chat model, an empty new chat and no requests remembered. set: settings on top of that.
 async function fresh(set = {}) {
+  for (const g of gates.splice(0)) await g.release();
   app.model.script(null);
   await ui.page.keyboard.press('Escape');
   await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
   await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(() => { document.querySelector('#toast').textContent = ''; });          // no note of an earlier test on the screen
   await ui.sl(([was, more]) => {
     const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
     for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
@@ -57,19 +80,50 @@ async function fresh(set = {}) {
 
 /* ---- the system text ---- */
 
-test('what Sleutel remembers is read for names before it goes to a service, once for each chat', async () => {
+test('what Sleutel remembers is read for names before it goes to a service, once, also when a new chat starts', async () => {
   await fresh({ memory: { on: true, items: [{ id: 'm1', text: 'The user is called Sofie Janssens.', at: 1 }] } });
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
   await ui.say('say: Hello.');
   await ui.reply(/Hello\./);
   assert.match(sysOf(sent('chat')[0]), /- The user is called ⟦NAME-1⟧\./);
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
-  // the next message of the same chat: what is remembered has not changed, so it is not read again
+  // the next message of the same chat, and the first of a new chat: what is remembered has not changed, so it is not
+  // read again, and the name in it stays hidden
   app.model.requests.length = 0;
   await ui.say('say: Hello again.');
   await ui.reply(/Hello again\./);
-  assert.deepEqual(sent('names').map(r => r.said), ['say: Hello again.']);
+  await ui.page.click('#newChat');
+  await ui.say('say: Hello from a new chat.');
+  await ui.reply(/Hello from a new chat\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Hello again.', 'say: Hello from a new chat.']);
+  assert.match(sysOf(sent('chat')[1]), /- The user is called ⟦NAME-1⟧\./);
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+test('what Sleutel remembers is not read for names again after a chat read many other texts', async () => {
+  const facts = Array.from({ length: 300 }, (_, i) => ({ id: 'm' + i, text: `The user grows vegetables in raised bed number ${i}.`, at: 1 }));
+  await fresh({ memory: { on: true, items: facts } });
+  app.model.script(r => kind(r) === 'names' ? { text: '[]' } : null);
+  await ui.say('say: Start.');
+  await ui.reply(/Start\./);
+  // a long text in the canvas: more than a hundred pieces of what the local model reads at once
+  const text = Array.from({ length: 7500 }, (_, k) => `Line ${k}: the plans for the garden of the school, with the costs of the plants.`).join('\n');
+  await ui.sl(t => { const sl = window.__sl, c = sl.current(); c.canvas = { open: true, title: 'Plan', kind: 'doc', versions: [{ text: t, at: Date.now(), note: '' }], vi: 0 }; sl.saveChats(); }, text);
+  await ui.say('say: Read the plan.');
+  await ui.reply(/Read the plan\./);
+  app.model.requests.length = 0;
+  await ui.say('say: Thanks.');
+  await ui.reply(/Thanks\./);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Thanks.']);
+});
+
+test('a name found in what Sleutel remembers is counted in the step about the mask', async () => {
+  await fresh({ memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } });
+  app.model.script(r => kind(r) === 'names' ? finds('Els Peeters')(r) : null);
+  await ui.say('say: Hello there.');
+  await ui.reply(/Hello there\./);
+  assert.match(sysOf(sent('chat')[0]), /- My sister is ⟦NAME-1⟧\./);
+  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
 });
 
 test('your own instructions and those of the project are read for names before they go to a service', async () => {
@@ -81,6 +135,22 @@ test('your own instructions and those of the project are read for names before t
   assert.equal(await ui.sl(() => window.__sl.current().projectId), 'care');
   assert.match(sysOf(sent('chat')[0]), /I am ⟦NAME-\d⟧, a nurse in Gent\.[\s\S]*Write every letter on behalf of ⟦NAME-\d⟧\./);
   assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+});
+
+test('the name of a project without instructions is read for names before it goes to a service with the passages of its files', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
+  await ui.sl(async () => {
+    const sl = window.__sl;
+    if (!sl.projects.some(p => p.id === 'dossier')) sl.projects.push({ id: 'dossier', name: 'Divorce of Sofie Janssens', instructions: '' });
+    const pr = sl.projects.find(p => p.id === 'dossier');
+    if (!(pr.kb || []).length) await sl.kbAdd(pr, [new File(['The parties agree to divide the house and the car equally.\n'], 'agreement.txt', { type: 'text/plain' })]);
+    sl.saveProjects(); sl.app.draftProject = 'dossier';
+  });
+  await ui.say('say: What does the agreement say about the house?');
+  await ui.reply(/about the house/);
+  assert.match(sysOf(sent('chat')[0]), /the files of the project "Divorce of ⟦NAME-1⟧"/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
 });
 
 test('the text of the canvas is read for names before it goes to a service, with a question and with a change', async () => {
@@ -100,6 +170,24 @@ test('the text of the canvas is read for names before it goes to a service, with
   await until(() => sent('canvas').length, 'the request to change the canvas');
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), [], 'the change of the canvas');
   await until(() => ui.sl(() => window.__sl.current().canvas.versions.length === 2), 'the changed canvas');
+});
+
+test('a canvas that the service changed under the mask is not read for names again', async () => {
+  await fresh();
+  const text = Array.from({ length: 200 }, (_, k) => `Line ${k}: the plans for the garden of the school, with the costs of the plants.`).join('\n');      // three pieces
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : kind(r) === 'canvas' ? { text: 'A shorter plan.\n' + text } : null);
+  await ui.say('say: Hi.');
+  await ui.reply(/Hi\./);
+  await ui.sl(t => { const sl = window.__sl, c = sl.current(); c.canvas = { open: true, title: 'Plan', kind: 'doc', versions: [{ text: t, at: Date.now(), note: '' }], vi: 0 }; sl.saveChats(); sl.renderAll(); }, text);
+  await ui.say('say: Is the plan clear?');
+  await ui.reply(/plan clear/);
+  await ui.page.fill('.cv-foot textarea', 'Make it shorter.');
+  await ui.page.press('.cv-foot textarea', 'Enter');
+  await until(() => ui.sl(() => window.__sl.current().canvas.versions.length === 2), 'the changed canvas');
+  app.model.requests.length = 0;
+  await ui.say('say: And now?');
+  await ui.reply(/And now\?/);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: And now?']);
 });
 
 test('passages of project files longer than the local model reads at once are read for names in full', async () => {
@@ -138,6 +226,36 @@ test('the description of a picture is read for names before it goes to OpenAI', 
   await ui.page.locator('.vis-img').waitFor();
 });
 
+test('the description of a picture that the service wrote under the mask is not read for names again', async () => {
+  await fresh({ keys: { openai: 'sk-test-openai' }, imageModel: 'gpt-image-1', imageModels: ['gpt-image-1'] });
+  const asked = [], stop = await drawing(asked);
+  try {
+    // the service only sees the placeholder, and writes it into the description of the picture
+    app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r)
+      : r.stream ? { text: `Here she is.\n\n\`\`\`image\nA portrait of ${(/⟦NAME-\d+⟧/.exec(r.said) || ['someone'])[0]} with her dog in the garden\n\`\`\`` } : null);
+    await ui.say('Draw my neighbour Sofie Janssens with her dog.');
+    await ui.reply(/Here she is/);
+    await until(() => asked.length, 'the request for the picture');
+  } finally { await stop(); }
+  assert.deepEqual(asked.map(b => b.prompt), ['A portrait of ⟦NAME-1⟧ with her dog in the garden']);
+  assert.deepEqual(sent('names').map(r => r.said), ['Draw my neighbour Sofie Janssens with her dog.']);
+});
+
+test('when the local model could not read the description of a picture, the screen says so', async () => {
+  await fresh({ keys: { openai: 'sk-test-openai' }, imageModel: 'gpt-image-1', imageModels: ['gpt-image-1'] });
+  await ui.use('local', 'local-test-model');                     // the reply that describes the picture is written on this computer
+  const asked = [], stop = await drawing(asked);
+  try {
+    app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'The model is still loading.' } }
+      : r.stream ? { text: 'Here she is.\n\n```image\nA portrait of Sofie Janssens with her dog in the garden\n```' } : null);
+    await ui.say('Draw my neighbour Sofie Janssens with her dog.');
+    await ui.reply(/Here she is/);
+    await until(() => asked.length, 'the request for the picture');
+  } finally { await stop(); }
+  await until(async () => /Privacy mask/.test(await toast()), 'the note about the mask');
+  assert.equal(await toast(), 'Privacy mask: your local model gave an error, so only the built-in patterns were used.');
+});
+
 // A PNG with a text chunk in it, as a camera or a photo editor writes one ("Comment", "Author").
 const chunk = (type, data) => { const t = Buffer.from(type, 'latin1'), len = Buffer.alloc(4), crc = Buffer.alloc(4); len.writeUInt32BE(data.length); crc.writeUInt32BE(require('zlib').crc32(Buffer.concat([t, data]))); return Buffer.concat([len, t, data, crc]); };
 const withText = (png, key, text) => Buffer.concat([png.subarray(0, png.length - 12), chunk('tEXt', Buffer.from(key + '\0' + text, 'latin1')), png.subarray(png.length - 12)]);
@@ -153,6 +271,18 @@ test('what a command prints is read for names before it goes to the service', { 
   const [, after] = sent('chat');
   assert.match(raw(after), /Photo by ⟦NAME-1⟧, Gent/);
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+test('while the local model reads what a command printed, a step says so', { skip: process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner' }, async () => {
+  await fresh({ sandbox: { on: true, approve: 'never' } });
+  app.model.script(r => kind(r) === 'names' ? { text: '[]' } : null);
+  const reading = await hold(b => forNames(b) && /--- stdout ---/.test(JSON.stringify(b)));
+  await ui.say("run: echo 'hello from the box'");
+  await until(() => reading.count() > 0, 'the local model reading what the command printed', 90000);
+  await until(async () => (await steps()).includes('Masking private values | your local model looks for names in what the command printed'), 'the step while it reads');
+  await reading.release();
+  await ui.reply(/Result:/, 90000);
+  assert.deepEqual((await steps()).filter(s => /command printed/.test(s)), ['Looked for names in what the command printed']);
 });
 
 /* ---- a branch ---- */

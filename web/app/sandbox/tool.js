@@ -9,7 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
-import { maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
+import { maskCount, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
 import { envById, envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
@@ -173,13 +173,17 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   delete st.wait;
   if (r.box) msg.sandboxBox = r.box;
   // Under the privacy mask, what goes back to the service is read for names by the local model first, as a message is
-  // (features/mask.js readForNames): a command can print what is in a file the mask held back. The step of the command
-  // says what was not read.
+  // (features/mask.js readForNames): a command can print what is in a file the mask held back. While it reads, a step
+  // says so; after, what it masked and what it could not read. Without that reading the step of the command says the latter.
   const masked = async t => {
     if (!maskOn(chat, prov)) return t;
-    const note = await readForNames(chat, signal, { texts: [t], keep: false });
-    if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
-    return maskText(chat, t);
+    let rs = null;
+    const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
+    const note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' });
+    const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
+    if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
+    else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
+    return out;
   };
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';

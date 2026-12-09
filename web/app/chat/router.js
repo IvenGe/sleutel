@@ -69,8 +69,13 @@ export async function shortenHistory(chat, history, signal) {
   }
   if (notes.length > full.length * 0.8) return null;                                  // the summary saved nothing
   const head = `Notes on our conversation so far (shortened to save tokens):\n${notes}`;
+  // The last reply goes as it is, and what the privacy mask knows of it goes with it: who wrote it, whether it came back
+  // under the mask, and the mark of what the local model read of it (features/mask.js), so that it is not read for names
+  // again.
+  const copy = kept && { role: 'assistant', content: [{ type: 'text', text: answerOf(kept) }] };
+  if (copy) ['provider', 'masked', 'namesRead', 'steps'].forEach(k => { if (kept[k] !== undefined) copy[k] = kept[k]; });
   const messages = kept
-    ? [{ role: 'user', content: [{ type: 'text', text: head }] }, { role: 'assistant', content: [{ type: 'text', text: answerOf(kept) }] }, latest]
+    ? [{ role: 'user', content: [{ type: 'text', text: head }] }, copy, latest]
     : [{ role: 'user', content: [...latest.content.filter(b => b.fileName), { type: 'text', text: `${head}\n\nMy message now:\n${text}` }] }];
   const keptText = kept ? answerOf(kept) : '';
   return { messages, before: roughTokens(full + keptText + text), after: roughTokens(notes + keptText + text) };

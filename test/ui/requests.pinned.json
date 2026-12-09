@@ -4239,7 +4239,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [{"role":"system","content":"«text 678b126c3d»"},{"role":"user","content":"say: Jan Peeters of Numonix (jan@example.com) wrote this."}]
   }
  },
@@ -4250,7 +4250,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [
     {"role":"system","content":"«text 678b126c3d»"},
     {"role":"user","content":"<file name=\"team.txt\">\nContact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n\n</file>"}
@@ -4303,7 +4303,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [{"role":"system","content":"«text 678b126c3d»"},{"role":"user","content":"say: Thank Jan Peeters for me."}]
   }
  },
@@ -4340,7 +4340,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [{"role":"system","content":"«text 678b126c3d»"},{"role":"user","content":"say: Jan Peeters of Numonix (jan@example.com) wrote this."}]
   }
  },
@@ -4351,7 +4351,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [
     {"role":"system","content":"«text 678b126c3d»"},
     {"role":"user","content":"<file name=\"team.txt\">\nContact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n\n</file>"}
@@ -4405,7 +4405,7 @@
    "model": "local-test-model",
    "stream": false,
    "temperature": 0,
-   "max_tokens": 400,
+   "max_tokens": 3000,
    "messages": [{"role":"system","content":"«text 678b126c3d»"},{"role":"user","content":"say: Thank Jan Peeters for me."}]
   }
  },

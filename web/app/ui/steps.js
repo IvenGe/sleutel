@@ -72,7 +72,7 @@ function drawFinal(st, { isLive, stopped }) {
 const KINDS = [
   { t: 'agent', parallel: true, stop: true, draw: drawAgent },
   { t: 'agent-final', parallel: true, stop: true, draw: drawFinal },
-  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '' }) },
+  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '', state: st.stopped ? 'stopped' : '', says: st.stopped ? rowWords('route').stopped : '' }) },     // a step that was at work when the reply was stopped says so
   { t: 'search', draw: drawSearch },
   { t: 'tool', draw: drawTool },
   { t: 'cmd', draw: drawCommand },
