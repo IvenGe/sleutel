@@ -51,8 +51,11 @@ const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
 // is shared. Those decide what a command can do, so the question says them.
 const runsIn = e => `Runs in “${envName(e)}”: ${NET_TEXT[envNet(e)]} · `
   + (e && e.scope === 'shared' ? 'one workspace for all chats.' : 'a sandbox for this chat.');
+// The environment a question is about, as the settings hold it now: they come back from the server as objects of their
+// own after every change that went up, so the object kept with the step is found again by its id.
+const envNow = e => e && (envById(e.id) || e);
 // An environment deleted while its question waits is not made again for this command: the line says so, and Run refuses.
-const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so this command cannot run there.` : runsIn(e);
+const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so this command cannot run there.` : runsIn(envNow(e));
 // The question under a command that waits. Its line names the environment the command was asked for, which sandboxTool
 // keeps with the step in memory (uiOf(st).env, never stored): Run sends the command there, also when another one is
 // picked for the chat while the question waits. What that environment reaches can still change meanwhile (Settings turns
@@ -116,7 +119,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
   const command = unmaskText(chat, String(c.input.command || '')); st.command = command; queue();
   if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
-  const e = envOfChat(chat);
+  let e = envOfChat(chat);
   if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
   // Never fall back to the default sandbox without saying so: it may reach more than the environment did.
   const refuse = (short, long) => { Object.assign(st, { error: short, done: true }); queue(); return `The command was not run: ${long}`; };
@@ -140,6 +143,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     if (answer === 'all') sbxAllow.add(msg);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
     if (e && !envById(e.id)) return refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
+    e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
   }
   // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again.

@@ -107,6 +107,8 @@ function envPart() {
       menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(null) },
         { label: S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', run: toggleInternet }] },
     ...envs.map(e => ({ key: 'env:' + e.id, name: envName(e), detail: envSummary(e) + asks(e), actions: [use(e.id)],
+      // The terminal and the editor find the environment by its id when the line is chosen: the settings come back from
+      // the server as objects of their own, and this list is not drawn again while the focus is in it.
       menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(e) }, { label: 'Edit', dialog: true, run: () => editEnv(e) }] })),
   ];
   const list = settingList({ id: 'sbxEnvs', columns: ['Environment'], rows, search: 'Search environments' });
@@ -256,14 +258,18 @@ function serverFold(info, body, opened) {
   const fold = moreFold(box, 'About this server'); fold.open = warns || !!opened;
   return fold;
 }
+// A panel that waits for the server is filled with the answer only while it still shows its 'Loading…': closed in the
+// meantime, or showing something else by then (the terminal, say), it stays as the person left it.
+function stillShown() { const asked = $('pnBody').firstChild; return () => !!asked && asked.isConnected && $('panel').open; }
 function openSetupLog(s) {
   const show = (text, state) => openPanel('Setup log', b => {
     const p = el('p', 'pn-note'); p.textContent = state; b.appendChild(p);
     if (text) { const pre = el('pre', 'pn-log'); pre.textContent = text; b.appendChild(pre); requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; }); }
   });
   show('', 'Loading…');
-  sbxCall('log', { box: s.box }).then(j => show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
-    err => show('', err.message || 'The server could not be reached.'));
+  const still = stillShown();
+  sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
+    err => still() && show('', err.message || 'The server could not be reached.'));
 }
 async function openSandboxLog() {
   const fill = (j, problem) => openPanel('Sandbox activity', b => {
@@ -279,8 +285,11 @@ async function openSandboxLog() {
     });
     const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch { toast('The server could not be reached.'); } openSandboxLog(); })); b.appendChild(foot);
   });
+  const problem = 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.';
   fill(null);
-  try { fill(await SYNC.api('GET', '/sandbox/audit')); } catch { fill(null, 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.'); }
+  const still = stillShown(), j = await SYNC.api('GET', '/sandbox/audit').catch(() => null);
+  if (!still()) return;
+  try { fill(j, j ? '' : problem); } catch { fill(null, problem); }
 }
 
 /* ---- Settings › Tools › Computer ---- */

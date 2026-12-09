@@ -825,6 +825,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 #setServices .svc-form > .btn{justify-self:start}
 .key-status > .btn + .btn{margin-left:6px}
 @media (max-width:560px){#setServices .svc-form{grid-template-columns:1fr}}
+/* On a touch screen a model chip is as high as the other touch targets, and its × as wide as it is high. */
+@media (pointer:coarse){#setMine .svc-chip{height:var(--h-s);border-radius:20px} #setMine .svc-chip button{width:40px;height:40px;margin:-1px -4px -1px 0}}
 
 
 /* ==== computer ==== */
@@ -852,6 +854,11 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   #setSandbox .set-row-ctl > .select-wrap select{width:100%}
 }
 #setSandbox .set-row-ctl > .select-wrap select{text-overflow:ellipsis}
+/* On a touch screen the buttons of a row and the folds of the page are as high as the other touch targets of Settings. */
+@media (pointer:coarse){
+  :is(#setSandbox,#setAgents) .pn-acts .btn{height:var(--h-s)}
+  #setSandbox .set-more > summary{display:flex;align-items:center;min-height:40px}
+}
 
 /* ==== multi-agent ==== */
 /* The colour of each agent of a discussion, the same in the steps of a reply, the + menu and Settings. */
@@ -869,6 +876,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .step.is-bad .step-state{color:var(--danger)}
 .step.is-live .step-state{color:var(--text)}
 .steps-head .step-stop{flex:none;height:auto;margin-left:auto;padding:0 4px;font-size:13px}
+/* On a touch screen Stop is a target as high as the other buttons, so that a tap beside it does not fold the box while
+   the discussion goes on; it lies over the padding of its line, which keeps its height. */
+@media (pointer:coarse){.steps-head .step-stop{min-height:var(--h-s);margin-block:-10px;padding:0 12px}}
 /* The line above a discussion says who is still at work and for how long, and later how it went: it wraps rather
    than cut that off on a narrow screen. */
 .steps-head.is-discussion .step-label{white-space:normal}
@@ -879,6 +889,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 #setCouncil .pn-col select{min-width:0;max-width:100%}
 /* The services of the mix: a switch and a model each, the same width, so the switches stand in one line. */
 #setCouncil select[id^='councilSvcModel-']{width:232px}
+/* On a touch screen each choice of the number of rounds is as wide and as high as the other touch targets, not as its
+   figure and the 36px of a segmented control. */
+@media (pointer:coarse){#setCouncil .seg-btn{min-width:40px;min-height:var(--h-s);justify-content:center}}
 /* On a phone the model and its place go on a line of their own under the name, also for the final answer. */
 @media (max-width:560px){
   .step.is-agent > .step-row,.step-row:has(> .step-state){flex-wrap:wrap;row-gap:0}
@@ -1087,6 +1100,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 </dialog>
 
 <div class="toast" id="toast" role="status"></div>
+<!-- What a screen reader is told of a discussion between agents as it goes on (ui/steps.js): a line of its own, outside
+     the thread, which is drawn anew with every word of a reply. -->
+<p class="sr" id="replyNews" role="status"></p>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/4.3.0/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js"></script>

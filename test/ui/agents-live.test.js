@@ -9,10 +9,10 @@ const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
 
 let app, ui, start;
+// The tab says it is in the background, so that the page does not swap its settings for the server's copy halfway.
+const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
 before(async () => {
   app = await stack(); ui = await open(app);
-  // The tab says it is in the background, so that the page does not swap its settings for the server's copy halfway.
-  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
   await ui.ctx.addInitScript(background); await ui.sl(background);
   await ui.use('anthropic', 'claude-sonnet-5');
   start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
@@ -44,6 +44,17 @@ const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r
 const states = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => (r.querySelector('.step-state') || {}).textContent || ''));
 const rounds = () => answer().locator('.step-round').allTextContents();
 const head = () => answer().locator('.steps-head .step-label').textContent();
+// What a screen reader gets for an element of the last answer (a CSS selector within it): its role and its name, from
+// the accessibility tree of the browser.
+async function heard(within, p = ui.page) {
+  const cdp = await p.context().newCDPSession(p);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
+    const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '.msg-assistant ' + within });
+    const [n] = (await cdp.send('Accessibility.getPartialAXTree', { nodeId: nodeIds[nodeIds.length - 1], fetchRelatives: false })).nodes;
+    return { role: n.role ? n.role.value : '', name: n.name ? n.name.value : '' };
+  } finally { await cdp.detach().catch(() => {}); }
+}
 async function confirm(yes) {
   await ui.page.locator('#confirm[open]').waitFor();
   const asked = [await ui.page.locator('#cfTitle').innerText(), await ui.page.locator('#cfText').innerText(), await ui.page.locator('#cfYes').innerText()];
@@ -53,21 +64,27 @@ async function confirm(yes) {
 
 /* ---- waiting, holding back ---- */
 const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
-// hold(pick) keeps every request to a model whose body fits pick in the browser, until release() lets them go on;
-// drop() throws away what the page itself gave up on (a reply that was stopped).
+// hold(pick) keeps every request to a model whose body fits pick in the browser (in tab p, the first one unless said),
+// until release() lets them go on; drop() throws away what the page itself gave up on (a reply that was stopped).
 const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
 const gates = [];
-async function hold(pick) {
+async function hold(pick, p = ui.page) {
   const waiting = []; let opened = false;
   const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (opened || !b || !pick(b)) return route.fallback(); waiting.push(route); };
-  await ui.page.route(MODEL, handler);
-  const end = how => async () => { opened = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await ui.page.unroute(MODEL, handler); };
+  await p.route(MODEL, handler);
+  const end = how => async () => { opened = true; for (const r of waiting.splice(0)) await r[how]().catch(() => {}); await p.unroute(MODEL, handler).catch(() => {}); };
   const gate = { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
   gates.push(gate); return gate;
 }
 // The request of these agents (a name, or names as 'Analyst|Pragmatist') in this round.
 const agentIn = (who, round) => b => { const sys = bodySys(b), later = /This is round (\d) of \d/.exec(sys); return new RegExp(`You are "(${who})"`).test(sys) && (later ? +later[1] : 1) === round; };
 
+// The settings of a new account in tab t, with more settings over them.
+const settle = (t, more) => t.sl(([was, more]) => {
+  const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+  for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+  window.__sl.saveSettings(); window.__sl.renderModes();
+}, [start, more]);
 // Every test starts with nothing running, the settings of a new account with Claude Sonnet 5 as the chat model, an
 // empty new chat and no requests remembered. local: a model on this computer is connected too. set: more settings.
 async function fresh({ local = false, set = {} } = {}) {
@@ -77,11 +94,7 @@ async function fresh({ local = false, set = {} } = {}) {
   await ui.sl(() => { const d = document.getElementById('settings'); if (d.open) document.getElementById('setClose').click(); });
   await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
   await ui.page.waitForSelector('#send[aria-label="Send message"]');
-  await ui.sl(([was, more]) => {
-    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
-    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
-    window.__sl.saveSettings(); window.__sl.renderModes();
-  }, [start, set]);
+  await settle(ui, set);
   if (local) await ui.use('local', 'local-test-model');
   await ui.use('anthropic', 'claude-sonnet-5');
   await ui.page.click('#newChat');
@@ -235,6 +248,128 @@ test('Stop in the head works when it is held down a moment, with the mouse or wi
     await ui.page.setViewportSize({ width: 1280, height: 900 });
     if (await ui.page.evaluate(() => document.getElementById('app').classList.contains('side-closed'))) await ui.page.click('#openSide');
   }
+});
+
+test('while a command of the final answer waits for an OK, the row of the final answer says it waits too', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 }, sandbox: { on: true, approve: 'always' } } });
+  app.model.script(r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : null);      // the model of the final answer asks to run it
+  await ui.say('run: echo hi');
+  await answer().locator('.cmd-ask').waitFor();
+  assert.match(await head(), /^Waiting for your OK… \d:\d\d$/);
+  assert.deepEqual((await steps()).slice(-2), ['Final answer | Claude Sonnet 5 · Anthropic', 'Wants to run a command | echo hi']);
+  assert.deepEqual((await states()).slice(-2), ['Waiting…', ''], 'not Writing… under Waiting for your OK…');
+  await answer().locator('.steps-head .step-stop').click();
+  await ui.reply(/You stopped this reply/);
+  assert.deepEqual((await states()).slice(-2), ['Stopped', '']);
+});
+
+test('a screen reader is told who is answering, each round and how the discussion ended, in a status line outside the thread', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  // The line is not in the thread, which is drawn anew with every word of a reply; each text it is given is recorded.
+  assert.deepEqual(await ui.sl(() => { const l = document.getElementById('replyNews'); return l && [l.getAttribute('role'), document.getElementById('thread').contains(l)]; }), ['status', false]);
+  await ui.sl(() => {
+    window.told = [];
+    new MutationObserver(rs => rs.forEach(r => r.addedNodes.forEach(n => window.told.push(n.textContent)))).observe(document.getElementById('replyNews'), { childList: true });
+  });
+  const told = () => ui.page.evaluate(() => window.told.slice());
+  const critic = await hold(agentIn('Critic', 1)), others = await hold(agentIn('Analyst|Pragmatist', 1)), critic2 = await hold(agentIn('Critic', 2));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => critic.count() === 1 && others.count() === 2, 'the three agents of round 1');
+  // the clock of the line above the steps is for the eyes only: it counts every second
+  assert.equal(await answer().locator('.steps-head .is-timed').getAttribute('aria-hidden'), 'true');
+  const news = (text, what) => until(async () => (await told()).includes(text), what);
+  await others.release();
+  await news('Round 1 of 2 · Critic is still answering…', 'the news that the Critic is the last one of round 1');
+  await critic.release();
+  await news('Round 2 of 2 · Critic is still answering…', 'the news that the Critic is the last one of round 2');
+  await critic2.release();
+  await until(() => final.count() === 1, 'the final answer');
+  await final.release();
+  await ui.reply(/The final answer\./);
+  await until(async () => (await told()).pop() === '3 agents discussed in 2 rounds', 'the news of the end');
+  const all = await told(), at = t => all.indexOf(t);
+  assert.equal(all[0], 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…');
+  assert.ok(at('Round 1 of 2 · Critic is still answering…') < at('Round 2 of 2 · Critic is still answering…'), JSON.stringify(all));
+  assert.deepEqual(all.slice(-2), ['Writing the final answer with Claude Sonnet 5…', '3 agents discussed in 2 rounds']);
+  assert.deepEqual(all.filter((t, i) => t === all[i - 1]), [], 'each news is told once');
+  assert.deepEqual(all.filter(t => /\d:\d\d|Stop/.test(t)), [], 'neither the clock nor Stop');
+  // the thread drawn again later tells nothing more
+  await ui.sl(() => window.__sl.renderAll());
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal((await told()).length, all.length);
+});
+
+test('the line above a discussion is named by its words alone, and Stop in it stays a button of its own', async () => {
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  app.model.script(panelists);
+  const gate = await hold(agentIn('Analyst|Critic|Pragmatist', 1));
+  await ui.say('Should we move the office?');
+  await until(() => gate.count() === 3, 'the three agents of round 1');
+  assert.match(await head(), /^Round 1 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
+  assert.equal((await heard('summary.steps-head')).name, 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…', 'without the clock, and without Stop');
+  assert.deepEqual(await heard('.steps-head .step-stop'), { role: 'button', name: 'Stop' });
+  await gate.release();
+  await ui.reply(/The final answer\./);
+  assert.equal((await heard('summary.steps-head')).name, '3 agents discussed in 2 rounds');
+});
+
+test('a Stop that has the focus when the discussion ends by itself gives the focus to the message box', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  await ui.say('Should we move the office?');
+  await until(() => final.count() === 1, 'the final answer');
+  await answer().locator('.steps-head .step-stop').focus();
+  await final.release();
+  await ui.reply(/The final answer\./);
+  assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
+});
+
+test('Esc on Stop stops the discussion, as its title says, and the focus goes to the message box', async () => {
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  app.model.script(panelists);
+  const gate = await hold(agentIn('Critic', 1));
+  await ui.say('Should we move the office?');
+  await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic to be the last one at work');
+  const stop = answer().locator('.steps-head .step-stop');
+  assert.equal(await stop.getAttribute('title'), 'Stop this reply (Esc)');
+  await stop.focus();
+  await ui.page.keyboard.press('Escape');
+  await ui.reply(/You stopped this reply/, 5000);
+  await gate.drop();
+  assert.deepEqual(await states(), ['Answered', 'Stopped', 'Answered']);
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
+});
+
+test('on a touch screen Stop in the line above a discussion and the rounds of Settings › Modes are 40px touch targets', async () => {
+  await fresh();
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await phone.sl(background);
+    await settle(phone, { council: { on: true, rounds: 1 } });
+    await phone.use('anthropic', 'claude-sonnet-5');
+    app.model.script(panelists);
+    const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)), p);
+    await phone.say('Should we move the office?');
+    await until(() => final.count() === 1, 'the final answer');
+    const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = line.locator('.step-stop');
+    const s = await stop.boundingBox(), h = await line.boundingBox();
+    assert.ok(s.width >= 40 && s.height >= 40, `Stop is ${s.width}x${s.height}`);
+    assert.ok(s.y >= h.y - 0.5 && s.y + s.height <= h.y + h.height + 0.5, `Stop stays in its line: ${JSON.stringify([s, h])}`);
+    // a tap on it stops the reply
+    await stop.tap();
+    await phone.reply(/You stopped this reply/, 10000);
+    await final.drop();
+    // the number of rounds, in Settings › Modes › Multi-agent
+    await phone.sl(() => window.__sl.openSettingsTab('modes'));
+    const rounds = await p.$$eval('#councilRounds .seg-btn', b => b.map(x => { const r = x.getBoundingClientRect(); return `${x.textContent}: ${Math.round(r.width)}x${Math.round(r.height)}`; }));
+    assert.equal(rounds.length, 3);
+    assert.deepEqual(rounds.filter(r => /: (\d+)x(\d+)$/.exec(r).slice(1).some(n => +n < 40)), []);
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await phone.close(); }
 });
 
 test('a local model can be chosen for an agent, and with Mix it joins only when switched on', async () => {

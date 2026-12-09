@@ -57,7 +57,7 @@ const AGENT_ROW = {
   answering: 'Answering…', answered: 'Answered', failed: 'Could not answer', stopped: 'Stopped', note: failedNote,
   round: (r, here) => `Round ${r} · ${here.filter(answered).length} of ${here.length} answered`,
 };
-const FINAL_ROW = { label: 'Final answer', writing: 'Writing…', stopped: 'Stopped' };
+const FINAL_ROW = { label: 'Final answer', writing: 'Writing…', waiting: 'Waiting…', stopped: 'Stopped' };
 
 // What each kind of step has to say in that line. To add a kind of step, add a line here (and one in ui/steps.js,
 // for how it is drawn); nothing below this table names a kind. Every kind has all three, and '' means nothing to say:
@@ -81,6 +81,8 @@ const LINES = [
   { t: 'think', sum: () => 'Thought it through', live: unlessDone('Thinking…'), hold: nothing },
 ];
 const ofKind = (steps, k) => steps.filter(x => x.t === k.t);
+// Whether a step keeps the whole reply waiting (for an OK, for its environment): the final answer then waits as well.
+export const holding = steps => LINES.some(k => !!k.hold(ofKind(steps, k)));
 // A finished reply: what was done, with a capital for the first part only.
 export function summary(steps) {
   const parts = LINES.map(k => { const mine = ofKind(steps, k); return mine.length ? k.sum(mine, steps) : ''; }).filter(Boolean);

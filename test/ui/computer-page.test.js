@@ -6,7 +6,7 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/computer-page.test.js
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
 // The sandbox computer as the server describes it: what it offers, its limits, and the sandboxes of this person.
@@ -382,6 +382,61 @@ test('Running now keeps its list while the page is drawn again with Settings ope
   }
 });
 
+test('a log whose answer comes late stays closed when it was closed, and leaves the terminal opened in its place alone', async () => {
+  // The server answers the log once release() is called; answered: that answer is in the page.
+  let release = () => {}, answered = Promise.resolve();
+  const hold = async (path, answer) => {
+    const held = new Promise(r => { release = r; });
+    await page.unroute(path);
+    await page.route(path, async r => { await held; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) }); });
+    answered = page.waitForResponse(r => r.url().includes(path.replace('**', '')));
+  };
+  const panel = () => page.evaluate(() => ({ open: document.getElementById('panel').open, title: document.getElementById('pnTitle').textContent }));
+  const input = '#panel .term-in input';
+  try {
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+    await computer();
+    // Activity log, closed before the server answered.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    assert.deepEqual(await panel(), { open: true, title: 'Sandbox activity' });
+    assert.equal(await page.locator('#pnBody .pn-note').innerText(), 'Loading…');
+    await page.keyboard.press('Escape');
+    release(); await answered; await sleep(300);
+    assert.deepEqual(await panel(), { open: false, title: 'Sandbox activity' });
+    // The setup log of a sandbox, the same.
+    await hold('**/api/sandbox/log', { log: 'set up\n', state: 'done' });
+    await option('Default · sandbox of one chat', 'Setup log');
+    assert.deepEqual(await panel(), { open: true, title: 'Setup log' });
+    await page.keyboard.press('Escape');
+    release(); await answered; await sleep(300);
+    assert.equal((await panel()).open, false);
+    // Activity log closed, and the terminal in its place before the answer: the terminal keeps what was typed and the focus.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    await page.keyboard.press('Escape');
+    await option('Default', 'Terminal');
+    await page.fill(input, 'echo typed before the log answered');
+    release(); await answered; await sleep(300);
+    assert.deepEqual(await panel(), { open: true, title: 'Terminal · Default' });
+    assert.equal(await page.inputValue(input), 'echo typed before the log answered');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true);
+    await page.click('#pnClose');
+    // A log that is still open when the answer comes shows it.
+    await hold('**/api/sandbox/audit', { entries: [], text: true });
+    await button('Activity log', running()).click();
+    release(); await answered;
+    await page.locator('#pnBody .pn-note', { hasText: 'Nothing yet.' }).waitFor();
+    assert.deepEqual(await panel(), { open: true, title: 'Sandbox activity' });
+    await page.click('#pnClose');
+  } finally {
+    release();
+    await page.unroute('**/api/sandbox/audit'); await page.unroute('**/api/sandbox/log');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
 test('the terminal of a sandbox of its own says it counts as one of the 3, and its sandbox is listed as the terminal sandbox', async () => {
   await page.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ box: 'sbx-own-terminal', stdout: 'hi\n', stderr: '', exit: 0 }) }));
   try {
@@ -442,6 +497,26 @@ test('on a phone the page does not scroll sideways, and a row of these lists tak
     await closeSettings();
     await page.setViewportSize({ width: 1280, height: 900 });
   }
+});
+
+test('on a touch screen Use for new chats and the folds of the page are 40px high, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, locale: 'en-US' } }), p = phone.page;
+  try {
+    await p.route('**/api/sandbox/status', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...OFFERS, sandboxes: [] }) }));
+    // An environment that is not the one new chats start in, on this device only: its row offers Use for new chats.
+    await phone.sl(() => { const s = window.__sl.S.sandbox; s.envs = [...(s.envs || []), { id: 'etouch', name: 'Touch', image: 'base' }]; });
+    await phone.sl(() => window.__sl.openSettingsTab('computer'));
+    await p.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]'); return !!s && !s.querySelector('.sbx-running[aria-busy]') && !/Loading…/.test(s.innerText); }, null, { timeout: 20000, polling: 50 });
+    const heights = sel => p.$$eval(sel, l => l.filter(x => x.getClientRects().length > 0).map(x => [x.textContent.trim(), Math.round(x.getBoundingClientRect().height)]));
+    const use = await heights('#setSandbox .pn-row[data-key="env:etouch"] .pn-acts .btn');
+    assert.deepEqual(use.map(([t]) => t), ['Use for new chats']);
+    assert.deepEqual(use.filter(([, h]) => h < 40), []);
+    const folds = await heights('#setSandbox .set-more > summary');
+    assert.deepEqual(folds.map(([t]) => t).sort(), ['About this server', 'More about this']);
+    assert.deepEqual(folds.filter(([, h]) => h < 40), []);
+    await p.locator('#setSandbox .set-more > summary', { hasText: 'More about this' }).tap();
+    assert.equal(await p.locator('#setSandbox .set-more', { hasText: 'More about this' }).evaluate(d => d.open), true);
+  } finally { await phone.close(); }
 });
 
 test('the index of the page still leads to its sections after the page was drawn again', async () => {

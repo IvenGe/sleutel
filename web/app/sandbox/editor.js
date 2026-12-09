@@ -4,7 +4,7 @@ import { S } from '../core/settings.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { copyText } from '../files/save.js';
 import {
-  cleanHost, envName, envPkgs, envsChanged, exportEnv, freeEnvName, HOST_RULE, importEnv, PKG_EXAMPLE, PKG_KINDS, PKG_RULE, sbxEnvs, WORKDIR_RULE
+  cleanHost, envById, envName, envPkgs, envsChanged, exportEnv, freeEnvName, HOST_RULE, importEnv, PKG_EXAMPLE, PKG_KINDS, PKG_RULE, sbxEnvs, WORKDIR_RULE
 } from './envs.js';
 import { imageTitle, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { openTerminal } from './terminal.js';
@@ -17,6 +17,11 @@ export async function editEnv(e, preset, title) {
   const info = await sbxLoad();
   if (!info) { toast('The server could not be reached.'); return; }
   if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
+  // The settings come back from the server as objects of their own after every change that went up. So the environment
+  // is found again by its id, now and whenever the editor acts on it: the row it was opened from may have been drawn
+  // before that, and the editor may stay open across it. null: deleted meanwhile.
+  const now = () => e && envById(e.id), gone = 'This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.';
+  if (e) e = now() || e;
   const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n), canPkgs = sbxHas('packages'), canDir = sbxHas('workdir'), maxPkgs = cap.packages || 40;
   const forForm = x => ({ ...x, hosts: (x.hosts || []).join('\n'), vars: Object.entries(x.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: x.storage === 'disk' ? 'disk' : 'ram',
     ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '' });
@@ -70,26 +75,33 @@ export async function editEnv(e, preset, title) {
           help: 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.' },
       ] },
     ],
-    // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so.
+    // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so. Terminal
+    // of one that was deleted meanwhile says that, as Save does, and the editor stays open for Copy as JSON.
     actionsAt: 'top',
     actions: e ? [
       ['Duplicate', (close, ed) => {
         if (ed.changed()) { ed.say('Save your changes first.'); return; }
-        const copy = { ...JSON.parse(JSON.stringify(e)), id: 'e' + uid(), name: freeEnvName(envName(e) + ' copy') }; S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`);
+        const saved = now() || e, copy = { ...JSON.parse(JSON.stringify(saved)), id: 'e' + uid(), name: freeEnvName(envName(saved) + ' copy') };
+        S.sandbox.envs.push(copy); close(); envsChanged(); toast(`“${copy.name}” was added, with a workspace of its own`);
       }],
-      ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
-      ['Terminal', (close, ed) => { if (ed.changed()) { ed.say('Save your changes first.'); return; } close(); openTerminal(e); }],
+      ['Copy as JSON', async () => { await copyText(JSON.stringify(exportEnv(now() || e), null, 2)); toast('Copied as it was last saved. Use “Import” to add it somewhere else.'); }],
+      ['Terminal', (close, ed) => {
+        if (ed.changed()) { ed.say('Save your changes first.'); return; }
+        if (!now()) { ed.say(gone); return; }
+        close(); openTerminal(now());
+      }],
     ] : null,
     // Cancel at the question keeps the editor open, with what was typed in it.
     onDelete: e ? async () => {
-      if (!(await confirmDialog(`Delete “${envName(e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return false;
-      S.sandbox.envs = sbxEnvs().filter(x => x !== e); if (S.sandbox.env === e.id) S.sandbox.env = '';
+      if (!(await confirmDialog(`Delete “${envName(now() || e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return false;
+      S.sandbox.envs = sbxEnvs().filter(x => x.id !== e.id); if (S.sandbox.env === e.id) S.sandbox.env = '';
       envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => refreshPart('setSandbox'));      // the list again, without its sandboxes
       toast('Environment deleted');
     } : null,
     onSave: v => {
+      if (e && !now()) return gone;
       if (!v.name) return ['name', 'Give the environment a name.'];
-      if (sbxEnvs().some(x => x !== e && envName(x).toLowerCase() === v.name.toLowerCase())) return ['name', 'Another environment already has this name.'];
+      if (sbxEnvs().some(x => (!e || x.id !== e.id) && envName(x).toLowerCase() === v.name.toLowerCase())) return ['name', 'Another environment already has this name.'];
       if (!info.images.some(i => i.key === v.image) && !(e && (e.image || 'base') === v.image)) return ['image', 'Pick an image that is installed on this server.'];
       const pk = {};
       for (const [k, kind] of PKG_KINDS) {
@@ -118,7 +130,7 @@ export async function editEnv(e, preset, title) {
       const out = { name: v.name.slice(0, 60), image: v.image, ...pk, workdir: workdir === '/workspace' ? '' : workdir, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
         memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
         setup: v.setup, start: v.start, vars, approve: askText[v.approve] ? v.approve : '', notes: v.notes.slice(0, 4000) };
-      if (e) Object.assign(e, out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
+      if (e) Object.assign(now(), out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
       envsChanged(); toast(envPkgs(out) ? 'Environment saved. Its extra packages are installed when the first command runs.' : 'Environment saved');
     } });
 }

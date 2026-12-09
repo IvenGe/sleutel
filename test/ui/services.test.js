@@ -528,6 +528,22 @@ test('an edit of an added AI that ends while its save asks the service changes n
   }
 });
 
+test('on a touch screen the × of a model of OpenRouter is a 40px touch target, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await p.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));      // as in the first tab: nothing runs on this computer
+    // OpenRouter with two models, on this device only: each has its ×.
+    await phone.sl(() => { const S = window.__sl.S; S.keys.openrouter = 'sk-or-test';
+      S.models.openrouter = [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' }, { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro' }]; });
+    await phone.sl(() => window.__sl.openSettingsTab('models'));
+    const x = p.locator('#setMine [data-svc="openrouter"] .svc-chip button');
+    await x.first().waitFor();
+    const boxes = await x.evaluateAll(l => l.map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label'), Math.round(r.width), Math.round(r.height)]; }));
+    assert.deepEqual(boxes.map(([name]) => name), ['Take Kimi K3.1 Pro out of the menu', 'Take DeepSeek V4 Pro out of the menu']);
+    assert.deepEqual(boxes.filter(([, w, h]) => w < 40 || h < 40), []);
+  } finally { await phone.close(); }
+});
+
 // The browser itself logs every request that fails: the keys refused on purpose here, the address of an added AI that
 // lists no models (404), and each port of LOCAL_SERVERS that Detect asks where nothing listens. Nothing else may be logged.
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[014] )/.test(e)), []); });
