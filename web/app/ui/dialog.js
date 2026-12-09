@@ -1,5 +1,6 @@
 // Opening a dialog over the page, and giving the focus back to what opened it once it closes: the opener when it is
-// still on the page, otherwise the message box on a computer (on a phone nothing, so that its keyboard stays down).
+// still on the page, or the control with its id that took its place, otherwise the message box on a computer (on a
+// phone nothing, so that its keyboard stays down).
 import { $, isSmall } from '../core/dom.js';
 import { lastAnchor } from './menu.js';
 
@@ -33,7 +34,11 @@ export function showModal(dialog, opener = openerNow()) {
 function giveFocusBack(dialog) {
   if (dialog.open) return;                    // the event of an earlier close, come after the dialog opened again
   const opener = openers.get(dialog);
+  // The page under the dialog can draw its controls anew while the dialog is open (Settings does, after a sync, and
+  // after a change on its page): an opener that is gone is found again by its id, which the new control has as well.
+  const again = opener && !opener.isConnected && opener.id ? $(opener.id) : null;
   if (usable(opener)) opener.focus();
+  else if (usable(again)) again.focus();
   else if (!isSmall()) $('input').focus();
   // Opened from the sidebar that has closed since: the button that shows it again, which is in sight and is the way
   // back to that opener, and brings up no keyboard.

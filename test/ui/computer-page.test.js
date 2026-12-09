@@ -532,6 +532,43 @@ test('the index of the page still leads to its sections after the page was drawn
   } finally { await closeSettings(); }
 });
 
+// The terminal and the logs open in a panel over Settings; when it closes, the focus is back on the button that opened
+// it. Settings draws its page again while the panel is open (after a sync, say): that button is then a new one, with
+// the same name, at the same place.
+test('when the terminal or a log closes, the focus is back on what opened it, also after the page was drawn again', async () => {
+  await S(() => { const sl = window.__sl; sl.seedEnvs(); sl.saveSettings(); });
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-one' })] });
+  await page.route('**/api/sandbox/log', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ log: 'set up\n', state: 'done' }) }));
+  const named = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : (a.getAttribute('aria-label') || a.textContent) + (a.dataset.old !== undefined ? ' (drawn before)' : ''); });
+  // Opens the panel with open(), draws the page under it again, closes it with Esc; gives what has the focus then.
+  const back = async open => {
+    await open();
+    await page.waitForSelector('#panel[open]');
+    await page.evaluate(() => document.querySelectorAll('#setSandbox .pn-row button, #setSandbox .pn-foot button').forEach(b => { b.dataset.old = ''; }));
+    await S(() => window.__sl.refreshPart('setSandbox'));
+    await page.waitForFunction(() => !document.querySelector('#setSandbox button[data-old], #setSandbox .sbx-running[aria-busy]'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('panel').open && !document.getElementById('panel').contains(document.activeElement));
+    await sleep(300);                                              // the focus has found its place
+    return named();
+  };
+  try {
+    await computer();
+    assert.equal(await back(() => option('Default', 'Terminal')), 'Options for Default');
+    assert.equal(await back(() => option('ARTEX', 'Terminal')), 'Options for ARTEX');
+    assert.equal(await back(() => button('Activity log', running()).click()), 'Activity log');
+    assert.equal(await back(() => option('Default · sandbox of one chat', 'Setup log')), 'Options for Default · sandbox of one chat');
+    // Nothing drawn again: the same button as before.
+    await option('Default', 'Terminal'); await page.waitForSelector('#panel[open]');
+    await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+    assert.equal(await named(), 'Options for Default');
+  } finally {
+    await page.unroute('**/api/sandbox/log');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
 test('Tools › Computer has the same switch, says where new chats run, and Manage leads to the Computer page', async () => {
   await S(() => { const sl = window.__sl; sl.seedEnvs(); Object.assign(sl.S.sandbox, { on: false, env: '' }); sl.saveSettings(); sl.renderModes(); });
   const part = page.locator('#setComputerTool'), on = page.locator('#computerToolOn');

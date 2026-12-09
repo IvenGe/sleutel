@@ -176,11 +176,15 @@ function drawRunning(body, info, opened) {
   describe(body, typeof cap.perUser === 'number' ? `At most ${cap.perUser} at a time. A new one replaces the one unused longest: `
     + 'a chat\'s sandbox goes with its files; a shared workspace keeps its files.' : '');
   sectionHead(body, { count: list.length || null });
-  body.appendChild(settingList({ id: 'sbxRunning', columns: ['Sandbox'], rows: list.map(s => runningRow(s, mine, body)), search: 'Search sandboxes',
+  const rows = body.appendChild(settingList({ id: 'sbxRunning', columns: ['Sandbox'], rows: list.map(s => runningRow(s, mine, body)), search: 'Search sandboxes',
     empty: sbxNew() ? 'No sandboxes right now. One is made when a command runs.' : '' }));
   const foot = el('div', 'pn-foot');
   if (list.length) foot.appendChild(pbtn('Stop all', () => stopAll(body), 'btn btn-small btn-danger'));
-  foot.appendChild(pbtn('Activity log', openSandboxLog, 'btn btn-small'));
+  const log = foot.appendChild(pbtn('Activity log', openSandboxLog, 'btn btn-small'));
+  // The logs open in the panel, which gives the focus back to what opened it by its id, also once the list was drawn
+  // anew: the Activity log, and the ⋯ of a sandbox (Setup log).
+  log.id = 'sbxLog';
+  rows.querySelectorAll('.pn-row').forEach(r => { const m = r.querySelector('.row-menu'); if (m) m.id = 'sbxBoxOpts-' + r.dataset.key; });
   body.appendChild(foot);
   const about = serverFold(info, body, opened); if (about) body.appendChild(about);
 }
