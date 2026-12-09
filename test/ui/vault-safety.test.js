@@ -3,8 +3,8 @@
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
 // middle of a pull, a push or a check of a key loses nothing: the answer is taken in once the device is unlocked, and a
-// check saves nothing into the locked app. No field keeps the passphrase, and a page that opens locked keeps the chosen
-// model.
+// check saves nothing into the locked app. No field keeps the passphrase, Lock now keeps the lists of models, and a
+// page that opens locked keeps the chosen model.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -304,6 +304,28 @@ test('a device locked while its pull or its push is on its way takes the whole a
     assert.deepEqual([...has(s.titles), s.deleted.includes(gone.id)], [true, false, true], `${via}: and so has the server`);
     assert.ok(notTaken, `${via}: locked, A did not count the answer as taken`);
   }
+});
+
+test('Lock now keeps the models taken from the list of OpenRouter, and the chat model chosen among them: here, on the server and on the other device', async () => {
+  // OpenRouter with its key, and a model of its list taken next to the one it comes with, as Models & keys does it.
+  await a.sl(() => window.__sl.openSettingsTab('models'));
+  await a.page.fill('#key-openrouter', 'sk-test-openrouter'); await a.page.click('#check-openrouter');
+  await until('OpenRouter added', () => a.sl(() => window.__sl.S.keys.openrouter === 'sk-test-openrouter'));
+  await a.page.fill('#svcRouterModel', 'deepseek/deepseek-v4-pro'); await a.page.click('#svcRouterAdd');
+  await until('the model taken from the list', () => a.sl(() => (window.__sl.S.models.openrouter || []).some(m => m.id === 'deepseek/deepseek-v4-pro')));
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await a.use('openrouter', 'deepseek/deepseek-v4-pro');
+  await inStep(a); await inStep(b);
+  const state = u => u.sl(() => { const S = window.__sl.S; return { models: (S.models.openrouter || []).map(m => m.id), chat: `${S.provider} ${S.model}` }; });
+  const kept = { models: ['moonshotai/kimi-k3.1-pro', 'deepseek/deepseek-v4-pro'], chat: 'openrouter deepseek/deepseek-v4-pro' };
+  assert.deepEqual([await state(a), await state(b)], [kept, kept], 'A and B have them');
+  await lockNow(a);
+  await unlock(a.page);
+  await sleep(1500);                                        // once unlocked, the models are asked for again
+  await inStep(a); await inStep(b);
+  const d = (await serverRecord()).data;
+  assert.deepEqual({ a: await state(a), server: { models: ((d.models || {}).openrouter || []).map(m => m.id), chat: `${d.provider} ${d.model}` }, b: await state(b) },
+    { a: kept, server: kept, b: kept });
 });
 
 test('a check of a key that ends after Lock now saves nothing: no false notice is shown, the typed key is not kept, and what was saved just before is kept', async () => {

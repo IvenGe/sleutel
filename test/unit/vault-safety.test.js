@@ -527,7 +527,7 @@ test('the app locked while the answer of a pull or of a push is on its way: none
       const r = await answer(to, o);
       if (!String(to).startsWith('/api/sync')) return r;
       globalThis.fetch = answer;
-      app.vaultKey = null; app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {};
+      app.vaultKey = null; app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
       return r;
     };
     if (${JSON.stringify(via)} === 'pull') await SYNC.pull(); else { S.theme = 'light'; saveSettings(); await later(); }

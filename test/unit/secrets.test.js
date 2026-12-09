@@ -88,12 +88,14 @@ test('taken from an opened vault, the secrets are what the old code took, for ev
   }
 });
 
-test('locked away, the settings in memory keep of the secrets only what the old code kept', async () => {
+test('locked away, the settings in memory keep of the secrets only what the old code kept, and keep the lists of models', async () => {
   const s = await secrets();
   for (const make of SETTINGS) {
-    const was = make(), now = make();
-    OLD.locked(was);
-    Object.assign(now, s.emptySecrets(now)); now.models = {};
+    // ui/lock.js lockNow(): the old code also emptied the lists of models. They are no secret (the settings that can be
+    // read hold them), and the models taken from the list of OpenRouter would not come back: they stay.
+    const was = make(), now = make(), models = was.models;
+    OLD.locked(was); was.models = models;
+    Object.assign(now, s.emptySecrets(now));
     exactly(now, was, JSON.stringify(make()));
   }
 });
