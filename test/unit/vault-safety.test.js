@@ -509,6 +509,46 @@ test('the server\'s vault being opened while encryption is turned off or the app
   assert.deepEqual(run(false, 'lockApp'), empty, 'taken from the server, locked meanwhile: none in memory until it is unlocked');
 });
 
+test('the app locked while the answer of a pull or of a push is on its way: none of it is counted as taken or sent over, and once unlocked another device\'s key and project arrive', LIMIT, () => {
+  const run = via => device(`${VAULT_OF}
+    const { secretsFrom } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core/secrets.js')).href)});
+    const key = await lockOn();
+    S.keys.openai = 'sk-test-here'; app.projects = [{ id: 'p1', name: 'Mine' }]; saveSettings();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    // Another device changes the key and adds a project.
+    const { vault, ...readable } = server.blobs.settings.data;
+    const theirs = { keys: { openai: 'sk-test-there' }, localKey: '', connectors: [], memory: { on: true, items: [] } };
+    server.blobs.settings = { rev: ++server.rev, data: { ...readable, vault: await seal.seal(theirs, key) } };
+    server.blobs.projects = { rev: ++server.rev, data: { enc: await seal.seal([{ id: 'p1', name: 'Mine' }, { id: 'p2', name: 'Theirs' }], key) } };
+    // The answer of the next GET /api/sync comes after the app was locked, as ui/lock.js lockNow locks it.
+    const notes = () => JSON.parse(store.get([...store.keys()].find(k => /\\.sync\\.v1$/.test(k))));
+    const since = notes().since, sent = server.bodies.length, answer = globalThis.fetch;
+    globalThis.fetch = async (to, o) => {
+      const r = await answer(to, o);
+      if (!String(to).startsWith('/api/sync')) return r;
+      globalThis.fetch = answer;
+      app.vaultKey = null; app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); S.models = {};
+      return r;
+    };
+    if (${JSON.stringify(via)} === 'pull') await SYNC.pull(); else { S.theme = 'light'; saveSettings(); await later(); }
+    out.locked = { since: notes().since === since, sent: server.bodies.length - sent, state: SYNC.state() };
+    // Unlocked as ui/lock.js does it, from this browser's vault; the pull that unlocking starts, and the push after it.
+    const data = await seal.unseal(JSON.parse(store.get(LS_VAULT)), key);
+    app.vaultKey = key; app.chats = data.chats; app.projects = data.projects; Object.assign(S, secretsFrom(data));
+    await SYNC.pull(); await later();
+    const onServer = (await seal.unseal(server.blobs.settings.data.vault, key)).keys.openai;
+    out.unlocked = { key: S.keys.openai, projects: app.projects.map(p => p.name), server: onServer };
+  `, { 'sleutel.account': 'me@example.com' });
+  const pull = run('pull');
+  assert.deepEqual(pull.locked, { since: true, sent: 0, state: 'locked' }, 'pull: locked on the way, nothing of the answer counted as taken');
+  assert.deepEqual(pull.unlocked, { key: 'sk-test-there', projects: ['Mine', 'Theirs'], server: 'sk-test-there' },
+    'pull: once unlocked, the other device\'s key and project are here, and its key stays on the server');
+  // A push takes the news in first: locked on the way, it sends nothing (and does not fail for want of the key).
+  const push = run('push');
+  assert.deepEqual(push.locked, { since: true, sent: 0, state: 'locked' }, 'push: locked on the way, nothing taken and nothing sent');
+  assert.deepEqual(push.unlocked.projects, ['Mine', 'Theirs'], 'push: once unlocked, the other device\'s project is here');
+});
+
 test('the account\'s lock wins over settings changed here: a device that missed encryption being turned on, changed or off follows it, and a lock changed here still goes up', LIMIT, () => {
   const out = device(`${VAULT_OF}
     const steps = {}, asked = []; on('passphrase-needed', () => asked.push(1));

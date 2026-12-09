@@ -151,9 +151,13 @@ async function relock(theirs, first) {
 }
 
 // The work of a pull: what changed on the server since the last one is fetched and taken in. Says whether sync can go
-// on: not after a relock, when this device has to be unlocked with the new passphrase first.
+// on: not after a relock, when this device has to be unlocked with the new passphrase first, nor when the app was
+// locked while the pull was under way.
 async function takeNews() {
   const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
+  // Locked while the answer was on its way: nothing sealed in it can be opened now. None of it is taken and since stays,
+  // so that the pull that unlocking starts asks for all of it again.
+  if (paused()) { setState('locked'); return false; }
   // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
   // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
   let changed = false;
@@ -182,6 +186,9 @@ async function takeNews() {
     if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
   }
   for (const rec of r.chats || []) { const theirs = await open(rec.data); if (isChat(theirs) && takeChat(theirs, !!(rec.data && rec.data.enc))) changed = true; }
+  // Locked while the answer was being opened: what came after the lock could not be opened, and the chats here are put
+  // away. The deletions are not taken against them and since stays: the pull after unlocking takes the whole answer in.
+  if (paused()) { setState('locked'); return false; }
   for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
   if (takeCarried()) changed = true;
   meta.since = r.now; saveMeta();
@@ -193,10 +200,10 @@ async function pull() {
   if (!on || paused()) { if (on) setState('locked'); return; }
   if (busy) { again = true; return; }
   busy = true;
-  let news = 'none';                                                   // 'taken', 'relocked', or none when it failed
-  try { news = await takeNews() ? 'taken' : 'relocked'; } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
+  let news = 'none';                                                   // 'taken', 'locked' (also after a relock), or none when it failed
+  try { news = await takeNews() ? 'taken' : 'locked'; } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
   finally { busy = false; }
-  if (news === 'relocked') return;
+  if (news === 'locked') return;
   if (again) { again = false; pull(); return; }
   schedule(0, news === 'taken');
 }

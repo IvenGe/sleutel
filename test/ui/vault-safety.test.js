@@ -1,7 +1,8 @@
 'use strict';
 // Saved passwords on the devices of one person, through the pretend Sleutel server: what one device adds or deletes is
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
-// does not send its settings over the lock, and no copy that can be read ever holds a saved password.
+// does not send its settings over the lock, and no copy that can be read ever holds a saved password. Lock now in the
+// middle of a pull or a push loses nothing: the answer is taken in once the device is unlocked.
 //
 // The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
 // server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
@@ -197,6 +198,70 @@ test('a device that missed encryption being turned on takes the lock instead of 
   await inStep(c);
   assert.deepEqual((await held(c)).items.sort(), items);
   assert.deepEqual((await onServer()).items.sort(), items);
+});
+
+/* ================= Lock now while work is on its way ================= */
+
+// Lock now on device u (Settings › Security); the passphrase is asked.
+async function lockNow(u) {
+  await u.sl(() => window.__sl.openSettingsTab('security'));
+  await u.page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+  await u.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 10000 });
+}
+// What a device remembers of its last sync (core/sync.js), and the titles of the chats it holds.
+const notesOf = u => u.sl(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => /\.sync\.v1$/.test(k)))));
+const titles = u => u.sl(() => window.__sl.app.chats.map(c => c.title).sort());
+// A made-up chat of one message.
+const chatOf = (id, title, at) => ({ id, title, pinned: false, createdAt: at, updatedAt: at,
+  messages: [{ role: 'user', content: [{ type: 'text', text: title }] }] });
+// The chats on the server, opened with the passphrase: their titles, and the ids it keeps as deleted.
+async function chatsOnServer() {
+  const r = await api('GET', '/sync?since=0'), salt = r.settings.data.lock.salt;
+  const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+  if (!keys.has(salt)) keys.set(salt, await seal.deriveKey(PASS, salt));
+  const names = [];
+  for (const c of r.chats) names.push(c.data.enc ? (await seal.unseal(c.data.enc, keys.get(salt))).title : c.data.title);
+  return { titles: names.sort(), deleted: r.deleted };
+}
+
+test('a device locked while its pull or its push is on its way takes the whole answer in once unlocked: what another device added or deleted is not skipped or undone', async () => {
+  for (const via of ['pull', 'push']) {
+    const t = Date.now(), gone = { id: 'cgone' + t, title: 'Deleted on B, ' + via }, added = { id: 'cadded' + t, title: 'Added on B, ' + via };
+    // A chat that both devices have, which B deletes, and one that B adds. A has not pulled since.
+    await a.sl(c => { window.__sl.app.chats.push(c); window.__sl.saveChats(); }, chatOf(gone.id, gone.title, t));
+    await inStep(a);
+    await until('the chat on B', async () => { await pull(b); return (await titles(b)).includes(gone.title); });
+    await b.sl(([id, c]) => {
+      const sl = window.__sl;
+      sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === id), 1); sl.app.chats.push(c); sl.saveChats();
+    }, [gone.id, chatOf(added.id, added.title, t)]);
+    await push(b);
+    await until('the changes of B on the server', async () => {
+      const s = await chatsOnServer();
+      return s.titles.includes(added.title) && s.deleted.includes(gone.id);
+    });
+    // The next GET /api/sync of A is held until A is locked, then answered: a pull, or the push of a setting changed on
+    // A, which takes the news in first.
+    let release, held = 0; const gate = new Promise(r => { release = r; });
+    await a.page.route(/\/api\/sync\?/, async r => { held++; await gate; await r.fallback(); });
+    const since = (await notesOf(a)).since;
+    if (via === 'pull') await a.page.evaluate(() => { window.__sl.sync.pull(); });
+    else await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); });
+    await until('the GET of A on its way', async () => held > 0);
+    await lockNow(a);
+    release(); await sleep(1500);
+    await a.page.unroute(/\/api\/sync\?/);
+    const notTaken = (await notesOf(a)).since === since;
+    // Unlocked, A takes the answer in, and both devices and the server hold what B did.
+    await unlock(a.page);
+    await inStep(a); await inStep(b);
+    const has = list => [list.includes(added.title), list.includes(gone.title)];
+    assert.deepEqual(has(await titles(a)), [true, false], `${via}: A has the chat B added, and not the one B deleted`);
+    assert.deepEqual(has(await titles(b)), [true, false], `${via}: B still has its chat, and the deleted one did not come back`);
+    const s = await chatsOnServer();
+    assert.deepEqual([...has(s.titles), s.deleted.includes(gone.id)], [true, false, true], `${via}: and so has the server`);
+    assert.ok(notTaken, `${via}: locked, A did not count the answer as taken`);
+  }
 });
 
 test('settings taken from a device that turned encryption off leave no password readable', async () => {
