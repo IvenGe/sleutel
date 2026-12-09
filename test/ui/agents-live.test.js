@@ -365,9 +365,9 @@ test('on a touch screen Stop in the line above a discussion and the rounds of Se
     await final.drop();
     // the number of rounds, in Settings › Modes › Multi-agent
     await phone.sl(() => window.__sl.openSettingsTab('modes'));
-    const rounds = await p.$$eval('#councilRounds .seg-btn', b => b.map(x => [x.textContent, Math.round(x.getBoundingClientRect().width)]));
+    const rounds = await p.$$eval('#councilRounds .seg-btn', b => b.map(x => { const r = x.getBoundingClientRect(); return `${x.textContent}: ${Math.round(r.width)}x${Math.round(r.height)}`; }));
     assert.equal(rounds.length, 3);
-    assert.deepEqual(rounds.filter(([, w]) => w < 40), []);
+    assert.deepEqual(rounds.filter(r => /: (\d+)x(\d+)$/.exec(r).slice(1).some(n => +n < 40)), []);
     assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await phone.close(); }
 });
