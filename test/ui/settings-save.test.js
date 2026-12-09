@@ -2,13 +2,59 @@
 // Settings saves every change the moment it is made (ui/settings-save.js), and the foot of the dialog says what was
 // saved, with Undo; a key that was typed is saved by checking it. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/settings-save.test.js
-const { test, before, after } = require('node:test');
+const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const http = require('http');
+const { stack, open, done, sleep } = require('./lib');
 
-let app, ui, page;
+let app, ui, page, other;
 before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
-after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+after(async () => { if (other) await other.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+// What a device keeps in its browser storage: the settings of the signed-in account, as core/storage.js names them.
+const stored = (u = ui) => u.page.evaluate(() => {
+  const acct = localStorage.getItem('sleutel.account'), key = acct ? `sleutel.u.${acct}.settings.v1` : 'sleutel.settings.v1';
+  return JSON.parse(localStorage.getItem(key));
+});
+// The settings the server keeps for this account (a then: the stack to ask).
+const serverSettings = (a = app) => new Promise((resolve, reject) => {
+  http.get({ host: '127.0.0.1', port: a.apiPort, path: '/api/sync?since=0' }, r => {
+    let s = ''; r.on('data', d => { s += d; });
+    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
+  }).on('error', reject);
+});
+async function until(what, fn, ms = 30000) {
+  for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(150); }
+}
+// Device u fetches the news from the server until fn holds in its page.
+async function pullUntil(u, fn, arg, ms = 30000) {
+  for (const end = Date.now() + ms; ;) {
+    await u.sl(() => window.__sl.sync.pull());
+    try { await u.page.waitForFunction(fn, arg, { timeout: 2000, polling: 100 }); return; } catch (e) { if (Date.now() > end) throw e; }
+  }
+}
+// The second device of the same person, opened once.
+async function second() { if (!other) other = await open(app); return other; }
+// The foot of Settings: its note and the buttons it shows.
+const foot = (p = page) => p.evaluate(() => ({ note: document.getElementById('setFootNote').textContent,
+  acts: [...document.querySelectorAll('#settings .dlg-foot button')].filter(b => !b.hidden && b.getClientRects().length > 0).map(b => b.textContent) }));
+const RULE = { note: 'Changes are saved as you make them.', acts: ['Done'] };
+const openPage = (id, u = ui) => u.sl(t => window.__sl.openSettingsTab(t), id);
+async function closeSettings(u = ui) {
+  await u.page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+  await u.page.waitForFunction(() => !document.getElementById('settings').open);
+}
+// Each test starts with Settings closed and no typed key left from the test before.
+beforeEach(async () => {
+  for (const u of [ui, other].filter(Boolean)) {
+    await u.page.evaluate(() => { const c = document.getElementById('confirm'); if (c.open) document.getElementById('cfNo').click(); });
+    await closeSettings(u);
+  }
+});
+// The element that has the focus, by its id or, without one, its name.
+const focused = (p = page) => p.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
+const LOAD = /^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[01] )/;
+
 
 test('when browser storage is full the settings are not kept and saving says so; without encryption passwords are never stored', async () => {
   // In one go, so that no sync with the server comes in between.
@@ -29,9 +75,6 @@ test('when browser storage is full the settings are not kept and saving says so;
   assert.deepEqual(r, { full: false, oldNameStays: true, room: true, roomName: 'Ada while full', storedPasswords: false, heldPasswords: 1 });
 });
 
-// The element that has the focus, by its id or, without one, its name.
-const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
-
 test('closing Settings gives the focus back to what opened it, or to the message box when that is gone', async () => {
   await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
   await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
@@ -44,4 +87,254 @@ test('closing Settings gives the focus back to what opened it, or to the message
   assert.equal(await focused(), 'input');
 });
 
-test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[01] )/.test(e)), []); });
+test('a switch saves the moment it changes, and the foot says what was saved, with Undo', async () => {
+  await openPage('general');
+  assert.deepEqual(await foot(), RULE);
+  const was = await page.isChecked('#fFiles');
+  await page.click('#fFiles');
+  assert.deepEqual(await foot(), { note: 'Saved: Name the files in replies', acts: ['Undo', 'Done'] });
+  assert.equal((await stored()).fileHint, !was, 'kept in this browser at once');
+  await page.click('#setUndo');
+  assert.deepEqual(await foot(), RULE);
+  assert.equal((await stored()).fileHint, was);
+  assert.equal(await page.isChecked('#fFiles'), was);
+});
+
+test('a text field saves 400 ms after typing stops, on blur, on Enter and on close; Esc puts back the saved value', async () => {
+  await openPage('personal');
+  const name = () => page.evaluate(() => window.__sl.S.name);
+  // Typing: not saved at once, but once the typing stops for 400 ms, while the field keeps the focus.
+  await page.focus('#fName');
+  const atOnce = await page.evaluate(() => { const f = document.getElementById('fName'); f.value = 'Ada'; f.dispatchEvent(new Event('input', { bubbles: true })); return window.__sl.S.name; });
+  assert.notEqual(atOnce, 'Ada');
+  const t0 = Date.now();
+  await page.waitForFunction(() => window.__sl.S.name === 'Ada', null, { timeout: 5000, polling: 20 });
+  assert.ok(Date.now() - t0 >= 300, `saved after ${Date.now() - t0} ms, not once the typing had stopped`);
+  assert.equal((await stored()).name, 'Ada');
+  assert.equal(await focused(), 'fName');
+  assert.deepEqual(await foot(), { note: 'Saved: Your name', acts: ['Undo', 'Done'] });
+  // Blur, Enter and closing save at once.
+  const now = (how, text) => page.evaluate(([h, t]) => {
+    const f = document.getElementById('fName'); f.focus(); f.value = t; f.dispatchEvent(new Event('input', { bubbles: true }));
+    if (h === 'blur') f.blur();
+    if (h === 'enter') f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    if (h === 'close') document.getElementById('setSave').click();
+    return window.__sl.S.name;
+  }, [how, text]);
+  assert.equal(await now('blur', 'Ada Lovelace'), 'Ada Lovelace');
+  assert.equal(await now('enter', 'Ada L.'), 'Ada L.');
+  assert.equal(await now('close', 'Ada Byron'), 'Ada Byron');
+  assert.equal(await page.evaluate(() => document.getElementById('settings').open), false);
+  assert.equal((await stored()).name, 'Ada Byron');
+  // Esc in a field with typing not saved yet puts back the saved value and leaves Settings open; a second Esc closes.
+  await openPage('personal');
+  await page.click('#fName'); await page.keyboard.press('End'); await page.keyboard.type(' Jr');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#fName'), 'Ada Byron');
+  assert.equal(await page.evaluate(() => document.getElementById('settings').open), true);
+  await sleep(600);
+  assert.equal(await name(), 'Ada Byron');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  await page.evaluate(() => { window.__sl.S.name = ''; window.__sl.saveSettings(); });
+});
+
+test('Longest Claude reply is clamped and shows the clamped value', async () => {
+  await openPage('general');
+  const was = await page.evaluate(() => window.__sl.S.maxTokens);
+  await page.fill('#fMax', '999999'); await page.press('#fMax', 'Enter');
+  assert.equal(await page.inputValue('#fMax'), '64000');
+  assert.equal((await stored()).maxTokens, 64000);
+  assert.deepEqual(await foot(), { note: 'Saved: Longest Claude reply', acts: ['Undo', 'Done'] });
+  await page.fill('#fMax', '12'); await page.press('#fMax', 'Tab');
+  assert.equal(await page.inputValue('#fMax'), '256');
+  assert.equal((await stored()).maxTokens, 256);
+  await page.fill('#fMax', String(was)); await page.press('#fMax', 'Enter');
+  assert.equal((await stored()).maxTokens, was);
+});
+
+test('Undo puts back the value this device set, and is dropped when another device\'s settings arrive', async () => {
+  const b = await second();
+  await openPage('general');
+  const was = await page.isChecked('#fTitles');
+  await page.click('#fTitles');
+  await page.click('#setUndo');
+  assert.equal(await page.isChecked('#fTitles'), was, 'Undo puts back what this device set');
+  assert.equal((await stored()).autoTitle, was);
+  await page.click('#fTitles');
+  assert.deepEqual(await foot(), { note: 'Saved: Name chats automatically', acts: ['Undo', 'Done'] });
+  // The other device changes the instructions; this one receives them while Settings is open: Undo is no longer offered.
+  await ui.sl(() => window.__sl.sync.push());
+  await pullUntil(b, w => window.__sl.S.autoTitle === w, !was);
+  await b.sl(() => { window.__sl.S.system = 'From the other device.'; window.__sl.saveSettings(); return window.__sl.sync.push(); });
+  await until('the instructions of B on the server', async () => { const s = await serverSettings(); return !!s && s.system === 'From the other device.'; });
+  await pullUntil(ui, () => window.__sl.S.system === 'From the other device.');
+  await page.waitForFunction(() => document.getElementById('setUndo').hidden);
+  assert.deepEqual(await foot(), RULE);
+  assert.equal(await page.isChecked('#fTitles'), !was, 'what this device set stays');
+  await page.click('#fTitles');
+  await ui.sl(() => { window.__sl.S.system = ''; window.__sl.saveSettings(); return window.__sl.sync.push(); });
+});
+
+test('when browser storage is full, the foot says Not saved and offers Storage', async () => {
+  await openPage('general');
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem; window.realSetItem = set;
+    Storage.prototype.setItem = function (k, v) { if (/settings\.v1$/.test(k)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); return set.call(this, k, v); };
+  });
+  try {
+    await page.click('#fTitles');
+    assert.deepEqual(await foot(), { note: 'Not saved: browser storage is full.', acts: ['Storage', 'Done'] });
+    await page.click('#setStorageBtn');
+    await page.waitForFunction(() => document.querySelector('#setTabs .set-tab.is-on').id === 'tab-storage');
+  } finally { await page.evaluate(() => { Storage.prototype.setItem = window.realSetItem; }); }
+  await openPage('general');
+  await page.click('#fTitles');
+  assert.deepEqual(await foot(), { note: 'Saved: Name chats automatically', acts: ['Undo', 'Done'] });
+});
+
+test('a typed key that is not saved: a dot on its page, Discard and Save key in the foot, and X asks Discard or Keep editing (Esc keeps editing)', async () => {
+  await openPage('models');
+  await page.fill('#key-openai', 'sk-test-openai');
+  const state = () => page.evaluate(() => ({ dot: document.getElementById('tab-models').classList.contains('has-unsaved'), value: document.getElementById('key-openai').value }));
+  assert.deepEqual(await state(), { dot: true, value: 'sk-test-openai' });
+  assert.deepEqual(await foot(), { note: 'Unsaved: OpenAI key', acts: ['Discard', 'Save key', 'Done'] });
+  // X asks; Esc is Keep editing: the key stays typed and gets the focus.
+  await page.click('#setClose'); await page.waitForSelector('#confirm[open]');
+  const ask = await page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent,
+    yes: document.getElementById('cfYes').textContent, no: document.getElementById('cfNo').textContent }));
+  assert.deepEqual(ask, { title: 'Discard the OpenAI key you typed?', text: 'It is not saved yet. To keep it, choose Keep editing, then Check key or Save key.', yes: 'Discard', no: 'Keep editing' });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.equal(await page.evaluate(() => document.getElementById('settings').open), true);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'key-openai');
+  assert.deepEqual(await state(), { dot: true, value: 'sk-test-openai' });
+  // Discard in the foot puts back the saved key (none).
+  await page.click('#setDiscard');
+  assert.deepEqual(await state(), { dot: false, value: '' });
+  assert.deepEqual(await foot(), RULE);
+  // Save key keeps it without a check.
+  await page.fill('#key-openai', 'sk-test-openai'); await page.click('#setSaveKey');
+  assert.equal((await stored()).keys.openai, 'sk-test-openai');
+  assert.equal(await page.textContent('#status-openai'), 'Key saved without a check.');
+  assert.deepEqual(await state(), { dot: false, value: 'sk-test-openai' });
+  // X with a typed key, then Discard: Settings closes and the typed key is gone.
+  await page.fill('#key-openai', 'sk-test-other'); await page.click('#setClose'); await page.waitForSelector('#confirm[open]');
+  await page.click('#cfYes');
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  await openPage('models');
+  assert.deepEqual(await state(), { dot: false, value: 'sk-test-openai' });
+  await page.evaluate(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); });
+});
+
+test('a close from code never asks, keeps the typed key in its field and says Key not saved', async () => {
+  await openPage('models');
+  await page.fill('#key-deepseek', 'sk-test-deepseek');
+  await page.evaluate(() => document.getElementById('settings').close());          // as Lock now or a way elsewhere does
+  await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent === 'Key not saved');
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+  await openPage('models');
+  assert.equal(await page.inputValue('#key-deepseek'), 'sk-test-deepseek');
+  assert.deepEqual(await foot(), { note: 'Unsaved: DeepSeek key', acts: ['Discard', 'Save key', 'Done'] });
+  assert.equal(await page.evaluate(() => document.getElementById('tab-models').classList.contains('has-unsaved')), true);
+  await page.click('#setDiscard');
+  assert.equal(await page.inputValue('#key-deepseek'), '');
+});
+
+test('what another device changed survives: B changes the theme while A has Settings open, A receives it, then changes its name, and both changes are kept', async () => {
+  const b = await second();
+  await ui.sl(() => window.__sl.sync.push());                      // B starts from what A has
+  await pullUntil(b, () => true);
+  const theme = await page.evaluate(() => window.__sl.S.theme), next = theme === 'light' ? 'dark' : 'light';
+  // A has Settings open, with the focus in the instructions, without typing.
+  await openPage('personal'); await page.click('#fSystem');
+  // B changes the theme, the instructions and a key.
+  await b.sl(t => { const S = window.__sl.S; S.theme = t; S.system = 'Answer in Dutch.'; S.keys.gemini = 'AIza-test-key'; window.__sl.saveSettings(); return window.__sl.sync.push(); }, next);
+  await until('the changes of B on the server', async () => { const s = await serverSettings(); return !!s && s.theme === next && s.system === 'Answer in Dutch.' && s.keys && s.keys.gemini === 'AIza-test-key'; });
+  // A receives them, then types its name, and presses Done.
+  await pullUntil(ui, t => document.documentElement.dataset.theme === t, next);
+  await page.click('#fName'); await page.fill('#fName', 'Ada'); await page.click('#setSave');
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  await ui.sl(() => window.__sl.sync.push());
+  const want = s => !!s && s.name === 'Ada' && s.theme === next && s.system === 'Answer in Dutch.' && !!s.keys && s.keys.gemini === 'AIza-test-key';
+  await until('all four on the server', async () => want(await serverSettings()));
+  assert.ok(want(await stored()), 'in the browser of A');
+  await pullUntil(b, () => window.__sl.S.name === 'Ada');
+  assert.ok(want(await stored(b)), 'in the browser of B');
+  assert.equal(await page.inputValue('#fSystem'), 'Answer in Dutch.');
+  // Back as it was, for the tests after this one.
+  await ui.sl(t => { const S = window.__sl.S; S.theme = t; S.system = ''; S.name = ''; delete S.keys.gemini; window.__sl.saveSettings(); return window.__sl.sync.push(); }, theme);
+  await pullUntil(b, t => window.__sl.S.theme === t && !window.__sl.S.keys.gemini, theme);
+});
+
+test('Settings has no Save and no Cancel: Done closes and gives the focus back to what opened it', async () => {
+  await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
+  const buttons = await page.evaluate(() => ({ cancel: !!document.getElementById('setCancel'),
+    foot: [...document.querySelectorAll('#settings .dlg-foot button')].filter(b => b.getClientRects().length > 0).map(b => b.textContent) }));
+  assert.deepEqual(buttons, { cancel: false, foot: ['Done'] });
+  await page.click('#setSave');
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  assert.equal(await focused(), 'openSettings');
+});
+
+test('settings kept before this version still work: keys, the local address, connectors, memory and the lock', async () => {
+  // A Sleutel of its own, as the encryption is for the whole account.
+  const app2 = await stack(), u = await open(app2), p = u.page;
+  try {
+    const local = app2.url + 'local/v1';
+    // What an earlier version kept: the settings object as it was, with keys, the address of the local model, a
+    // connector and what the memory holds.
+    await u.sl(l => {
+      const S = window.__sl.S;
+      Object.assign(S, { name: 'Grace', localUrl: l, keys: { ...S.keys, openai: 'sk-test-openai', deepseek: 'sk-test-deepseek' },
+        connectors: [{ id: 'k1', on: true, name: 'notes', url: 'https://notes.example.com/mcp', token: '' }],
+        memory: { on: true, items: [{ id: 'm1', text: 'Grows roses on a balcony', at: Date.now() }] } });
+      window.__sl.saveSettings(); return window.__sl.sync.push();
+    }, local);
+    await until('the old settings on the server', async () => { const s = await serverSettings(app2); return !!s && s.localUrl === local; });
+    await u.reload();
+    // Models & keys shows them, Personalization lists what the memory holds, the + menu the connector.
+    const show = async () => {
+      await u.sl(() => window.__sl.openSettingsTab('models'));
+      const keys = await p.evaluate(() => ({ openai: document.getElementById('key-openai').value, deepseek: document.getElementById('key-deepseek').value, local: document.getElementById('fLocal').value }));
+      await u.sl(() => window.__sl.openSettingsTab('personal'));
+      await p.waitForFunction(() => /Grows roses on a balcony/.test(document.getElementById('setMemory').textContent));
+      const name = await p.inputValue('#fName');
+      await closeSettings(u);
+      await p.click('#attach'); await p.locator('.menu button', { hasText: /^Connectors/ }).click();
+      const connectors = await p.locator('.menu button', { hasText: /^notes/ }).count();
+      await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+      return { ...keys, name, connectors };
+    };
+    const all = { openai: 'sk-test-openai', deepseek: 'sk-test-deepseek', local, name: 'Grace', connectors: 1 };
+    assert.deepEqual(await show(), all);
+    // A change in the new Settings keeps them all, here and on the server.
+    await u.sl(() => window.__sl.openSettingsTab('general'));
+    await p.fill('#fMax', '4096'); await p.press('#fMax', 'Enter'); await closeSettings(u);
+    await u.sl(() => window.__sl.sync.push());
+    const kept = s => !!s && s.maxTokens === 4096 && s.localUrl === local && s.keys.openai === 'sk-test-openai' && s.connectors.length === 1 && s.memory.items.length === 1;
+    await until('the change and the old settings on the server', async () => kept(await serverSettings(app2)));
+    assert.ok(kept(await stored(u)), 'and in this browser');
+    // Encryption on (Security): the keys and the connector leave the settings in the open, the lock is kept, and after
+    // the page loads again and is unlocked, Settings shows them as before.
+    const PASS = 'correct horse battery staple';
+    await u.sl(() => window.__sl.openSettingsTab('security'));
+    await p.click('#lockRow button.btn-primary');
+    await p.fill('#ed-p1', PASS); await p.fill('#ed-p2', PASS); await p.click('#edSave');
+    await p.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+    await u.sl(() => window.__sl.openSettingsTab('general'));
+    await p.fill('#fMax', '2048'); await p.press('#fMax', 'Enter'); await closeSettings(u);
+    const open = await stored(u);
+    assert.ok(open.lock && open.maxTokens === 2048 && !(open.keys || {}).openai && !(open.connectors || []).length && !('passwords' in open), 'no key in the open');
+    await u.sl(() => window.__sl.sync.push());
+    await until('the lock on the server', async () => { const s = await serverSettings(app2); return !!s && !!s.lock && s.maxTokens === 2048; });
+    await p.reload();
+    await p.waitForSelector('#unlock[open]'); await p.fill('#ulPass', PASS); await p.click('#ulGo');
+    await p.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+    await u.ready();
+    assert.deepEqual(await show(), all);
+    assert.deepEqual(u.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await u.close(); await app2.stop(); }
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });
