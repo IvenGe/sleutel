@@ -39,7 +39,7 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   const acts = actions && actions.length ? el('div', 'ed-acts') : null;
   if (acts && actionsAt === 'top') body.append(acts, err, form); else body.append(form, ...(acts ? [acts] : []), err);
 
-  const ed = cur = { list, onSave, onDelete, err, back, busy: false, last: null };
+  const ed = cur = { list, onSave, onDelete, err, back, opener, busy: false, last: null };
   ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f)]));
   const start = JSON.stringify(ed.values());
   ed.changed = () => JSON.stringify(ed.values()) !== start;
@@ -72,7 +72,7 @@ function wire(d) {
   d.addEventListener('cancel', e => { if (cur && e.cancelable && (cur.busy || cur.changed())) { e.preventDefault(); cancel(); } });
   // The close of an earlier editor can come after the next one opened (the browser sends it a moment later): that
   // one stays as it is.
-  d.addEventListener('close', () => { if (d.open) return; const ed = cur; cur = null; if (ed) followUp(ed.back); });
+  d.addEventListener('close', () => { if (d.open) return; const ed = cur; cur = null; if (ed) followUp(ed.back, ed.opener); });
 }
 
 function submit(ed) {
@@ -225,10 +225,13 @@ function valueOf(f) {
 }
 
 // Back to what opened the editor. ui/dialog.js focuses it when it is still on the page, but a page under the editor
-// can draw its rows anew when the editor closes (Settings does), and then that button is gone. Its stand-in is the
-// control of the same kind, with the same text, as many places down in the same box; when the box has no such control
-// (Delete took the last row of a list), the first control of the box, which a way into Settings focuses too. For a
-// moment after the close, whenever the focus is lost, the stand-in gets it. A click or a key ends that moment.
+// can draw its rows anew when the editor closes (Settings does), or while it is open (the list at the side, for news
+// from the server), and then that button is gone. Its stand-in is the control with the same data-key (a row of the list
+// at the side, also after a rename), else the control of the same kind, with the same text, as many places down in
+// the same box; when the box has no such control (Delete took the last row of a list), the first control of the box,
+// which a way into Settings focuses too. For a moment after the close, whenever the focus is lost, the stand-in gets
+// it; so it does when ui/dialog.js could only put the focus in the message box, which is no place the person chose. A
+// click or a key ends that moment.
 const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
 const CONTROL = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 const lost = () => { const a = document.activeElement; return !a || a === document.body || !a.isConnected || !!a.closest('dialog:not([open])'); };
@@ -238,22 +241,26 @@ function addressOf(n) {
   if (n.id) return { id: n.id };
   const box = n.parentElement.closest('[id]');
   if (!box || box === document.body) return null;
+  if (n.dataset.key) return { scope: box.id, dataKey: n.dataset.key };
   const key = keyOf(n), same = [...box.querySelectorAll(n.tagName)].filter(x => keyOf(x) === key);
   return { scope: box.id, tag: n.tagName, key, nth: same.indexOf(n) };
 }
 function standIn(a) {
   if (a.id) return usable($(a.id)) ? $(a.id) : null;
+  const fit = n => usable(n) && !(isSmall() && n.matches(TYPED)) ? n : null;       // on a phone a text field would bring up the keyboard
+  if (a.dataKey) return fit([...($(a.scope)?.querySelectorAll('[data-key]') || [])].find(x => x.dataset.key === a.dataKey));
   const box = $(a.scope), same = box ? [...box.querySelectorAll(a.tag)].filter(x => keyOf(x) === a.key) : [];
   const n = same[Math.min(a.nth, same.length - 1)];
-  return usable(n) && !(isSmall() && n.matches(TYPED)) ? n : null;       // on a phone a text field would bring up the keyboard
+  return fit(n);
 }
 function firstIn(a) {
   const box = a.scope ? $(a.scope) : null;
   return (box && [...box.querySelectorAll(CONTROL)].find(n => usable(n) && !n.disabled && !(isSmall() && n.matches(TYPED)))) || null;
 }
-function followUp(address) {
+function followUp(address, opener) {
   if (!address) return;
-  const fix = () => { if (!lost()) return; const n = standIn(address) || firstIn(address); if (n) n.focus(); };
+  let fallback = !usable(opener) && document.activeElement === $('input');
+  const fix = () => { if (!lost() && !fallback) return; fallback = false; const n = standIn(address) || firstIn(address); if (n) n.focus(); };
   const obs = new MutationObserver(fix);
   let timer = 0;
   const stop = () => {

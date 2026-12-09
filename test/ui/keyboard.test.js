@@ -2,10 +2,10 @@
 // The list of chats with the keyboard, and the ways back to every chat: the menu of a chat or a project row opened with
 // Shift+F10 or the Menu key, the focus that comes back where it was, the open chat marked as the current page, the All
 // chats button of a project or label view, Esc that puts the list away on a phone, and the question of a command that
-// gets the focus back from the Settings it opened.
+// gets the focus back from the Settings it opened, and lets go of it after a click beside its buttons.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
 // The pretend model names a chat after the word that follows "Answer for" in its first message.
@@ -173,6 +173,46 @@ test('a line picked from the menu of a row gives the focus back to where that me
   assert.equal(await row('Rowan').count(), 1, 'the chat is still there');
 });
 
+// What a line of a row menu opens (here an editor) gives the focus back to that row when it closes, also when the list
+// was drawn anew meanwhile: by the save itself (Labels draws the list anew, a project everything) or by news from
+// elsewhere while the editor is open. The row is found again by its data-key, so a new name does not matter.
+test('an editor opened from the menu of a row gives the focus back to that row, also when the list was drawn anew', async () => {
+  // The editor open, or closed with the focus out of it (the browser says that it closed a moment after it did).
+  const id = await chat('Sorrel'), editor = open => page.waitForFunction(o => document.getElementById('editor').open === o && (o || !document.activeElement.closest('#editor')), open);
+  const labels = async from => {
+    await from.focus(); await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
+    for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);          // Pin, Rename, Labels
+    await editor(true);
+  };
+  await labels(link('Sorrel'));
+  await page.keyboard.type('herbs'); await page.keyboard.press('Enter'); await editor(false);
+  assert.equal(await focused(), 'chat:' + id, 'saved: back on the name');
+  await labels(row('Sorrel').locator('.chat-more'));
+  await page.keyboard.press('Enter'); await editor(false);
+  assert.equal(await focused(), 'chat-more:' + id, 'saved: back on the ⋯');
+  await labels(link('Sorrel'));
+  await ui.sl(() => window.__sl.renderAll());
+  await page.keyboard.press('Escape'); await editor(false);
+  assert.equal(await focused(), 'chat:' + id, 'the list drawn anew under the editor, then Esc: back on the name');
+  // A project renamed from its ⋯: everything is drawn anew, and the ⋯ of the project under its new name has the focus.
+  await page.click('[aria-label="New project"]'); await page.fill('#ed-name', 'Pantry'); await page.click('#edSave'); await editor(false);
+  const pid = (await link('Pantry').getAttribute('data-key')).split(':')[1];
+  await row('Pantry').locator('.chat-more').focus(); await page.keyboard.press('Enter');
+  assert.equal(await focused(), 'menu: Edit name and instructions');
+  await page.keyboard.press('Enter'); await editor(true);
+  await page.fill('#ed-name', 'Pantry shelf'); await page.press('#ed-name', 'Enter'); await editor(false);
+  assert.equal(await focused(), 'project-more:' + pid);
+  // Project files is a menu of its own on that ⋯: a list drawn anew while it is open does not mark the row as one
+  // whose menu is open, which nothing would take away again.
+  await link('Pantry shelf').focus();
+  for (const key of ['Shift+F10', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+  await page.locator('.menu', { hasText: 'Add files' }).waitFor();
+  await ui.sl(() => window.__sl.renderAll());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.menu').count(), 0);
+  assert.doesNotMatch(await row('Pantry shelf').getAttribute('class'), /is-menu/);
+});
+
 test('the open chat is marked as the current page', async () => {
   const a = await chat('Quince'), b = await chat('Medlar');
   const current = () => page.locator('#chatList .chat-link[aria-current]').evaluateAll(ls => ls.map(l => [l.dataset.key, l.getAttribute('aria-current')]));
@@ -278,6 +318,34 @@ test('Settings opened from a question gives the focus back to the question when 
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .cmd-ask'));
     assert.equal(await page.locator('#chatList .is-waiting').count(), 0);
+  } finally {
+    await page.unroute('**/api/sandbox/status');
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = false; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
+});
+
+// A click on the text of the question, which takes no focus, lets go of its buttons: the question drawn anew then does
+// not put the focus back on one of them, where a Space or an Enter meant for the page would answer it.
+test('a click beside the buttons of a question lets go of them, also when the thread is drawn anew', async () => {
+  await page.route('**/api/sandbox/status', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(SANDBOX) }));
+  try {
+    await page.click('#newChat');
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.approve = 'always'; window.__sl.saveSettings(); });
+    await page.fill('#input', 'run: echo waits-for-a-click'); await page.press('#input', 'Enter');
+    const ask = page.locator('#thread .cmd-ask'), at = () => page.evaluate(() => document.activeElement.textContent);
+    const onIt = () => page.evaluate(() => !!document.activeElement.closest('#thread .cmd-ask'));
+    await ask.getByRole('button', { name: 'Run', exact: true }).focus(); await page.keyboard.press('Tab');
+    assert.equal(await at(), 'Skip');
+    await ui.sl(() => window.__sl.renderAll());
+    assert.equal(await at(), 'Skip', 'drawn anew while a button has the focus, the question keeps it there');
+    await ask.locator('span').first().click();
+    assert.equal(await onIt(), false);
+    await ui.sl(() => window.__sl.renderAll());
+    assert.equal(await onIt(), false, 'not back on a button');
+    await page.keyboard.press('Space'); await sleep(200);
+    assert.equal(await ask.count(), 1, 'the question still waits');
+    await ask.getByRole('button', { name: 'Skip', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .cmd-ask'));
   } finally {
     await page.unroute('**/api/sandbox/status');
     await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = false; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });

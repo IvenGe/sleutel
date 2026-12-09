@@ -11,7 +11,7 @@ import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { maskOn, maskText, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
-import { envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
+import { envById, envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 
@@ -51,6 +51,8 @@ const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
 // is shared. Those decide what a command can do, so the question says them.
 const runsIn = e => `Runs in “${envName(e)}”: ${NET_TEXT[envNet(e)]} · `
   + (e && e.scope === 'shared' ? 'one workspace for all chats.' : 'a sandbox for this chat.');
+// An environment deleted while its question waits is not made again for this command: the line says so, and Run refuses.
+const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so this command cannot run there.` : runsIn(e);
 // The question under a command that waits. Its line names the environment the command was asked for, which sandboxTool
 // keeps with the step in memory (uiOf(st).env, never stored): Run sends the command there, also when another one is
 // picked for the chat while the question waits. What that environment reaches can still change meanwhile (Settings turns
@@ -60,7 +62,7 @@ export function sandboxAskEl(st) {
   const u = uiOf(st), w = el('div', 'cmd-ask'), why = el('span');
   why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
   w.appendChild(why);
-  const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => runsIn(u.env);
+  const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => whereNow(u.env);
   if (where) where.textContent = now();
   const go = v => () => {
     if (!u.answer) return;
@@ -74,7 +76,7 @@ export function sandboxAskEl(st) {
     openSettingsAt('setSandbox');
     $('settings').addEventListener('close', () => {
       if (!u.answer) return;
-      if (u.where) u.where.textContent = runsIn(u.env);
+      if (u.where) u.where.textContent = whereNow(u.env);
       if (u.how.isConnected && !document.querySelector('dialog[open]')) u.how.focus();
     }, { once: true });
   }, 'btn-link');
@@ -89,7 +91,12 @@ export function sandboxAskEl(st) {
 function keepFocus(w, u) {
   const buttons = () => [...w.querySelectorAll('button')];
   w.addEventListener('focusin', e => { u.focus = buttons().indexOf(e.target); });
-  w.addEventListener('focusout', e => { if (e.relatedTarget && !w.contains(e.relatedTarget)) u.focus = -1; });
+  w.addEventListener('focusout', e => {
+    if (e.relatedTarget) { if (!w.contains(e.relatedTarget)) u.focus = -1; return; }
+    // No new focus: a click on something that takes none (forget), this drawing taken out of the page (keep), or the
+    // window left (keep: the focus stays on the button meanwhile).
+    queueMicrotask(() => { if (w.isConnected && !w.contains(document.activeElement)) u.focus = -1; });
+  });
   if (u.focus >= 0) queueMicrotask(() => {
     const a = document.activeElement, b = buttons()[u.focus];
     if (b && w.isConnected && (!a || a === document.body)) b.focus({ preventScroll: true });
@@ -131,6 +138,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     } finally { delete st.ask; uiOf(st).answer = null; app.waiting.delete(chat.id); renderList(); }
     if (answer === 'all') sbxAllow.add(msg);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (e && !envById(e.id)) return refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
     queue();
   }
   // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again.

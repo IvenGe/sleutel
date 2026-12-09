@@ -147,7 +147,11 @@ export function menuOnRow(row, more, items) {
   const held = menuEl && menuEl._anchor;
   const keep = !!held && held !== more && !!held._row && !held.isConnected && held.dataset.key === more.dataset.key;
   const btn = keep ? held : more;
-  if (keep) { held.setAttribute('aria-label', more.getAttribute('aria-label')); more.replaceWith(held); row.classList.add('is-menu'); }
+  if (keep) {
+    // Only the row menu marks its row: a menu of another kind on the same ⋯ (Project files) has no onClose that unmarks it.
+    const own = held._row.row.classList.contains('is-menu');
+    held.setAttribute('aria-label', more.getAttribute('aria-label')); more.replaceWith(held); if (own) row.classList.add('is-menu');
+  }
   else {
     btn.setAttribute('aria-haspopup', 'menu'); btn.setAttribute('aria-expanded', 'false');
     btn.addEventListener('click', () => openRowMenu(btn, btn));

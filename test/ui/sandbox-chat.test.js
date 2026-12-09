@@ -928,6 +928,32 @@ test('when the environment of a chat is gone no command runs, until another one 
   assert.equal(runs().pop().body.env, undefined);
 });
 
+// The question of a command keeps the environment it is about. Deleted while the question waits (in the Settings that
+// When to ask… opens, say), that environment is not made again on the server for this command: the line says so once
+// the person answers or the thread is drawn anew, and Run gives the model a refusal instead.
+test('an environment deleted while the question of its command waits does not get the command', { skip }, async () => {
+  await addEnvs([{ id: 'etest4', name: 'Short-lived room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '' }]);
+  await page.click('#newChat');
+  await menu('Computer', 'Short-lived room');
+  await say('run: echo in-a-deleted-room');
+  await question().waitFor();
+  const line = () => question().locator('.sbx-context').innerText(), n = runs().length;
+  assert.equal(await line(), 'Runs in “Short-lived room”: no network · a sandbox for this chat.');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'etest4'); if (sl.S.sandbox.env === 'etest4') sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  assert.equal(await line(), 'Runs in “Short-lived room”: no network · a sandbox for this chat.', 'not drawn anew yet');
+  await button('Run', question()).click();                       // the line no longer says what Run would do: it says it anew first
+  await toast(/^Where this command runs has changed\. Check it, then choose again\.$/);
+  assert.equal(await line(), '“Short-lived room” was deleted, so this command cannot run there.');
+  await ui.sl(() => window.__sl.renderAll());
+  assert.equal(await line(), '“Short-lived room” was deleted, so this command cannot run there.');
+  await button('Run', question()).click();
+  await ended();
+  assert.equal(runs().length, n);
+  assert.deepEqual(results(), ['The command was not run: the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).']);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit, s.bad], ['Command failed', 'The environment of this chat no longer exists', true]);
+});
+
 test('chats in a shared environment work in one workspace, which the setup script prepared', { skip }, async () => {
   await page.click('#newChat');
   await menu('Computer', 'Shared desk');
