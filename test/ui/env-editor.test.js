@@ -326,4 +326,98 @@ test('More: limits, start script and variables is folded away until one of them 
   await page.click('#edCancel'); await closed();
 });
 
+// The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
+// them back from the server as objects of their own. A setting is changed and changed back for it, and that is tried
+// again while sync is still busy with a pull of its own (Settings asks for one when it opens). Says whether they came.
+const syncRound = () => page.evaluate(async () => {
+  const sl = window.__sl, was = sl.S.sandbox, end = Date.now() + 20000;
+  while (sl.S.sandbox === was && Date.now() < end) {
+    for (const v of [!sl.S.autoTitle, sl.S.autoTitle]) { sl.S.autoTitle = v; sl.saveSettings(); await sl.sync.push(); }
+    await sl.sync.pull();
+    if (sl.S.sandbox === was) await new Promise(r => setTimeout(r, 100));
+  }
+  return sl.S.sandbox !== was;
+});
+// The list is not drawn again while the focus is in it (as after When to ask… of a question, which opens Settings at the
+// choice of when to ask), and an editor stays open over it: both find the environment by its id when they act.
+test('after the settings came back from the server, Save, Copy as JSON and Delete reach the environment', { skip }, async () => {
+  await page.evaluate(() => window.__sl.openSettingsAt('sbxApprove'));
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxApprove');
+  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  await edit('ARTEX');
+  await page.fill('#ed-notes', 'Kept after a sync.');
+  await page.click('#edSave');
+  assert.deepEqual(await problems(), []);
+  await closed();
+  await toast(/^Environment saved$/);
+  assert.equal((await envNamed('ARTEX')).notes, 'Kept after a sync.');
+  // With the editor open: what another device changed comes with the sync, and Copy as JSON copies it as it is saved now.
+  await edit('ARTEX');
+  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'artex').notes = 'Changed on another device.'; sl.saveSettings(); });
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\./);
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.pop())).notes, 'Changed on another device.');
+  await page.click('#edDelete'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+  await closed();
+  await toast(/^Environment deleted$/);
+  assert.equal(await envNamed('ARTEX'), undefined);
+  assert.equal(await row('ARTEX').count(), 0);
+  await page.click('#sbxNewEnv');
+  await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
+  await row('ARTEX').waitFor();
+});
+
+test('after the settings came back from the server, Terminal of the list and of the editor runs in the environment as it is saved now', { skip }, async () => {
+  // The command is answered here, in place of the server: what matters is the environment it goes with.
+  const sent = [], input = '#panel .term-in input';
+  await page.route('**/api/sandbox/run', r => { sent.push(r.request().postDataJSON()); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'ok\n', stderr: '' }) }); });
+  const net = async () => {
+    await page.waitForSelector(input);
+    await page.fill(input, 'true'); await page.press(input, 'Enter');
+    await page.waitForFunction(() => /\$ true\nok\n$/.test(document.querySelector('#pnBody .term-out').textContent));
+    return sent.pop().env.net;
+  };
+  const changeElsewhere = to => page.evaluate(n => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'artex').net = n; sl.saveSettings(); }, to);
+  try {
+    // Another device turned the network of ARTEX off: the sync brings it, and the list, which has the focus, is not drawn again.
+    await page.evaluate(() => window.__sl.openSettingsAt('sbxApprove'));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxApprove');
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await changeElsewhere('none');
+    await row('ARTEX').getByRole('button', { name: 'Options for ARTEX', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
+    assert.equal(await net(), 'none');
+    await page.click('#pnClose');
+    // With the editor open while that happens.
+    await computer(); await edit('ARTEX');
+    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    await changeElsewhere('limited');
+    await page.locator('#edBody .ed-acts button', { hasText: /^Terminal$/ }).click();
+    await closed();
+    assert.equal(await net(), 'limited');
+    await page.click('#pnClose');
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
+test('Save of an environment that was deleted while the editor was open says so, and adds nothing', { skip }, async () => {
+  await computer(); await edit('ARTEX');
+  // Deleted on another device, say: the sync brings the settings without it.
+  await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'artex'); sl.saveSettings(); });
+  await page.fill('#ed-notes', 'Typed after it was deleted.');
+  await page.click('#edSave');
+  assert.deepEqual(await problems(), ['This environment was deleted meanwhile. Copy what you need with Copy as JSON, then make it again.']);
+  assert.equal(await isOpen('editor'), true);
+  assert.equal(await envNamed('ARTEX'), undefined);
+  // Copy as JSON still has it, as it was last saved.
+  await page.locator('#edBody .ed-acts button', { hasText: /^Copy as JSON$/ }).click();
+  await toast(/^Copied as it was last saved\./);
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.pop())).name, 'ARTEX');
+  await page.click('#edCancel'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes'); await closed();
+  assert.equal(await envNamed('ARTEX'), undefined);
+  await page.click('#sbxNewEnv');
+  await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click();
+  await row('ARTEX').waitFor();
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors, []); });
