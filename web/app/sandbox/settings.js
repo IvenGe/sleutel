@@ -227,7 +227,9 @@ function runningRow(s, mine, body) {
     if (await confirmDialog('Remove this sandbox?', 'Its files go. ' + after, 'Remove sandbox'))
       act(body, { box: s.box, wipe: true }, 'The sandbox was removed.');
   } });
-  return { key: s.box, name, detail, actions, menu };
+  // The sandbox can be gone by the time its Setup log closes (it stopped, or another device removed it): the focus then
+  // goes to Refresh (ui/dialog.js), as it does when the button that has it goes with the list.
+  return { key: s.box, name, detail, actions, menu, data: { home: 'sbxRefresh' } };
 }
 // What the server offers and the notes about it, folded under the list; open when it warns of something, or was opened.
 function serverFold(info, body, opened) {
