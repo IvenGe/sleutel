@@ -22,7 +22,22 @@ test('summary: one kind of step, in the singular and in the plural', async () =>
   assert.strictEqual(summary([tool()]), 'Used 1 tool');
   assert.strictEqual(summary([tool(), tool()]), 'Used 2 tools');
   assert.strictEqual(summary([cmd()]), 'Ran 1 command');
-  assert.strictEqual(summary([cmd(), cmd({ skipped: true })]), 'Ran 2 commands');
+  assert.strictEqual(summary([cmd(), cmd()]), 'Ran 2 commands');
+});
+
+test('summary: a skipped command is counted apart from the ones that ran', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([cmd(), cmd({ skipped: true })]), 'Ran 1 command, skipped 1');
+  assert.strictEqual(summary([cmd({ skipped: true }), cmd(), cmd(), cmd({ skipped: true })]), 'Ran 2 commands, skipped 2');
+  assert.strictEqual(summary([cmd({ error: 'Command failed' }), cmd({ skipped: true })]), 'Ran 1 command, skipped 1', 'a command that failed was still run');
+  assert.strictEqual(summary([think(), cmd({ skipped: true }), cmd()]), 'Ran 1 command, skipped 1, thought it through');
+});
+
+test('summary: a reply whose only command was skipped does not say that it ran one', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([cmd({ skipped: true })]), 'Skipped 1 command');
+  assert.strictEqual(summary([cmd({ skipped: true }), cmd({ skipped: true })]), 'Skipped 2 commands');
+  assert.strictEqual(summary([search(), cmd({ skipped: true })]), 'Searched the web, skipped 1 command', 'not the first part: no capital');
 });
 
 test('summary: the parts come in a fixed order, whatever the order of the steps, and only the first has a capital', async () => {

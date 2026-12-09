@@ -757,6 +757,26 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+/* ==== editor ==== */
+/* A fold of the editor (type 'fold'): a group that opens on a click, under a line as the headings of the editor have. */
+.ed-fold{margin:24px 0 0;padding-top:18px;border-top:1px solid var(--line)}
+.ed-fold > summary{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;font:600 15px/1.3 var(--sans);cursor:pointer;list-style:none}
+.ed-fold > summary::-webkit-details-marker{display:none}
+.ed-fold > summary::before{content:'';flex:none;width:7px;height:7px;margin-left:2px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+.ed-fold[open] > summary::before{transform:rotate(45deg)}
+/* .field label comes later in the sheet and turned the days back into block labels. */
+.field .ed-days label{display:inline-flex;margin:0;font-weight:400}
+/* The link at the end of a note (Show setup script). */
+#edBody .pn-note a{color:var(--accent);text-underline-offset:3px}
+/* A field with a message gets the focus, and .input:focus comes later in the sheet and hid its red edge. The days have
+   no edge as a group, so each day shows it (a day that is on keeps its own colour). */
+#edBody .input[aria-invalid='true']:focus,#edBody textarea[aria-invalid='true']:focus,#edBody select[aria-invalid='true']:focus{border-color:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+.ed-days[aria-invalid='true'] label{border-color:var(--danger)}
+/* ==== approval-sidebar ==== */
+.cmd-ask .sbx-context{flex-basis:100%}
+.chat-item.is-waiting .chat-link{height:auto;min-height:34px;padding-block:5px}
+.chat-item.is-waiting .chat-link::after{display:none}
+@media (pointer:coarse){.list-exit{height:40px}}
 /* ==== models-keys ==== */
 
 
@@ -804,22 +824,6 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 /* ==== vault-lock ==== */
 
-
-/* ==== editor ==== */
-/* A fold of the editor (type 'fold'): a group that opens on a click, under a line as the headings of the editor have. */
-.ed-fold{margin:24px 0 0;padding-top:18px;border-top:1px solid var(--line)}
-.ed-fold > summary{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;font:600 15px/1.3 var(--sans);cursor:pointer;list-style:none}
-.ed-fold > summary::-webkit-details-marker{display:none}
-.ed-fold > summary::before{content:'';flex:none;width:7px;height:7px;margin-left:2px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
-.ed-fold[open] > summary::before{transform:rotate(45deg)}
-/* .field label comes later in the sheet and turned the days back into block labels. */
-.field .ed-days label{display:inline-flex;margin:0;font-weight:400}
-/* The link at the end of a note (Show setup script). */
-#edBody .pn-note a{color:var(--accent);text-underline-offset:3px}
-/* A field with a message gets the focus, and .input:focus comes later in the sheet and hid its red edge. The days have
-   no edge as a group, so each day shows it (a day that is on keeps its own colour). */
-#edBody .input[aria-invalid='true']:focus,#edBody textarea[aria-invalid='true']:focus,#edBody select[aria-invalid='true']:focus{border-color:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
-.ed-days[aria-invalid='true'] label{border-color:var(--danger)}
 
 </style>
 </head>
