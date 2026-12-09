@@ -125,11 +125,14 @@ export function refreshTab(skipFocused) {
 }
 // A section shows while it has a block of the dialog in sight, or a box that is being filled or has something in it
 // after its fill. A box that nothing fills leaves its section out.
+// A box shows something when a child of it is not hidden, or it holds text: a list without rows and without an empty
+// line is a hidden wrapper (ui/controls.js settingList), and its box counts as empty.
+const holdsSomething = box => [...box.childNodes].some(n => n.nodeType === 1 ? !n.hidden : n.nodeType === 3 && n.data.trim() !== '');
 function paintSections(page) {
   const shows = p => {
     if (!p.box) return p.els.some(n => !n.hidden);
     const box = p.fill && $(p.box);
-    return !!box && (filling.has(box) || box.childElementCount > 0 || box.textContent.trim() !== '');
+    return !!box && (filling.has(box) || holdsSomething(box));
   };
   page.sections.forEach(s => { s.node.hidden = !s.parts.some(shows); });
 }

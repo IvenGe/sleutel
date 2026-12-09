@@ -55,7 +55,13 @@ export function bindField(el, { label, get, set, parse, min, max, step }) {
     return Number.isFinite(v) ? Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)) : get();
   };
   b.show = () => { const v = get(); if (box) el.checked = !!v; else el.value = v ?? ''; };
-  b.commit = show => { clearTimeout(b.timer); b.timer = 0; const v = read(); if (!same(v, get())) saveSetting(b, v); if (show) b.show(); };
+  // A text field saves only what was typed in it since it last showed the setting: a field that kept the focus while
+  // another device changed the setting never writes its old value back when it loses the focus.
+  b.commit = show => {
+    const typed = !text || b.timer !== 0; clearTimeout(b.timer); b.timer = 0;
+    const v = read(); if (typed && !same(v, get())) saveSetting(b, v);
+    if (show) b.show();
+  };
   if (!text) el.addEventListener('change', () => b.commit(false));
   else {
     el.addEventListener('input', () => { clearTimeout(b.timer); b.timer = setTimeout(() => b.commit(false), TYPING_MS); });
