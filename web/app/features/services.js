@@ -1,13 +1,16 @@
 // The AI services on the Models & keys page of Settings, in its three sections (what it knows before it asks anything
 // is in features/findable.js; the key fields of Anthropic, OpenAI and DeepSeek and the local model are ui/settings.js's):
 //   Your AI services   a row per service that can be used, with its state, Check and a menu (Replace key, Show key,
-//                      Remove; Change address and Turn off where it has an address), and OpenRouter with its models
+//                      Show in Passwords & keys, Remove; Change address and Turn off where it has an address), and
+//                      OpenRouter with its models
 //   Add a service      Gemini and OpenRouter with a key field each, and any other AI by its address
 //   On this computer   the model servers Detect finds, each to use as the local model
 // The agent programs ("harnesses") of the sandbox computer are shown on the Computer page (sandbox/agents.js), with
 // what is found here.
 // What is added or removed here is saved at once. Keys go where the other keys go (S.keys), so with encryption on they
 // are sealed with them; the added services are kept in S.services (core/providers.js puts them among the providers).
+// Passwords & keys (features/vault.js) lists the same keys, and replaces and removes them with replaceKey and
+// removeService of this module: nothing about a key is done in two ways.
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { addressOf, ALL, fromCatalog, nameOfId, PIDS, PROVIDERS } from '../core/providers.js';
@@ -20,7 +23,8 @@ import { pbtn } from '../ui/panel.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { isUnsaved } from '../ui/settings-save.js';
 import { badge, rowMenu, sectionHead, setStatus, settingList, settingRow } from '../ui/controls.js';
-import { checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, modelsOf, repaintModels, showKey, turnOffLocal, useAsLocal, useLocal } from '../ui/settings.js';
+import { checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyType, modelsOf, openKeyFor, repaintModels, showKey, turnOffLocal, useAsLocal,
+  useLocal } from '../ui/settings.js';
 import { allModels, ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
 import { sbxCall } from '../sandbox/api.js';
@@ -156,18 +160,24 @@ function mineRow(p) {
   const n = notes.get(p); if (n) setStatus(status, ...n);
   return row;
 }
-// The lines of a service's menu. A destructive line comes last and asks first (ui/controls.js rowMenu).
+// The lines of a service's menu. A destructive line comes last and asks first (ui/controls.js rowMenu). A service whose
+// key Sleutel keeps has a row in Passwords & keys as well, where the key can be copied: Show in Passwords & keys goes
+// there (a service without a key of its own has no row there).
 function menuOf(p) {
   const P = PROVIDERS[p], included = p === 'anthropic' && claude.state === 'found';
-  if (p === 'local') return [{ label: 'Change address', run: () => openSettingsAt('fLocal') }, { label: 'Turn off', danger: true, run: turnOff }];
+  const inVault = (p === 'local' ? S.localKey : S.keys[p]) ? [{ label: 'Show in Passwords & keys', run: () => openSettingsAt('vault-key-' + p) }] : [];
+  if (p === 'local') return [{ label: 'Change address', run: () => openSettingsAt('fLocal') }, ...inVault, { label: 'Turn off', danger: true, run: turnOff }];
   if (P.own) return [{ label: 'Change address', run: () => editOwn(p, 'address') }, { label: S.keys[p] ? 'Replace key' : 'Add a key', run: () => editOwn(p, 'key') },
-    { label: 'Remove', danger: true, run: () => removeOwn(p) }];
+    ...inVault, { label: 'Remove', danger: true, run: () => removeOwn(p) }];
   if (included && !S.keys.anthropic) return [{ label: 'Use my own key', run: () => replaceKey(p) }];
-  return [{ label: 'Replace key', run: () => replaceKey(p) }, { label: 'Show key', run: () => showKey(p) }, { label: included ? 'Remove my key' : 'Remove', danger: true, run: () => removeService(p) }];
+  return [{ label: 'Replace key', run: () => replaceKey(p) }, { label: 'Show key', run: () => showKey(p) }, ...inVault,
+    { label: included ? 'Remove my key' : 'Remove', danger: true, run: () => removeService(p) }];
 }
-// Replace key: the key field of the service, focused with its key selected, so that what is pasted takes its place.
-async function replaceKey(p) {
-  await openSettingsAt('key-' + p);
+// Replace key: where the key of the service is typed, focused, so that what is pasted takes its place: its key field
+// with the key selected, or the field under the row of an added AI. Passwords & keys replaces a key this way too.
+export async function replaceKey(p) {
+  await openKeyFor(p);
+  if (PROVIDERS[p] && PROVIDERS[p].own) { if ($('key-' + p)) editOwn(p, 'key'); return; }
   const f = $('key-' + p); if (f && document.activeElement === f) f.select();
 }
 // Where the focus goes when the row that had it is gone: the menu of the row that took its place, or of the one above,
@@ -176,7 +186,11 @@ function nextRow(p) {
   const at = [...document.querySelectorAll('#setMine [data-svc]')].findIndex(r => r.dataset.svc === p);
   return () => { const rows = [...document.querySelectorAll('#setMine [data-svc] .row-menu')]; return rows[Math.min(at, rows.length - 1)] || $('key-anthropic'); };
 }
-async function removeService(p) {
+// Remove: the service goes with its key, after a question (an added AI with removeOwn). Passwords & keys removes a key
+// this way too. Says when it is done, or the answer was no.
+export async function removeService(p) {
+  if (!PROVIDERS[p]) return;
+  if (PROVIDERS[p].own) { await removeOwn(p); return; }
   const P = PROVIDERS[p], own = p === 'anthropic' && claude.state === 'found', n = routerMine().length;
   const text = own ? 'Your own key is removed from Sleutel; Claude stays included on this site. Your chats stay as they are.'
     : p === 'openrouter' ? `Its key and the ${n === 1 ? 'OpenRouter model' : n + ' OpenRouter models'} in your menu are removed from Sleutel. Your chats stay as they are.`

@@ -224,7 +224,7 @@ test('Add an AI by its address: one on this computer is asked about first; what 
 
   // Change address and Replace key: a field under its row, checked with the service before it is saved; Esc leaves it.
   await openModels();
-  assert.deepEqual(await menuOf('Example AI'), ['Change address', 'Replace key', 'Remove']);
+  assert.deepEqual(await menuOf('Example AI'), ['Change address', 'Replace key', 'Show in Passwords & keys', 'Remove']);
   await fromMenu('Example AI', 'Change address');
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'svcEdit');
   assert.equal(await page.inputValue('#svcEdit'), 'https://ai.example.test/v1');
@@ -313,7 +313,7 @@ test('OpenRouter can be removed after its last model is taken out', async () => 
   await mine('openrouter').getByRole('button', { name: 'Take Kimi K3.1 Pro out of the menu' }).click();
   await back.waitFor();
   // OpenRouter as a whole still goes, with what goes with it.
-  assert.deepEqual(await menuOf('OpenRouter'), ['Replace key', 'Show key', 'Remove']);
+  assert.deepEqual(await menuOf('OpenRouter'), ['Replace key', 'Show key', 'Show in Passwords & keys', 'Remove']);
   await fromMenu('OpenRouter', 'Remove');
   assert.deepEqual(await question(), ['Remove OpenRouter?', 'Its key and the OpenRouter model in your menu are removed from Sleutel. Your chats stay as they are.']);
   await page.click('#cfYes');

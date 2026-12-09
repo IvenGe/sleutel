@@ -10,7 +10,8 @@ import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { toolsWhy } from './web.js';
 
-function editConnector(c) {
+// The editor of a connector, where its token is set: Passwords & keys (features/vault.js) replaces a token here too.
+export function editConnector(c) {
   openEditor({ title: c ? 'Edit connector' : 'Add a connector', saveLabel: c ? 'Save connector' : 'Add connector', values: c || {},
     fields: [{ id: 'name', label: 'Name', placeholder: 'For example: github' },
       { id: 'url', label: 'Address of the MCP server', type: 'url', placeholder: 'https://mcp.example.com/mcp', help: 'Anthropic or OpenAI connects to this address from their own servers, so it has to be a public https address. A server on your own computer will not work.' },
