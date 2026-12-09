@@ -5,6 +5,7 @@ import { plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { hostOf } from '../ui/steps.js';
+import { openPlusMenu } from '../ui/plusmenu.js';
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/gi;
 export function htmlToText(html) {
@@ -45,8 +46,9 @@ async function getPage(u, signal) {
   if (/html|xml/i.test(j.type) || /^\s*</.test(j.text || '')) { const h = htmlToText(j.text || ''); return { url: j.url, title: h.title, text: h.text, cut: j.cut }; }
   return { url: j.url, title: '', text: j.text || '', cut: j.cut };
 }
-// The switch in the + menu. Links are read unless it was switched off.
-export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, checked: S.readLinks !== false, run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); } });
+// The switch in the + menu. Links are read unless it was switched off. The menu is drawn again and stays open.
+export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, on: S.readLinks !== false,
+  run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); openPlusMenu(); } });
 export async function readLinks(chat, history, step, queue, signal) {
   if (S.readLinks === false) return;
   const last = history[history.length - 1]; if (!last || last.role !== 'user') return;

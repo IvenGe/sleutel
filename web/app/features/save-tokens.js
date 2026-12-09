@@ -34,7 +34,7 @@ export function openSaveMenu() {
   ], { note: `The model next to the send button is used when you choose “Ask … instead”, and when no cloud model is allowed.${total ? ` So far ${S.saved.local} of ${total} questions stayed on your computer${S.saved.trimmed ? `, and shortening saved about ${S.saved.trimmed.toLocaleString()} tokens` : ''}.` : ''}` });
 }
 // The line of the + menu that opens the menu above.
-export const saveTokensEntry = () => ({ label: 'Save tokens', sub: 'Your local model answers first', icon: I.leaf, right: S.saveTokens ? 'On' : ' ', run: openSaveMenu });
+export const saveTokensEntry = () => ({ label: 'Save tokens', sub: 'Your local model answers first', icon: I.leaf, right: S.saveTokens ? 'On' : '', menu: true, run: openSaveMenu });
 // Save tokens as a pill. It is greyed out, with the reason, as long as no local model can answer first.
 export const saveTokensPill = () => {
   if (!S.saveTokens) return;

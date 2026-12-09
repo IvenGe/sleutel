@@ -12,7 +12,8 @@ import { renderAll } from './navigation.js';
 
 export const pinEntry = c => ({ label: c.pinned ? 'Unpin' : 'Pin', icon: I.pin, run: () => { c.pinned = !c.pinned; saveChats(); renderList(); } });
 export const renameEntry = c => ({ label: 'Rename', icon: I.pen, run: () => renameChat(c) });
-export const labelsEntry = c => ({ label: 'Labels', icon: I.tag, right: (c.labels || []).join(', ') || ' ', run: () => editLabels(c) });
+// Labels opens a dialog, so it has no arrow; the chat's labels, when it has some, are its second line.
+export const labelsEntry = c => ({ label: 'Labels', icon: I.tag, sub: (c.labels || []).join(', '), dialog: true, run: () => editLabels(c) });
 export const archiveEntry = c => ({ label: c.archived ? 'Move out of archive' : 'Archive', icon: I.archive, run: () => toggleArchive(c) });
 // An archived chat is not pinned and not open: it is only found under Archived chats or by searching.
 function toggleArchive(c) {

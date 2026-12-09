@@ -5,7 +5,7 @@ import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
-import { closeMenu, openMenu } from '../ui/menu.js';
+import { closeMenu } from '../ui/menu.js';
 import { apiError, explain, headers } from '../chat/api.js';
 import { loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
@@ -220,20 +220,21 @@ export function openCreateMenu() {
     { label: 'Dashboard or web page', sub: 'Interactive, runs right here', icon: I.spark, run: () => starter('Make an interactive page that: ') },
     { label: 'Word, Excel or PowerPoint file', icon: I.doc, run: () => starter('Make a file (Word/Excel/PowerPoint) with: ') },
     { heading: 'Images' },
-    { label: 'Image model', right: S.imageModel || 'automatic', icon: I.image, run: openImageModelMenu },
+    { label: 'Image model', right: S.imageModel || 'automatic', icon: I.image, menu: true, run: openImageModelMenu },
   ], { note: 'Pictures are shown live in the chat. Previews run in a closed box: they cannot reach the internet or your data. Images are made by OpenAI with your own key.' });
 }
 // The line of the + menu that opens the Create menu.
-export const createEntry = () => ({ label: 'Create', sub: 'Diagrams, presentations, images, charts and more', icon: I.spark, run: openCreateMenu });
+export const createEntry = () => ({ label: 'Create', sub: 'Diagrams, presentations, images, charts and more', icon: I.spark, menu: true, run: openCreateMenu });
 // The / commands that put the start of a request in the message box, for the user to finish, as the Create menu does.
 export const diagramCommand = { name: 'diagram', note: 'make a diagram', run: () => starter('Make a clear diagram (HTML with SVG) of: ') };
 export const imageCommand = { name: 'image', note: 'make an image', run: () => starter('Make an image of: ') };
 export const slidesCommand = { name: 'slides', note: 'make a presentation', run: () => starter('Make a presentation with nicely designed slides (HTML slides) about: ') };
+// The image model: a pick-one list, which opens on the current choice. Back leads to the Create menu.
 async function openImageModelMenu() {
-  if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }); return; }
+  if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), dialog: true, run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }, openCreateMenu); return; }
   try { await imageModel(true); } catch (e) { toast(e.message); }
-  openMenu($('attach'), [{ label: 'Back', icon: I.back, run: openCreateMenu }, ...(S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } }))],
-    { note: 'The best model is picked automatically when you add a key.' });
+  subMenu((S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
+    { note: 'The best model is picked automatically when you add a key.', pick: true }, openCreateMenu);
 }
 // Its part of Settings (Tools › Pictures: the image model). What it shows comes later; until then its section is left
 // out.

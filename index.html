@@ -887,6 +887,31 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 }
 
 /* ==== plus-menu-pills ==== */
+/* The pills have a row of their own above the buttons of the message box, at every width, and the buttons keep their
+   size next to a long model name. An empty row takes no room. */
+.composer-row{flex-wrap:wrap;row-gap:8px}
+#modes{order:-1;flex-basis:100%;margin-left:8px}
+#modes:empty{display:none}
+#attach,#mic,#modelBtn,#send{flex:none}
+/* A pill: its text (with the icon of its line in the + menu) opens that line's menu, its cross turns it off. A greyed
+   pill has a dashed edge instead of a fill; its reason is in its tooltip and at the top of its menu. */
+.pill{border:1px solid transparent}
+.pill .pill-text{display:inline-flex;align-items:center;gap:6px;width:auto;height:100%;border:0;border-radius:0;background:none;color:inherit;font:inherit;padding:0;opacity:1}
+.pill button.pill-text:hover{background:none;text-decoration:underline;text-underline-offset:3px}
+.pill.is-off{border-style:dashed;border-color:var(--faint);background:none;color:var(--muted)}
+.pill.is-off .pill-text{text-decoration:none}
+@media (pointer:coarse){
+  .pill .pill-text,.pill .pill-x{position:relative}
+  .pill .pill-text::after{content:'';position:absolute;inset:-6px -2px}
+  .pill .pill-x::after{content:'';position:absolute;inset:-9px}
+}
+/* The hint under the message box, on the start screen only. */
+.start-hint{margin:6px 0 0;text-align:center;font-size:12.5px;color:var(--muted)}
+.main:not(.is-home) .start-hint{display:none}
+/* A menu stands above everything of the message box. Its soft edge at the bottom (more lines below) fades into the
+   menu's own colour: the see-through mask it had let the pills and the line under the box show through on a phone. */
+.menu.can-scroll{-webkit-mask-image:none;mask-image:none}
+.menu.can-scroll::after{content:'';display:block;position:sticky;bottom:0;height:24px;margin:-24px -5px 0;background:linear-gradient(to bottom,transparent,var(--surface));pointer-events:none}
 
 
 /* ==== tasks ==== */

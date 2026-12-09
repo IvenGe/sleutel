@@ -60,15 +60,20 @@ test('the button below the message box names the model and the effort, at the st
   } finally { await putBack(); }
 });
 
+// The pill of Web search has no menu: its text is plain text, next to its cross.
 test('the pills follow the service that is chosen: a tool the service cannot use is shown as off', async () => {
-  const web = () => ui.page.evaluate(() => { const p = [...document.querySelectorAll('#modes .pill')].find(x => x.textContent === 'Web search'); return p ? p.className : null; });
+  const web = () => ui.page.evaluate(() => {
+    const p = [...document.querySelectorAll('#modes .pill')].find(x => x.querySelector('.pill-text').textContent === 'Web search');
+    return p ? [p.className, ...[...p.children].map(c => `${c.tagName.toLowerCase()}.${c.className}${c.getAttribute('aria-label') ? ' ' + c.getAttribute('aria-label') : ''}`)].join(' | ') : null;
+  });
+  const shown = off => `pill${off ? ' is-off' : ''} | span.pill-text | button.pill-x Turn off Web search`;
   try {
     await ui.sl(() => { const sl = window.__sl; sl.S.webSearch = true; sl.saveSettings(); sl.renderModes(); });
-    assert.equal(await web(), 'pill');
+    assert.equal(await web(), shown(false));
     await ui.use('deepseek', 'deepseek-flash');
-    assert.equal(await web(), 'pill is-off');
+    assert.equal(await web(), shown(true));
     await ui.use('anthropic', 'claude-haiku-5-5');
-    assert.equal(await web(), 'pill');
+    assert.equal(await web(), shown(false));
   } finally { await putBack(); }
   assert.equal(await web(), null);
 });

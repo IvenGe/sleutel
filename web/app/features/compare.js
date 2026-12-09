@@ -54,7 +54,7 @@ function pickCompare(chat, m, k) {
   m.compare[k] = old; chat.updatedAt = Date.now(); saveChats(); renderThread(); toast(`Continuing with ${modelName(c.prov, c.model)}`);
 }
 // The line of the + menu that opens the menu of Compare models.
-export const compareEntry = () => ({ label: 'Compare models', sub: 'Answers from 2 or 3 models side by side', icon: I.cols, right: S.compare.on ? 'On' : ' ', run: openCompareMenu });
+export const compareEntry = () => ({ label: 'Compare models', sub: 'Other models answer the same question, under the reply', icon: I.cols, right: S.compare.on ? 'On' : '', menu: true, run: openCompareMenu });
 // Compare models as a pill.
 export const comparePill = () => S.compare.on && { text: 'Compare', title: 'Other models answer too, side by side', remove() { S.compare.on = false; saveSettings(); renderModes(); } };
 // The / command that switches Compare models. Switched on with nothing to compare with, it opens the menu to pick a model.

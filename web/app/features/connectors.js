@@ -23,7 +23,7 @@ function editConnector(c) {
       if (c) Object.assign(c, v); else S.connectors.push({ id: uid(), on: true, ...v }); saveSettings(); renderModes(); toast('Connector saved'); } });
 }
 // The line of the + menu that opens the list of connectors. It says how many are on.
-export const connectorsEntry = () => { const n = S.connectors.filter(k => k.on).length; return { label: 'Connectors', icon: I.plug, right: n ? `${n} on` : ' ', run: openConnectorsMenu }; };
+export const connectorsEntry = () => { const n = S.connectors.filter(k => k.on).length; return { label: 'Connectors', icon: I.plug, right: n ? `${n} on` : '', menu: true, run: openConnectorsMenu }; };
 // Every connector that is on has a pill of its own, greyed out with a model that cannot use tools.
 export const connectorPills = () => { const why = toolsWhy(); return S.connectors.filter(k => k.on).map(k => ({ text: k.name, off: !!why, title: why || 'Connector', remove() { k.on = false; saveSettings(); renderModes(); } })); };
 export function openConnectorsMenu() {

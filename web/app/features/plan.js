@@ -121,7 +121,7 @@ export function paintPlan() {
 // The button that shows how far a plan is while its panel is put away brings the panel back.
 export function wirePlanButton() { $('planBtn').addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } }); }
 // The line of the + menu that opens the menu of Work plan.
-export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : ' ', run: openPlanMenu });
+export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : '', menu: true, run: openPlanMenu });
 // Work plan as a pill above the message box.
 export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
 // The / command that switches Work plan.
