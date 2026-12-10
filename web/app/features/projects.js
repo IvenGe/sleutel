@@ -60,10 +60,18 @@ export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I
 export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Take out of ${project.name}`, remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
 export function openProjectMenu() {
   const c = current(), activeId = c ? c.projectId : app.draftProject || app.filterProject;
-  const assign = id => { if (c) { if (id) c.projectId = id; else delete c.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; } renderAll(); };
+  // A line acts on the chat as it is kept when the line is picked: while the menu was open, a pull may have put a new copy
+  // of the chat in its place (one changed on another device, or the copy this device sent), or taken it away, deleted on
+  // another device. Says whether the chat, or the next one, went to the project.
+  const assign = (id, name) => {
+    const chat = c && app.chats.find(x => x.id === c.id);
+    if (c && !chat) { toast(`This chat was deleted on another device${name ? `, so it was not added to ${name}` : ''}`); return false; }
+    if (chat) { if (id) chat.projectId = id; else delete chat.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; }
+    renderAll(); return true;
+  };
   subMenu([
-    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { assign(pr.id); toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { if (assign(pr.id, pr.name)) toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
     ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(null) }] : []),
-    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(pr.id)) },
+    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(pr.id, pr.name)) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true });
 }

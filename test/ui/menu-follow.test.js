@@ -1,10 +1,10 @@
 'use strict';
 // A menu as it stands next to the rest of the page (ui/menu.js): it follows its button when the page under it scrolls
 // and closes once that button is out of sight, also when a sync or a reply drew that button anew; a new chat or another
-// chat closes it (ui/navigation.js); a line picked after a sync pull acts on the settings as they are then
-// (features/council.js); a greyed-out pill and its menu say why, also to a screen reader, and say it as it is now
-// (ui/modes.js, ui/plusmenu.js); and the lines of the + menu say what they open (sandbox/menu.js, features/council.js,
-// ui/settings.js). With a Sleutel of its own (see lib.js):
+// chat closes it (ui/navigation.js); a line picked after a sync pull acts on the settings and the chat as they are then
+// (features/council.js, features/projects.js); a greyed-out pill and its menu say why, also to a screen reader, and say
+// it as it is now (ui/modes.js, ui/plusmenu.js); and the lines of the + menu say what they open (sandbox/menu.js,
+// features/council.js, ui/settings.js). With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/menu-follow.test.js
 // The tests share one page. The last one turns encryption on, so it has to run last. Every key, password and name is made
 // up; the websites are example.com.
@@ -22,6 +22,8 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 const S = (fn, arg) => ui.sl(fn, arg);
 // What another device of the same person does, straight at the server.
 const api = (method, route, body) => fetch(app.url + 'api' + route, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined }).then(r => r.json());
+// The text of the toast that shows, or '' when none does.
+const toastText = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
 // The menu that is open, a line per row: '! …' for the text above its lines, '# …' for a heading, '= …' for the note
 // under them, and the label of a line without what is under it.
 const menuLines = () => page.evaluate(() => [...document.querySelector('.menu').children].map(n => n.classList.contains('menu-intro') ? '! ' + n.textContent
@@ -169,6 +171,57 @@ test('a model picked in an agent’s menu after a sync pull is the model of that
     assert.equal(await S(() => window.__sl.S.council.agents[0].model), 'anthropic::claude-haiku-5-5');
     assert.equal(await lineOf('Claude Haiku 5.5').getAttribute('aria-checked'), 'true');
   } finally { await closeAll(); await S(() => { const sl = window.__sl; sl.S.council.agents[0].model = ''; sl.saveSettings(); }); }
+});
+
+// The project Kitchen, and a new chat with a reply, in no project, open and sent up: + › Add to project open on it, with
+// the chat that was open then kept aside (window.__menuChat). Gives the id of the chat.
+async function projectMenuOn(words) {
+  await closeAll();
+  await S(() => { const sl = window.__sl; if (!sl.projects.some(p => p.id === 'p-kitchen')) { sl.projects.push({ id: 'p-kitchen', name: 'Kitchen', instructions: '' }); sl.saveProjects(); sl.renderAll(); } });
+  await page.click('#newChat'); await ui.say('say: ' + words); await ui.reply(new RegExp(words));
+  const id = await S(async () => { const sl = window.__sl; await sl.sync.push(); window.__menuChat = sl.current(); return sl.current().id; });
+  await page.click('#attach'); await lineOf('Add to project').click(); await lineOf('Kitchen').waitFor();
+  return id;
+}
+// A project picked in + › Add to project goes to the chat as it is kept when it is picked. While the menu is open, a
+// pull can put a new copy of the open chat in its place: one that another device changed (renamed, here), or the copy
+// this device sent (the pull after the push that follows each reply does that). Before, the project went to the copy
+// that was open when the menu opened, so the chat as kept had none, while the toast said that it was added.
+test('a project picked after a sync pull goes to the chat as it is kept now', async () => {
+  const id = await projectMenuOn('Roses need sun.');
+  // Another device renames the chat, later than anything changed here, and the pull brings that copy. A copy that this
+  // device sends meanwhile can come back first, so the renamed one goes again until the pull has taken it.
+  const renamed = await S(() => ({ ...JSON.parse(JSON.stringify(window.__sl.current())), title: 'Roses, as named on the phone', updatedAt: Date.now() + 1000 }));
+  for (let i = 0; i < 20 && await S(() => window.__sl.current().title !== 'Roses, as named on the phone'); i++) {
+    await api('POST', '/batch', { put: [renamed] });
+    await S(async () => { await window.__sl.sync.pull(); await new Promise(r => setTimeout(r, 200)); });
+  }
+  assert.deepEqual(await S(() => [window.__sl.current() !== window.__menuChat, window.__sl.current().title]), [true, 'Roses, as named on the phone'],
+    'the pull put the renamed chat in place of the one that was open');
+  assert.equal(await page.evaluate(() => !!document.querySelector('.menu')), true, 'the menu is still open');
+  await lineOf('Kitchen').click();
+  assert.deepEqual(await S(id => { const c = window.__sl.chats.find(x => x.id === id); return [c.title, c.projectId]; }, id), ['Roses, as named on the phone', 'p-kitchen']);
+  assert.equal(await toastText(), 'Chat added to Kitchen');
+});
+
+// The open chat deleted on another device while + › Add to project is open: the pull takes it away, and a project
+// picked then says so and moves nothing. Before, the toast said that the chat was added, and no chat was.
+test('a project picked for a chat that another device deleted meanwhile says so', async () => {
+  const id = await projectMenuOn('Tulips come back.');
+  const inKitchen = () => S(() => window.__sl.chats.filter(c => c.projectId === 'p-kitchen').map(c => c.id));
+  const before = await inKitchen();
+  // Another device deletes the chat. A copy that this device sends meanwhile (with the name it gave the chat) brings it
+  // back on the server, so the delete goes again until the pull has taken the chat away.
+  for (let i = 0; i < 20 && await S(id => window.__sl.chats.some(c => c.id === id), id); i++) {
+    await api('POST', '/batch', { del: [id] });
+    await S(async () => { await window.__sl.sync.pull(); await new Promise(r => setTimeout(r, 200)); });
+  }
+  assert.deepEqual(await page.evaluate(id => ({ kept: window.__sl.chats.some(c => c.id === id), open: window.__sl.app.currentId, menu: !!document.querySelector('.menu') }), id),
+    { kept: false, open: null, menu: true });
+  await lineOf('Kitchen').click();
+  assert.equal(await toastText(), 'This chat was deleted on another device, so it was not added to Kitchen');
+  assert.deepEqual(await inKitchen(), before);
+  assert.equal(await S(() => window.__sl.app.draftProject || null), null, 'nor does the next chat go there');
 });
 
 /* ---- a menu while the page under it scrolls ---- */
