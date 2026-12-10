@@ -1,9 +1,10 @@
 'use strict';
 // A menu as it stands next to the rest of the page (ui/menu.js): it follows its button when the page under it scrolls
-// and closes once that button is out of sight; a new chat or another chat closes it (ui/navigation.js); a line picked
-// after a sync pull acts on the settings as they are then (features/council.js); a greyed-out pill and its menu say why,
-// also to a screen reader, and say it as it is now (ui/modes.js, ui/plusmenu.js); and the lines of the + menu say what
-// they open (sandbox/menu.js, features/council.js, ui/settings.js). With a Sleutel of its own (see lib.js):
+// and closes once that button is out of sight, also when a sync or a reply drew that button anew; a new chat or another
+// chat closes it (ui/navigation.js); a line picked after a sync pull acts on the settings as they are then
+// (features/council.js); a greyed-out pill and its menu say why, also to a screen reader, and say it as it is now
+// (ui/modes.js, ui/plusmenu.js); and the lines of the + menu say what they open (sandbox/menu.js, features/council.js,
+// ui/settings.js). With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/menu-follow.test.js
 // The tests share one page. The last one turns encryption on, so it has to run last. Every key, password and name is made
 // up; the websites are example.com.
@@ -19,6 +20,8 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 const S = (fn, arg) => ui.sl(fn, arg);
+// What another device of the same person does, straight at the server.
+const api = (method, route, body) => fetch(app.url + 'api' + route, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined }).then(r => r.json());
 // The menu that is open, a line per row: '! …' for the text above its lines, '# …' for a heading, '= …' for the note
 // under them, and the label of a line without what is under it.
 const menuLines = () => page.evaluate(() => [...document.querySelector('.menu').children].map(n => n.classList.contains('menu-intro') ? '! ' + n.textContent
@@ -142,10 +145,16 @@ test('Ctrl+Shift+O, and another chat, close a menu of the message box that was o
 
 // The page pulls the settings from the server every 30 s, and a pull that follows a change of this device brings its own
 // settings back as new objects (core/sync.js). This does the same at once; it says whether the agents are new objects.
+// The change is another one each time, as settings the server has already got do not go up again; and a push or pull
+// asked for while sync is busy waits for later, so it is asked again until the pull has been.
 const pullBack = () => S(async () => {
   const sl = window.__sl, was = sl.S.council.agents[0];
-  sl.S.maxTokens += 256; sl.saveSettings(); await sl.sync.push(); await sl.sync.pull();
-  sl.S.maxTokens -= 256; sl.saveSettings();
+  for (let i = 0; i < 20 && sl.S.council.agents[0] === was; i++) {
+    const more = window.__more = (window.__more || 0) + 256;
+    sl.S.maxTokens += more; sl.saveSettings(); await sl.sync.push(); await sl.sync.pull();
+    sl.S.maxTokens -= more; sl.saveSettings();
+    if (sl.S.council.agents[0] === was) await new Promise(r => setTimeout(r, 300));
+  }
   return sl.S.council.agents[0] !== was;
 });
 // A model picked in an agent's menu goes to the agent as the settings hold it now: the menu may have stayed open across a
@@ -164,12 +173,14 @@ test('a model picked in an agent’s menu after a sync pull is the model of that
 
 /* ---- a menu while the page under it scrolls ---- */
 
-// Where the open menu stands from its button, or null when no menu is open.
-const offset = name => page.evaluate(n => {
-  const m = document.querySelector('.menu'), b = document.querySelector(`[aria-label="Options for ${n}"]`).getBoundingClientRect();
+// Where the open menu stands from the button the selector finds, or null when no menu is open; offset: from the ⋯ of a
+// row, by the name of the row.
+const offsetFrom = selector => page.evaluate(s => {
+  const m = document.querySelector('.menu'), b = document.querySelector(s).getBoundingClientRect();
   if (!m) return null;
   const r = m.getBoundingClientRect(); return { x: Math.round(r.left - b.left), y: Math.round(r.top - b.top) };
-}, name);
+}, selector);
+const offset = name => offsetFrom(`[aria-label="Options for ${name}"]`);
 // Turns the wheel over the page of Settings, beside the menu, and waits until the page has stopped scrolling: the wheel
 // scrolls it smoothly, after the wheel event itself has been handled.
 async function wheel(dy) {
@@ -179,6 +190,82 @@ async function wheel(dy) {
   await page.waitForFunction(f => document.getElementById('setBody').scrollTop !== f, from);
   for (let was = -1, i = 0; i < 50; i++) { const now = await page.evaluate(() => document.getElementById('setBody').scrollTop); if (now === was) return; was = now; await sleep(120); }
 }
+// Where the focus is: 'menu' for a line of the open menu, else the id of what has it ('BODY' for the top of the page).
+const focusNow = () => page.evaluate(() => { const a = document.activeElement; return a.closest('.menu') ? 'menu' : a === document.body ? 'BODY' : a.id || a.tagName; });
+
+// A sync that brings settings fills the open page of Settings again, the box with the button of an open menu too: the
+// pull after each change made here does that, and the pull of a change made on another device. The ⋯ drawn in place of
+// the one the menu opened at is the button of the menu from then on: the menu follows it when the page scrolls, it says
+// that its menu is open, Esc gives the focus to it, and a click on it closes the menu. Before, the first turn of the
+// wheel closed the menu and the focus fell to the top of the page, where the next Esc closed Settings.
+test('a row’s menu in Settings stays with its ⋯ when a sync draws the row anew', async () => {
+  await closeAll();
+  const tz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await api('PUT', '/tasks', { tasks: Array.from({ length: 30 }, (_, i) => ({ id: 'task-' + i, title: 'Water the plants ' + i, prompt: 'say: Done.', time: '08:00',
+    repeat: 'daily', tz, provider: 'anthropic', model: 'claude-sonnet-5', web: false, enabled: false })) });
+  await S(() => window.__sl.openTasks()); await page.waitForSelector('#taskOpts-task-6');
+  const name = 'Water the plants 6', more = '#taskOpts-task-6';
+  // Opens the menu of the row and has the page fill the row anew under it, as a sync does; says where the menu stood.
+  const openThenSync = async () => {
+    await page.locator(more).evaluate(b => b.scrollIntoView({ block: 'center' }));
+    await page.click(more); await page.waitForSelector('.menu');
+    const at = await offset(name);
+    await page.evaluate(s => { window.__menuBtn = document.querySelector(s); }, more);
+    assert.equal(await pullBack(), true, 'the pull put new settings in place');
+    await page.waitForFunction(s => !window.__menuBtn.isConnected && !!document.querySelector(s), more);
+    assert.equal(await focusNow(), 'menu', 'the menu is open, with the focus in it');
+    return at;
+  };
+  const at = await openThenSync();
+  await wheel(120);
+  assert.deepEqual(await offset(name), at, 'the menu stands where it stood next to the ⋯');
+  assert.equal(await focusNow(), 'menu');
+  assert.equal(await page.getAttribute(more, 'aria-expanded'), 'true', 'the ⋯ says that its menu is open');
+  await page.keyboard.press('Escape');
+  assert.deepEqual([await focusNow(), await page.evaluate(() => !!document.querySelector('.menu')), await page.evaluate(() => document.getElementById('settings').open)],
+    ['taskOpts-task-6', false, true], 'Esc closes the menu only, with the focus on the ⋯');
+  await openThenSync();
+  await page.click(more);
+  assert.equal(await page.evaluate(() => !!document.querySelector('.menu')), false, 'a click on the ⋯ closes its menu');
+  assert.equal(await page.getAttribute(more, 'aria-expanded'), 'false');
+});
+
+// The Download reply of the first reply in the chat (document.querySelector, too, finds the first one).
+const download = '#thread button[aria-haspopup="menu"]';
+// A chat with a long reply and a short one after it, scrolled so that the Download reply of the long one stands in the
+// middle; that menu open, and the chat drawn anew under it (as a reply that streams or ends does, and a pull that brings
+// news), then scrolled up a little, which leaves that button in sight. Gives where the menu stood from its button before.
+async function downloadMenuDrawnAnew() {
+  await closeAll();
+  await page.click('#newChat');
+  await ui.say('say: ' + Array.from({ length: 30 }, (_, i) => `Note ${i + 1}: basil wants sun, water and a warm windowsill.`).join('\n\n')); await ui.reply(/Note 30:/);
+  await ui.say('say: Basil it is, then.'); await ui.reply(/Basil it is/);
+  await page.locator(download).first().evaluate(b => b.scrollIntoView({ block: 'center' }));
+  await page.locator(download).first().click(); await page.waitForSelector('.menu');
+  const at = await offsetFrom(download);
+  await page.evaluate(s => { window.__menuBtn = document.querySelector(s); }, download);
+  await S(() => window.__sl.renderAll());
+  assert.equal(await page.evaluate(() => window.__menuBtn.isConnected), false, 'the chat was drawn anew');
+  const top = await page.evaluate(() => document.getElementById('scroll').scrollTop);
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop -= 60; });
+  await page.waitForFunction(t => document.getElementById('scroll').scrollTop !== t, top); await sleep(300);
+  return at;
+}
+// The menu of a reply whose chat is drawn anew stays open, with the focus in it, also when the chat scrolls. Before, the
+// first scroll closed it, and the focus fell to the top of the page.
+test('the Download menu of a reply stays open, with the focus, when the chat is drawn anew and scrolls', async () => {
+  await downloadMenuDrawnAnew();
+  assert.deepEqual([await page.evaluate(() => !!document.querySelector('.menu')), await focusNow()], [true, 'menu']);
+  await closeAll();
+});
+// The Download reply drawn anew is the button of the menu from then on, as a ⋯ in Settings is: the menu follows it, and
+// Esc gives the focus to it.
+test('the Download menu of a reply follows its button when the chat is drawn anew', { todo: 'needs the line for the merge in ui/message-parts.js (replies): an id for the Download reply button' }, async () => {
+  const at = await downloadMenuDrawnAnew();
+  assert.deepEqual(await offsetFrom(download), at, 'the menu stands where it stood next to Download reply');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(s => [!!document.querySelector('.menu'), document.activeElement === document.querySelector(s)], download), [false, true]);
+});
 // Settings › Passwords & keys with keys and saved passwords, as a person has them: a saved password's ⋯ menu follows its
 // row while the page scrolls under it, and closes once the row's ⋯ is out of sight, with the focus back on that ⋯ (Tab
 // goes on from there). Before, the menu stayed where it opened and lay over the rows that scrolled under it.

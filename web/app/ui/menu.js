@@ -17,15 +17,20 @@ const watched = new WeakSet();
 
 const isButton = n => n.matches('button, [role=button]');
 const canFocus = n => n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+// A part of the page can be drawn anew while a menu is open (a page of Settings filled again after a sync, the chat while
+// a reply comes in): the button the menu opened at is then gone, and the one drawn in its place, which has the same id,
+// stands in for it.
+const live = n => n && (n.isConnected ? n : n.id ? document.getElementById(n.id) : null);
 
-// back: the focus goes back to the button of the menu (or to its returnTo) when the menu had it. The line that had the
-// focus goes with the menu, and the focus would fall to the top of the page; from the button, Tab goes on where it was,
-// and what a picked line opens (a dialog, another menu) takes the focus from there. A dialog gives it back when it closes.
+// back: the focus goes back to the button of the menu (or to its returnTo, or what stands in for it) when the menu had it.
+// The line that had the focus goes with the menu, and the focus would fall to the top of the page; from the button, Tab
+// goes on where it was, and what a picked line opens (a dialog, another menu) takes the focus from there. A dialog gives
+// it back when it closes.
 function shut(back) {
   if (!menuEl) return;
-  const m = menuEl, anchor = m._anchor, to = m._returnTo;
+  const m = menuEl, anchor = m._anchor, to = live(m._returnTo);
   menuEl = null;
-  if (back && m.contains(document.activeElement) && canFocus(to)) to.focus({ preventScroll: true });
+  if (back && m.contains(document.activeElement) && to && canFocus(to)) to.focus({ preventScroll: true });
   m.remove();
   if (isButton(anchor)) anchor.setAttribute('aria-expanded', 'false');
   menuCleanup && menuCleanup(); menuCleanup = null;
@@ -140,10 +145,17 @@ export function openMenu(anchor, items, opts = {}) {
   m.addEventListener('scroll', cue, { passive: true }); cue();
   // Esc in the menu is taken by the menu: a dialog it is in hears that and stays open.
   m.addEventListener('keydown', e => { if (e.key === 'Escape') e.preventDefault(); });
+  // The button of the menu as the page has it now. One that stands in for it (live) takes its place from then on: the
+  // menu goes with it, a click on it closes the menu, and it says that its menu is open.
+  const button = () => {
+    const b = live(m._anchor);
+    if (b && b !== m._anchor) { m._anchor = b; if (isButton(b)) b.setAttribute('aria-expanded', 'true'); }
+    return b;
+  };
   // A click elsewhere puts the focus where it was clicked.
-  const onDown = e => { if (!m.contains(e.target) && !anchor.contains(e.target)) shut(false); };
+  const onDown = e => { const b = button(); if (!m.contains(e.target) && !(b && b.contains(e.target))) shut(false); };
   const onKey = e => {
-    if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); m._returnTo.focus(); }
+    if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); const to = live(m._returnTo); if (to) to.focus(); }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && lines.length) {
       e.preventDefault();
       const i = lines.indexOf(document.activeElement), down = e.key === 'ArrowDown';
@@ -151,14 +163,16 @@ export function openMenu(anchor, items, opts = {}) {
     }
   };
   // The box the button is in may scroll while the menu is open (a page of Settings, the chat): the menu goes with its
-  // button, so that its lines never lie over another row, and closes once the button is out of sight or gone. The scroll
-  // of the menu itself, and of a box the button is not in, leave it where it is.
+  // button, so that its lines never lie over another row, and closes once the button is out of sight. The scroll of the
+  // menu itself, and of a box the button is not in, leave it where it is. So does a scroll once the button is gone with
+  // nothing in its place, while the menu has the focus: closing the menu would drop the focus to the top of the page.
   const follow = e => {
     if (menuEl !== m || m.contains(e.target)) return;
-    if (!anchor.isConnected) { closeMenu(); return; }
-    if (e.target !== document && !(e.target instanceof Node && e.target.contains(anchor))) return;
-    if (!seen(anchor, m)) { closeMenu(); return; }
-    const top = m.scrollTop; m.style.maxHeight = ''; place(m, anchor, opts.alignRight); m.scrollTop = top; cue();
+    const b = button();
+    if (!b) { if (!m.contains(document.activeElement)) closeMenu(); return; }
+    if (e.target !== document && !(e.target instanceof Node && e.target.contains(b))) return;
+    if (!seen(b, m)) { closeMenu(); return; }
+    const top = m.scrollTop; m.style.maxHeight = ''; place(m, b, opts.alignRight); m.scrollTop = top; cue();
   };
   document.addEventListener('pointerdown', onDown, true); document.addEventListener('keydown', onKey);
   document.addEventListener('scroll', follow, { capture: true, passive: true });
