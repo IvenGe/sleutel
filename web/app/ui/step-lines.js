@@ -5,7 +5,7 @@
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
 // Commands the person chose not to run are counted apart, and so are those that did not run to their end: stopped
-// while they ran, or never run because the reply was stopped or ended first (they have no exit code, ui/steps.js).
+// while they may have run, or never run because the reply was stopped or ended first (they have no exit code, ui/steps.js).
 // A reply never says it ran a command it did not.
 function commands(mine) {
   const skipped = mine.filter(x => x.skipped).length, cut = mine.filter(x => !x.skipped && !x.error && x.exit == null);

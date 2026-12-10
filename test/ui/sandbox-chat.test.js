@@ -835,7 +835,10 @@ test('the terminal runs what the user types, in the sandbox of the chat that is 
   assert.deepEqual(runs().pop().body, { session: await chatId(), command: typed, timeout: 90, internet: true, files: [] });
   await page.click('#pnClose');
   await ask('run: cat /workspace/out/hand.txt');
-  assert.match(results()[0], /^exit code: 0\n--- stdout ---\ntyped-by-hand\n/);
+  // The page was loaded again since blob.bin was attached: its bytes stayed with the page that had it (they are never
+  // stored), so the model hears once that it did not come along this time; it is still in the sandbox from before.
+  assert.match(results()[0], /^Note: this browser no longer has the contents of blob\.bin, so it did not come along to \/workspace\/data\. If you need it and it is not there from before, ask the user to attach it again\.\nexit code: 0\n--- stdout ---\ntyped-by-hand\n/);
+  assert.equal((await steps()).pop().note, 'Not sent along, as this browser no longer has the file: blob.bin');
   assert.deepEqual((await server('GET', 'sandbox/audit')).json.entries.slice(0, 2).map(e => e.cmd), ['cat /workspace/out/hand.txt', typed]);
 });
 

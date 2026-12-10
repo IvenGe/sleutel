@@ -24,13 +24,25 @@ export async function installApp() {
 if ('serviceWorker' in navigator && location.protocol === 'https:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 setTimeout(() => { try { const qp = new URLSearchParams(location.search); if (qp.has('private') || qp.has('new')) { newChat(); if (qp.has('private')) { app.privateNext = true; renderAll(); } history.replaceState(null, '', location.pathname); } } catch {} }, 0);
 setTimeout(() => { try { const id = new URLSearchParams(location.search).get('chat'); if (id) { history.replaceState(null, '', location.pathname); openWhenThere(id); } } catch {} }, 0);
-// Opens chat id in front of everything but a question: Settings closes. A chat that this browser does not have yet (it
-// comes with the next pull from the server, or once the chats are unlocked) opens when it arrives, for half a minute.
+// Opens chat id in front of everything but a question: Settings closes. A chat that this browser does not have yet
+// opens when it arrives: with a pull from the server ('data-changed'), or once the chats are unlocked (the passphrase
+// dialog #unlock closes). It is waited for half a minute from the moment Sleutel can be used (after the unlock, on a
+// locked page), and no longer once the person went on meanwhile: another chat opened, or the message box changed.
 export function openWhenThere(id) {
   const dlg = document.getElementById('settings'); if (dlg && dlg.open) dlg.close();
   const go = () => { if (!(app.chats || []).some(c => c.id === id)) return false; openChat(id); return true; };
   if (go()) return;
-  const off = on('data-changed', () => { if (go()) { off(); clearTimeout(late); } }), late = setTimeout(() => off(), 30000);
+  const lock = document.getElementById('unlock'), box = document.getElementById('input');
+  const was = { chat: app.currentId, text: box ? box.value : '', files: (app.pendingFiles || []).length };
+  const moved = () => app.currentId !== was.chat || (box ? box.value : '') !== was.text || (app.pendingFiles || []).length !== was.files;
+  let late = 0, over = false;
+  const stop = () => { over = true; off(); clearTimeout(late); if (lock) lock.removeEventListener('close', unlocked); };
+  const again = () => { if (!over && (moved() || go())) stop(); };
+  const count = () => { clearTimeout(late); late = setTimeout(stop, 30000); };
+  const unlocked = () => { again(); if (!over) count(); };
+  const off = on('data-changed', again);
+  if (lock) lock.addEventListener('close', unlocked);
+  if (!(lock && lock.open)) count();
 }
 // Its part of Settings (General › This app): installing Sleutel as an app, only while it is not installed. An installed
 // Sleutel leaves the box empty, and with it the section is left out.

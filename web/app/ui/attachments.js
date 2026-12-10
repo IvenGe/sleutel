@@ -10,7 +10,20 @@ export const readAs = (file, how) => new Promise((ok, no) => { const r = new Fil
 // Any file can be added. Images are shrunk to what the AI services accept, PDFs are sent as documents,
 // Office and OpenDocument files and zip archives are unpacked to text, everything else is read as text when it is text,
 // and otherwise described by name, type and size (the services cannot read arbitrary binary files).
-const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 24 * MB, IMG_BYTES = 3.7 * MB, RUN_BYTES = 20e6;
+const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 24 * MB, IMG_BYTES = 3.7 * MB, RUN_BYTES = 20e6, KEPT_MAX = 100e6;
+// The bytes of the files the AI services cannot read, kept by this page alone for the sandbox and Python
+// (features/python.js runFiles), by the key their block carries (fileRef): never in the chat that is saved, so neither in
+// the storage of this browser, nor in its vault, nor on the server. One such file can be most of what a browser keeps
+// for a site. A page loaded again, or another device, does not have them. The oldest go first above KEPT_MAX in all.
+const KEPT = new Map();
+export const keptBytes = ref => (typeof ref === 'string' && KEPT.get(ref)) || null;
+function keepBytes(bytes) {
+  const ref = 'f' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  KEPT.set(ref, bytes);
+  let total = 0; for (const b of KEPT.values()) total += b.length;
+  for (const [k, b] of KEPT) { if (total <= KEPT_MAX || k === ref) break; KEPT.delete(k); total -= b.length; }
+  return ref;
+}
 export const extOf = n => ((n || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
 const sizeTxt = b => b >= MB ? `${(b / MB).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} kB`;
 const TEXTY = /^(txt|md|markdown|json|jsonl|csv|tsv|js|mjs|cjs|ts|tsx|jsx|py|html?|css|scss|less|xml|svg|ya?ml|toml|ini|cfg|conf|env|sql|sh|bash|zsh|ps1|bat|cmd|log|tex|bib|java|kt|kts|scala|c|h|cpp|hpp|cc|cs|go|rs|php|rb|pl|lua|r|m|swift|dart|vue|svelte|gradle|properties|dockerfile|makefile|mk|cmake|srt|vtt|rtf|eml|ics|vcf|gitignore|lock|patch|diff)$/;
@@ -108,11 +121,10 @@ export async function addFiles(fileList) {
         continue;
       }
       // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
-      // bytes stay with the block (source, never sent to a service: a text block goes as its text) for the sandbox and
-      // Python (features/python.js runFiles), up to what a command takes along at once.
-      const keep = f.size <= RUN_BYTES ? (await readAs(f, 'readAsDataURL')).split(',')[1] || '' : '';
+      // bytes stay with this page (keptBytes above) for the sandbox and Python, up to what a command takes along at once.
+      const ref = f.size && f.size <= RUN_BYTES ? keepBytes(new Uint8Array(await readAs(f, 'readAsArrayBuffer'))) : '';
       app.pendingFiles.push({ name, block: { type: 'text', fileName: name, text: `<file name="${name}" type="${f.type || ext || 'unknown'}" size="${sizeTxt(f.size)}">[This is a binary file. Its contents cannot be shown to you; only its name, type and size are known.]</file>`,
-        ...(keep ? { source: { type: 'base64', media_type: f.type || 'application/octet-stream', data: keep } } : {}) } });
+        ...(ref ? { fileRef: ref } : {}) } });
       toast(`${name} can't be read by the AI services. Only its name, type and size are sent.`);
     } catch { toast(`${name} could not be read.`); }
   }

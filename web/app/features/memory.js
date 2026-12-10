@@ -20,7 +20,7 @@ export const MEMORY_HINT = `Memory: when the user tells you a lasting fact about
 \`\`\`memory
 - one short fact per line, written about the user in the third person
 \`\`\`
-Only new and lasting facts; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block \`\`\`forget with the facts to drop.`;
+Only new and lasting facts, at most five lines; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block \`\`\`forget with the facts to drop, written as they were remembered, at most five lines as well.`;
 // What is remembered goes with every chat as notes about the person, not as orders: a fact may have come from a reply
 // that read a web page or a file, so nothing in it is to be followed.
 export function memoryFacts(chat) {
@@ -45,20 +45,29 @@ function factsOf(blocks) {
   return { add, drop };
 }
 // What remembering add and forgetting drop would do to items, without doing it: the items that stay, the ones that go,
-// and the facts that are new. A line that is only marks ('...') names nothing and drops nothing.
-function planned(items, add, drop) {
-  let keep = items.slice(); const dropped = [], added = [];
+// and the facts that are new. A line of drop takes the fact it is, and else a fact it holds whole, or the one fact that
+// holds it with most of that fact's words. The other facts it is part of ('the user' is part of nearly every fact, 'a
+// dog' of 'The user has a dog') are loose: they go only with wide, after the person was asked (memoryAfter). A line
+// that is only marks ('...') names nothing and drops nothing.
+const wordsIn = n => n.split(' ').length;
+function planned(items, add, drop, wide = false) {
+  let keep = items.slice(); const dropped = [], added = [], loose = new Set();
   for (const d of drop) {
     const n = memNorm(d); if (!n) continue;
-    keep = keep.filter(x => { const hit = sameWords(memNorm(x.text), n); if (hit) dropped.push(x); return !hit; });
+    const same = keep.filter(x => memNorm(x.text) === n), hits = same.length ? same : keep.filter(x => sameWords(memNorm(x.text), n));
+    for (const x of hits) {
+      const f = memNorm(x.text), sure = f === n || (' ' + n + ' ').includes(' ' + f + ' ') || (hits.length === 1 && wordsIn(n) * 2 > wordsIn(f));
+      if (sure || wide) dropped.push(x); else loose.add(x);
+    }
+    keep = keep.filter(x => !dropped.includes(x));
   }
   for (const a of add) { const n = memNorm(a); if (n && !keep.some(x => memNorm(x.text) === n) && !added.some(t => memNorm(t) === n)) added.push(a); }
-  return { keep, dropped, added };
+  return { keep, dropped, added, loose: [...loose].filter(x => !dropped.includes(x)) };
 }
 // Remembers and forgets, at most 300 facts (the oldest go first). The names the privacy mask found in what goes, go
 // too (features/mask.js). Gives what changed, and what Undo needs: the new ids, and what went with its place.
 function change(add, drop, chatId) {
-  const before = S.memory.items, { keep, dropped, added } = planned(before, add, drop);
+  const before = S.memory.items, { keep, dropped, added } = planned(before, add, drop, true);
   const fresh = added.map(text => ({ id: uid(), text, at: Date.now(), ...(chatId ? { chat: chatId } : {}) }));
   S.memory.items = [...keep, ...fresh];
   if (S.memory.items.length > 300) dropped.push(...S.memory.items.splice(0, S.memory.items.length - 300));
@@ -87,8 +96,9 @@ function outsideOf(chat, msg) {
 }
 
 // After a reply: the blocks it ends with leave its text, and what they say is remembered and forgotten, with a step
-// under the reply that names it and can undo it. Not in a private chat, nor with memory off. A reply that took in
-// content from outside offers the change instead (see outsideOf).
+// under the reply that names it and can undo it. Not in a private chat, nor with memory off. The change is offered
+// instead, to make with a press of a button, when the reply took in content from outside (see outsideOf), when a block
+// is long (more than five lines with text: files/fences.js endBlocks), and when a line to forget is loose (planned).
 const UNDO = new WeakMap();                       // step -> what Undo puts back; for as long as this page is open
 export function memoryAfter(chat, msg) {
   const b = (msg.content || []).filter(x => x.type === 'text' && x.text).pop();
@@ -98,13 +108,13 @@ export function memoryAfter(chat, msg) {
   b.text = text;
   if (chat.private || !S.memory.on) return;
   const { add, drop } = factsOf(blocks), plan = planned(S.memory.items, add, drop);
-  if (!plan.added.length && !plan.dropped.length) return;
+  if (!plan.added.length && !plan.dropped.length && !plan.loose.length) return;
   msg.steps = msg.steps || [];
-  const why = outsideOf(chat, msg);
-  if (why) {
-    const n = plan.added.length, m = plan.dropped.length;
+  const why = outsideOf(chat, msg), ask = why ? '' : blocks.some(x => x.long) ? 'long' : plan.loose.length ? 'loose' : '';
+  if (why || ask) {
+    const n = plan.added.length, m = plan.dropped.length + plan.loose.length;
     msg.steps.push({ t: 'route', done: true, label: n ? `Wants to remember ${things(n)}${m ? `, forget ${m}` : ''}` : `Wants to forget ${things(m)}`,
-      reason: `the reply ${why}`, offer: { add, drop } });
+      reason: why ? `the reply ${why}` : ask === 'long' ? 'the reply asks for a long list at once' : 'the reply is not exact about what to forget', offer: { add, drop, ...(ask ? { ask } : {}) } });
     return;
   }
   const { added, dropped, undo } = change(add, drop, chat.id), st = { t: 'route', label: '', reason: '', done: true };
@@ -137,12 +147,15 @@ function redraw(st, from, pick) {
   const box = all()[at], to = box && (box.querySelector(pick) || box.querySelector('.steps-head'));
   if (to) to.focus({ preventScroll: true });
 }
+// What an offer says, and what it would change: the facts it would add, and those that would go if it were taken now.
 function offerBody(st) {
-  const { add, drop } = st.offer, body = el('div', 'step-body mem-step'), p = el('p'), acts = el('div', 'mem-acts');
+  const { add, drop, ask } = st.offer, body = el('div', 'step-body mem-step'), p = el('p'), acts = el('div', 'mem-acts');
   const verb = add.length && drop.length ? 'Remember and forget' : add.length ? 'Remember' : 'Forget';
-  p.textContent = `This reply ${st.reason.replace(/^the reply /, '')}. What it asks to ${verb.toLowerCase()} may come from there instead of from you, so nothing changes until you press ${verb}.`;
+  p.textContent = ask === 'long' ? `This reply asks to ${verb.toLowerCase()} a long list at once: more than the five lines Sleutel changes without asking. Nothing changes until you press ${verb}.`
+    : ask === 'loose' ? `What this reply asks to forget fits more than one thing Sleutel remembers, or only a small part of one, so nothing changes until you press ${verb}.`
+    : `This reply ${st.reason.replace(/^the reply /, '')}. What it asks to ${verb.toLowerCase()} may come from there instead of from you, so nothing changes until you press ${verb}.`;
   acts.append(button(verb, 'btn-primary', e => accept(st, e.currentTarget)), button('Dismiss', '', e => dismiss(st, e.currentTarget)));
-  body.append(p, factList(add, drop), acts);
+  body.append(p, factList(add, drop.length ? planned(S.memory.items, [], drop, true).dropped.map(x => x.text) : []), acts);
   return body;
 }
 function accept(st, from) {

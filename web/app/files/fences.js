@@ -24,10 +24,11 @@ export const closeFence = text => { const f = openFence(text); return f ? String
 
 // The blocks of the given kinds a text ends with, and the text without them: a reply ends with ```memory and ```forget
 // to change what Sleutel remembers (features/memory.js). Only blocks at the very end count, one after the other with
-// nothing but empty lines between them, and each of at most max lines with text: a block further up is part of what
-// the text says (a reply may quote it from a page it read), and so is a long one. A last block that is not closed
-// counts too, as the reply was cut off while it wrote it. kinds are the words after the fence ('memory', 'forget');
-// lines are the lines of a block with text, as they are. Without such blocks the text comes back as it was.
+// nothing but empty lines between them: a block further up is part of what the text says (a reply may quote it from a
+// page it read). A block of more than max lines with text is marked long (features/memory.js asks before it uses
+// one). A last block that is not closed counts too, as the reply was cut off while it wrote it. kinds are the words
+// after the fence ('memory', 'forget'); lines are the lines of a block with text, as they are. Without such blocks the
+// text comes back as it was.
 //   endBlocks('Noted.\n\n```memory\n- Lives in Ghent\n```', ['memory'])
 //     -> { text: 'Noted.', blocks: [{ kind: 'memory', lines: ['- Lives in Ghent'] }] }
 export function endBlocks(text, kinds, max = 5) {
@@ -49,8 +50,8 @@ export function endBlocks(text, kinds, max = 5) {
     const b = all[k], closed = b.to < lines.length;
     if (closed ? b.to !== end - 1 : b.from >= end) break;            // something other than this block comes after it
     const body = lines.slice(b.from + 1, closed ? b.to : end).filter(l => l.trim());
-    if (!kinds.includes(b.kind) || body.length > max) break;
-    blocks.unshift({ kind: b.kind, lines: body });
+    if (!kinds.includes(b.kind)) break;
+    blocks.unshift({ kind: b.kind, lines: body, ...(body.length > max ? { long: true } : {}) });
     end = b.from;
     while (end > 0 && blank(end - 1)) end--;
   }
