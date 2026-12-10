@@ -1070,6 +1070,8 @@ body:has(.vis.is-max) .toast{z-index:61}
 /* ==== vault-lock ==== */
 /* The rows of Encryption stand in #lockRow, with the fold of its help under them: the last row keeps its line. */
 #lockRow > .set-row:last-child{border-bottom:1px solid var(--line-soft)}
+/* On a touch screen that fold is as high as the other touch targets of Settings. */
+@media (pointer:coarse){ [data-part=lockRow] .set-more > summary{display:flex;align-items:center;min-height:40px} }
 
 </style>
 </head>

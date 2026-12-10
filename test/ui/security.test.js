@@ -5,21 +5,33 @@
 // not close the dialog, and nothing of the lock changes while Sleutel is locked; a question open when it locks ends as
 // Cancel, and is asked anew once unlocked. A passphrase that ends in a space unlocks as it was typed, the chosen model
 // stays through a lock, and Lock when idle (with the page's own clock) locks after the time this device chose, not while
-// a reply is written or a command waits for its OK.
+// a reply is written, an answer is on its way, the page reads aloud or a command waits for its OK. The time chosen in
+// one tab counts in the other tabs of the browser, and a tab that locks when idle writes nothing over what another tab
+// saved since, with a server and without one. The chat that was open comes back once unlocked, with what was being
+// written in it; a private chat ends with the lock, and a chat that a notification names while locked opens in its
+// place. On a touch screen the fold under the rows is a touch target.
 //
 // The tests build on each other in this order: one device signed in to its Sleutel server (ui) and, from the first
-// test on, a browser that cannot reach the server (off). Lock when idle comes last: it puts a clock in the page that
-// the test moves. Every value is made up.
+// test on, a browser that cannot reach the server (off). Lock when idle comes last: it puts a clock in the browser that
+// the test moves, which the second tabs of that browser share. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
-const { stack, open, done, sleep } = require('./lib');
+const http = require('http'), path = require('path'), { pathToFileURL } = require('url');
+const { stack, open, done, sleep, ROOT } = require('./lib');
 
 let app, ui, off;
+const tabErrors = [];                          // what the second tabs logged as errors
 const PASS = 'correct horse battery staple';
 const MARK = 'zq-fake';                        // in every made-up password, to find a copy of one wherever it lands
 // The export of the saved passwords (#vaultExport) is built in this wave by another package (vault-move).
 const NO_EXPORT = 'Settings › Passwords & keys has no export yet (#vaultExport comes with features/vault-import.js of vault-move)';
+// A picture is made by features/visuals.js of tools-prompts, which counts it in app.asking with the Lines for the merge.
+const NO_PICTURE = 'features/visuals.js (tools-prompts) counts a picture being made in app.asking only with the Lines for the merge';
+// A click on a notification opens its chat (features/notify.js and ui/install.js openWhenThere of app-pages), also when
+// Sleutel is locked: then once it is unlocked, with a line for the merge that lets the chat that comes back give way.
+const NO_NOTICE = 'a notification opens its chat only with features/notify.js of app-pages, and after an unlock only with the Lines for the merge';
+// The same picture each time: a dot of one pixel.
+const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 before(async () => { app = await stack(); ui = await open(app); });
 after(async () => { if (off) await off.ctx.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
@@ -29,13 +41,28 @@ after(async () => { if (off) await off.ctx.close(); if (ui) await ui.close(); if
 async function until(what, see, ms = 30000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
 }
-// The settings the server keeps for this account (null before any were sent).
-const serverSettings = () => new Promise((resolve, reject) => {
+// What the server keeps for this account, and the settings of it (null before any were sent).
+const serverSync = () => new Promise((resolve, reject) => {
   http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
     let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
+    r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
   }).on('error', reject);
 });
+const serverSettings = async () => { const j = await serverSync(); return j.settings ? j.settings.data : null; };
+// The titles of the chats on the server, and of those in the encrypted copy that the browser of u keeps, opened with
+// the passphrase (with the app's own sealing).
+const sealing = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+async function chatsOnServer() {
+  const j = await serverSync(), seal = await sealing();
+  const key = await seal.deriveKey(PASS, j.settings.data.lock.salt), titles = [];
+  for (const c of j.chats) titles.push(c.data.enc ? (await seal.unseal(c.data.enc, key)).title : c.data.title);
+  return titles.sort();
+}
+async function vaultTitles(u) {
+  const [raw, salt] = await u.sl(() => [localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k))), window.__sl.S.lock.salt]);
+  const seal = await sealing(), data = await seal.unseal(JSON.parse(raw), await seal.deriveKey(PASS, salt));
+  return (data.chats || []).map(c => c.title).sort();
+}
 const push = u => u.sl(() => window.__sl.sync.push());
 // A browser of the same person that cannot reach the Sleutel server: no account, everything stays on this device.
 async function offline() {
@@ -98,6 +125,36 @@ async function unlock(u, pass = PASS) {
 const put = (u, item) => u.sl(async item => { const P = await import('/app/core/passwords.js'); if (!P.putItem(item)) throw new Error('the item was not kept'); }, item);
 const count = u => u.sl(async () => (await import('/app/core/passwords.js')).itemCount());
 const storageWith = (u, text) => u.sl(t => Object.keys(localStorage).filter(k => (localStorage.getItem(k) || '').includes(t)), text);
+// A second tab of the browser of u: the browser storage and the clock are those of the first tab, what the page holds
+// in memory is its own. It opens locked once encryption is on.
+async function secondTab(u) {
+  const page = await u.ctx.newPage();
+  page.on('console', m => { if (m.type() === 'error') tabErrors.push(m.text()); });
+  page.on('pageerror', e => tabErrors.push('PAGE ERROR ' + e.message));
+  await page.goto(app.url);
+  await page.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+  return { page, ctx: u.ctx, sl: (fn, arg) => page.evaluate(fn, arg) };
+}
+// Minutes go by on the clock of the browser of u (in steps of half a minute, so that every timer on the way runs), and
+// the tab inUse is used all along: the pointer moves on it at every step.
+async function idleFor(u, minutes, inUse) {
+  for (let i = 0; i < minutes * 2; i++) {
+    await u.page.clock.runFor(30000);
+    await inUse.page.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove')));
+  }
+}
+// The page says it is behind another tab, as a tab in the background does: it pulls no more (core/sync.js keepInStep).
+const toBackground = u => u.page.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+// A chat of one message is made and saved on the page of u, as a reply that ends saves one.
+const makeChat = (u, id, title) => u.sl(([id, t]) => { const sl = window.__sl, now = Date.now();
+  sl.app.chats.unshift({ id, title: t, pinned: false, createdAt: now, updatedAt: now, messages: [{ role: 'user', content: [{ type: 'text', text: t }] }] });
+  sl.saveChats(); }, [id, title]);
+const titlesOf = u => u.sl(() => window.__sl.app.chats.map(c => c.title));
+const vaultOf = u => u.sl(() => localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k))));
 
 /* ================= the tests ================= */
 
@@ -360,8 +417,202 @@ test('Lock when idle locks after the time, not while a reply is written or a com
   await security(ui); await p.selectOption('#idleLock', '0'); await closeSettings(ui);
 });
 
+test('Lock when idle chosen in one tab counts in the other tabs of this browser, and an open Settings there shows it', async () => {
+  const two = await secondTab(ui);
+  try {
+    await unlock(two);
+    await two.sl(() => window.__sl.openSettingsTab('security'));
+    assert.equal(await two.page.inputValue('#idleLock'), '0');
+    // After 5 minutes, chosen in the first tab: the Settings open in the second shows it.
+    await security(ui); await ui.page.selectOption('#idleLock', '5'); await closeSettings(ui);
+    await two.page.waitForFunction(() => (document.getElementById('idleLock') || {}).value === '5', null, { timeout: 5000 });
+    // Six minutes in which the first tab is used and the second is not: the second locks, the first does not.
+    await idleFor(ui, 6, ui);
+    await two.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 10000 });
+    assert.deepEqual({ one: await asked(ui), settings: await two.sl(() => document.getElementById('settings').open) }, { one: false, settings: false });
+  } finally { await two.page.close(); }
+  await security(ui); await ui.page.selectOption('#idleLock', '0'); await closeSettings(ui);
+});
+
+test('a tab that locks when idle writes nothing over what another tab saved since: the chat is in the copy, there after a reload, and stays on the server', async () => {
+  const T = 'Made in tab two';
+  await security(ui); await ui.page.selectOption('#idleLock', '5'); await closeSettings(ui);
+  const two = await secondTab(ui);
+  await unlock(two);
+  await two.page.waitForFunction(() => window.__sl.sync.fresh(), null, { timeout: 30000 });
+  // The first tab goes to the background, where it does not pull: it never gets the chat that the second makes and
+  // sends up.
+  await toBackground(ui);
+  await makeChat(two, 'chat-tab-two', T);
+  await two.sl(() => window.__sl.sync.push());
+  await until('the chat on the server', async () => (await chatsOnServer()).includes(T));
+  // Six minutes in which the second tab is used and the first is not: the first locks, and writes nothing.
+  await idleFor(ui, 6, two);
+  await ui.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 10000 });
+  await sleep(500);
+  assert.deepEqual({ two: await asked(two), copy: (await vaultTitles(ui)).includes(T) }, { two: false, copy: true });
+  // The second tab is closed, and the first one is opened anew and unlocked: it has the chat, and the server keeps it.
+  await two.page.close();
+  await ui.page.reload(); await unlock(ui); await ui.ready();
+  await push(ui);
+  assert.deepEqual({ here: (await titlesOf(ui)).includes(T), server: (await chatsOnServer()).includes(T) }, { here: true, server: true });
+  await ui.sl(() => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => c.id !== 'chat-tab-two'); sl.saveChats(); });
+  await push(ui);
+  await security(ui); await ui.page.selectOption('#idleLock', '0'); await closeSettings(ui);
+});
+
+test('without a server too, a tab that locks when idle writes nothing over what another tab saved since', async () => {
+  const o = await offline(), T = 'Made in tab two, on this device only';
+  await o.page.clock.install();
+  await o.page.reload(); await o.page.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+  await encrypt(o);
+  await o.page.selectOption('#idleLock', '5'); await closeSettings(o);
+  const two = await secondTab(o);
+  await unlock(two);
+  const was = await vaultOf(two);
+  await makeChat(two, 'chat-tab-two-here', T);
+  await two.page.waitForFunction(v => localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k))) !== v, was, { timeout: 10000 });
+  // Six minutes in which the second tab is used and the first is not: the first locks, and writes nothing.
+  await idleFor(o, 6, two);
+  await o.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 10000 });
+  await sleep(500);
+  assert.deepEqual({ two: await asked(two), copy: (await vaultTitles(o)).includes(T) }, { two: false, copy: true });
+  await two.page.close();
+  await o.page.reload(); await unlock(o);
+  assert.equal((await titlesOf(o)).includes(T), true, 'the chat is there after a reload');
+});
+
+test('Lock when idle also waits for an answer asked outside a reply and while the page reads aloud, and a lock stops the reading', async t => {
+  const p = ui.page, locked = async () => { await sleep(400); return asked(ui); }, ASK = 'zq-asked-outside-a-reply';
+  await security(ui); await p.selectOption('#idleLock', '5'); await closeSettings(ui);
+  // An answer asked for outside a reply, as Compare and a canvas edit ask for one (features/council.js askOnce): its
+  // request is held on its way.
+  const held = [], model = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+  const hold = r => { let b = ''; try { b = r.request().postData() || ''; } catch {} if (b.includes(ASK)) held.push(r); else r.fallback(); };
+  await p.route(model, hold);
+  await ui.sl(m => {
+    const chat = { id: 'zq-ask', title: m, messages: [{ role: 'user', content: [{ type: 'text', text: 'say: ' + m }] }] };
+    window.__asked = import('/app/features/council.js').then(c => c.askOnce(chat, chat, window.__sl.S.provider, window.__sl.S.model, m, undefined, 100)).catch(e => 'failed: ' + e.message);
+  }, ASK);
+  await until('the request on its way', async () => held.length > 0);
+  await p.clock.fastForward('06:00');
+  assert.equal(await locked(), false, 'an answer is on its way');
+  for (const r of held.splice(0)) await r.fallback();
+  await p.unroute(model, hold);
+  await ui.sl(() => window.__asked);
+  await p.clock.fastForward('04:00');
+  assert.equal(await locked(), false, 'the answer has just come');
+  await p.clock.fastForward('02:00');
+  await p.waitForSelector('#unlock[open]');
+  await unlock(ui);
+  // A picture being made (the OpenAI key of the tests): its request is held on its way too.
+  await t.test('a picture being made counts as well', { todo: NO_PICTURE }, async () => {
+    const pictures = [], draw = r => { pictures.push(r); };
+    await p.route('**/images/generations', draw);
+    try {
+      await ui.sl(() => { const S = window.__sl.S; S.keys.openai = S.keys.openai || 'sk-test-openai'; S.imageModel = 'gpt-image-1'; S.imageModels = ['gpt-image-1']; });
+      // The reply ends with the picture still being made (its card shows a live dot until then).
+      await ui.say('say: ```image\nA red dot on white paper\n```');
+      await until('the picture asked for', async () => pictures.length > 0 && !(await ui.sl(() => !!window.__sl.app.streaming)));
+      await p.clock.fastForward('06:00');
+      assert.equal(await locked(), false, 'a picture is being made');
+    } finally {
+      for (const r of pictures.splice(0)) await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [{ b64_json: DOT }] }) }).catch(() => {});
+      await p.unroute('**/images/generations', draw);
+      if (await asked(ui)) await unlock(ui);
+    }
+  });
+  // The page reads aloud (the browser says it speaks): no lock while it does. Lock now stops the reading.
+  await ui.sl(() => {
+    window.__reading = true; window.__stopped = 0;
+    Object.defineProperty(speechSynthesis, 'speaking', { configurable: true, get: () => window.__reading });
+    const cancel = speechSynthesis.cancel.bind(speechSynthesis);
+    speechSynthesis.cancel = () => { window.__stopped++; window.__reading = false; cancel(); };
+  });
+  await p.clock.fastForward('06:00');
+  assert.equal(await locked(), false, 'the page reads aloud');
+  await security(ui); await press(ui, 'Lock now');
+  await p.waitForSelector('#unlock[open]');
+  const reading = await ui.sl(() => ({ stopped: window.__stopped, speaking: speechSynthesis.speaking }));
+  await ui.sl(() => { delete speechSynthesis.speaking; delete speechSynthesis.cancel; });
+  assert.deepEqual(reading, { stopped: 1, speaking: false });
+  await unlock(ui);
+  await security(ui); await p.selectOption('#idleLock', '0'); await closeSettings(ui);
+});
+
+test('the chat that was open comes back once unlocked, with what was being written in it; a private chat ends with the lock', async () => {
+  const p = ui.page;
+  const box = () => ui.sl(() => ({ text: document.getElementById('input').value, files: window.__sl.app.pendingFiles.map(f => f.name), chips: document.getElementById('chips').children.length }));
+  const lockNow = async () => { await security(ui); await press(ui, 'Lock now'); await p.waitForSelector('#unlock[open]'); };
+  // An ordinary chat is open, with a message half written and a file attached.
+  await ui.sl(() => window.__sl.newChat());
+  await ui.say('say: zq-written-before-the-lock'); await ui.reply(/zq-written-before-the-lock/);
+  const id = await ui.sl(() => window.__sl.app.currentId);
+  await p.fill('#input', 'zq-half-written');
+  await p.setInputFiles('#file', { name: 'zq-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Made-up notes.') });
+  await until('the file attached', async () => (await box()).files.length === 1);
+  // While locked, the box shows neither the words nor the file.
+  await lockNow();
+  assert.deepEqual(await box(), { text: '', files: [], chips: 0 });
+  // Once unlocked, the chat is open again, with them.
+  await unlock(ui);
+  assert.deepEqual({ open: await ui.sl(() => window.__sl.app.currentId), box: await box(), shown: await ui.sl(() => document.getElementById('thread').innerText.includes('zq-written-before-the-lock')) },
+    { open: id, box: { text: 'zq-half-written', files: ['zq-notes.txt'], chips: 1 }, shown: true });
+  // A private chat ends with the lock, and what was being written in it goes with it.
+  await p.fill('#input', ''); await ui.sl(() => window.__sl.newChat());
+  await p.click('#privBtn');
+  await ui.say('say: zq-private-before-the-lock'); await ui.reply(/zq-private-before-the-lock/);
+  await p.fill('#input', 'zq-half-private');
+  await lockNow();
+  await unlock(ui);
+  assert.deepEqual({ open: await ui.sl(() => window.__sl.app.currentId), box: await box(), private: await ui.sl(() => window.__sl.app.privateNext || window.__sl.app.chats.some(c => c.private)) },
+    { open: null, box: { text: '', files: [], chips: 0 }, private: false });
+  // Where Lock when idle is chosen, it says so.
+  await security(ui);
+  assert.equal(await p.textContent('#setIdle .set-row-desc'), 'Locks after this long without use, never while a reply is written or read aloud or a command waits for your OK. '
+    + 'A private chat that is open ends.');
+  await closeSettings(ui);
+});
+
+test('a chat that a notification names while Sleutel is locked opens once it is unlocked, in place of the one that was open', { todo: NO_NOTICE }, async () => {
+  const p = ui.page;
+  await makeChat(ui, 'zq-noticed', 'zq-chat of the notification');
+  await makeChat(ui, 'zq-was-open', 'zq-chat that was open');
+  try {
+    await ui.sl(() => window.__sl.openChat('zq-was-open'));
+    await p.fill('#input', 'zq-typed-before-the-notification');
+    await security(ui); await press(ui, 'Lock now'); await p.waitForSelector('#unlock[open]');
+    // The service worker tells the page which chat a clicked notification is about (web/sw.js).
+    await ui.sl(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-chat', id: 'zq-noticed' } })));
+    await unlock(ui);
+    await p.waitForFunction(() => window.__sl.app.currentId === 'zq-noticed', null, { timeout: 5000 });
+  } finally {
+    if (await asked(ui)) await unlock(ui);
+    await p.fill('#input', '');
+    await ui.sl(() => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => !['zq-noticed', 'zq-was-open'].includes(c.id)); sl.saveChats(); sl.newChat(); });
+    await push(ui);
+  }
+});
+
+test('on a touch screen the fold under the rows of Encryption is 40px high, as the other touch targets of Settings', async () => {
+  const ctx = await ui.ctx.browser().newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const page = await ctx.newPage();
+    page.on('pageerror', e => tabErrors.push('PAGE ERROR ' + e.message));
+    await page.goto(app.url); await page.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    await page.evaluate(() => window.__sl.openSettingsTab('security'));
+    const fold = page.locator('[data-part=lockRow] .set-more > summary');
+    assert.deepEqual({ text: await fold.textContent(), high: Math.round((await fold.boundingBox()).height) >= 40 }, { text: 'More about this', high: true });
+    await fold.tap();
+    assert.equal(await page.locator('[data-part=lockRow] .set-more').evaluate(d => d.open), true);
+  } finally { await ctx.close(); }
+});
+
 test('the pages logged no errors', () => {
   const real = l => l.filter(e => !/Failed to load resource/.test(e));
   assert.deepEqual(real(ui.errors), []);
   assert.deepEqual(off ? off.errors : [], []);
+  assert.deepEqual(real(tabErrors), []);
 });
