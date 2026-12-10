@@ -271,6 +271,50 @@ test('Archived chats waits while it is in use: a chat that went meanwhile is not
   await page.keyboard.press('Escape'); await closed();
 });
 
+// A chat that goes while a list of Settings shows it, without a word to that list, as when the news of another device
+// takes it out (core/sync.js). Storage does not follow the chats, and Archived chats waits while it is in use.
+const goes = id => ui.sl(async id => {
+  const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1); sl.saveChats(); sl.renderAll();
+  await new Promise(ok => setTimeout(ok, 200));
+}, id);
+// What an action of a row did to a chat that went, as the person sees it: the message, whether Settings stayed open with
+// no chat opened, whether a question came, the rows left in the list, its count (count()) and where the focus is. It
+// waits until the row has left the list and the message came, or Settings closed; or 3 seconds when neither happens.
+// Then Settings is closed for the next round.
+async function didOn(box, key, count) {
+  await page.waitForFunction(([box, key]) => !document.getElementById('settings').open
+    || (!document.querySelector(`#${box} .pn-row[data-key="${key}"]`) && document.getElementById('toast').classList.contains('is-on')), [box, key], { timeout: 3000 }).catch(() => {});
+  await page.evaluate(() => new Promise(ok => setTimeout(ok, 150)));          // the browser says a moment later that Settings closed
+  const did = { said: await page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; }),
+    open: await page.evaluate(() => document.getElementById('settings').open), chat: await ui.sl(() => window.__sl.app.currentId),
+    asked: await page.evaluate(() => document.getElementById('confirm').open), rows: (await rows(box)).map(([name]) => name), count: await count(), focus: await focused() };
+  if (did.asked) await answer(false);
+  await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); }); await closed();
+  return did;
+}
+// The message of an earlier step is gone, so that only what the next step says is read.
+const hush = () => page.evaluate(() => document.getElementById('toast').classList.remove('is-on'));
+
+// Each action of a row acts on the chat as it is now: one that went while the list was in use is not opened, moved out
+// or deleted. The page says so, and the list is drawn anew without it, with the focus on the row in its place.
+test('Archived chats: Move out of archive and Delete of a chat that went while the list was in use say so, as its Open does', async () => {
+  const did = [];
+  for (const act of ['Open', 'Move out of archive', 'Delete']) {
+    await chats([chat('c-went-rose', 'Rose', { archived: true, archivedAt: MARCH_3 }), chat('c-went-tulip', 'Tulip', { archived: true, archivedAt: MARCH_3 - 864e5 }), chat('c-went-daisy', 'Daisy')]);
+    await settings('data');
+    // The list is in use (the focus on a button of the row) when the chat goes, so it stays as it is.
+    await page.focus(`#setArchived [aria-label="${act === 'Open' ? 'Open' : 'Options for'} Rose"]`);
+    await goes('c-went-rose');
+    assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Rose', 'Tulip'], act);
+    await hush();
+    if (act === 'Open') await page.keyboard.press('Enter'); else await options('setArchived', 'Rose', act);
+    did.push([act, await didOn('setArchived', 'c-went-rose', () => heading('ss-setArchived'))]);
+  }
+  const went = { said: 'This chat was deleted.', open: true, chat: null, asked: false, rows: ['Tulip'], count: 'Archived chats (1)', focus: 'Open Tulip' };
+  assert.deepEqual(did, [['Open', went], ['Move out of archive', went], ['Delete', went]]);
+  assert.deepEqual(await kept(), [{ title: 'Tulip', archived: true, pinned: false }, { title: 'Daisy', archived: false, pinned: false }]);
+});
+
 // Open takes the person to the chat: the focus goes to its message box, as when a chat is opened from the sidebar, and
 // not back to the button that opened Settings (the account button, or + on a phone).
 test('Open in Archived chats or Storage puts the focus in the message box of that chat, also on a phone', async () => {
@@ -449,6 +493,35 @@ test('A shared chat deleted from its menu in the sidebar leaves the list of link
     assert.deepEqual(await rows('setShares'), []);
   } finally { await page.unroute(/\/api\/batch$/); for (const r of pushes) await r.continue().catch(() => {}); }
   await gone(link);
+  await page.keyboard.press('Escape'); await closed();
+});
+// The server takes back the links of a chat that another device deleted. Once the news of that delete is here, the list
+// of links on the open page lets them go as well, and the focus stays where it was.
+test('A shared chat that another device deleted leaves the list of links once its news is here', async () => {
+  await chats([chat('c-far-del', 'Deleted elsewhere'), chat('c-far-keep', 'Kept everywhere')]);
+  const link = await share('c-far-del', 'Deleted elsewhere');
+  const other = await open(app, { context: { locale: 'en-GB' } });
+  try {
+    await pullUntil(other, () => window.__sl.app.chats.length === 2, 'the chats on the other device');
+    await settings('data');
+    assert.equal(await heading('ss-setShares'), 'Shared links (1)');
+    await page.focus('#wipeBtn');
+    await other.sl(async () => {
+      const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1); sl.saveChats(); sl.renderAll();
+      for (let i = 0; i < 40; i++) {
+        await sl.sync.push();
+        if (!(await sl.sync.api('GET', '/sync?since=0')).chats.some(x => x.data.id === 'c-far-del')) return;
+        await new Promise(ok => setTimeout(ok, 250));
+      }
+      throw new Error('the server did not take the delete');
+    });
+  } finally { await other.close(); }
+  await gone(link);
+  await pullUntil(ui, () => !window.__sl.app.chats.some(c => c.id === 'c-far-del'), 'the news of the delete');
+  await seen('the link to leave the list', () => !document.querySelector('#setShares .pn-row'));
+  assert.equal(await heading('ss-setShares'), 'Shared links');
+  assert.equal(await page.textContent('#setShares .list-empty'), 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).');
+  assert.equal(await focused(), 'wipeBtn');
   await page.keyboard.press('Escape'); await closed();
 });
 
@@ -637,6 +710,31 @@ test('Storage says what this browser could not keep when its storage was full', 
   assert.match((await rows('setStorage'))[0][1], /^1\.0 MB · 1 picture$/);
   await page.keyboard.press('Escape'); await closed();
   await chats([chat('c-full-small', 'Small one')]);
+});
+
+// Storage does not follow the chats while its page is open: a chat can go (on another device, say) while its row is
+// still there. Open, Download as Markdown and Delete then act on nothing that is gone: the page says so, and it is
+// counted again without the chat, with the focus on the row in its place.
+test('Storage: a chat that went since the page was drawn is not opened, downloaded or deleted: the page says so, and counts again without it', async () => {
+  const downloads = [], caught = d => downloads.push(d.suggestedFilename());
+  page.on('download', caught);
+  const did = [];
+  try {
+    for (const act of ['Open', 'Download as Markdown', 'Delete']) {
+      const big = chat('c-went-big', 'Big chat'); big.messages[1].content[0].text = 'x'.repeat(5000);
+      await chats([big, chat('c-went-small', 'Small chat')]);
+      await settings('storage'); await row('setStorage', 'Small chat').waitFor();
+      await goes('c-went-big');
+      assert.deepEqual((await rows('setStorage')).map(([name]) => name), ['Big chat', 'Small chat'], act);
+      await hush();
+      if (act === 'Open') await row('setStorage', 'Big chat').locator('button', { hasText: /^Open$/ }).click();
+      else await options('setStorage', 'Big chat', act);
+      did.push([act, await didOn('setStorage', 'c-went-big', async () => (await setRows('section:has(> .set-section-head #ss-storParts)'))[0][1].replace(/^[\d.]+ [KMG]B · /, ''))]);
+    }
+  } finally { page.off('download', caught); }
+  const went = { said: 'This chat was deleted.', open: true, chat: null, asked: false, rows: ['Small chat'], count: '1 chat', focus: 'Open Small chat' };
+  assert.deepEqual(did, [['Open', went], ['Download as Markdown', went], ['Delete', went]]);
+  assert.deepEqual(downloads, []);
 });
 
 /* ================= account ================= */

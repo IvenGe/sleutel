@@ -60,26 +60,32 @@ function catchUp(box) {
   drawAgain(box, fillArchived, null, () => null);
 }
 
-// The chat takes the screen, and stays archived; the focus goes to its message box once Settings has closed. A chat
-// that went while the list was in use is not opened: the list is drawn anew without it.
+// The chat takes the screen, and stays archived; the focus goes to its message box once Settings has closed.
 function open(id, box) {
-  if (!byId(id)) { again(box, placeIn(box, id)); toast('This chat was deleted.'); return; }
+  if (!byId(id)) return gone(id, box);
   openChat(id); closeTo($('settings'), $('input'));
 }
 function moveOut(id, box) {
-  const at = placeIn(box, id), c = byId(id);
-  if (c) { c.archived = false; delete c.archivedAt; saveChats(); renderAll(); toast('Chat back in the list'); }
+  const c = byId(id);
+  if (!c) return gone(id, box);
+  const at = placeIn(box, id);
+  c.archived = false; delete c.archivedAt; saveChats(); renderAll(); toast('Chat back in the list');
   again(box, at);
 }
 // The question is the one of the chat's own menu (ui/chat-menu.js), with what the delete does to the chat's shared
 // links; the list changes only when the chat is gone.
 async function remove(id, box) {
-  const at = placeIn(box, id), c = byId(id);
-  if (c) await deleteEntry(c, linksNote(id)).run();
+  const c = byId(id);
+  if (!c) return gone(id, box);
+  const at = placeIn(box, id);
+  await deleteEntry(c, linksNote(id)).run();
   if (!byId(id)) { chatsDeleted([id]); again(box, at); }
 }
 // The list drawn anew without the chat: the focus goes to the row that took its place, or else to Archive all.
 const again = (box, at) => drawAgain(box, fillArchived, at, () => $('archiveAll'));
+// A chat that went while the list was in use (on another device, say) is not opened, moved or deleted: the list is
+// drawn anew without it, and says so.
+async function gone(id, box) { await again(box, placeIn(box, id)); toast('This chat was deleted.'); }
 
 // Every chat out of the list at once, after a question that says how many. Like one chat archived from its menu, a
 // chat that is pinned is no longer, and the open chat closes.

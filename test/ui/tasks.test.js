@@ -207,6 +207,11 @@ test('the editor checks the name, what it should do, the time and the days, and 
   assert.equal(await page.inputValue('#ed-title'), 'Every morning: a summary of the news about renewable energy in Belgium and the N');
   await page.fill('#ed-title', 'Checks'); await page.click('#edSave');
   assert.deepEqual(await said(), { under: [['ed-prompt-err', 'Write what Sleutel should do.']], focus: 'ed-prompt' });
+  // So does what it should do, of which the server keeps 20000 characters.
+  const long = 'say: ' + 'Summarise the news of the day in five points, with links. '.repeat(400);
+  await page.fill('#ed-prompt', long);
+  const typed = await page.inputValue('#ed-prompt');
+  assert.deepEqual([typed.length, long.startsWith(typed)], [20000, true]);
   await page.fill('#ed-prompt', 'say: checked'); await page.fill('#ed-time', '');
   assert.equal(await summary(), 'Pick the time it runs at.');
   await page.click('#edSave');

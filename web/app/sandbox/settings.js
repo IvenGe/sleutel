@@ -212,7 +212,12 @@ function runningRow(s, mine, body) {
     s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
     s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
   const actions = [], menu = [];
-  if (chat) actions.push({ label: 'Open chat', run: () => { openChat(chat.id); closeTo($('settings'), $('input')); } });     // the focus goes to its message box
+  // Open chat puts the focus in the chat's message box. A chat that went since the list was drawn (on another device,
+  // say) is not opened: the page says so and asks the server again, and the sandbox is then listed without it.
+  if (chat) actions.push({ label: 'Open chat', run: () => {
+    if (!app.chats.some(c => c.id === chat.id)) { toast('This chat was deleted.'); fillRunning(body, true); return; }
+    openChat(chat.id); closeTo($('settings'), $('input'));
+  } });
   if (shared && s.state !== 'stored') actions.push({ label: 'Stop', run: async () => {
     if (await confirmDialog('Stop this workspace?', 'What runs in it stops. Its files are kept; the next command starts it again.', 'Stop workspace'))
       act(body, { box: s.box }, 'Stopped. Its files are kept; the next command starts it again.');

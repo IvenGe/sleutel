@@ -285,9 +285,11 @@ function editTask(t) {
   const shown = t ? { title: String(t.title || '').trim(), prompt: String(t.prompt || '').trim(), time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
     : { time: '07:30', repeat: 'weekdays', days: [], web: true };
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task', values: { ...shown },
-    // The server keeps 80 characters of a name (api/lib/tasks.js): the field takes no more, so no name is cut short.
+    // The server keeps 80 characters of a name and 20000 of what the task should do (api/lib/tasks.js): the fields take
+    // no more, so nothing is cut short unseen.
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news', attrs: { maxlength: 80 } },
-      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
+      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', attrs: { maxlength: 20000 }, help: unmasked,
+        placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
       { id: 'time', label: 'Time', type: 'time', half: true },
       { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [...REPEAT, ...(custom ? [['custom', 'Custom: ' + repeatWords(custom)]] : [])] },
       { id: 'days', label: 'Days', type: 'days', show: v => v.repeat === 'days' },

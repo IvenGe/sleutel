@@ -227,10 +227,14 @@ async function takeNews() {
   // Locked while the answer was being opened: what came after the lock could not be opened, and the chats here are put
   // away. The deletions are not taken against them and since stays: the pull after unlocking takes the whole answer in.
   if (paused()) { setState('locked'); return false; }
-  for (const id of r.deleted || []) if (takeDelete(id)) changed = true;
+  const gone = (r.deleted || []).filter(id => takeDelete(id));
+  if (gone.length) changed = true;
   if (takeCarried()) changed = true;
   meta.since = r.now; saveMeta();
   if (changed) { writeChatsLocal(); emit('data-changed'); }
+  // The chats another device deleted are told as a delete made here is: their shared links, which the server took back
+  // with them, leave the list of links (features/shares.js).
+  if (gone.length) emit('chats-deleted', gone);
   lastOk = Date.now(); pulled = true; setState('ok');
   return true;
 }

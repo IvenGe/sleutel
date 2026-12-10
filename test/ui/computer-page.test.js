@@ -345,6 +345,32 @@ test('Running now names each sandbox after its chat, the terminal or its workspa
   }
 });
 
+// A chat can go while Running now names its sandbox (deleted on another device, say). Its Open chat then opens nothing
+// that is gone: it says so, Settings stays, and the list is asked for again, where the sandbox no longer has a chat.
+test('Open chat of a sandbox whose chat went meanwhile says so, and Running now asks the server again', async () => {
+  await ui.say('a chat that goes'); await ui.reply();
+  const chat = await S(() => { const c = window.__sl.current(); c.messages[c.messages.length - 1].sandboxBox = 'sbx-goes'; return { id: c.id, title: c.title }; });
+  await page.click('#newChat');
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-goes' })] });
+  try {
+    await computer();
+    assert.match(lines(await rowOf('sbx-goes').innerText()), new RegExp(`^Default · sandbox of “${chat.title}” \\| .+ \\| Open chat$`));
+    // The chat goes without a word to Settings, as when the news of another device takes it out (core/sync.js).
+    await S(id => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1); sl.saveChats(); sl.renderAll(); }, chat.id);
+    assert.equal(await button('Open chat', rowOf('sbx-goes')).count(), 1);
+    await button('Open chat', rowOf('sbx-goes')).click();
+    await toast(/^This chat was deleted\.$/);
+    assert.deepEqual([await page.evaluate(() => document.getElementById('settings').open), await S(() => window.__sl.app.currentId)], [true, null]);
+    // The button that was used goes with the list asked for again, so the focus is on Refresh.
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxRefresh', null, { timeout: 5000 });
+    assert.match(lines(await rowOf('sbx-goes').innerText()), /^Default · sandbox of one chat \| running · /);
+    assert.equal(await button('Open chat', running()).count(), 0);
+  } finally {
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
 test('Running now says when it is loading, when the server cannot be reached, when nothing runs, and what an older server lacks', async () => {
   let release = () => {};
   try {
