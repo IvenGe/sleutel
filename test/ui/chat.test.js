@@ -119,6 +119,25 @@ test('a second device of the same person gets the conversation', async () => {
   } finally { await other.close(); }
 });
 
+// Retry is under the last reply only: an interrupted reply with a question after it says that it was interrupted, and
+// does not ask for a button it does not have.
+test('an interrupted reply that is no longer the last does not ask for Retry', async () => {
+  await ui.page.click('#newChat');
+  const release = await holdReplies();
+  try {
+    await ui.say('say: A reply that never comes');
+    await ui.page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Stop reply');
+    await ui.reload();
+  } finally { await release(); }
+  await lastChat();
+  const first = ui.page.locator('.msg-assistant').first();
+  assert.equal(await first.locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Retry.');
+  assert.deepEqual(await first.getByRole('button').allInnerTexts(), ['Retry']);
+  await ui.say('say: The next question'); await ui.reply(/The next question/);
+  assert.equal(await first.locator('.msg-note').innerText(), 'This reply was interrupted before it ended.');
+  assert.equal(await first.getByRole('button', { name: 'Retry' }).count(), 0);
+});
+
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
 // stays open. The press and the release are apart, as from a hand: several words come in between. A chat of its own,
 // short enough that the thread does not scroll under the pointer.

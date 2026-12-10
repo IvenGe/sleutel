@@ -92,7 +92,7 @@ const ERROR_STEPS = {
   model: { label: 'Choose a model', menu: true, run: (m, b) => openModelMenu({ returnTo: b }) },
   local: { label: 'Check the local model', run: () => openKeyFor('local') },
 };
-export function errorNote({ m }) {
+export function errorNote({ chat, m, i }) {
   if (!m.error) return null;
   const text = note('msg-error', m.error), step = ERROR_STEPS[errorKindOf(m.error)];
   if (!step) return text;
@@ -102,14 +102,19 @@ export function errorNote({ m }) {
   // that a line of its menu opens gives the focus back to it, or to the model button when the conversation was drawn
   // anew while the dialog was open (data-home, ui/dialog.js).
   if (step.menu) { b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); b.dataset.home = 'modelBtn'; }
+  // A button that opens Settings says so too. Settings draws the conversation anew while it is open (after a sync), so
+  // the button has an id of its own, the chat and the place of the reply in it, which the button drawn in its place has
+  // as well: the focus comes back to it when Settings closes (ui/dialog.js), as to Download reply.
+  else { b.setAttribute('aria-haspopup', 'dialog'); b.id = `error-step-${chat.id}-${i}`; }
   box.append(text, b);
   return box;
 }
 export const stoppedNote = ({ m }) => m.stopped && note('msg-note', 'You stopped this reply.');
 // A reply that reached its length limit. Where Sleutel has a setting for that limit, the note says which. A reply that
-// was still being written when the page was closed or loaded again (chat/send.js keeps it as it went) says so too.
-export function cutOffNote({ m }) {
-  if (m.unfinished && !m.pending) return note('msg-note', 'This reply was interrupted before it ended. Choose Retry.');
+// was still being written when the page was closed or loaded again (chat/send.js keeps it as it went) says so too, and
+// names Retry only where there is one: under the last reply (retryReply), not under one with a question after it.
+export function cutOffNote({ m, isLast }) {
+  if (m.unfinished && !m.pending) return note('msg-note', 'This reply was interrupted before it ended.' + (isLast ? ' Choose Retry.' : ''));
   if (m.stopReason !== 'max_tokens') return null;
   const setting = serviceOf(m).lengthSetting;
   return note('msg-note', setting ? `This reply reached the length limit and was cut off. Raise “${setting}” in Settings to allow more.`
