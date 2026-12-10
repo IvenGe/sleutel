@@ -341,10 +341,16 @@ fails stops the run and says what was wrong.
    is put back), so the other sites on that nginx are not at risk. On a server without IPv6 the vhost listens on
    IPv4 only. A configuration that nginx refuses, also one this script did not change, makes the run end with
    `FAILED`: nginx would not start again with it.
-8. Runs checks: nginx serves the page and its scripts, the API answers and refuses a request without a login, and
+8. Sets up the automatic updates (see [Updates from GitHub](#updates-from-github)): `sleutel-update`, its settings
+   and its timer.
+9. Runs checks: nginx serves the page and its scripts, the API answers and refuses a request without a login, and
    a sandbox of each kind (no network, limited network, on disk) runs a command. Every check prints `ok` or
    `FAILED`. The last line is `Done.` only when all of them passed; otherwise it starts with `FAILED` and the exit
-   status is 1.
+   status is 1. Before that last line the commit it installed is written down, also when a check failed: that
+   version runs now.
+
+One run at a time: while `sleutel-update` or another run of `install.sh` works, `install.sh` says so and does
+nothing.
 
 A run that was cut off while it replaced the containers (Ctrl-C, the terminal was closed, the server went down)
 leaves nothing half done for long: the script puts the old containers back when it is stopped before the new ones
@@ -460,6 +466,81 @@ a rehearsal machine): a first install, an update, an update with a bad line in `
 at step 3), an update with a setting that keeps the new API from starting, for example `CF_TEAM_DOMAIN=` in
 `api.env` (the old containers must come back), Ctrl-C while step 6 runs (the old containers must come back), and
 `--page`.
+
+`test/install/update.test.js` does the same for `sleutel-update`, with a git repository in a scratch folder as
+GitHub and a stand-in for `install.sh`; the tests of `install.sh` check what it sets up for it. They cannot show
+what systemd does with the timer: on a server, `systemctl list-timers sleutel-update.timer` shows when it runs next.
+
+## Updates from GitHub
+
+The server keeps itself up to date with the branch `main` of
+[github.com/IvenGe/sleutel](https://github.com/IvenGe/sleutel), where every tested version goes. To set that up,
+run the installer by hand once more after this version is on the server (as root, in your checkout):
+
+```bash
+git pull && bash install.sh
+```
+
+From then on the updates come by themselves. Every hour (at a moment within the first quarter of the hour) the
+timer `sleutel-update.timer` runs `/usr/local/sbin/sleutel-update`, which `install.sh` puts in place. A run:
+
+1. fetches `main` into a clone of its own, `/var/lib/sleutel/update/src`. Your checkout on the server is never
+   touched, and a change of yours in it never stops an update;
+2. does nothing when the newest commit is the one that runs. A newer commit is installed only when it builds on the
+   one that runs (its history goes through it). After a force push that rewrote the history, or when `main` was set
+   back to an older commit, nothing is installed and the status says why: run `bash install.sh` by hand in the
+   checkout you choose;
+3. installs the newer commit with the `install.sh` of that commit: `install.sh --page` when only `web/` and
+   `index.html` changed, and otherwise a full install with the options of the last run by hand that matter
+   (`--no-dev`). That is the same install as by hand, with its backup, the containers that are only replaced when
+   the new ones answer, and its checks;
+4. when that install does not end with `Done.`, goes back: the commit that ran before is installed again the same
+   way, and the commit that failed is not tried again. A newer commit on `main` is.
+
+`install.sh` writes down at its end which commit runs, in `/var/lib/sleutel/update/installed` (with `+local` when the
+checkout it ran from has changes of its own in what it installs). A server that was installed from a copy without
+git has nothing written down there, and its first update installs the newest commit of `main`. The page gets two
+small files next to it: `version.json` (the version of its scripts and the commit) and `update.json` (the state of
+the updates).
+
+Three commands, as root:
+
+```bash
+sleutel-update            # look now, and install a newer version when there is one (what the timer runs)
+sleutel-update --check    # look now and say what would happen; nothing is installed
+sleutel-update --status   # what the last run found and did, in words
+```
+
+What the last run found and did is in `/var/lib/sleutel/update/status.json`; what the last 10 runs said, with all
+that `install.sh` said in them, is in `/var/lib/sleutel/update/runs/`; systemd keeps the rest
+(`journalctl -u sleutel-update`).
+
+The settings are in `/etc/sleutel/update.env`, made by the first run of `install.sh` and only root's (mode 600).
+One `NAME=value` per line; what is missing is the default:
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `REMOTE` | `https://github.com/IvenGe/sleutel.git` | the repository |
+| `BRANCH` | `main` | its branch |
+| `WHEN` | `hourly` | `hourly`, `daily` (at about 04:00) or `off` |
+| `INSTALL_ARGS` | (none) | the options of a full install, `--no-dev` or none; every run of `install.sh` sets it |
+| `VERIFY` | `0` | `1`: only a commit with a signature that `git verify-commit` accepts with the keys of root is installed |
+| `HTML` | | the folder nginx serves, for `update.json`; every run of `install.sh` sets it |
+
+`install.sh` keeps what you change in that file, apart from `INSTALL_ARGS` and `HTML`, and `WHEN` when it is given
+`--auto-update`. To turn the updates off, or to have them once a day:
+
+```bash
+bash install.sh --auto-update=off       # the timer is stopped and turned off
+bash install.sh --auto-update=daily     # every day at about 04:00; --auto-update=hourly goes back to every hour
+```
+
+Without the option a run of `install.sh` leaves this as it was. `--page` leaves the updates alone altogether. While
+an update runs, `install.sh` by hand says so and does nothing; run it again when the update is done.
+
+What it means: whoever can push to `main` of that repository can run code as root on this server, within the hour.
+So keep that GitHub account safe (two-factor sign-in, and no token with write access left lying around); with
+`VERIFY=1` only signed commits get in (import the key of whoever signs into the GnuPG keyring of root first).
 
 ## Local testing
 

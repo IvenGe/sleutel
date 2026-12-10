@@ -543,3 +543,14 @@ test('an unknown option is refused, and --help shows what the updater does', asy
   assert.match(r.out, /sleutel-update --check/);
   assert.doesNotMatch(r.out, /^#|set -euo/m);
 });
+
+test('install.sh --page does not write down what runs (beside the page, what ran before runs): after a version that changes only the page, the updater does, and says why', async () => {
+  const w = server();
+  const page = w.push({ 'web/app/main.js': 'export const v = 2;\n', 'web/behaviour': 'quiet\n' });
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(w.installs().map(i => [i.commit, i.args]), [[page, '--page']]);
+  assert.equal(w.installed(), page);
+  assert.match(r.out, new RegExp(`only the page changed, so all of ${page.slice(0, 7)} runs now; sleutel-update wrote that down`));
+  assert.doesNotMatch(r.out, /did not write down/);
+});

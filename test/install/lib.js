@@ -58,11 +58,12 @@ function world({ repo = REPO } = {}) {
     names: () => Object.keys(state().containers).filter(n => n.startsWith('sleutel_')).sort(),
     // Runs the installer of repo (default: this repository) on the pretend server. deafAt: the reader of the output
     // goes away when this was written, as "bash install.sh | tee log" does when Ctrl-C stops tee. limit: after this
-    // many milliseconds the installer is killed, and killed is true in what this gives.
-    async install(args = [], { from = repo, deafAt = null, limit = 0 } = {}) {
+    // many milliseconds the installer is killed, and killed is true in what this gives. env: more variables for the
+    // installer, such as SLEUTEL_UPDATE_HELD=1 (sleutel-update runs it).
+    async install(args = [], { from = repo, deafAt = null, limit = 0, env = {} } = {}) {
       if (!sandbox.server) await startSandbox();
       const before = fs.readFileSync(calls, 'utf8').length;
-      const child = spawn('bash', [path.join(from, 'install.sh'), ...args], { env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: root, FAKE_WORLD: dir } });
+      const child = spawn('bash', [path.join(from, 'install.sh'), ...args], { env: { ...process.env, ...env, PATH: bin + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: root, FAKE_WORLD: dir } });
       let out = '', killed = false;
       const hear = d => { out += d; if (deafAt && deafAt.test(out)) { child.stdout.destroy(); child.stderr.destroy(); } };
       child.stdout.on('data', hear); child.stderr.on('data', hear);

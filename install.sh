@@ -5,8 +5,10 @@
 #   sleutel_egress   the way out for sandboxes with a limited network: only the hosts on their list
 #   sandbox images   sleutel-sandbox ("base") and sleutel-sandbox-dev ("dev": Go, Node.js 22, PostgreSQL 16)
 #   the page, and the nginx vhost when there is none yet, in the nginx_schreiffaut_webserver container
+#   sleutel-update   the automatic updates from GitHub, run by the timer sleutel-update.timer (README: "Updates
+#                    from GitHub")
 #
-# Usage:  bash install.sh [AUD] [--nginx] [--no-dev]
+# Usage:  bash install.sh [AUD] [--nginx] [--no-dev] [--auto-update=hourly|daily|off]
 #         bash install.sh --page
 #   AUD       Application Audience (AUD) tag of the "sleutel" Access app. Only needed the first time: after that
 #             it is taken from the running sleutel_api, like everything else that container was given by hand
@@ -14,12 +16,24 @@
 #   --nginx   write the nginx vhost again. Without it an existing vhost is left alone, so what was added to it
 #             by hand stays. (The old one is backed up either way.)
 #   --no-dev  do not build the Development sandbox image (about 1 GB). Environments that pick it then say so.
+#   --auto-update=hourly|daily|off
+#             how often this server fetches the newest version from GitHub and installs it by itself: every hour,
+#             every day at about 04:00, or never. Without it, what the last run set stays (every hour the first
+#             time).
 #   --page    install the page and nothing else: its scripts, index.html, the icons, the manifest and the service
-#             worker. No image is built and no container is touched. For a change of the front end alone.
+#             worker. No image is built and no container is touched. For a change of the front end alone. The
+#             automatic updates are left as they are.
 #
 # Optional settings, one NAME=value per line, read when the file exists:
 #   /etc/sleutel/api.env      for sleutel_api
 #   /etc/sleutel/runner.env   for sleutel_runner: the limits of the sandboxes (made on the first run)
+#   /etc/sleutel/update.env   for sleutel-update (made on the first run; this script sets INSTALL_ARGS and HTML in
+#                             it on every run, and WHEN when it is given --auto-update)
+#
+# While sleutel-update or another run of this script works, this script does nothing: they take turns.
+# What this script installed is written down at its end, also when a check failed, in
+# /var/lib/sleutel/update/installed: the commit of the checkout it runs from (+local when what it installs has
+# changes of its own there).
 #
 # What runs is not removed before its replacement works. The images are built, the settings are tried on them and
 # the data is copied first. Then the old containers are set aside, the new ones are started and asked whether they
@@ -27,18 +41,20 @@
 # The last line is "Done." when every check passed; otherwise it says FAILED and the exit status is 1.
 set -euo pipefail
 
-AUD=""; WRITE_VHOST=0; DEV=1; PAGE_ONLY=0
+AUD=""; WRITE_VHOST=0; DEV=1; PAGE_ONLY=0; AUTO=""
 for a in "$@"; do
   case "$a" in
     --nginx) WRITE_VHOST=1 ;;
     --no-dev) DEV=0 ;;
     --page) PAGE_ONLY=1 ;;
+    --auto-update=hourly|--auto-update=daily|--auto-update=off) AUTO=${a#*=} ;;
+    --auto-update|--auto-update=*) echo "--auto-update takes hourly, daily or off, as in --auto-update=daily. See: bash install.sh --help"; exit 1 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
     -*) echo "Unknown option $a. See: bash install.sh --help"; exit 1 ;;
     *) AUD="$a" ;;
   esac
 done
-if [ $PAGE_ONLY = 1 ] && { [ -n "$AUD" ] || [ $WRITE_VHOST = 1 ] || [ $DEV = 0 ]; }; then
+if [ $PAGE_ONLY = 1 ] && { [ -n "$AUD" ] || [ $WRITE_VHOST = 1 ] || [ $DEV = 0 ] || [ -n "$AUTO" ]; }; then
   echo "--page installs the page and nothing else: give it without an AUD tag and without another option."; exit 1
 fi
 [ "$(id -u)" = 0 ] || { echo "Run this as root."; exit 1; }
@@ -47,6 +63,15 @@ fi
 # that it can run next to stand-ins for docker and curl. On a server this is not set.
 ROOT=${SLEUTEL_TEST_ROOT:-}
 [ -z "$ROOT" ] || echo "TEST RUN: everything this script writes on this machine goes under $ROOT"
+
+# One at a time: sleutel-update takes the same lock, and runs this script with SLEUTEL_UPDATE_HELD=1 while it holds
+# it. The lock goes when this script ends, however it ends.
+LOCK=$ROOT/run/sleutel-update.lock
+if [ "${SLEUTEL_UPDATE_HELD:-}" != 1 ] && command -v flock >/dev/null; then
+  mkdir -p "${LOCK%/*}"
+  exec 9>>"$LOCK"
+  flock -n 9 || { echo "sleutel-update (the automatic update) or another run of install.sh runs now, so this run does nothing. Run it again when that is done; sleutel-update --status says what an update did."; exit 1; }
+fi
 
 TEAM="https://dailysurvival.cloudflareaccess.com"
 SITE=sleutel.schreiffaut.be
@@ -59,6 +84,25 @@ SOCK=$ROOT/var/run/docker.sock
 FW=$ROOT/usr/local/sbin/sleutel-sandbox-fw.sh
 SBXNET=sleutel_sandbox; SBXSUB=172.31.250.0/24
 PARTS="sleutel_egress sleutel_runner sleutel_api"      # the containers of Sleutel, in the order they are started
+UPD=$ROOT/var/lib/sleutel/update          # sleutel-update's own: what runs (installed), its clone, its status, its logs
+UPDATER=$ROOT/usr/local/sbin/sleutel-update
+
+# git in the checkout this script runs from. It only reads, and that checkout may belong to another user than root.
+hgit() { git -c safe.directory='*' -c core.fsmonitor=false -C "$HERE" "$@"; }
+# The commit of that checkout, for sleutel-update and for the page; nothing when this folder is not a git checkout of
+# its own (a copy). +local when what this script installs (api/, runner/, sandbox/, web/, index.html, install.sh,
+# update.sh) has changes there that are not in that commit; another file, such as the log of a run, does not count.
+here_commit() {
+  local c st
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+  command -v git >/dev/null || return 0
+  [ "$(hgit rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$HERE" && pwd -P)" ] || return 0
+  c=$(hgit rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || return 0
+  st=$(GIT_OPTIONAL_LOCKS=0 hgit status --porcelain --untracked-files=all -- api runner sandbox web index.html install.sh update.sh 2>/dev/null) || st=unknown
+  [ -z "$st" ] || c="$c+local"
+  printf '%s' "$c"
+}
+COMMIT=$(here_commit)
 
 # ------------------------------------------------------------------------------------------------ nginx and the page
 
@@ -94,6 +138,10 @@ install_page() {
   sed -E "s#(href|src)=\"/app/#\1=\"/app/$APPVER/#g" "$HERE/index.html" > "$HTML/sleutel/index.html.new"
   grep -q "src=\"/app/$APPVER/main.js\"" "$HTML/sleutel/index.html.new" || { rm -f "$HTML/sleutel/index.html.new"; echo "The page does not load /app/main.js: is $HERE/index.html the page of this version? The old page was left in place."; exit 1; }
   chmod 644 "$HTML/sleutel/index.html.new"; mv "$HTML/sleutel/index.html.new" "$HTML/sleutel/index.html"
+  # What runs now, for the page (Settings > General > This app): the version of its scripts and the commit.
+  printf '{"app": "%s", "commit": %s, "at": "%s"}\n' "$APPVER" "$([ -n "$COMMIT" ] && printf '"%s"' "$COMMIT" || echo null)" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HTML/sleutel/version.json.new"
+  chmod 644 "$HTML/sleutel/version.json.new"; mv "$HTML/sleutel/version.json.new" "$HTML/sleutel/version.json"
   # Older scripts: the two versions before this one stay for pages that are still open, the rest goes.
   ls -1dt "$HTML/sleutel/app"/*/ 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
   install -m 644 "$HERE/web/manifest.webmanifest" "$HTML/sleutel/manifest.webmanifest"
@@ -184,8 +232,21 @@ JS
   [ "$free" -ge $((minfree + 2048)) ] 2>/dev/null || echo "!! That is little: no new workspace on disk is made when less than $minfree MB is free (MIN_FREE_MB in $ETC/runner.env)."
 }
 
-# The last line of a run: "Done." only when every check passed.
+# What runs now, written down for sleutel-update, which updates from it: the commit of this checkout, or nothing
+# when that is not known. --page does not write it: beside the page, what ran before still runs.
+record_installed() {
+  local tmp
+  mkdir -p "$UPD" || return 1
+  if [ -z "$COMMIT" ]; then rm -f "$UPD/installed"; return; fi
+  tmp=$(mktemp "$UPD/.installed.XXXXXX") || return 1
+  { printf '%s\n' "$COMMIT" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$UPD/installed"; } || { rm -f "$tmp"; return 1; }
+}
+
+# The last line of a run: "Done." only when every check passed. What this run installed runs, also when a check
+# failed, so it is written down first.
 finish() {
+  [ $PAGE_ONLY = 1 ] || record_installed \
+    || echo "!! What runs could not be written down in $UPD/installed: sleutel-update takes the version before for it."
   if [ ${#FAILED[@]} -gt 0 ]; then
     echo "FAILED: ${#FAILED[@]} of the checks above did not pass (the lines that say FAILED). What was installed stays in place."
     exit 1
@@ -407,7 +468,7 @@ kept() { sed -n "s/^$1=//p" "$KEPT" | head -n 1; }
 [ -n "$AUD" ] || AUD=$(kept CF_ACCESS_AUD)
 if [ -z "$AUD" ]; then
   echo "Give the AUD tag: Zero Trust > Access > Applications > sleutel > Configure > Overview > Application Audience (AUD) Tag"
-  echo "Usage: bash install.sh <AUD> [--nginx] [--no-dev]"; exit 1
+  echo "Usage: bash install.sh <AUD> [--nginx] [--no-dev] [--auto-update=hourly|daily|off]"; exit 1
 fi
 sed -i '/^CF_ACCESS_AUD=/d' "$KEPT"; echo "CF_ACCESS_AUD=$AUD" >> "$KEPT"
 [ -n "$(kept CF_TEAM_DOMAIN)" ] || echo "CF_TEAM_DOMAIN=$TEAM" >> "$KEPT"
@@ -683,6 +744,7 @@ else
     bad "nginx: the vhost of this run was refused, so the vhost from before is still in use"
   else
     rm -f "$CONF/sleutel.conf"
+    record_installed || true      # the containers and the page of this run are in place
     echo "nginx does not accept its configuration with the vhost in it (see above), so the vhost was taken away again;"
     echo "a copy is in $BACKUP/sleutel.conf.refused"
     echo "The containers run and the page is in place, but nginx does not serve it yet. Run this script again when what"
@@ -690,6 +752,107 @@ else
     exit 1
   fi
 fi
+
+# ------------------------------------------------------------------------------- everything: the automatic updates
+
+# A setting of update.env, read the way sleutel-update reads it: the last line with a value counts, and spaces and
+# quotes around the value go. Nothing when it is not there.
+upd_get() {
+  local line v got=""
+  [ -f "$ETC/update.env" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    v=${BASH_REMATCH[1]}; v=${v%"${v##*[![:space:]]}"}
+    if [[ $v =~ ^\"(.*)\"$ ]] || [[ $v =~ ^\'(.*)\'$ ]]; then v=${BASH_REMATCH[1]}; fi
+    [ -z "$v" ] || got=$v
+  done < "$ETC/update.env"
+  printf '%s' "$got"
+}
+
+# The settings of sleutel-update. Made the first time, with the defaults; after that what is in the file stays, apart
+# from WHEN (with --auto-update), INSTALL_ARGS and HTML, which follow this run (a setting that is in it twice is
+# then in it once). Root's alone: it decides what runs as root.
+write_update_env() {
+  local tmp args=""
+  [ $DEV = 1 ] || args=--no-dev
+  tmp=$(mktemp "$ETC/.update.env.XXXXXX") || return 1
+  if [ -f "$ETC/update.env" ]; then
+    W=$AUTO A=$args H=$HTML awk '
+      function put(n, v) { if (!(n in done)) print n "=" v; done[n] = 1 }
+      /^[ \t]*WHEN[ \t]*=/ && ENVIRON["W"] != "" { put("WHEN", ENVIRON["W"]); next }
+      /^[ \t]*INSTALL_ARGS[ \t]*=/ { put("INSTALL_ARGS", ENVIRON["A"]); next }
+      /^[ \t]*HTML[ \t]*=/ { put("HTML", ENVIRON["H"]); next }
+      { print }
+      END { if (ENVIRON["W"] != "" && !("WHEN" in done)) print "WHEN=" ENVIRON["W"]
+            if (!("INSTALL_ARGS" in done)) print "INSTALL_ARGS=" ENVIRON["A"]
+            if (!("HTML" in done)) print "HTML=" ENVIRON["H"] }' "$ETC/update.env" > "$tmp" || { rm -f "$tmp"; return 1; }
+  else
+    printf '%s\n' \
+      "# Settings of sleutel-update, the automatic updates of Sleutel from GitHub (README: \"Updates from GitHub\";" \
+      "# sleutel-update --help). One NAME=value per line; only root may change this file. install.sh sets INSTALL_ARGS" \
+      "# and HTML on every run, and WHEN when it is given --auto-update; the rest stays as it is here." \
+      "REMOTE=https://github.com/IvenGe/sleutel.git" \
+      "BRANCH=main" \
+      "# hourly, daily (at about 04:00) or off" \
+      "WHEN=${AUTO:-hourly}" \
+      "# the options of a full install: --no-dev, or none" \
+      "INSTALL_ARGS=$args" \
+      "# 1: only a commit with a signature that git verify-commit accepts with the keys of root is installed" \
+      "VERIFY=0" \
+      "# the folder nginx serves: the state of the updates goes to sleutel/update.json in it, for the page" \
+      "HTML=$HTML" > "$tmp" || { rm -f "$tmp"; return 1; }
+  fi
+  { chmod 600 "$tmp" && mv -f "$tmp" "$ETC/update.env"; } || { rm -f "$tmp"; return 1; }
+}
+
+# sleutel-update, its settings and its timer. Something here that does not work is said, but is no failed check:
+# Sleutel itself works, it only does not update by itself.
+set_up_updater() {
+  local tmp="" when branch remote units=$ROOT/etc/systemd/system by_hand="To update: sleutel-update, or git pull and bash install.sh."
+  write_update_env || { echo "!! auto-update: $ETC/update.env could not be written, so the automatic updates were not set up. $by_hand"; return 0; }
+  # Replaced in one step, not changed in place: a sleutel-update that runs this script goes on reading the file it
+  # was started from.
+  { tmp=$(mktemp "${UPDATER%/*}/.sleutel-update.XXXXXX") && cp "$HERE/update.sh" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$UPDATER"; } \
+    || { [ -z "$tmp" ] || rm -f "$tmp"; echo "!! auto-update: $UPDATER could not be put in place, so the automatic updates were not set up. $by_hand"; return 0; }
+  when=$(upd_get WHEN); when=${when:-hourly}
+  case "$when" in hourly|daily|off) ;; *)
+    echo "!! auto-update: WHEN=$when in $ETC/update.env is not hourly, daily or off, so sleutel-update does nothing; the timer was left as it was. bash install.sh --auto-update=hourly sets it."
+    return 0 ;;
+  esac
+  branch=$(upd_get BRANCH); branch=${branch:-main}
+  remote=$(upd_get REMOTE); remote=${remote:-https://github.com/IvenGe/sleutel.git}
+  remote=$(sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]*@#\1#g; s#\.git$##' <<<"$remote")      # without a name and password
+  { printf '%s\n' "[Unit]" \
+      "Description=Sleutel: install the newest version from GitHub when there is one (sleutel-update)" \
+      "Wants=network-online.target" \
+      "After=network-online.target docker.service" \
+      "[Service]" \
+      "Type=oneshot" \
+      "ExecStart=$UPDATER" \
+      "TimeoutStartSec=3600" \
+      "Environment=HOME=/root" > "$units/sleutel-update.service" &&
+    printf '%s\n' "[Unit]" \
+      "Description=Sleutel: look for a newer version on GitHub (WHEN in /etc/sleutel/update.env)" \
+      "[Timer]" \
+      "OnCalendar=$([ "$when" = daily ] && echo '*-*-* 04:00' || echo hourly)" \
+      "RandomizedDelaySec=900" \
+      "Persistent=true" \
+      "[Install]" \
+      "WantedBy=timers.target" > "$units/sleutel-update.timer"; } \
+    || { echo "!! auto-update: the units of sleutel-update could not be written in $units, so this server does not update by itself. $by_hand"; return 0; }
+  if ! command -v systemctl >/dev/null; then
+    echo "!! auto-update: this server has no systemctl, so it does not update by itself. $by_hand"
+  elif [ "$when" = off ]; then
+    if { systemctl daemon-reload && systemctl disable --now sleutel-update.timer; } >/dev/null 2>&1; then echo "auto-update: off; bash install.sh --auto-update=hourly turns it on"
+    else echo "!! auto-update: systemctl could not turn sleutel-update.timer off; when it runs, sleutel-update does nothing (WHEN=off in $ETC/update.env)."; fi
+  elif { systemctl daemon-reload && systemctl enable --now sleutel-update.timer; } >/dev/null 2>&1; then
+    echo "auto-update: $([ "$when" = daily ] && echo 'every day at about 04:00' || echo 'every hour') from $remote ($branch); bash install.sh --auto-update=off turns it off"
+  else
+    echo "!! auto-update: systemctl could not set up sleutel-update.timer, so this server does not update by itself. $by_hand"
+  fi
+}
+set_up_updater || true
 
 echo "== checks"
 check_page

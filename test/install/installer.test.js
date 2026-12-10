@@ -560,3 +560,238 @@ test('a server without the nginx container is told so, and nothing is changed', 
     assert.deepEqual(touched(r), []);
   } finally { fresh.remove(); }
 });
+
+/* ---------------- auto-update: install.sh sets up sleutel-update, and writes down what it installed ---------------- */
+
+const { spawn, spawnSync } = require('child_process');
+const UPDATE = 'var/lib/sleutel/update';
+const unit = (v, name) => fs.readFileSync(path.join(v.root, 'etc', 'systemd', 'system', name), 'utf8');
+const updaterOf = v => path.join(v.root, 'usr', 'local', 'sbin', 'sleutel-update');
+// The lines the stand-ins for systemctl, iptables and sleep wrote, and those of systemctl alone.
+const other = v => { const f = path.join(v.dir, 'other.log'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []; };
+const systemctl = v => other(v).filter(l => l.startsWith('systemctl '));
+// The settings in /etc/sleutel/update.env, without the comments.
+const settingsOf = v => Object.fromEntries(fs.readFileSync(path.join(v.etc, 'update.env'), 'utf8').split('\n').filter(l => /^[A-Z_]+=/.test(l)).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+const installedOf = v => { try { return fs.readFileSync(path.join(v.root, UPDATE, 'installed'), 'utf8').trim(); } catch { return null; } };
+const versionJson = v => JSON.parse(fs.readFileSync(path.join(v.site, 'version.json'), 'utf8'));
+const pageVersion = r => /^page: version ([0-9a-f]{12}) /m.exec(r.out)[1];
+const autoLine = r => (r.out.match(/^(!! )?auto-update: .*$/m) || [''])[0];
+const ON = 'bash install.sh --auto-update=off turns it off';
+
+// A git checkout of this repository to install from: its files, committed once. git() runs git in it.
+function checkout() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-checkout-'));
+  fs.cpSync(REPO, dir, { recursive: true, filter: s => !/\/(\.git|node_modules|test)(\/|$)/.test(s.slice(REPO.length)) });
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[k];
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git('init', '--quiet'); git('add', '-A'); git('commit', '--quiet', '-m', 'a version');
+  return { dir, git, commit: git('rev-parse', 'HEAD'), remove: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('a first install sets up the automatic updates: sleutel-update, its settings, and a timer that runs it every hour', async () => {
+  const fresh = world();
+  try {
+    const r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    const updater = updaterOf(fresh);
+    assert.equal(fs.readFileSync(updater, 'utf8'), fs.readFileSync(path.join(REPO, 'update.sh'), 'utf8'), 'update.sh of this version is sleutel-update');
+    assert.equal(fs.statSync(updater).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(path.dirname(updater)).filter(f => /sleutel-update/.test(f)), ['sleutel-update'], 'no temporary file is left');
+    assert.deepEqual(settingsOf(fresh), { REMOTE: 'https://github.com/IvenGe/sleutel.git', BRANCH: 'main', WHEN: 'hourly', INSTALL_ARGS: '', VERIFY: '0', HTML: fresh.html });
+    assert.equal(fs.statSync(path.join(fresh.etc, 'update.env')).mode & 0o777, 0o600, 'it decides what runs as root: it is root\'s alone');
+    const service = unit(fresh, 'sleutel-update.service').split('\n'), timer = unit(fresh, 'sleutel-update.timer').split('\n');
+    for (const l of ['Type=oneshot', `ExecStart=${updater}`, 'TimeoutStartSec=3600']) assert.ok(service.includes(l), l);
+    for (const l of ['OnCalendar=hourly', 'RandomizedDelaySec=900', 'Persistent=true', 'WantedBy=timers.target']) assert.ok(timer.includes(l), l);
+    assert.deepEqual(systemctl(fresh).slice(-2), ['systemctl daemon-reload', 'systemctl enable --now sleutel-update.timer'], 'the units are read again, and the timer is enabled and started');
+    assert.equal(autoLine(r), `auto-update: every hour from https://github.com/IvenGe/sleutel (main); ${ON}`);
+    assert.ok(r.out.indexOf(autoLine(r)) < r.out.indexOf('== checks'), 'it is said before the checks');
+    // What runs, for the page: the version of its scripts, and the commit it came from (the one written down).
+    const v = versionJson(fresh);
+    assert.deepEqual(Object.keys(v).sort(), ['app', 'at', 'commit']);
+    assert.equal(v.app, pageVersion(r));
+    assert.equal(v.commit, installedOf(fresh));
+    assert.match(v.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    assert.equal(fs.statSync(path.join(fresh.site, 'version.json')).mode & 0o777, 0o644);
+  } finally { fresh.remove(); }
+});
+
+test('--auto-update=off turns the timer off and stops it, daily runs it at 04:00, and without the option the setting stays', async () => {
+  let r = await w.install(['--auto-update=off']);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(settingsOf(w).WHEN, 'off');
+  assert.deepEqual(systemctl(w).slice(-2), ['systemctl daemon-reload', 'systemctl disable --now sleutel-update.timer']);
+  assert.equal(autoLine(r), 'auto-update: off; bash install.sh --auto-update=hourly turns it on');
+  assert.match(lastLine(r), /^Done\./);
+  // The sleutel-update it installed takes the settings it wrote: with WHEN=off it fetches nothing, and the page is told.
+  const u = spawnSync('bash', [updaterOf(w)], { env: { ...process.env, PATH: path.join(w.dir, 'bin') + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: w.root }, encoding: 'utf8' });
+  assert.equal(u.status, 0, u.stdout + u.stderr);
+  const s = JSON.parse(fs.readFileSync(path.join(w.site, 'update.json'), 'utf8'));
+  assert.equal(s.result, 'off'); assert.equal(s.auto, false);
+  assert.ok(!fs.existsSync(path.join(w.root, UPDATE, 'src')), 'nothing was fetched');
+
+  r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(settingsOf(w).WHEN, 'off', 'a run without the option keeps it off');
+  assert.equal(systemctl(w).pop(), 'systemctl disable --now sleutel-update.timer');
+
+  r = await w.install(['--auto-update=daily']);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(settingsOf(w).WHEN, 'daily');
+  const timer = unit(w, 'sleutel-update.timer').split('\n');
+  assert.ok(timer.includes('OnCalendar=*-*-* 04:00') && !timer.includes('OnCalendar=hourly'), timer.join('\n'));
+  assert.deepEqual(systemctl(w).slice(-2), ['systemctl daemon-reload', 'systemctl enable --now sleutel-update.timer']);
+  assert.equal(autoLine(r), `auto-update: every day at about 04:00 from https://github.com/IvenGe/sleutel (main); ${ON}`);
+
+  r = await w.install([]);
+  assert.equal(settingsOf(w).WHEN, 'daily', 'and a run without the option keeps it daily');
+  r = await w.install(['--auto-update=hourly']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(unit(w, 'sleutel-update.timer').split('\n').includes('OnCalendar=hourly'));
+  assert.equal(autoLine(r), `auto-update: every hour from https://github.com/IvenGe/sleutel (main); ${ON}`);
+});
+
+test('an --auto-update that is not hourly, daily or off is refused before anything is touched, and --page does not take it', async () => {
+  for (const [args, said] of [[['--auto-update=weekly'], /--auto-update takes hourly, daily or off/], [['--auto-update'], /--auto-update takes hourly, daily or off/],
+    [['--page', '--auto-update=off'], /--page installs the page and nothing else/]]) {
+    const env = fs.readFileSync(path.join(w.etc, 'update.env'), 'utf8'), n = other(w).length;
+    const r = await w.install(args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.deepEqual(r.calls, []);
+    assert.equal(other(w).length, n);
+    assert.equal(fs.readFileSync(path.join(w.etc, 'update.env'), 'utf8'), env);
+  }
+});
+
+test('when systemctl does not work, the run says that nothing updates by itself, and that is no failed check', async () => {
+  const stub = path.join(w.dir, 'bin', 'systemctl'), keep = fs.readFileSync(stub, 'utf8');
+  fs.writeFileSync(stub, `#!/bin/sh\necho "systemctl $*" >> "${w.dir}/other.log"\necho "Failed to connect to bus" >&2\nexit 1\n`);
+  try {
+    const r = await w.install([]);
+    assert.equal(r.code, 0, r.out);
+    assert.match(autoLine(r), /^!! auto-update: systemctl could not set up sleutel-update\.timer, so this server does not update by itself\. To update: sleutel-update, or git pull and bash install\.sh\.$/);
+    assert.match(lastLine(r), /^Done\./);
+    assert.doesNotMatch(r.out, /Failed to connect to bus/);
+  } finally { fs.writeFileSync(stub, keep); }
+});
+
+test('update.env keeps what was changed by hand: only WHEN (with --auto-update), INSTALL_ARGS and HTML follow the run', async () => {
+  const file = path.join(w.etc, 'update.env');
+  fs.writeFileSync(file, '# mine\nREMOTE=https://someone:secret@example.org/fork.git\nBRANCH=stable\nWHEN="daily"\nVERIFY=1\nINSTALL_ARGS=\nHTML=/srv/old\nHTML=/srv/older\nNOTE=kept as it is\n', { mode: 0o664 });
+  try {
+    let r = await w.install(['--no-dev']);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(fs.readFileSync(file, 'utf8'), `# mine\nREMOTE=https://someone:secret@example.org/fork.git\nBRANCH=stable\nWHEN="daily"\nVERIFY=1\nINSTALL_ARGS=--no-dev\nHTML=${w.html}\nNOTE=kept as it is\n`);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'others may not change it any more');
+    assert.equal(autoLine(r), `auto-update: every day at about 04:00 from https://example.org/fork (stable); ${ON}`);
+    assert.doesNotMatch(r.out, /secret/, 'a password in REMOTE is not printed');
+    r = await w.install(['--auto-update=hourly']);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(fs.readFileSync(file, 'utf8'), `# mine\nREMOTE=https://someone:secret@example.org/fork.git\nBRANCH=stable\nWHEN=hourly\nVERIFY=1\nINSTALL_ARGS=\nHTML=${w.html}\nNOTE=kept as it is\n`);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('the commit that was installed is written down, also when a check failed, with +local for changes of its own; a copy without git has none', async () => {
+  const c = checkout(), copy = changedRepo();
+  try {
+    let r = await w.install([], { from: c.dir });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(installedOf(w), c.commit);
+    assert.deepEqual(versionJson(w), { ...versionJson(w), app: pageVersion(r), commit: c.commit });
+    // A file of its own next to what is installed, such as what a run said, does not change what runs.
+    fs.writeFileSync(path.join(c.dir, 'install.log'), 'what a run said\n');
+    r = await w.install([], { from: c.dir });
+    assert.equal(installedOf(w), c.commit);
+    // A change in what is installed does; the version that runs after a check failed is written down all the same.
+    fs.appendFileSync(path.join(c.dir, 'api', 'server.js'), '\n// changed on this server\n');
+    w.sandbox.answer = route => route === '/status' ? { error: 'The sandbox image is missing.' } : null;
+    r = await w.install([], { from: c.dir });
+    assert.equal(r.code, 1, r.out);
+    assert.match(lastLine(r), /^FAILED: 1 of the checks above did not pass/);
+    assert.equal(installedOf(w), c.commit + '+local');
+    assert.equal(versionJson(w).commit, c.commit + '+local');
+    w.sandbox.answer = null;
+    // A run whose new containers do not work leaves what ran before, and what is written down.
+    c.git('commit', '--quiet', '-am', 'the next version');
+    w.change(s => { s.faults.silent = ['sleutel_api']; });
+    r = await w.install([], { from: c.dir });
+    assert.equal(r.code, 1, r.out);
+    assert.equal(installedOf(w), c.commit + '+local');
+    w.change(s => { s.faults = {}; });
+    // A copy that is not a git checkout: what runs is not known.
+    r = await w.install([], { from: copy });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(installedOf(w), null);
+    assert.equal(versionJson(w).commit, null);
+  } finally { c.remove(); fs.rmSync(copy, { recursive: true, force: true }); }
+});
+
+test('while sleutel-update or another install.sh holds the lock, install.sh stops before it touches anything; with SLEUTEL_UPDATE_HELD=1 it runs', async () => {
+  const lock = path.join(w.root, 'run', 'sleutel-update.lock');
+  const r0 = await w.install([]);
+  assert.equal(r0.code, 0, r0.out);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const holder = spawn('bash', ['-c', 'exec 9>>"$1"; flock 9; echo held; read -r x', '_', lock], { stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    await new Promise(r => holder.stdout.once('data', r));
+    const old = made(w), env = fs.readFileSync(path.join(w.etc, 'update.env'), 'utf8'), backups = fs.readdirSync(w.backups).length, n = other(w).length;
+    const page = fs.statSync(path.join(w.site, 'index.html')).mtimeMs, version = fs.readFileSync(path.join(w.site, 'version.json'), 'utf8'), installed = installedOf(w);
+    for (const args of [[], ['--page']]) {
+      const r = await w.install(args);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /sleutel-update \(the automatic update\) or another run of install\.sh runs now, so this run does nothing\. Run it again when that is done; sleutel-update --status says what an update did\./);
+      assert.deepEqual(r.calls, [], 'Docker was not asked a thing');
+      assert.deepEqual(made(w), old);
+      assert.equal(fs.readdirSync(w.backups).length, backups);
+      assert.equal(other(w).length, n);
+      assert.equal(fs.readFileSync(path.join(w.etc, 'update.env'), 'utf8'), env);
+      assert.equal(fs.statSync(path.join(w.site, 'index.html')).mtimeMs, page);
+      assert.equal(fs.readFileSync(path.join(w.site, 'version.json'), 'utf8'), version);
+      assert.equal(installedOf(w), installed);
+    }
+    // sleutel-update holds the lock while it runs install.sh, and says so.
+    const r = await w.install([], { env: { SLEUTEL_UPDATE_HELD: '1' } });
+    assert.equal(r.code, 0, r.out);
+    assert.match(lastLine(r), /^Done\./);
+  } finally { holder.kill(); await new Promise(r => holder.once('exit', r)); }
+  // A run of its own holds the lock while it works, and lets go of it at its end.
+  const stub = path.join(w.dir, 'bin', 'systemctl'), keep = fs.readFileSync(stub, 'utf8');
+  fs.writeFileSync(stub, `#!/bin/sh\nif flock -n "${lock}" true; then l=free; else l=held; fi\necho "systemctl $* lock=$l" >> "${w.dir}/other.log"\n`);
+  try {
+    const n = other(w).length, r = await w.install([]);
+    assert.equal(r.code, 0, r.out);
+    const seen = other(w).slice(n).filter(l => l.startsWith('systemctl '));
+    assert.ok(seen.length > 0 && seen.every(l => / lock=held$/.test(l)), seen.join('\n'));
+    assert.equal(spawnSync('flock', ['-n', lock, 'true']).status, 0, 'the lock is free again');
+  } finally { fs.writeFileSync(stub, keep); }
+});
+
+test('--page alone writes version.json, and sets up nothing of the automatic updates', async () => {
+  const c = checkout(), fresh = world();
+  try {
+    fs.writeFileSync(fresh.conf, 'server { location /api/ { } location /app/ { } }\n');      // --page wants a server that has Sleutel
+    let r = await fresh.install(['--page'], { from: c.dir });
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(versionJson(fresh), { ...versionJson(fresh), app: pageVersion(r), commit: c.commit });
+    assert.equal(fs.statSync(path.join(fresh.site, 'version.json')).mode & 0o777, 0o644);
+    for (const f of ['etc/systemd/system/sleutel-update.service', 'etc/systemd/system/sleutel-update.timer', 'etc/sleutel/update.env', 'usr/local/sbin/sleutel-update', `${UPDATE}/installed`]) assert.ok(!fs.existsSync(path.join(fresh.root, f)), f);
+    assert.deepEqual(systemctl(fresh), []);
+    assert.doesNotMatch(r.out, /auto-update/);
+    // On a server that has them, --page leaves them as they are: what runs beside the page is still what it was.
+    const keep = f => fs.readFileSync(path.join(w.root, f), 'utf8'), files = ['etc/systemd/system/sleutel-update.service', 'etc/systemd/system/sleutel-update.timer', 'etc/sleutel/update.env', 'usr/local/sbin/sleutel-update'];
+    const before = files.map(keep), installed = installedOf(w), n = other(w).length;
+    fs.appendFileSync(path.join(c.dir, 'web', 'app', 'core', 'icons.js'), '\n// a new page\n'); c.git('commit', '--quiet', '-am', 'a new page');
+    r = await w.install(['--page'], { from: c.dir });
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(files.map(keep), before);
+    assert.equal(installedOf(w), installed);
+    assert.equal(other(w).length, n);
+    assert.equal(versionJson(w).commit, c.git('rev-parse', 'HEAD'));
+    assert.equal(versionJson(w).app, pageVersion(r));
+  } finally { c.remove(); fresh.remove(); }
+});

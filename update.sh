@@ -240,8 +240,9 @@ unreachable() {
 # ------------------------------------------------------------------------------------------------------ deciding
 
 # What to do with the newest version. Sets WHAT (up-to-date, refused, skipped or install), WHY, and PAGE (1: the
-# page alone changed). INSTALLED is what install.sh wrote down at its last run: a commit, with +local when the
-# checkout it ran from had changes of its own; BASE is that commit, or nothing when it is not known.
+# page alone changed). INSTALLED is what install.sh wrote down at its last full run (or this script, after it
+# installed the page alone): a commit, with +local when the checkout it ran from had changes of its own; BASE is that
+# commit, or nothing when it is not known.
 decide() {
   local rc
   INSTALLED=$(first_line "$UPD/installed")
@@ -320,7 +321,9 @@ install_version() {
   else
     if [ "$(first_line "$UPD/installed")" != "$commit" ]; then
       put "$UPD/installed" "$commit"
-      say "install.sh did not write down what it installed; sleutel-update did: $(short "$commit")"
+      # install.sh --page leaves it alone: beside the page, what ran before runs. Here only the page changed.
+      if [ "$2" = 1 ]; then say "only the page changed, so all of $(short "$commit") runs now; sleutel-update wrote that down"
+      else say "install.sh did not write down what it installed; sleutel-update did: $(short "$commit")"; fi
     fi
     say "install.sh: $(last_line "$SAID")"
     return 0
