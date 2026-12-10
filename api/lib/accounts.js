@@ -125,16 +125,20 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   const tried = new Map();
 
   // The account in a folder: the index of its chats (as it is now), where its records are, and its change.
+  // reload() reads the index again, into idx: a route that waited (for its body) takes the index as it is then, not
+  // as it was when the request came in, or saveIdx would write back over what another request of the account
+  // changed in between. saveIdx writes idx as it is.
   function at(dir) {
-    const idxFile = path.join(dir, 'index.json');
-    const idx = files.readJson(idxFile, { chats: {}, deleted: {} });
-    return {
-      dir, idx,
-      saveIdx: () => files.writeJson(idxFile, idx),
+    const idxFile = path.join(dir, 'index.json'), read = () => files.readJson(idxFile, { chats: {}, deleted: {} });
+    const a = {
+      dir, idx: read(),
+      reload: () => (a.idx = read()),
+      saveIdx: () => files.writeJson(idxFile, a.idx),
       chatFile: id => path.join(dir, 'chats', id + '.json'),
       blob: name => path.join(dir, name + '.json'),
       change: fn => change(dir, fn),
     };
+    return a;
   }
   // The account of someone who is signed in. It is made the first time they are seen, and it keeps the day they
   // were seen last (written once a day at most), so the server knows for whom it still has to do work. Every route

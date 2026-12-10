@@ -31,9 +31,12 @@ module.exports = function createStorage({ files, nextRev, lastRev, now, chatDele
       if (match[1] === 'settings') settingsSaved(a, b.data);
       return reply(200, { rev: rec.rev });
     }],
-    // Chats that changed (put) and chats that were thrown away (del), in one request.
+    // Chats that changed (put) and chats that were thrown away (del), in one request. The index is read again once the
+    // body is in: another request of the account may have changed it while this one waited for its body, and from
+    // here on to saveIdx nothing waits.
     ['POST', '/batch', async ({ account: a, body, reply }) => {
       const b = await body(), revs = {};
+      a.reload();
       for (const c of Array.isArray(b.put) ? b.put : []) {
         if (!c || !isId(c.id)) continue;
         const rev = nextRev();

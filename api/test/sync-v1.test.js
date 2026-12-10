@@ -33,6 +33,9 @@
 // without the commits of old-server.js, the rollback tests are skipped.
 // Run on bae6b0b with both models of today's page, 10 December 2026: 72 tests, 30 pass, 42 todo, 0 skipped, 0 fail,
 // and node exits 0. Every todo fails for the reason its mark names. Without test/helpers/p0-today.mjs the 30 fail.
+// Run on pkg-sync-server with the deploy-safety cures of part A, 10 December 2026: 73 tests (the repair's relist
+// added), 31 pass, 42 todo, 0 fail. The two index-race todos of two uploads now fail on what step 1 adds, not on
+// the race: today's /batch reads the index once its body is in.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -688,7 +691,7 @@ test('Release 1: with SYNC_OLD=closed every unlabelled request gets 401 (3.7)', 
 /* Release 1: two uploads at once, and the same millisecond (index-race, server-index-lost-update)          */
 /* ======================================================================================================== */
 
-test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', { todo: STEP1 + ': today the upload that ends last writes back the index it read before its body' }, async t => {
+test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', { todo: STEP1 + ': today there is no labelled pull (both uploads arrive: today\'s /batch reads the index once its body is in)' }, async t => {
   const api = await apiFor(t), laptop = p1(api, 'tab-laptop'), phone = p1(api, 'tab-phone');
   const r = await p1put(phone, chat('chat-old'));
   const slow = slowUpload(api, '/api/batch', { pv: 1, tab: 'tab-laptop', put: [chat('chat-of-the-laptop')], base: { 'chat-of-the-laptop': 0 } });
@@ -702,7 +705,7 @@ test('Release 1: two labelled batches that overlap, one with a slow body, both a
   assert.deepEqual(s.deleted.map(d => d[0]), ['chat-old']);
 });
 
-test('Release 1: two unlabelled batches that overlap both become proposals, and neither is lost (index-race)', { todo: STEP1 + ': today the slow one writes back an old index' }, async t => {
+test('Release 1: two unlabelled batches that overlap both become proposals, and neither is lost (index-race)', { todo: STEP1 + ': today both are written into the records, as no upload becomes a proposal (neither is lost)' }, async t => {
   const api = await apiFor(t);
   await p1put(p1(api), chat('chat-old'));
   const slow = slowUpload(api, '/api/batch', { put: [chat('chat-of-the-laptop')] });

@@ -707,7 +707,7 @@ test('a change in the same millisecond as a sync is in the next sync', { todo: '
   assert.deepEqual(ids(await p.sync(first.now)), ['chat-same-ms']);
 });
 
-test('two uploads of one person that overlap both arrive', { todo: 'the upload that ends last writes back the list of chats it read when it started, so the other one is forgotten' }, async () => {
+test('two uploads of one person that overlap both arrive', async () => {
   const p = who();
   await ok(p.post('/batch', { put: [chat('chat-old')] }));
   // the laptop starts an upload: the server has the request, the body is still on its way
@@ -722,6 +722,28 @@ test('two uploads of one person that overlap both arrive', { todo: 'the upload t
   } finally { slow.destroy(); }
   const s = await p.sync();
   assert.deepEqual(ids(s), ['chat-of-the-laptop', 'chat-of-the-phone']); assert.deepEqual(s.deleted, ['chat-old']);
+});
+
+test('two uploads of one person whose bodies are both slow both arrive, whichever ends first', async () => {
+  const p = who();
+  // an upload whose request the server has, and whose body it asked for: send(body) sends it, and gives the status
+  const slowBatch = async () => {
+    const req = http.request(main.url + '/api/batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, expect: '100-continue', 'transfer-encoding': 'chunked' } });
+    const answered = new Promise((resolve, reject) => { req.on('response', r => { r.resume(); r.on('end', () => resolve(r.statusCode)); }); req.on('error', reject); });
+    answered.catch(() => {});
+    await within(new Promise(done => req.on('continue', done)), 'the server to ask for the body');
+    return { req, send: body => { req.end(JSON.stringify(body)); return within(answered, 'the answer to a slow upload'); } };
+  };
+  await ok(p.post('/batch', { put: [chat('chat-old')] }));
+  const laptop = await slowBatch(), phone = await slowBatch();
+  try {
+    assert.equal(await phone.send({ put: [chat('chat-of-the-phone')], del: ['chat-old'] }), 200);
+    assert.equal(await laptop.send({ put: [chat('chat-of-the-laptop')] }), 200);
+  } finally { laptop.req.destroy(); phone.req.destroy(); }
+  const s = await p.sync();
+  assert.deepEqual(ids(s), ['chat-of-the-laptop', 'chat-of-the-phone']); assert.deepEqual(s.deleted, ['chat-old']);
+  const again = await p.sync(s.now);      // and nothing comes back that was not there
+  assert.deepEqual(ids(again), []);
 });
 
 /* ---------------- knowledge files of projects ---------------- */

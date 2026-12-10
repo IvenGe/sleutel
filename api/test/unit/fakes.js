@@ -61,8 +61,9 @@ const fakeChange = files => { if (!changes.has(files)) changes.set(files, create
 
 // What lib/accounts.js gives for one user, on fake files. change(fn) is fakeChange's, on this folder.
 function fakeAccount(files, dir = '/users/ann') {
-  const idxFile = dir + '/index.json', idx = files.readJson(idxFile, { chats: {}, deleted: {} });
-  return { dir, idx, saveIdx: () => files.writeJson(idxFile, idx), chatFile: id => `${dir}/chats/${id}.json`, blob: name => `${dir}/${name}.json`, change: fn => fakeChange(files)(dir, fn) };
+  const idxFile = dir + '/index.json', read = () => files.readJson(idxFile, { chats: {}, deleted: {} });
+  const a = { dir, idx: read(), reload: () => (a.idx = read()), saveIdx: () => files.writeJson(idxFile, a.idx), chatFile: id => `${dir}/chats/${id}.json`, blob: name => `${dir}/${name}.json`, change: fn => fakeChange(files)(dir, fn) };
+  return a;
 }
 
 // An answer to a request that only remembers what was written to it. res.emit('close') plays a caller who left.

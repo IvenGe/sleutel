@@ -142,3 +142,17 @@ test('GET /sync skips a chat that is in the index but whose record is gone', asy
   files.disk.delete('/users/ann/chats/chat-1.json');
   assert.deepEqual((await call(storage, 'GET', '/sync', { account: account() })).body.chats, [{ rev: 102, data: { id: 'chat-2' } }]);
 });
+
+test('POST /batch: two uploads that overlap both stay in the index, though each opened the account before the other\'s body came (index-race)', async () => {
+  const { files, storage } = setup();
+  await call(storage, 'POST', '/batch', { account: fakeAccount(files), body: { put: [{ id: 'chat-old' }] } });      // 101
+  const batch = storage.routes.find(([m, p]) => m === 'POST' && p === '/batch')[2], answers = [];
+  const slowBody = () => { let send; const body = new Promise(r => (send = r)); return { body: () => body, send }; };
+  const upload = (laptop) => batch({ account: fakeAccount(files), body: laptop.body, reply: (status, b) => answers.push([status, b]) });
+  // as app.js does: the account is opened when the request comes in, and the route then waits for the body
+  const laptop = slowBody(), phone = slowBody(), first = upload(laptop), second = upload(phone);
+  phone.send({ put: [{ id: 'chat-of-the-phone' }], del: ['chat-old'] }); await second;      // 102, 103
+  laptop.send({ put: [{ id: 'chat-of-the-laptop' }] }); await first;      // 104
+  assert.deepEqual(answers.map(([s, b]) => [s, b.revs]), [[200, { 'chat-of-the-phone': 102, 'chat-old': 103 }], [200, { 'chat-of-the-laptop': 104 }]]);
+  assert.deepEqual(files.disk.get('/users/ann/index.json'), { chats: { 'chat-of-the-phone': 102, 'chat-of-the-laptop': 104 }, deleted: { 'chat-old': 103 } });
+});
