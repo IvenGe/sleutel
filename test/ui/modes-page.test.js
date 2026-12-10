@@ -65,6 +65,13 @@ const heights = card => card.locator('.cmp-actions .btn').evaluateAll(l => l.map
 // What a screen reader says after the name of a control: the texts that aria-describedby points at.
 const description = loc => loc.evaluate(e => (e.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
   .map(id => document.getElementById(id).textContent).join(' | '));
+// The control that has the focus, by what a screen reader calls it: 'BODY' when nothing has it, and for a button in the
+// answer of another model the name of that model in front.
+const focusName = () => page.evaluate(() => {
+  const a = document.activeElement, card = a && a.closest('.cmp-card');
+  if (!a || a === document.body) return 'BODY';
+  return (card ? card.querySelector('.cmp-name').textContent + ' › ' : '') + (a.id === 'input' ? '#input' : a.getAttribute('aria-label') || a.textContent.trim());
+});
 
 /* ---- the pretend models ---- */
 const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
@@ -371,6 +378,24 @@ test("Compare shows under the reply's buttons with its own Copy", async () => {
   assert.equal(await page.getByRole('group', { name: 'Claude Sonnet 5' }).locator('.cmp-body').innerText(), 'Sonnet says A.');
 });
 
+// The button is gone with the card it was in: the keyboard goes on from the card drawn in its place, which holds the reply
+// before, to choose again.
+test('Use this answer gives the focus to the card drawn in its place, which can choose the reply before again', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  await ui.say('Which is better, A or B?');
+  await ui.reply(/Haiku says B\./);
+  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  await page.getByRole('group', { name: 'Claude Haiku 5.5' }).getByRole('button', { name: 'Use this answer' }).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Haiku 5.5');
+  assert.equal(await focusName(), 'Claude Sonnet 5 › Use this answer');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Sonnet 5');
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');
+  assert.equal(await focusName(), 'Claude Haiku 5.5 › Use this answer');
+});
+
 /* ================= the work plan ================= */
 test('the work plan button reads Work plan 3/5 and is named Show the work plan', async () => {
   await fresh({ set: { planMode: true } });
@@ -392,6 +417,52 @@ test('the work plan button reads Work plan 3/5 and is named Show the work plan',
   assert.equal(await page.locator('#planPanel .plan-fold').isVisible(), false);
   assert.equal(await page.locator('#planPanel .plan-steps').isVisible(), true);
   await page.locator('#planPanel .plan-actions button', { hasText: 'Stop plan' }).click();
+});
+
+// The panel is drawn anew whenever a step starts or ends and whenever one of its buttons is used: the button with the
+// focus keeps it, or the button that takes its place gets it. Hide, Show and Remove plan hand it on.
+test('the keyboard keeps its place in the work plan while the panel is drawn again, and Hide, Show and Remove plan pass it on', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  // steps 3 and 4 wait until the test lets them go
+  const gate = {}, held = {}; for (const n of [3, 4]) held[n] = new Promise(r => { gate[n] = r; });
+  const MODEL = /\/(messages|chat\/completions|responses)$/;
+  const hold = async route => {
+    let b = null; try { b = route.request().postDataJSON(); } catch {}
+    const n = b && +(/Do only step (\d+) now/.exec(typeof b.system === 'string' ? b.system : '') || [])[1];
+    if (held[n]) await held[n];
+    return route.fallback();
+  };
+  const fold = () => page.evaluate(() => (document.querySelector('#planPanel .plan-fold') || {}).textContent || '');
+  await page.route(MODEL, hold);
+  try {
+    await ui.say('Write a book in five chapters.');
+    await page.waitForFunction(() => /step 3 of 5/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''), null, { timeout: 30000 });
+    await page.locator('#planPanel').getByRole('button', { name: 'Pause after this step' }).focus();
+    // step 3 ends and step 4 starts: the panel is drawn anew twice, and Pause keeps the focus
+    gate[3]();
+    await page.waitForFunction(() => /step 4 of 5/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''), null, { timeout: 30000 });
+    assert.equal(await focusName(), 'Pause after this step');
+    // the plan is done: Pause is gone, and the button in its place has the focus
+    gate[4]();
+    await page.waitForFunction(() => /5 of 5 done/.test((document.querySelector('#planPanel .plan-sub') || {}).textContent || ''), null, { timeout: 30000 });
+    assert.match(await fold(), /5 of 5 done/);
+    assert.equal(await focusName(), 'Remove plan');
+    // the button that shows the earlier steps becomes the one that folds them, and keeps the focus
+    await page.locator('#planPanel .plan-more').focus(); assert.equal(await focusName(), '3 earlier steps');
+    await page.keyboard.press('Enter');
+    assert.equal(await focusName(), 'Fold finished steps');
+    // Hide gives the focus to the button that brings the panel back, and that button gives it to the panel
+    await page.locator('#planPanel button[aria-label="Hide the work plan"]').focus(); await page.keyboard.press('Enter');
+    assert.equal(await focusName(), 'Show the work plan');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#planPanel').isVisible(), true);
+    assert.equal(await focusName(), 'Hide the work plan');
+    // Remove plan takes the panel away: the focus goes to the message box
+    await page.locator('#planPanel').getByRole('button', { name: 'Remove plan' }).focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#planPanel').isHidden(), true);
+    assert.equal(await focusName(), '#input');
+  } finally { Object.values(gate).forEach(go => go()); await page.unroute(MODEL, hold); }
 });
 
 // The phone: a page of its own with a touch screen, opened by the first test that needs it.
@@ -438,6 +509,11 @@ test('on a phone the work plan is a fold that does not cover the chat', async ()
   await p.waitForFunction(() => /5 of 5 done/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''), null, { timeout: 30000 });
   assert.equal(await fold.innerText(), 'Work plan · 5 of 5 done');
   await p.unroute(/\/(messages|chat\/completions|responses)$/);
+  // Remove plan takes the panel away, and gives the focus to no text field, so that the keyboard of the phone stays down
+  await fold.tap();
+  await p.locator('#planPanel .plan-actions button', { hasText: 'Remove plan' }).tap();
+  assert.equal(await p.locator('#planPanel').isHidden(), true);
+  assert.equal(await p.evaluate(() => document.activeElement.matches('input, textarea')), false);
 });
 
 test('on a phone the buttons under the answer of another model are as tall as a finger needs', async () => {

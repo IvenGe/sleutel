@@ -1,6 +1,6 @@
 // The work plan: a large task is split into steps that run one after the other.
 import { I } from '../core/icons.js';
-import { $, el } from '../core/dom.js';
+import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { answerOf, current, plainText } from '../core/chats.js';
@@ -190,20 +190,25 @@ export function paintPlan() {
     btn.innerHTML = I.list + `<span id="planBtnCount">Work plan ${d}/${p.steps.length}</span>`;
   }
   if (!show) return;
-  const had = document.activeElement, refold = box.contains(had) && had.classList.contains('plan-fold');
+  // The panel is drawn anew for every change: a step that starts or ends, a button that is used. The button that had the
+  // focus gets it back, found by its key (data-key), or else the button that takes its place: the first one of the panel
+  // that shows. So the keyboard and a screen reader keep their place.
+  const had = document.activeElement, back = box.contains(had) ? had.dataset.key || '-' : '';
   box.textContent = '';
   // The plan as it is when a button is used: a sync may have put a new copy of the chat in place meanwhile.
   const now = () => (planChat(c.id) || c).plan || p, again = fn => () => { const q = now(); fn(q); saveChats(); paintPlan(); };
   const done = p.steps.filter(s => s.status === 'done').length, n = p.steps.length, at = mine ? p.steps.findIndex(s => s.status === 'running') : -1, open = unfolded === c.id;
   box.classList.toggle('is-open', open);
   const fold = el('button', 'plan-fold'), words = el('span');
-  fold.type = 'button'; fold.setAttribute('aria-expanded', String(open)); fold.setAttribute('aria-controls', 'planBody');
+  fold.type = 'button'; fold.dataset.key = 'fold'; fold.setAttribute('aria-expanded', String(open)); fold.setAttribute('aria-controls', 'planBody');
   words.textContent = at >= 0 ? `Work plan · step ${at + 1} of ${n}: ${p.steps[at].title}` : `Work plan · ${done} of ${n} done${stateWords(p, mine)}`;
   fold.append(words); fold.insertAdjacentHTML('beforeend', I.chev);
   fold.addEventListener('click', () => { unfolded = unfolded === c.id ? null : c.id; paintPlan(); });
   const body = el('div', 'plan-body'); body.id = 'planBody';
   const head = el('div', 'plan-head'), h = el('h3'); h.textContent = 'Work plan'; h.title = p.title;
-  const x = el('button', 'icon-btn', I.x); x.setAttribute('aria-label', 'Hide the work plan'); x.addEventListener('click', again(q => { q.hidden = true; }));
+  // Hide gives the focus to the button that shows the panel again, which stands in its place.
+  const x = el('button', 'icon-btn', I.x); x.dataset.key = 'hide'; x.setAttribute('aria-label', 'Hide the work plan');
+  x.addEventListener('click', () => { again(q => { q.hidden = true; })(); if (!$('planBtn').hidden) $('planBtn').focus(); });
   head.append(h, x); body.appendChild(head);
   const sub = el('p', 'plan-sub'); sub.textContent = `${p.title} · ${done} of ${n} done${stateWords(p, mine)}`; body.appendChild(sub);
   if (p.why && p.state === 'paused' && !mine) { const why = el('p', 'plan-why'); why.textContent = p.why.text; body.appendChild(why); }
@@ -211,16 +216,18 @@ export function paintPlan() {
   let first = 0;
   const lastDone = p.steps.map(s => s.status).lastIndexOf('done');
   if (!p.showAll && lastDone > 2) first = lastDone - 1;                    // keep the list short: older finished steps fold away
-  if (first > 0) { const more = el('button', 'plan-more'); more.textContent = `${first} earlier step${first === 1 ? '' : 's'}`; more.addEventListener('click', again(q => { q.showAll = true; })); ul.appendChild(more); }
+  if (first > 0) { const more = el('button', 'plan-more'); more.dataset.key = 'more'; more.textContent = `${first} earlier step${first === 1 ? '' : 's'}`; more.addEventListener('click', again(q => { q.showAll = true; })); ul.appendChild(more); }
   p.steps.slice(first).forEach(s => {
     const li = el('li', 'plan-step ' + s.status), dot = el('span', 'dot', s.status === 'done' ? I.check : s.status === 'running' ? '<span class="live-dot"></span>' : '');
     const t = el('span'); t.textContent = s.title; if (s.detail) t.title = s.detail;
     li.append(dot, t); ul.appendChild(li);
   });
-  if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.textContent = 'Fold finished steps'; less.addEventListener('click', again(q => { q.showAll = false; })); ul.appendChild(less); }
+  if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.dataset.key = 'more'; less.textContent = 'Fold finished steps'; less.addEventListener('click', again(q => { q.showAll = false; })); ul.appendChild(less); }
   body.appendChild(ul);
-  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); };
-  const drop = () => { const cc = planChat(c.id) || c; delete cc.plan; saveChats(); renderAll(); };
+  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.dataset.key = label; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); };
+  // A plan that is taken away takes its panel along: the focus goes to the message box (on a phone nowhere, so that its
+  // keyboard stays down).
+  const drop = () => { const cc = planChat(c.id) || c; delete cc.plan; saveChats(); renderAll(); if (!isSmall()) $('input').focus(); };
   if (mine) {
     if (p.state === 'running') b('Pause after this step', '', () => { again(q => { q.state = 'paused'; })(); toast('The plan pauses when this step is finished'); });
     else b('Keep going', 'btn-primary', again(q => { q.state = 'running'; }));
@@ -231,13 +238,21 @@ export function paintPlan() {
   } else b('Remove plan', '', drop);
   body.appendChild(acts);
   box.append(fold, body);
-  if (refold) fold.focus();
+  if (back) {
+    const to = [box.querySelector(`[data-key="${CSS.escape(back)}"]`), box.querySelector('.plan-actions button'), fold, x].find(n => n && n.getClientRects().length);
+    if (to) to.focus({ preventScroll: true });
+  }
 }
 // The button that shows how far a plan is while its panel is put away brings the panel back. Its name says what it does;
 // its text says how far the plan is, and a screen reader reads that text too, as its description.
 export function wirePlanButton() {
   const b = $('planBtn'); b.setAttribute('aria-label', 'Show the work plan'); b.setAttribute('aria-describedby', 'planBtnCount');
-  b.addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } });
+  // The panel takes its place, and the focus with it: its first button that shows.
+  b.addEventListener('click', () => {
+    const c = current(); if (!(c && c.plan)) return;
+    c.plan.hidden = false; saveChats(); paintPlan();
+    const to = [...$('planPanel').querySelectorAll('button')].find(n => n.getClientRects().length); if (to) to.focus();
+  });
 }
 // The line of the + menu that opens the menu of Work plan.
 export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : '', menu: true, run: openPlanMenu });
