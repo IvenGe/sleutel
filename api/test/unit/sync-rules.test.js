@@ -666,22 +666,23 @@ const moved = (id, rev, o = {}) => ({ name: `${id}@${rev}`, id, rev, at: T, by: 
 test('repairPlan: an index that matches the files needs nothing: the same index, no moves, no log, only the floor; the index handed in is left as it was', () => {
   const idx = index({ rev: T - 5, chats: { 'chat-a': T - 10, 'chat-b': T - 5 }, deleted: { 'chat-c': T - 20 }, p0: 'open', oldSeen: T - 99 }), before = copy(idx);
   const r = R.repairPlan(idx, onDisk({ 'chat-a': T - 10, 'chat-b': T - 5 }), ['chat-c@' + (T - 30)], T);
-  assert.deepEqual(r, { idx: { ...before, rev: T }, moves: [], log: [] });
+  assert.deepEqual(r, { idx: { ...before, rev: T }, moves: [], renumbers: [], log: [] });
   assert.deepEqual(idx, before);
 });
 
-test('repairPlan row 1: a chat file whose id the index does not list is listed with its revision', () => {
+test('repairPlan row 1: a chat file whose id the index does not list is listed, at the next revision above the floor, and its record takes that revision', () => {
   const r = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 10, 'chat-b': T - 7 }), [], T);
-  assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T - 7 }); assert.deepEqual(r.idx.deleted, {});
-  assert.deepEqual(r.moves, []); assert.deepEqual(r.log, [`listed chat-b at ${T - 7}`]);
+  assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T + 1 }); assert.deepEqual(r.idx.deleted, {});
+  assert.deepEqual(r.renumbers, [{ id: 'chat-b', from: T - 7, rev: T + 1 }]);
+  assert.deepEqual(r.moves, []); assert.deepEqual(r.log, [`listed chat-b at ${T + 1}, its file at ${T - 7}`]);
 });
 
 test('repairPlan row 2: a file newer than its tombstone is live again and the tombstone goes (a put after a delete whose index write did not happen)', () => {
   const r = R.repairPlan(index({ rev: T - 20, deleted: { 'chat-a': T - 20 } }), onDisk({ 'chat-a': T - 10 }), [], T);
-  assert.deepEqual([r.idx.chats, r.idx.deleted, r.moves], [{ 'chat-a': T - 10 }, {}, []]);
-  assert.deepEqual(r.log, [`restored chat-a at ${T - 10}, after its delete at ${T - 20}`]);
+  assert.deepEqual([r.idx.chats, r.idx.deleted, r.moves, r.renumbers], [{ 'chat-a': T + 1 }, {}, [], [{ id: 'chat-a', from: T - 10, rev: T + 1 }]]);
+  assert.deepEqual(r.log, [`restored chat-a at ${T + 1}, its file at ${T - 10}, after its delete at ${T - 20}`]);
   const both = R.repairPlan(index({ rev: T - 20, chats: { 'chat-a': T - 30 }, deleted: { 'chat-a': T - 20 } }), onDisk({ 'chat-a': T - 10 }), [], T);
-  assert.deepEqual([both.idx.chats, both.idx.deleted], [{ 'chat-a': T - 10 }, {}], 'also when the index lists it as well');
+  assert.deepEqual([both.idx.chats, both.idx.deleted], [{ 'chat-a': T + 1 }, {}], 'also when the index lists it as well');
 });
 
 test('repairPlan row 3: a file not newer than its tombstone goes to the trash as <id>@<its rev>; the tombstone stays (a delete whose move did not happen)', () => {
@@ -698,11 +699,12 @@ test('repairPlan row 3: a file not newer than its tombstone goes to the trash as
   assert.deepEqual(had.log, [`trashed chat-a@${T - 20}, deleted at ${T - 10} (the trash had it)`]);
 });
 
-test('repairPlan row 4: a listed chat whose file has another revision is listed with the file\'s revision (an index write that did not happen)', () => {
+test('repairPlan row 4: a listed chat whose file has another revision is listed again, above the floor, and its record takes that revision (an index write that did not happen)', () => {
   const r = R.repairPlan(index({ rev: T - 30, chats: { 'chat-a': T - 30, 'chat-b': T - 5 } }), onDisk({ 'chat-a': T - 10, 'chat-b': T - 8 }), [], T);
-  assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T - 8 }, 'newer or older: the file says what is there');
+  assert.deepEqual(r.idx.chats, { 'chat-a': T + 1, 'chat-b': T + 2 }, 'newer or older: the file says what is there, and every device gets it again');
+  assert.deepEqual(r.renumbers, [{ id: 'chat-a', from: T - 10, rev: T + 1 }, { id: 'chat-b', from: T - 8, rev: T + 2 }]);
   assert.deepEqual(r.moves, []);
-  assert.deepEqual(r.log, [`moved chat-a from ${T - 30} to ${T - 10}`, `moved chat-b from ${T - 5} to ${T - 8}`]);
+  assert.deepEqual(r.log, [`moved chat-a from ${T - 30} to ${T + 1}, its file at ${T - 10}`, `moved chat-b from ${T - 5} to ${T + 2}, its file at ${T - 8}`]);
 });
 
 test('repairPlan row 5: a listed chat without its file, found in the trash as <id>@<listed rev>, is deleted with a tombstone of the next revision above the floor', () => {
@@ -729,7 +731,7 @@ test('repairPlan: the floor: idx.rev ends at least every revision in chats, dele
   const cases = [
     ['the clock', index({ rev: T - 100, chats: { 'chat-a': T - 50 } }), onDisk({ 'chat-a': T - 50 }), T],
     ['a chat', index({ rev: T - 100, chats: { 'chat-a': T + 3 } }), onDisk({ 'chat-a': T + 3 }), T + 3],
-    ['a chat only on disk', index({ rev: T - 100 }), onDisk({ 'chat-a': T + 4 }), T + 4],
+    ['a chat only on disk (listed after it)', index({ rev: T - 100 }), onDisk({ 'chat-a': T + 4 }), T + 5],
     ['a tombstone', index({ rev: T - 100, deleted: { 'chat-a': T + 5 } }), onDisk({}), T + 5],
     ['the settings', index({ rev: T - 100 }), onDisk({}, { settings: T + 6 }), T + 6],
     ['the projects', index({ rev: T - 100 }), onDisk({}, { projects: T + 7 }), T + 7],
@@ -739,7 +741,7 @@ test('repairPlan: the floor: idx.rev ends at least every revision in chats, dele
   ];
   for (const [what, idx, files, want] of cases) assert.equal(R.repairPlan(idx, files, [], T).idx.rev, want, what);
   const r = R.repairPlan(index({ rev: T - 100, chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-b': T + 7 }), [`chat-a@${T - 10}`], T);
-  assert.deepEqual([r.idx.deleted, r.idx.rev], [{ 'chat-a': T + 8 }, T + 8], 'a tombstone it writes comes after every revision on disk');
+  assert.deepEqual([r.idx.deleted, r.idx.chats, r.idx.rev], [{ 'chat-a': T + 8 }, { 'chat-b': T + 9 }, T + 9], 'a tombstone it writes, and a chat it lists, come after every revision on disk');
   const two = R.repairPlan(index({ rev: T - 100, chats: { 'chat-a': T - 10, 'chat-b': T - 20 } }), onDisk({}), [`chat-a@${T - 10}`, `chat-b@${T - 20}`], T);
   assert.deepEqual(two.idx.deleted, { 'chat-a': T + 1, 'chat-b': T + 2 }, 'each its own revision');
 });
@@ -750,15 +752,16 @@ test('repairPlan: what a crash left, all at once: never a tombstone for a missin
   const files = onDisk({ 'chat-ok': 100, 'chat-after-delete': 300, 'chat-deleted-late': 150, 'chat-unlisted': 120, 'chat-moved': 140 });
   const before = copy(idx), r = R.repairPlan(idx, files, ['chat-trashed@170.json'], T);
   assert.deepEqual(idx, before, 'the index handed in is left as it was');
-  assert.deepEqual(r.idx, { rev: T + 1, chats: { 'chat-after-delete': 300, 'chat-moved': 140, 'chat-ok': 100, 'chat-unlisted': 120 }, deleted: { 'chat-deleted-late': 250, 'chat-trashed': T + 1 } });
+  assert.deepEqual(r.idx, { rev: T + 4, chats: { 'chat-after-delete': T + 1, 'chat-moved': T + 2, 'chat-ok': 100, 'chat-unlisted': T + 4 }, deleted: { 'chat-deleted-late': 250, 'chat-trashed': T + 3 } });
   assert.deepEqual(r.moves, [{ name: 'chat-deleted-late@150', id: 'chat-deleted-late', rev: 150, at: T, by: 'repair' }]);
+  assert.deepEqual(r.renumbers, [{ id: 'chat-after-delete', from: 300, rev: T + 1 }, { id: 'chat-moved', from: 140, rev: T + 2 }, { id: 'chat-unlisted', from: 120, rev: T + 4 }]);
   assert.deepEqual(r.log, [
-    'restored chat-after-delete at 300, after its delete at 200',
+    `restored chat-after-delete at ${T + 1}, its file at 300, after its delete at 200`,
     'trashed chat-deleted-late@150, deleted at 250',
     'lost chat-lost',
-    'moved chat-moved from 130 to 140',
-    `deleted chat-trashed at ${T + 1}, its file is in the trash as chat-trashed@170`,
-    'listed chat-unlisted at 120',
+    `moved chat-moved from 130 to ${T + 2}, its file at 140`,
+    `deleted chat-trashed at ${T + 3}, its file is in the trash as chat-trashed@170`,
+    `listed chat-unlisted at ${T + 4}, its file at 120`,
   ], 'one line per repair, by id');
   assert.ok(!('chat-lost' in r.idx.deleted), 'a missing file is no delete');
 });
@@ -771,10 +774,45 @@ test('repairPlan: a file whose revision cannot be read is left alone: not listed
 
 test('repairPlan: an index of today, or none, is read as far as it goes; the fields it does not repair stay', () => {
   const none = R.repairPlan(null, onDisk({ 'chat-a': T - 10 }), [], T);
-  assert.deepEqual(none.idx, { rev: T, chats: { 'chat-a': T - 10 }, deleted: {} }, 'no index: every file is listed');
+  assert.deepEqual(none.idx, { rev: T + 1, chats: { 'chat-a': T + 1 }, deleted: {} }, 'no index: every file is listed');
   const today = R.repairPlan({ chats: { 'chat-a': T - 10 } }, onDisk({ 'chat-a': T - 10 }), [], T);
   assert.deepEqual(today.idx, { rev: T, chats: { 'chat-a': T - 10 }, deleted: {} });
   const kept = R.repairPlan(index({ rev: T - 10, p0: 'closed', oldSeen: T - 3, v2: false }), onDisk({}), [], T);
   assert.deepEqual(kept.idx, index({ rev: T, p0: 'closed', oldSeen: T - 3, v2: false }));
-  assert.deepEqual(R.repairPlan(index(), { chats: { 'chat-a': T - 10 } }, undefined, T).idx.chats, { 'chat-a': T - 10 }, 'settings, projects and trash may be left out');
+  assert.deepEqual(R.repairPlan(index(), { chats: { 'chat-a': T - 10 } }, undefined, T).idx.chats, { 'chat-a': T + 1 }, 'settings, projects and trash may be left out');
+});
+
+test('repairPlan: a chat it lists, moves or restores takes the next revision above the floor, so a device whose cursor came after the file was written still gets it; its record is renumbered to that revision (renumbers)', () => {
+  // The files were written between T - 30 and T - 10. A device synced after that: its cursor, a clock reading, is T - 5.
+  // At the start the repair runs at T. Listed at the file's own revision, these chats would stay below that cursor.
+  const cursor = T - 5;
+  const idx = index({ rev: T - 20, chats: { 'chat-moved': T - 25, 'chat-same': T - 15 }, deleted: { 'chat-back': T - 20 } }), before = copy(idx);
+  const r = R.repairPlan(idx, onDisk({ 'chat-back': T - 10, 'chat-listed': T - 30, 'chat-moved': T - 12, 'chat-same': T - 15 }), [], T);
+  assert.deepEqual(r.idx, { rev: T + 3, chats: { 'chat-back': T + 1, 'chat-listed': T + 2, 'chat-moved': T + 3, 'chat-same': T - 15 }, deleted: {} });
+  for (const id of ['chat-back', 'chat-listed', 'chat-moved']) assert.ok(r.idx.chats[id] > cursor, id + ' reaches the device');
+  assert.deepEqual(r.renumbers, [{ id: 'chat-back', from: T - 10, rev: T + 1 }, { id: 'chat-listed', from: T - 30, rev: T + 2 }, { id: 'chat-moved', from: T - 12, rev: T + 3 }], 'each record takes the revision the index lists');
+  assert.deepEqual(r.moves, []);
+  assert.deepEqual(r.log, [
+    `restored chat-back at ${T + 1}, its file at ${T - 10}, after its delete at ${T - 20}`,
+    `listed chat-listed at ${T + 2}, its file at ${T - 30}`,
+    `moved chat-moved from ${T - 25} to ${T + 3}, its file at ${T - 12}`,
+  ]);
+  assert.deepEqual(idx, before, 'the index handed in is left as it was');
+  // a chat listed at its file's revision is no repair: nothing renumbered
+  assert.deepEqual(R.repairPlan(index({ chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 10 }), [], T).renumbers, []);
+  // the revisions follow the floor: a file ahead of the clock (a clock that went back) is passed too
+  const ahead = R.repairPlan(index(), onDisk({ 'chat-a': T + 50, 'chat-b': T - 10 }), [], T);
+  assert.deepEqual(ahead.idx.chats, { 'chat-a': T + 51, 'chat-b': T + 52 });
+});
+
+test('renumbered: the head of a record that keeps its data and takes another revision: what it held stays, and hist starts with the revision it had and its wid', () => {
+  const head = { rev: 100, by: 'p1:tab-a', wid: 'dev-A.1', k: '', hist: [[50, 'dev-B.2']], shas: ['0123456789abcdef'], at: 100 }, before = copy(head);
+  const h = R.renumbered(head, T);
+  assert.deepEqual(h, { rev: T, by: 'p1:tab-a', wid: 'dev-A.1', k: '', hist: [[100, 'dev-A.1'], [50, 'dev-B.2']], shas: ['0123456789abcdef'], at: 100 });
+  assert.equal(Object.keys(h)[0], 'rev', 'rev stays the first key');
+  assert.deepEqual(head, before, 'the head handed in is left as it was');
+  assert.deepEqual(R.renumbered({ rev: 100 }, T), { rev: T, hist: [[100, '']] }, 'today\'s format: nothing is filled in but hist');
+  assert.deepEqual(R.renumbered({ rev: 100, size: 9 }, T), { rev: T, size: 9, hist: [[100, '']] });
+  const full = R.renumbered({ rev: 100, hist: Array.from({ length: 32 }, (_, i) => [99 - i, '']) }, T);
+  assert.equal(full.hist.length, 32, 'hist stops at 32'); assert.deepEqual([full.hist[0], full.hist[31]], [[100, ''], [69, '']]);
 });

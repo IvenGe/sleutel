@@ -33,6 +33,9 @@
 // without the commits of old-server.js, the rollback tests are skipped.
 // Run on bae6b0b with both models of today's page, 10 December 2026: 72 tests, 30 pass, 42 todo, 0 skipped, 0 fail,
 // and node exits 0. Every todo fails for the reason its mark names. Without test/helpers/p0-today.mjs the 30 fail.
+// Run on pkg-sync-server with the deploy-safety cures of part A, 10 December 2026: 74 tests (the repair's relist and
+// the README's one API process per data folder added), 32 pass, 42 todo, 0 fail. The two index-race todos of two uploads now fail on what step 1 adds, not on
+// the race: today's /batch reads the index once its body is in.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -688,7 +691,17 @@ test('Release 1: with SYNC_OLD=closed every unlabelled request gets 401 (3.7)', 
 /* Release 1: two uploads at once, and the same millisecond (index-race, server-index-lost-update)          */
 /* ======================================================================================================== */
 
-test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', { todo: STEP1 + ': today the upload that ends last writes back the index it read before its body' }, async t => {
+test('the README says to run one API process per data folder, where the API and its local run are described: a change (and the /batch of today) counts on no other process writing the folder between its read and its write (3.1, 11.2)', () => {
+  const readme = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8');
+  const section = title => { const at = readme.indexOf('\n## ' + title); assert.ok(at >= 0, 'a section ' + title); const end = readme.indexOf('\n## ', at + 4); return readme.slice(at, end < 0 ? undefined : end); };
+  for (const title of ['API (`api/server.js`)', 'Local testing']) {
+    const text = section(title).replace(/\s+/g, ' ');
+    assert.match(text, /one API process per data folder/i, title);
+    assert.match(text, /never start a second `?node api\/server\.js`? or container on the same `?DATA_DIR`?/i, title);
+  }
+});
+
+test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', { todo: STEP1 + ': today there is no labelled pull (both uploads arrive: today\'s /batch reads the index once its body is in)' }, async t => {
   const api = await apiFor(t), laptop = p1(api, 'tab-laptop'), phone = p1(api, 'tab-phone');
   const r = await p1put(phone, chat('chat-old'));
   const slow = slowUpload(api, '/api/batch', { pv: 1, tab: 'tab-laptop', put: [chat('chat-of-the-laptop')], base: { 'chat-of-the-laptop': 0 } });
@@ -702,7 +715,7 @@ test('Release 1: two labelled batches that overlap, one with a slow body, both a
   assert.deepEqual(s.deleted.map(d => d[0]), ['chat-old']);
 });
 
-test('Release 1: two unlabelled batches that overlap both become proposals, and neither is lost (index-race)', { todo: STEP1 + ': today the slow one writes back an old index' }, async t => {
+test('Release 1: two unlabelled batches that overlap both become proposals, and neither is lost (index-race)', { todo: STEP1 + ': today both are written into the records, as no upload becomes a proposal (neither is lost)' }, async t => {
   const api = await apiFor(t);
   await p1put(p1(api), chat('chat-old'));
   const slow = slowUpload(api, '/api/batch', { put: [chat('chat-of-the-laptop')] });
@@ -857,6 +870,27 @@ test('Release 1: a delete moves the record to the trash, and the tombstone is ke
   assert.deepEqual((await ok(tab.pull(0))).deleted, [['chat-1', d]]);
 });
 
+test('a chat file the index lacked (POST /batch\'s race) is listed at the first request after a start above every cursor today\'s pages hold: a device that synced before gets it, and the next start lists nothing again (relist)', async t => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  folder.today(dir, { chats: [{ rev: 1764000000100, data: chat('chat-listed') }], files: { 'chats/chat-unlisted.json': JSON.stringify({ rev: 1764000000120, data: chat('chat-unlisted') }) } });
+  const cursor = 1764000000200;      // a device synced after both files were written: its cursor is the clock then
+  const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))), start = clock.set('2030-01-01T00:00:00Z');
+  const api = await apiFor(t, { dir, clock });
+  assert.deepEqual((await ok(p0(api).pull(cursor))).chats.map(c => c.data.id), ['chat-unlisted'], 'the device that synced before gets it');
+  assert.deepEqual((await ok(p0(api).pull(0))).chats.map(c => c.data.id).sort(), ['chat-listed', 'chat-unlisted'], 'a new device gets both');
+  const d = disk(api), rev = d.index.chats['chat-unlisted'];
+  assert.ok(rev > start, 'above the floor: ' + rev);
+  assert.equal(d.chats['chat-unlisted'].rev, rev, 'the record has the revision the index lists'); assert.deepEqual(d.chats['chat-unlisted'].data, chat('chat-unlisted'));
+  assert.equal(d.index.chats['chat-listed'], 1764000000100);
+  assert.match(api.log.join(''), new RegExp(`listed chat-unlisted at ${rev}, its file at 1764000000120`));
+  clock.set(start + 60000);
+  const later = await ok(p0(api).pull(0));
+  await api.restart();
+  assert.deepEqual((await ok(p0(api).pull(later.now))).chats, [], 'nothing is listed again after the next start');
+  assert.deepEqual(disk(api).index.chats, d.index.chats);
+  assert.equal(api.log.join('').match(/listed chat-unlisted/g).length, 1);
+});
+
 test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', { todo: STEP1 }, async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const user = folder.today(dir, {
@@ -870,7 +904,9 @@ test('Release 1: the first request of an account after a start repairs what a cr
   fs.writeFileSync(path.join(user, 'index.json'), JSON.stringify(idx));
   const t0 = Date.now(), api = await apiFor(t, { dir });
   const list = (await ok(p1(api).pull(0, '&list=1'))).list, live = Object.fromEntries(list.chats), gone = Object.fromEntries(list.deleted);
-  assert.deepEqual(live, { 'chat-ok': 100, 'chat-after-delete': 300, 'chat-unlisted': 120, 'chat-moved': 140 });
+  // a chat the repair lists again takes a revision above the floor, and its record takes it too (relist)
+  assert.deepEqual(Object.keys(live).sort(), ['chat-after-delete', 'chat-moved', 'chat-ok', 'chat-unlisted']); assert.equal(live['chat-ok'], 100);
+  for (const id of ['chat-after-delete', 'chat-unlisted', 'chat-moved']) { assert.ok(live[id] >= t0, id + ' ' + live[id]); assert.equal(disk(api).chats[id].rev, live[id], id); }
   assert.ok(gone['chat-deleted-late'] === 250 && gone['chat-trashed'] > 170, JSON.stringify(gone));
   assert.equal(gone['chat-lost'], undefined, 'a missing file is no delete'); assert.equal(live['chat-lost'], undefined);
   assert.ok(disk(api).trash.some(f => f.startsWith('chat-deleted-late@')), 'a file older than its tombstone goes to the trash');

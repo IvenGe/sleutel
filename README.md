@@ -134,6 +134,10 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
 `SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
 
+Run one API process per data folder. `install.sh` does this; never start a second `node api/server.js` or container
+on the same `DATA_DIR`: a save reads a person's list of chats and writes it back in one step, and a second process
+in between would lose what the other one wrote.
+
 ## The sandbox computer
 
 With "Computer" turned on in a chat, the model gets a `run_command` tool. Its commands run on the VPS in a
@@ -466,6 +470,9 @@ at step 3), an update with a setting that keeps the new API from starting, for e
 ```bash
 cd api && DEV_EMAIL=me@example.com DATA_DIR=./data node server.js
 ```
+
+Run one API process per data folder: never start a second `node api/server.js` or container on the same `DATA_DIR`
+(stop the one of `install.sh` first, or give the local one a folder of its own).
 
 ## Tests
 

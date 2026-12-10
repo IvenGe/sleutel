@@ -4,7 +4,8 @@
 // half a record. This is the only file that knows this; it does not know what a record means or where it belongs.
 // The synced records (SYNC-DESIGN 3.1) are written durably as well: the temporary file and the folder it is renamed
 // in are fsynced, so that what a change wrote is on the disk, in the order it was written, before the next step.
-// Their head is read without parsing their data (readHead), which is always their last key.
+// Their head is read without parsing their data (readHead), which is always their last key, and their revision from
+// their first bytes and their last ones (revOf).
 const fs = require('fs');
 const path = require('path');
 const { kOf } = require('./sync-rules');
@@ -79,8 +80,37 @@ module.exports = function createFiles({ now, pid }) {
   const size = f => { try { return fs.statSync(f).size; } catch { return 0; } };
   // The head of the record in file f, with its data as text (see headOfText); null when it is not there or is no record.
   const readHead = f => headOfText(readText(f));
+  // Writes the record in file f again, durably, with the head fn(head) gives for the head it holds (every key but
+  // data, as stored: nothing filled in), and its data as the text it is, data last; the data is never parsed. False,
+  // and nothing written, when f is not there or holds no record.
+  function rewriteHead(f, fn) {
+    const text = readText(f), parts = partsOfText(text);
+    if (!parts) return false;
+    const head = { ...fn(parts.head) };
+    delete head.data;
+    const keys = JSON.stringify(head);
+    writeTextDurable(f, (keys === '{}' ? '{' : keys.slice(0, -1) + ',') + '"data":' + text.slice(parts.data.start, parts.data.end) + '}');
+    return true;
+  }
 
-  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead };
+  // The revision of the record in file f, read from its first n bytes and its last 64, without reading the rest: the
+  // repair at an account's first request reads every chat this way, and a chat can be hundreds of MB. Null when
+  // those bytes cannot tell it (see revOfText): then the file is read whole (readHead).
+  function revOf(f, n = REV_BYTES) {
+    let fd;
+    try {
+      fd = fs.openSync(f, 'r');
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return null;
+      const cut = st.size > n, start = Buffer.alloc(Math.min(st.size, n));
+      if (readAt(fd, start, 0) < start.length) return null;
+      let end = start.subarray(Math.max(0, start.length - TAIL));
+      if (cut) { end = Buffer.alloc(TAIL); if (readAt(fd, end, st.size - TAIL) < TAIL) return null; }
+      return endsRecord(end.toString('latin1')) ? revOfStart(start.toString('utf8')) : null;
+    } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
+  }
+
+  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, rewriteHead, revOf };
 };
 
 // ---- the head of a record, read from its text ----
@@ -163,7 +193,9 @@ function kOfText(t, start) {
   if (k && t[k.start] === '"') data.k = JSON.parse(t.slice(k.start, k.end));
   return kOf(data, '');
 }
-function headOfText(text) {
+// The parts of a record's text: {head: every key but data, parsed, as stored; data: {start, end} of its value}; null
+// for what is no record (no object, no data key, a value that does not end, text after the object).
+function partsOfText(text) {
   if (typeof text !== 'string') return null;
   const i = skipSpace(text, 0);
   if (text.charCodeAt(i) !== 123) return null;
@@ -175,10 +207,16 @@ function headOfText(text) {
   try {
     for (const m of top.list) {
       if (m.key === 'data') data = m;
-      else if (m.key !== 'text' && m.key !== '__proto__') head[m.key] = JSON.parse(text.slice(m.start, m.end));
+      else if (m.key !== '__proto__') head[m.key] = JSON.parse(text.slice(m.start, m.end));
     }
   } catch { return null; }
-  if (!data) return null;
+  return data ? { head, data } : null;
+}
+function headOfText(text) {
+  const parts = partsOfText(text);
+  if (!parts) return null;
+  const { head, data } = parts;
+  delete head.text;      // text is where the data goes
   let k = head.k;
   if (typeof k !== 'string') { try { k = kOfText(text, data.start); } catch { return null; } }
   return {
@@ -187,4 +225,49 @@ function headOfText(text) {
     text: text.slice(data.start, data.end),
   };
 }
+
+// ---- the revision of a record, from its first bytes and its last ones ----
+// What revOf reads of a record: its head, which comes before its data (3.1), is in the first REV_BYTES (32 entries of
+// hist and the shas of a chat with many files are a few KB), and its end in the last TAIL.
+const REV_BYTES = 65536, TAIL = 64;
+// Reads buf.length bytes of fd from position at; how many there were.
+function readAt(fd, buf, at) {
+  let got = 0;
+  while (got < buf.length) { const n = fs.readSync(fd, buf, got, buf.length - got, at + got); if (n <= 0) break; got += n; }
+  return got;
+}
+// Does the text of a record end as one whose data is an object does, '}' and '}' with white space or none between?
+// A file cut off where it was being written does not (nor does one whose data is no object: that one is read whole).
+const endsRecord = end => /\}\s*\}\s*$/.test(end);
+// The revision of the record whose text starts with t: the number its key rev holds before its key data, with every
+// value before data whole in t; null when t does not show that (no object, data before rev, rev no number, a value
+// before data that goes on past t: after it no comma comes). A record written by hand with rev after data reads
+// null here, and whole by readHead.
+function revOfStart(t) {
+  try {
+    let j = skipSpace(t, 0), rev = null;
+    if (t.charCodeAt(j) !== 123) return null;
+    j = skipSpace(t, j + 1);
+    for (;;) {
+      if (t.charCodeAt(j) !== 34) return null;
+      const keyEnd = stringEnd(t, j);
+      if (keyEnd < 0) return null;
+      const key = JSON.parse(t.slice(j, keyEnd));
+      j = skipSpace(t, keyEnd);
+      if (t.charCodeAt(j) !== 58) return null;
+      const start = skipSpace(t, j + 1);
+      if (key === 'data') return Number.isFinite(rev) ? rev : null;
+      const end = valueEnd(t, start);
+      if (end < 0) return null;
+      if (key === 'rev') rev = JSON.parse(t.slice(start, end));
+      j = skipSpace(t, end);
+      if (t.charCodeAt(j) !== 44) return null;      // the object ends, or something else comes, before data
+      j = skipSpace(t, j + 1);
+    }
+  } catch { return null; }
+}
+// revOf on a record's whole text (the fakes of the unit tests read their records so).
+const revOfText = text => (typeof text === 'string' && endsRecord(text.slice(-TAIL)) ? revOfStart(text) : null);
+
 module.exports.headOfText = headOfText;
+module.exports.revOfText = revOfText;
