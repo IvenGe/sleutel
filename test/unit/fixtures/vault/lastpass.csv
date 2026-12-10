@@ -1,0 +1,12 @@
+url,username,password,totp,extra,name,grouping,fav
+https://example.com/login,alice,fake-Passw0rd-12,JBSWY3DPEHPK3PXP,Shared with Bob.,Example,Work,1
+http://sn,,,,"Line one
+Line two",Two-line note,,0
+http://sn,,,,"NoteType:Credit Card
+Language:en-US
+Name on Card:Alice Example
+Number:4111111111111111
+Notes:",Fake Visa,,0
+http://group,,,,,Work,,0
+http://,bob,fake-no-url,,,No website,,0
+https://broken.example.com,carol,fake,pass,,,Broken,,0

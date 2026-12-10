@@ -1,0 +1,5 @@
+Title,URL,Username,Password,Notes,OTPAuth
+example.com (alice),https://example.com/,alice,fake-Passw0rd-10,Shared with Bob.,otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example
+Shop,https://shop.example.com/,alice,fake-Passw0rd-11,,
+Two-line note,,,,"Line one
+Line two",

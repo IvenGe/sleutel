@@ -92,7 +92,8 @@ const kept = (u = ui) => u.sl(() => Object.keys(localStorage).map(k => localStor
 
 test('without encryption the page asks for it and keeps no password', async () => {
   await openVault();
-  assert.deepEqual(await page.$$eval('#sec-vault .set-index a', a => a.map(x => x.textContent)), ['Keys Sleutel uses', 'Saved passwords', 'Safety'], 'On this page');
+  assert.deepEqual(await page.$$eval('#sec-vault .set-index a', a => a.map(x => x.textContent)), ['Keys Sleutel uses', 'Saved passwords', 'Safety',
+    'Move to and from other password managers'], 'On this page');
   assert.deepEqual(await page.$$eval('[aria-labelledby="ss-vaultItems"] .set-row', r => r.map(x => [x.querySelector('.set-row-name').textContent, x.querySelector('.set-row-desc').textContent])),
     [['Passwords need encryption', 'Saved passwords are only kept encrypted with your passphrase.']]);
   assert.equal(await page.locator('#vaultEncrypt').innerText(), 'Encrypt with a passphrase');
@@ -135,7 +136,7 @@ test('with encryption on: add a password, copy it (toast), show it for 20 s, edi
 
   // + Add ▾ › Add a password: a name or a website, and a password, are needed.
   await page.click('#vaultAdd');
-  assert.deepEqual(await page.locator('.menu [role^=menuitem]').allInnerTexts(), ['Add a password', 'Add a note']);
+  assert.deepEqual(await page.locator('.menu [role^=menuitem]').allInnerTexts(), ['Add a password', 'Add a note', 'Import from a password manager…']);
   await page.keyboard.press('Escape');
   await addFromMenu('Add a password');
   assert.deepEqual(await form(), { title: 'Add a password', save: 'Save password', fields: ['Name: text', 'Website: url', 'Username: text', 'Password: password', 'Note: textarea'] });

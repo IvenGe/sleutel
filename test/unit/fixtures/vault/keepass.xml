@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile>
+	<Meta>
+		<Generator>KeePass</Generator>
+		<DatabaseName>Example</DatabaseName>
+		<RecycleBinEnabled>True</RecycleBinEnabled>
+		<RecycleBinUUID>ZmFrZS1yZWN5Y2xlLWJpbg==</RecycleBinUUID>
+		<EntryTemplatesGroup>ZmFrZS10ZW1wbGF0ZXMtZ3I=</EntryTemplatesGroup>
+		<Binaries />
+		<CustomData />
+	</Meta>
+	<Root>
+		<Group>
+			<UUID>ZmFrZS1yb290LWdyb3VwLTE=</UUID>
+			<Name>Database</Name>
+			<Entry>
+				<UUID>ZmFrZS1lbnRyeS0wMDAwMDE=</UUID>
+				<String><Key>Title</Key><Value>Example</Value></String>
+				<String><Key>UserName</Key><Value>alice</Value></String>
+				<String><Key>Password</Key><Value ProtectInMemory="True">fake-&lt;Passw0rd&gt;-6</Value></String>
+				<String><Key>URL</Key><Value>https://example.com/login</Value></String>
+				<String><Key>Notes</Key><Value>Shared with Bob.</Value></String>
+				<String><Key>PIN</Key><Value ProtectInMemory="True">1234</Value></String>
+				<String><Key>KP2A_URL_1</Key><Value>https://shop.example.com</Value></String>
+				<String><Key>TimeOtp-Secret-Base32</Key><Value ProtectInMemory="True">JBSWY3DPEHPK3PXP</Value></String>
+				<Binary><Key>manual.txt</Key><Value Ref="0" /></Binary>
+				<History>
+					<Entry>
+						<UUID>ZmFrZS1lbnRyeS0wMDAwMDE=</UUID>
+						<String><Key>Title</Key><Value>Example (old)</Value></String>
+						<String><Key>Password</Key><Value ProtectInMemory="True">fake-older</Value></String>
+					</Entry>
+				</History>
+			</Entry>
+			<Group>
+				<UUID>ZmFrZS1ub3Rlcy1ncm91cA==</UUID>
+				<Name>Notes</Name>
+				<Entry>
+					<String><Key>Title</Key><Value>Two-line note</Value></String>
+					<String><Key>Notes</Key><Value>Line one
+Line two</Value></String>
+					<String><Key>Password</Key><Value ProtectInMemory="True" /></String>
+				</Entry>
+			</Group>
+			<Group>
+				<UUID>ZmFrZS10ZW1wbGF0ZXMtZ3I=</UUID>
+				<Name>Templates</Name>
+				<Entry><String><Key>Title</Key><Value>Template</Value></String><String><Key>UserName</Key><Value>template</Value></String></Entry>
+			</Group>
+			<Group>
+				<UUID>ZmFrZS1yZWN5Y2xlLWJpbg==</UUID>
+				<Name>Recycle Bin</Name>
+				<Entry><String><Key>Title</Key><Value>Old account</Value></String><String><Key>UserName</Key><Value>bob</Value></String></Entry>
+			</Group>
+		</Group>
+		<DeletedObjects />
+	</Root>
+</KeePassFile>

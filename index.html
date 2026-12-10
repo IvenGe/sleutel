@@ -1062,6 +1062,30 @@ body:has(.vis.is-max) .toast{z-index:61}
 .vault-shown{display:block;margin-top:2px;user-select:all}
 
 /* ==== vault-move ==== */
+#vmPreview{margin-top:18px}
+#vmPreview .vm-sum{margin:0 0 8px;font-weight:500}
+#vmPreview .vm-sum:empty,#vmPreview .key-status:empty{display:none}
+#vmPreview .key-status{margin:0 0 8px}
+.vm-notes{margin:0 0 12px;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.5}
+.vm-map{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;margin:0 0 14px;padding:4px 12px 12px;border:1px solid var(--line);border-radius:var(--r-l)}
+.vm-map legend{padding:0 6px;font-size:13px;color:var(--muted)}
+.vm-map .field{margin:8px 0 0}
+.vm-map .field label{font-size:13px}
+.vm-all{margin:4px 0 8px;padding:0 13px}
+.vm-list{list-style:none;margin:0;padding:0;max-height:min(46vh,420px);overflow:auto;border:1px solid var(--line);border-radius:var(--r-l)}
+.vm-item{padding:9px 12px;border-bottom:1px solid var(--line-soft)}
+.vm-item:last-child{border-bottom:0}
+.vm-line{display:flex;align-items:center;gap:10px;cursor:pointer}
+.vm-line > input,.vm-key input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+.vm-text{display:flex;flex-direction:column;flex:1;min-width:0}
+.vm-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vm-text .vm-info{overflow-wrap:anywhere}
+.vm-info{color:var(--muted);font-size:12.5px}
+.vm-line .badge{flex:none}
+.vm-key{margin:6px 0 0 26px;font-size:13px}
+label.vm-key{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;cursor:pointer}
+p.vm-key{line-height:1.45}
+#ed-file{padding:6px 8px;height:auto}
 
 
 /* ==== vault-use ==== */

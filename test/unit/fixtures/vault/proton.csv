@@ -1,0 +1,6 @@
+type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault
+login,Example,"https://example.com/login, https://shop.example.com","[{""url"":""https://example.com/login"",""mode"":0}]",alice@example.com,alice,fake-Passw0rd-13,Shared with Bob.,otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example,1764590400,1764590400,Personal
+note,Two-line note,,,,,,"Line one
+Line two",,1764590400,1764590400,Personal
+creditCard,Fake Visa,,,,,,"{""cardholderName"":""Alice Example""}",,1764590400,1764590400,Personal
+alias,Alias,,,alias.fake@example.com,,,,,1764590400,1764590400,Personal

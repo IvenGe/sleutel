@@ -1,0 +1,6 @@
+"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Root","Example","alice","fake-Passw0rd-4","https://example.com/login","Shared with Bob.","otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&period=30&digits=6&issuer=Example","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
+"Root/Notes","Two-line note","","","","Line one
+Line two","","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
+"Root/Recycle Bin","Old account","bob","fake-old","https://old.example.org","","","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
+"Root","Only a name","","","","","","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
