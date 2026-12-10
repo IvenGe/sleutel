@@ -6,6 +6,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { openSettings, paintStaticFields } from './settings.js';
 import { dropUndo } from './settings-save.js';
+import { sectionHead } from './controls.js';
 
 // A page is { id, group, label, icon, desc, intro, index, when, sections }:
 //   group     the heading in the rail that the page stands under
@@ -136,9 +137,13 @@ export function refreshTab(skipFocused) {
 }
 // Locked (ui/lock.js showUnlock), the boxes of every page are emptied: Settings is closed then, but a box would keep
 // what it showed last (what is remembered, saved logins, connectors, the titles of chats) in the page, readable to
-// whoever is at the device. They are filled again when their page is shown once Sleutel is unlocked.
+// whoever is at the device, and the heading of its section how many there are. They are filled again when their page
+// is shown once Sleutel is unlocked.
 export function emptyBoxes() {
-  pages.forEach(p => p.sections.forEach(s => s.parts.forEach(part => { const box = part.fill && $(part.box); if (box) box.textContent = ''; })));
+  pages.forEach(p => p.sections.forEach(s => s.parts.forEach(part => {
+    const box = part.fill && $(part.box);
+    if (box) { box.textContent = ''; sectionHead(box, { count: null }); }
+  })));
 }
 // A field that is typed in: what is typed there stays until the focus leaves it.
 const NOT_TYPED = /^(checkbox|radio|button|submit|reset|range|color|file)$/i;

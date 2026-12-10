@@ -215,16 +215,21 @@ export async function keyFor(typed, lock) {
   }
   return null;
 }
+// A question and the editor keep, closed, what they showed last, also after Cancel: the fact of Delete this memory?,
+// the name of Remove connector, the fields of the editor (the text of a memory, the name and address of a connector).
+// Both are made anew each time they open.
+function emptyAsked() { $('cfTitle').textContent = ''; $('cfText').textContent = ''; $('edBody').textContent = ''; }
 const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.';
 // The passphrase is asked: after Lock now, when the page opens locked, or when another device turned encryption on or
-// changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor empties its
-// fields when it closes, and a question that was open is answered with Cancel. No key is left in a field of Settings to
-// be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor anything a page of
-// Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown. The dialog cannot be
-// closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens it again.
+// changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor is emptied,
+// and so is the question, which, when it was open, is answered with Cancel (emptyAsked). No key is left in a field of
+// Settings to be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor anything
+// a page of Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown. The dialog
+// cannot be closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens
+// it again.
 export function showUnlock() {
   document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); });
-  emptyKeyFields(); emptyBoxes(); stopIdle();
+  emptyKeyFields(); emptyBoxes(); emptyAsked(); stopIdle();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'); inp.value = ''; err.textContent = '';
   d.setAttribute('closedby', 'none');
   let busy = false;
