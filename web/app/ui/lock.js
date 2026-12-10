@@ -19,7 +19,7 @@ import { autosize, renderChips } from './composer.js';
 import { toBottom } from './thread.js';
 import { openEditor } from './editor.js';
 import { emptyKeyFields, paintAcctHelp } from './settings.js';
-import { openSettingsAt, refreshPart } from './settings-pages.js';
+import { emptyBoxes, openSettingsAt, refreshPart } from './settings-pages.js';
 import { selectEl, settingRow } from './controls.js';
 import { saveSetting } from './settings-save.js';
 
@@ -217,11 +217,12 @@ const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then
 // The passphrase is asked: after Lock now, when the page opens locked, or when another device turned encryption on or
 // changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor empties its
 // fields when it closes, and a question that was open is answered with Cancel. No key is left in a field of Settings to
-// be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so). The dialog cannot be
+// be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor anything a page of
+// Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown. The dialog cannot be
 // closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens it again.
 export function showUnlock() {
   document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); });
-  emptyKeyFields(); stopIdle();
+  emptyKeyFields(); emptyBoxes(); stopIdle();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'); inp.value = ''; err.textContent = '';
   d.setAttribute('closedby', 'none');
   let busy = false;

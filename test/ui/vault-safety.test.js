@@ -792,6 +792,59 @@ test('a passphrase changed on another device closes the open Settings of this on
     'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
 });
 
+test('what the pages of Settings showed is in no element while Sleutel is locked, after Lock now and after a passphrase changed on another device, and shows again once unlocked', async () => {
+  // Made-up values of their own, not MARK: the chat stays, and is kept readable once encryption is off in a later test.
+  const other = 'another made-up passphrase', id = 'zq-boxes';
+  const W = { fact: id + '-remembered-fact', site: id + '-site', user: id + '-user', connector: 'zqboxesconnector', address: id + '-secret-path',
+    title: id + '-title-of-a-chat' };
+  const marks = Object.values(W);
+  // B remembers a fact, keeps a login and a connector, and has a chat: Personalization, Passwords & keys, Tools and Storage
+  // show them, and all of them are sealed while Sleutel is locked.
+  const memoryWas = await b.sl(() => window.__sl.S.memory.on);
+  await put(b, { kind: 'login', name: W.site, url: 'https://login.example.com', user: W.user, pass: MARK + '-pass-in-a-box' });
+  await b.sl(([w, id, chat]) => {
+    const sl = window.__sl, S = sl.S;
+    S.memory.on = true; S.memory.items.push({ id, text: w.fact, at: Date.now() });
+    S.connectors.push({ id, name: w.connector, url: 'https://mcp.example.com/' + w.address, token: '', on: false });
+    sl.saveSettings(); sl.app.chats.unshift(chat); sl.saveChats();
+  }, [W, id, chatOf(id, W.title, Date.now())]);
+  await inStep(b); await inStep(a);
+  // The pages are shown one after the other, then Settings is closed; what is on them stays in the closed dialog.
+  const show = async u => {
+    for (const t of ['personal', 'vault', 'tools', 'storage']) await u.sl(t => window.__sl.openSettingsTab(t), t);
+    await closeSettings(u);
+  };
+  // What of the made-up values stands anywhere in the page: in an element, its text or an attribute, also out of sight.
+  const inPage = u => u.sl(m => m.filter(x => document.documentElement.outerHTML.includes(x)), marks);
+  await show(b);
+  const shown = await inPage(b);
+  await lockNow(b);
+  const afterLockNow = await inPage(b);
+  await unlock(b.page);
+  await show(b);
+  const unlocked = await inPage(b);
+  // A new passphrase on A locks B at its next pull.
+  await passphrase(other);
+  await pull(b);
+  await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+  const afterRelock = await inPage(b);
+  await unlock(b.page, other);
+  await show(b);
+  const unlockedAgain = await inPage(b);
+  // The passphrase of the tests comes back, and what this test made goes again (the chat stays, as other chats do).
+  await passphrase(PASS);
+  await pull(b); await unlock(b.page);
+  await drop(b, W.site);
+  await b.sl(([id, on]) => {
+    const S = window.__sl.S;
+    S.memory.items = S.memory.items.filter(x => x.id !== id); S.connectors = S.connectors.filter(c => c.id !== id); S.memory.on = on;
+    window.__sl.saveSettings();
+  }, [id, memoryWas]);
+  await inStep(b); await inStep(a);
+  assert.deepEqual({ shown, unlocked, unlockedAgain }, { shown: marks, unlocked: marks, unlockedAgain: marks }, 'the pages show them while unlocked');
+  assert.deepEqual({ afterLockNow, afterRelock }, { afterLockNow: [], afterRelock: [] }, 'locked, nothing of them can be read in the page');
+});
+
 test('an editor of a saved password that is open when another device locks this one closes: what was typed in it is in no element, also not once unlocked', async () => {
   const other = 'another made-up passphrase', typed = MARK + '-typed-in-the-editor';
   // B edits its saved password (Settings › Passwords & keys, the ⋯ of the row, Edit) and has typed in two of its fields.

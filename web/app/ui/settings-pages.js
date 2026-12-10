@@ -134,6 +134,12 @@ export function refreshTab(skipFocused) {
   paintSections(page); paintIndex(page);
   return Promise.all(runs).then(() => { if (setTab === page.id) { paintSections(page); paintIndex(page); } });
 }
+// Locked (ui/lock.js showUnlock), the boxes of every page are emptied: Settings is closed then, but a box would keep
+// what it showed last (what is remembered, saved logins, connectors, the titles of chats) in the page, readable to
+// whoever is at the device. They are filled again when their page is shown once Sleutel is unlocked.
+export function emptyBoxes() {
+  pages.forEach(p => p.sections.forEach(s => s.parts.forEach(part => { const box = part.fill && $(part.box); if (box) box.textContent = ''; })));
+}
 // A field that is typed in: what is typed there stays until the focus leaves it.
 const NOT_TYPED = /^(checkbox|radio|button|submit|reset|range|color|file)$/i;
 const typing = a => !!a && (a.tagName === 'TEXTAREA' || a.isContentEditable || (a.tagName === 'INPUT' && !NOT_TYPED.test(a.type)));
