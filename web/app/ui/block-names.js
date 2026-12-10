@@ -18,10 +18,13 @@ const safePath = f => f.replace(/\\/g, '/').split('/').filter(x => x && x !== '.
 // The file that a block is. block: { lang, hint: the name its opening line gave, raw: its text }; n: how many files
 // the reply has so far; used: their names; docKinds: the extensions and languages that make a block a document.
 // Gives { file, named: the reply chose the name, doc: the kind of document, if it is one }.
+// The language comes from the reply: a block opened with ```constructor or ```__proto__ must find nothing in these
+// tables, not what every object has.
+const own = (table, key) => typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined;
 export function fileOf({ lang, hint, raw }, n, used, docKinds) {
   let file = safePath(hint || firstLineName(raw)), named = !!file;
-  if (!file) { const ext = EXT[lang] || 'txt'; file = /^[A-Z]/.test(ext) ? ext : `file-${n + 1}.${ext}`; }
-  const doc = docKinds[(file.match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase()] || docKinds[lang];
+  if (!file) { const ext = own(EXT, lang) || 'txt'; file = /^[A-Z]/.test(ext) ? ext : `file-${n + 1}.${ext}`; }
+  const doc = own(docKinds, (file.match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase()) || own(docKinds, lang);
   if (doc) { file = (named ? file.replace(/\.[A-Za-z0-9]+$/, '') : { docx: 'document', pdf: 'document', pptx: 'presentation', xlsx: 'workbook' }[doc]) + '.' + doc; named = true; }
   if (used.has(file)) { const dot = file.lastIndexOf('.'); file = dot > 0 ? `${file.slice(0, dot)}-${n + 1}${file.slice(dot)}` : `${file}-${n + 1}`; }
   return { file, named, doc };

@@ -231,15 +231,24 @@ test('in a code canvas, Esc and then a click back into the text: Tab indents aga
   await page.click('#canvas [aria-label="Close the canvas"]');
 });
 
-test('Copy in the canvas shows a check mark', async () => {
+test('Copy in the canvas shows a check mark, and says Copied', async () => {
   const id = await chat('say: Copy this canvas.');
   await trees(id);
-  const copy = page.locator('#canvas [aria-label="Copy"]');
+  const copy = page.locator('#canvas .cv-head [data-key="copy"]');
   await copy.click();
   assert.equal(await copy.locator('svg').innerHTML(), await iconOf('check'));
   assert.equal(await page.evaluate(() => window.__copied.at(-1)), TREES[2]);
-  // The check mark goes back to the icon of Copy after a while.
-  await page.waitForFunction(icon => document.querySelector('#canvas [aria-label="Copy"] svg').innerHTML === icon, await iconOf('copy'));
+  // A screen reader hears the check mark: the button, which has no words of its own, is called Copied meanwhile.
+  assert.equal(await copy.getAttribute('aria-label'), 'Copied');
+  // The check mark goes back to the icon of Copy after a while, and the button to its name.
+  await page.waitForFunction(icon => document.querySelector('#canvas [data-key="copy"] svg').innerHTML === icon, await iconOf('copy'));
+  assert.equal(await copy.getAttribute('aria-label'), 'Copy');
+  // The same for Copy reply under a reply, also when it is pressed twice in a row.
+  const copyReply = lastReply().locator('.msg-actions button.act').first();
+  assert.equal(await copyReply.getAttribute('aria-label'), 'Copy reply');
+  await copyReply.click(); await copyReply.click();
+  assert.equal(await copyReply.getAttribute('aria-label'), 'Copied');
+  await page.waitForFunction(() => document.querySelector('#thread .msg-assistant:last-of-type .msg-actions button.act').getAttribute('aria-label') === 'Copy reply');
   // Right after typing, Copy copies what was typed.
   await editMode(); await page.keyboard.type(' Typed just now.');
   await copy.click();

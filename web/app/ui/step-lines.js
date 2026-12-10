@@ -117,5 +117,5 @@ export function liveLabel(steps) {
 }
 // The words of the rows of a kind of step, for ui/steps.js; {} for a kind that has none.
 export const rowWords = t => (LINES.find(k => k.t === t) || {}).row || {};
-// The link in the line above the steps that stops a reply in the making.
+// The link beside the line above the steps that stops a reply in the making (ui/steps.js puts it before that line).
 export const STOP_WORDS = { label: 'Stop', title: 'Stop this reply (Esc)' };

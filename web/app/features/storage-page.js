@@ -19,15 +19,17 @@ export const storageSettings = { box: 'setStorage', fill: fillStorage };
 
 const KB = 1024, MB = 1024 * KB, GB = 1024 * MB;
 // The browser keeps about 5 MB of local storage for a site; the chats and the settings are kept there.
-const LOCAL_MAX = 5 * MB, WARN_AT = 0.8 * LOCAL_MAX;
+export const LOCAL_MAX = 5 * MB;
+const WARN_AT = 0.8 * LOCAL_MAX;
 // A size as people read it: '24 KB', '2.1 MB', '2.1 GB'. Something under a kilobyte is not said to be nothing.
-const sizeOf = n => n >= GB ? `${(n / GB).toFixed(1)} GB` : n >= MB / 10 ? `${(n / MB).toFixed(1)} MB` : `${n > 0 ? Math.max(1, Math.round(n / KB)) : 0} KB`;
+export const sizeOf = n => n >= GB ? `${(n / GB).toFixed(1)} GB` : n >= MB / 10 ? `${(n / MB).toFixed(1)} MB` : `${n > 0 ? Math.max(1, Math.round(n / KB)) : 0} KB`;
 const many = (n, one, more = one + 's') => `${n} ${n === 1 ? one : more}`;
 // A row acts on the chat as it is now: a sync may have put a newer copy of it in place since the page was drawn.
 const byId = id => app.chats.find(c => c.id === id);
 
-// All that local storage holds for this site, in characters: what Sleutel writes is about a byte a character.
-function localSize() {
+// All that local storage holds for this site, in characters: what Sleutel writes is about a byte a character. At a
+// glance (features/glance.js) says the same figure.
+export function localSize() {
   let n = 0;
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + (localStorage.getItem(k) || '').length; } } catch {}
   return n;

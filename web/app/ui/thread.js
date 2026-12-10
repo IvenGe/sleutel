@@ -1,9 +1,9 @@
 // The conversation on screen: the messages of the open chat, its title, the jump to the latest message, and
 // branching a chat. One message is drawn by ui/message.js.
 import { I } from '../core/icons.js';
-import { $, isSmall, uid } from '../core/dom.js';
+import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
-import { current, projectById } from '../core/chats.js';
+import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { branchOf } from '../chat/versions.js';
 import { toast } from './toast.js';
@@ -32,30 +32,56 @@ export function renderThread() {
   const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c);
   main.classList.toggle('is-home', !c || !c.messages.length);
   th.textContent = ''; th.dataset.chat = c ? c.id : '';
-  if (c) c.messages.forEach((m, i) => th.appendChild(messageEl(c, m, i)));
+  if (c) c.messages.forEach((m, i) => th.appendChild(drawn(c, m, i)));
   if (edit) edit.putBack();
   // Busy while the reply of this chat is being written (chat/send.js, features/plan.js), and not while another chat is shown.
   th.setAttribute('aria-busy', String(!!c && !!app.streaming && app.streaming.chatId === c.id));
   paintTop();
 }
-// The box in which a question is edited (ui/versions.js) stands in the place of that question. The thread is drawn
+// One message that cannot be drawn (a saved chat with something in it that this version does not expect) does not
+// take the others with it: it is shown as its plain text, in its own place, and what went wrong goes to the console.
+function drawn(c, m, i) {
+  try { return messageEl(c, m, i); }
+  catch (e) {
+    console.error('A message could not be drawn', e);
+    const role = m && m.role === 'user' ? 'user' : 'assistant', box = el('div', `msg msg-${role} is-raw`), text = el('div', role === 'user' ? 'bubble' : 'prose');
+    try { text.textContent = role === 'user' ? plainText(m) : answerOf(m); } catch { text.textContent = ''; }
+    box.appendChild(text);
+    // chat/send.js writes a reply in the making into these two.
+    if (role === 'assistant') { const steps = el('div'); steps.hidden = true; box.prepend(steps); box._steps = steps; box._prose = text; }
+    return box;
+  }
+}
+// The boxes in which questions are edited (ui/versions.js) stand in the place of those questions. The thread is drawn
 // anew for every change, also for news from the server about this very chat (the echo of what this device sent, which
-// comes as a new copy of the chat): the box stays where it was, with what was typed in it, the cursor, and the place on
-// the screen. It goes with the chat it was opened in, and when its question is gone.
+// comes as a new copy of the chat): each box stays where it was, with what was typed in it, the cursor, and the place
+// on the screen. More than one question can be edited at once. A box goes with the chat it was opened in, and when its
+// question is gone: the question it was opened on is kept with the box (versions.js sets box.question to questionKey
+// when it opens it, and to null when it is done); a box without one is kept while a question stands in its place.
 function editOpen(th, c) {
-  const box = th.querySelector(':scope > .edit-box'), ta = box && box.querySelector('textarea');
-  if (!ta || !c || th.dataset.chat !== c.id) return null;
-  const i = [...th.children].indexOf(box), had = document.activeElement === ta, scroll = $('scroll'), top = scroll.scrollTop;
-  const sel = [ta.selectionStart, ta.selectionEnd, ta.selectionDirection], inner = ta.scrollTop;
+  if (!c || th.dataset.chat !== c.id) return null;
+  const kids = [...th.children], scroll = $('scroll'), top = scroll.scrollTop;
+  const open = [...th.querySelectorAll(':scope > .edit-box textarea')].map(ta => {
+    const box = ta.closest('.edit-box'), sel = [ta.selectionStart, ta.selectionEnd, ta.selectionDirection];
+    return { box, ta, sel, i: kids.indexOf(box), had: document.activeElement === ta, inner: ta.scrollTop };
+  });
+  if (!open.length) return null;
   return {
     putBack() {
-      const at = th.children[i];
-      if (!at || !c.messages[i] || c.messages[i].role !== 'user') return;
-      at.replaceWith(box); ta.scrollTop = inner; scroll.scrollTop = top;
-      if (had) { ta.focus({ preventScroll: true }); ta.setSelectionRange(...sel); }
+      for (const { box, ta, i, had, sel, inner } of open) {
+        const at = th.children[i];
+        if (!at || !c.messages[i] || c.messages[i].role !== 'user') continue;
+        if (box.question !== undefined && questionKey(c, i) !== box.question) continue;
+        at.replaceWith(box); ta.scrollTop = inner; scroll.scrollTop = top;
+        if (had) { ta.focus({ preventScroll: true }); ta.setSelectionRange(...sel); }
+      }
     },
   };
 }
+// The question a box stands for: its text, and the version each message before it shows. Another version of an earlier
+// message brings other messages after it, also when a question stands at the same place: the box goes then, so that
+// what was typed in it is not sent as an edit of that question.
+export const questionKey = (c, i) => JSON.stringify([plainText(c.messages[i]), c.messages.slice(0, i).map(m => m.versions ? [m.vi, m.versions.length] : 0)]);
 export const nearBottom = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; };
 export const toBottom = () => { const s = $('scroll'); s.scrollTop = s.scrollHeight; paintJump(); };
 // Floating "jump to latest" button: shown when you have scrolled up in a chat.

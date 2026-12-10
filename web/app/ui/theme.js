@@ -38,8 +38,11 @@ export function paintChrome() {
   $('modelBtn').insertAdjacentHTML('beforeend', I.chev);
 }
 export function paintUser() {
-  const n = S.name.trim();
-  $('userName').textContent = n || ACCT || 'Settings';
+  const n = S.name.trim(), who = n || ACCT;
+  $('userName').textContent = who || 'Settings';
+  // The button at the foot of the sidebar opens Settings, whatever name it shows: it is called that, with the name after
+  // it. What it says under the name (a key to add, offline) is its description (index.html).
+  $('openSettings').setAttribute('aria-label', who ? `Settings, ${who}` : 'Settings');
   $('avatar').textContent = n ? n.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() : ACCT ? ACCT[0].toUpperCase() : '?';
   const st = $('userState');
   // Claude without a key of one's own counts once this site said it offers Claude (core/claude-route.js); until then
@@ -56,7 +59,11 @@ export function paintUser() {
   const hello = h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   $('greetText').textContent = app.privateNext && !current() ? 'Private chat' : n ? `${hello}, ${n}` : hello;
 }
+// A closed sidebar is out of sight, and out of reach of Tab and of a screen reader as well. The focus that was in it
+// goes to the button that opens it again, not to the top of the page.
 export function setSide(closed) {
-  S.sideClosed = closed; $('app').classList.toggle('side-closed', closed);
+  const side = $('side'), had = closed && side.contains(document.activeElement);
+  S.sideClosed = closed; $('app').classList.toggle('side-closed', closed); side.inert = closed;
+  if (had) $('openSide').focus({ preventScroll: true });
   if (!isSmall()) saveSettings();
 }

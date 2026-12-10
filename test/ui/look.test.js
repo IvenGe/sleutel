@@ -815,3 +815,133 @@ test('a warning in a menu is amber, apart from the accent, in both themes', asyn
   }
   await openPage('look'); await choose('lookTheme', 'Dark'); await closeDialogs();
 });
+
+/* ---- the foot of the sidebar, the greeting, the closed sidebar on a phone ---- */
+
+// The sidebar slides: it is open when all of it is in view, closed when all of it is out of view.
+const side = (state, p = page) => p.waitForFunction(s => {
+  const r = document.getElementById('side').getBoundingClientRect();
+  return s === 'open' ? r.left >= -0.5 : r.right <= 0.5;
+}, state);
+// The name of this person as the page shows it, set on this device only.
+const named = (name, u = ui) => u.sl(async n => { window.__sl.S.name = n; (await import('/app/ui/theme.js')).paintUser(); }, name);
+
+test('the button at the foot of the sidebar is called Settings, with the name after it, and what is set up is its description', async () => {
+  const was = await ui.sl(() => window.__sl.S.name);
+  try {
+    await named('Ada Lovelace');
+    const h = await heard('#openSettings'), state = await page.textContent('#userState');
+    assert.deepEqual([h.role, h.name], ['button', 'Settings, Ada Lovelace']);
+    assert.ok(state, 'the line under the name says something');
+    assert.equal(h.description, state);
+    // Without a name of one's own it shows the account and is called after it; without either, Settings alone.
+    await named('');
+    const acct = await ui.sl(() => localStorage.getItem('sleutel.account') || '');
+    assert.equal((await heard('#openSettings')).name, acct ? `Settings, ${acct}` : 'Settings');
+  } finally { await named(was); }
+});
+
+test('a long name at the foot of the sidebar ends in … inside the sidebar, also on a narrow phone', async () => {
+  const name = 'Maximiliana Wolfeschlegelsteinhausenberger X';
+  assert.equal(name.length, 44);
+  const narrow = await open(app, { viewport: { width: 360, height: 780 } }), p = narrow.page;
+  try {
+    await named(name, narrow);
+    await p.click('#openSide'); await side('open', p);
+    const foot = await p.evaluate(() => {
+      const n = document.getElementById('userName'), s = document.getElementById('side').getBoundingClientRect();
+      const r = n.getBoundingClientRect(), gear = document.querySelector('#openSettings > :last-child').getBoundingClientRect();
+      return { display: getComputedStyle(n).display, cut: n.scrollWidth > n.clientWidth, ellipsis: getComputedStyle(n).textOverflow,
+        inside: r.left >= s.left && r.right <= s.right, gear: gear.width > 0 && gear.right <= s.right, line: Math.round(r.height) <= 20 };
+    });
+    assert.deepEqual(foot, { display: 'block', cut: true, ellipsis: 'ellipsis', inside: true, gear: true, line: true });
+    // the full name is still what the button is called
+    assert.equal((await heard('#openSettings', p)).name, `Settings, ${name}`);
+  } finally { await narrow.close(); }
+});
+
+// A name with a word too long for a phone (a long surname, an e-mail address) breaks in the greeting of a new chat, which
+// stays on the screen; the page does not get wider than the screen.
+test('a long word in the name stays inside the greeting of a new chat on a phone', async () => {
+  const p390 = await open(app, { viewport: PHONE }), p = p390.page;
+  try {
+    for (const name of ['Anna Wolfeschlegelsteinhausenbergerdorff', 'maximilian.vanderstraeten@example.com']) {
+      await named(name, p390);
+      assert.match(await p.locator('#greetText').innerText(), new RegExp(name.split(/[ .@]/).pop() + '$'));
+      const g = await p.evaluate(() => {
+        const t = document.getElementById('greetText').getBoundingClientRect(), d = document.documentElement;
+        return { left: t.left >= 0, right: t.right <= innerWidth, wide: d.scrollWidth > d.clientWidth };
+      });
+      assert.deepEqual(g, { left: true, right: true, wide: false }, name);
+    }
+  } finally { await p390.close(); }
+});
+
+test('on a phone the closed sidebar casts no shadow at the edge of the screen, in the light theme', async () => {
+  const p390 = await open(app, { viewport: PHONE }), p = p390.page;
+  const shadow = () => p.evaluate(() => getComputedStyle(document.getElementById('side')).boxShadow);
+  try {
+    await p390.sl(async () => { window.__sl.S.theme = 'light'; (await import('/app/ui/theme.js')).applyTheme(); });
+    await side('closed', p);
+    assert.equal(await shadow(), 'none');
+    // open, it lies over the chat with its shadow; closed again, the shadow goes once it has slid out
+    await p.click('#openSide'); await side('open', p);
+    assert.notEqual(await shadow(), 'none');
+    await p.mouse.click(PHONE.width - 10, PHONE.height / 2); await side('closed', p);
+    await until('the shadow gone', async () => await shadow() === 'none', 3000);
+  } finally { await p390.close(); }
+});
+
+// What is drawn in the accent colour on the sidebar is read against the sidebar's own background, also in the light
+// theme: every text there reaches 4.5:1 on what is behind it, the line under the name in its warning colour too.
+// Read in one go, as the list can be drawn anew between two reads.
+const sideTexts = (within = '#side') => page.evaluate(w => {
+  const ground = e => { for (let x = e; x; x = x.parentElement) { const b = getComputedStyle(x).backgroundColor; if (!/rgba\(\d+, \d+, \d+, 0\)|transparent/.test(b)) return b; } return 'rgb(255, 255, 255)'; };
+  const out = [];
+  for (const box of document.querySelectorAll(w)) {
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      const e = n.parentElement, text = n.textContent.trim();
+      if (!text || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      out.push([`${e.tagName.toLowerCase()}.${[...e.classList].join('.')}: ${text.slice(0, 30)}`, getComputedStyle(e).color, ground(e), !!e.closest('.chat-item.is-active')]);
+    }
+  }
+  return out;
+}, within);
+const under = (texts, min) => texts.map(([what, fg, bg]) => [what, Math.round(contrast(fg, bg) * 100) / 100]).filter(([, c]) => c < min);
+async function lightSidebar(run) {
+  await chatOpen(ui);
+  await openPage('look'); await choose('lookTheme', 'Light'); await closeDialogs();
+  try {
+    await ui.sl(() => { const c = window.__sl.current(); c.labels = ['work']; window.__sl.saveChats(); window.__sl.renderAll(); });
+    await run();
+  } finally {
+    await ui.sl(async () => { const c = window.__sl.current(); delete c.labels; window.__sl.saveChats(); window.__sl.renderAll(); (await import('/app/ui/theme.js')).paintUser(); });
+    await openPage('look'); await choose('lookTheme', 'Dark'); await closeDialogs();
+  }
+}
+test('in the light theme every text of the sidebar reaches 4.5:1 on its background, the line under the name when a key is missing too', async () => {
+  await lightSidebar(async () => {
+    // the line under the name as it is when no AI service is set up, in its warning colour
+    await page.evaluate(() => { const st = document.getElementById('userState'); st.textContent = 'Add API key'; st.classList.add('is-missing'); });
+    const texts = await sideTexts();
+    assert.ok(texts.some(([what]) => what === 'span.user-state.is-missing: Add API key'), JSON.stringify(texts));
+    assert.equal(texts.filter(([, fg]) => fg === 'rgb(138, 99, 22)').length, 0, 'no text in the accent colour, which is 4.41:1 there');
+    assert.deepEqual(under(texts.filter(t => !t[3]), 4.5), []);
+  });
+});
+
+test('in the light theme the labels of the selected chat reach 4.5:1 on its fill', { todo: 'not this package: .chat-tags is --muted #66625a, 4.34:1 on --sel #dcdad3 (look, wave 2b)' }, async () => {
+  await lightSidebar(async () => { assert.deepEqual(under(await sideTexts('#side .chat-item.is-active'), 4.5), []); });
+});
+
+// The status line for screen readers (#replyNews) is out of sight in the top corner: it never makes the page scroll.
+test('the page is as high as the screen, on a computer and on a phone', async () => {
+  for (const size of [COMPUTER, PHONE]) {
+    await page.setViewportSize(size);
+    try {
+      const m = await page.evaluate(() => { const d = document.scrollingElement, r = document.getElementById('replyNews').getBoundingClientRect(); return { high: d.scrollHeight <= innerHeight, news: r.top >= 0 && r.bottom <= innerHeight }; });
+      assert.deepEqual(m, { high: true, news: true }, JSON.stringify(size));
+    } finally { await page.setViewportSize(COMPUTER); }
+  }
+});

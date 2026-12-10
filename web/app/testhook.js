@@ -27,8 +27,11 @@ import { claude } from './core/claude-route.js';
 
 // test hook (only when this browser has sleutel.test set)
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
-try { if (window.__sl) Object.assign(window.__sl, { openTasks, openCosts, openShares, addSpend, get shares() { return shares; } }); } catch {}
-try { if (window.__sl) Object.assign(window.__sl, { openAppearance, searchChats, get chats() { return app.chats; }, saveChats, renderAll }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { openTasks, openCosts, openShares, addSpend }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { openAppearance, searchChats, saveChats, renderAll }); } catch {}
+// Object.assign would copy what a getter gives at this moment: the chats and shares are read anew each time instead, as
+// unlocking and a sync put new lists in their place.
+try { if (window.__sl) Object.defineProperties(window.__sl, { chats: { get: () => app.chats }, shares: { get: () => shares } }); } catch {}
 try { if (window.__sl) Object.defineProperty(Object.assign(window.__sl, { openSettingsTab, showTab, openSettingsAt, openKeyFor, pageWith, refreshPart }), 'app', { get: () => app }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { claude }); } catch {}

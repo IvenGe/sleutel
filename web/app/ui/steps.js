@@ -85,7 +85,7 @@ function drawFinal(st, { isLive, stopped, steps }) {
 //                   isLive, steps, stopped, failed }: the reply is in the making, this step is at work, all the steps
 //                   of the reply, the reply was stopped, and it ended with an error.
 //   parallel        its steps work at the same time: each one that is not done is at work, not only the last step
-//   stop            while one of its steps is at work, the line above the steps has a Stop link
+//   stop            while one of its steps is at work, Stop stands beside the line above the steps
 const KINDS = [
   { t: 'agent', parallel: true, stop: true, draw: drawAgent },
   { t: 'agent-final', parallel: true, stop: true, draw: drawFinal },
@@ -101,6 +101,8 @@ const kindOf = st => KINDS.find(k => k.t === st.t) || TOOL;       // a step of a
 const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state: '', says: '', head: '', ...kindOf(st).draw(st, how) });
 
 /* ---- the line above the steps ---- */
+// The line is a summary, which folds the box: it holds only the words and the clock. A discussion's line is named by its
+// words alone, not by its clock; its Stop is a button of its own beside it (stepsEl).
 function headEl(steps, live, ui) {
   const head = el('summary', 'steps-head'), hl = el('span', 'step-label'), words = live ? liveLabel(steps) : summary(steps); hl.textContent = words;
   // The clock has a span of its own, so that only its figures keep their width as it counts, not the commas of the words.
@@ -111,16 +113,14 @@ function headEl(steps, live, ui) {
     t.textContent = ' ' + clock(Date.now() - ui.t0); hl.appendChild(t);
   }
   if (live) head.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); head.appendChild(hl); head.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
-  // A discussion's line is named by its words alone: not by its clock, nor by the Stop in it, which is a button of its own.
   if (steps.some(st => kindOf(st).stop)) { head.classList.add('is-discussion'); head.setAttribute('aria-label', words); }
-  if (live && steps.some(st => !st.done && kindOf(st).stop)) head.appendChild(stopEl(ui));
   return head;
 }
-// Stop, in the line above the steps of a discussion: what the send button does in its Stop mode (and Esc). The box is
-// drawn anew with every word of the reply, so a reply has one Stop, which moves into each new line and keeps the focus
-// it had. A browser drops a click whose button was taken away between press and release, so Stop acts on the press:
-// a mouse button going down, Enter or Space. A tap, and what a screen reader does, still come as a click. The line is a
-// summary that folds the box, so nothing goes further than Stop.
+// Stop, beside the line above the steps of a discussion: what the send button does in its Stop mode (and Esc). The box
+// is drawn anew with every word of the reply, so a reply has one Stop, which moves into each new wrapper and keeps the
+// focus it had. A browser drops a click whose button was taken away between press and release, so Stop acts on the
+// press: a mouse button going down, Enter or Space. A tap, and what a screen reader does, still come as a click. It lies
+// over the line, which folds the box on a click, so nothing goes further than Stop.
 function stopEl(ui) {
   const had = !!ui.stop && ui.stop === document.activeElement;
   const b = ui.stop || (ui.stop = makeStop());
@@ -189,32 +189,38 @@ export function stepsEl(m, live) {
     if (shown.head) { const h = el('div', 'step-round'); h.textContent = shown.head; box.appendChild(h); }
     box.appendChild(stepEl(st, shown, isLive));
   });
-  if (steps.some(st => kindOf(st).stop)) news(m, steps, live);
-  return box;
+  if (!steps.some(st => kindOf(st).stop)) return box;
+  news(m, steps, live);
+  // A discussion: the box in a wrapper, with Stop before it while one of its agents is at work. Stop is drawn in the line
+  // above the steps (CSS), and comes just before that line for Tab and for a screen reader, whether the steps are open
+  // or folded: not after the rows of the agents.
+  const wrap = el('div', 'steps-wrap'); wrap.appendChild(box);
+  if (live && steps.some(st => !st.done && kindOf(st).stop)) wrap.prepend(stopEl(ui));
+  return wrap;
 }
 // While a reply is written its box is drawn again with every word (fresh), and only the lines that changed go into the
 // box on the page (old): a row under the pointer stays there while it is clicked (a click whose row is taken away
 // between press and release is lost), and stays open or closed as the person left it. The clock of the line above
-// counts by itself, so it is not a change. Gives the box that is on the page now.
+// counts by itself, so it is not a change. The one Stop of a discussion moved into the fresh wrapper when that was drawn:
+// it goes back beside the line it came from, and goes when it is no longer wanted. Gives what is on the page now.
 export function updateSteps(old, fresh) {
-  if (!old.matches('details.steps') || !fresh.matches('details.steps')) { old.replaceWith(fresh); return fresh; }
-  old.open = fresh.open;
-  const have = [...old.children], want = [...fresh.children];
-  want.forEach((w, i) => {
-    const h = have[i];
-    if (!h) old.appendChild(w);
-    else if (!sameLine(h, w)) h.replaceWith(w);
-    else { const stop = w.querySelector('.step-stop'); if (stop) h.appendChild(stop); }      // the one Stop of the reply goes back to the line it came from
-  });
+  const wrapped = x => x.matches('div.steps-wrap'), boxOf = x => wrapped(x) ? x.querySelector(':scope > details.steps') : x;
+  const o = boxOf(old), f = boxOf(fresh);
+  if (wrapped(old) !== wrapped(fresh) || !o || !f || !o.matches('details.steps') || !f.matches('details.steps')) { old.replaceWith(fresh); return fresh; }
+  o.open = f.open;
+  const have = [...o.children], want = [...f.children];
+  want.forEach((w, i) => { const h = have[i]; if (!h) o.appendChild(w); else if (!sameLine(h, w)) h.replaceWith(w); });
   have.slice(want.length).forEach(h => h.remove());
+  if (wrapped(old)) {
+    const stop = fresh.querySelector(':scope > .step-stop');
+    if (stop) old.prepend(stop); else old.querySelectorAll(':scope > .step-stop').forEach(b => b.remove());
+  }
   return old;
 }
-// The Stop of the reply moved into the fresh line when that was drawn, so it is only left out on that side: a line on
-// the page that still has a Stop which is no longer wanted is a change.
 function sameLine(h, w) {
   if (!h.matches('summary.steps-head')) return h.isEqualNode(w);
-  const bare = (x, drop) => { const c = x.cloneNode(true); c.querySelectorAll(drop).forEach(n => n.remove()); return c; };
-  return bare(h, '.is-timed').isEqualNode(bare(w, '.is-timed, .step-stop'));
+  const bare = x => { const c = x.cloneNode(true); c.querySelectorAll('.is-timed').forEach(n => n.remove()); return c; };
+  return bare(h).isEqualNode(bare(w));
 }
 // What a screen reader is told of a discussion: the words of the line above its steps, without the clock, each time
 // they change, and once it is done what it came to. In #replyNews, a status line outside the thread (index.html), as

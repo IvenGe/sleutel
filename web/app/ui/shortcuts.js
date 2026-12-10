@@ -61,7 +61,7 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-// The Stop in the line above the steps of a discussion (ui/steps.js).
+// The Stop beside the line above the steps of a discussion (ui/steps.js).
 const isStop = t => !!t && !!t.classList && t.classList.contains('step-stop');
 // Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
 let listOpen = () => false;

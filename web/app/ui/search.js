@@ -7,6 +7,7 @@ import { saveChats } from '../core/save.js';
 import { findChats, labelsFrom, labelsOf, markHtml } from './find.js';
 import { renderList } from './sidebar.js';
 import { openEditor } from './editor.js';
+import { toast } from './toast.js';
 
 app.labelFilter = null; app.showArchived = false;
 // The search box looks in the title of a chat and in what was said: of a reply the answer itself, without its thinking.
@@ -20,9 +21,16 @@ export function decorateItem(row, c, found) {
   if (c.archived && found.terms.length) link.title = c.title + ' (archived)';
   return row;
 }
+// News from the server can put a new copy of the chat in the list while the box is open: Save finds the chat again by
+// its id, so that the labels go to the copy that is kept. A chat deleted meanwhile is not brought back.
 export function editLabels(c) {
-  const known = labelsOf(app.chats);
+  const known = labelsOf(app.chats), id = c.id;
   openEditor({ title: 'Labels', saveLabel: 'Save labels', values: { labels: (c.labels || []).join(', ') },
     fields: [{ id: 'labels', label: `Labels for “${c.title.slice(0, 40)}”`, placeholder: 'work, servers, ideas', help: known.length ? `Separate with commas. In use: ${known.join(', ')}. Search with #label.` : 'Separate with commas. Click a label above the chat list to see only those chats, or search with #label.' }],
-    onSave: v => { const l = labelsFrom(v.labels); if (l.length) c.labels = l; else delete c.labels; saveChats(); renderList(); } });
+    onSave: v => {
+      const now = app.chats.find(x => x.id === id);
+      if (!now) { toast('This chat was deleted meanwhile'); return; }
+      const l = labelsFrom(v.labels); if (l.length) now.labels = l; else delete now.labels;
+      saveChats(); renderList();
+    } });
 }

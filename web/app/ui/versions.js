@@ -8,7 +8,7 @@ import { saveChats } from '../core/save.js';
 import { branchAt, editedQuestion, stepVersion, versionsOf } from '../chat/versions.js';
 import { runAssistant } from '../chat/send.js';
 import { toast } from './toast.js';
-import { renderThread } from './thread.js';
+import { questionKey, renderThread } from './thread.js';
 import { renderAll } from './navigation.js';
 
 function switchVersion(chat, i, dir) {
@@ -39,8 +39,9 @@ export function editMessage(chat, i, box) {
   // server: the box is taken out when it is done, and the chat is found again by its id when the question is sent.
   // When the box goes, the keyboard goes on from where it was: Esc and Cancel give the focus back to Edit message of the
   // question, and once the question is sent it goes to the message box (on a phone nowhere, so that its keyboard stays down).
+  wrap.question = questionKey(chat, i);
   const close = sent => {
-    wrap.remove(); renderThread();
+    wrap.question = null; renderThread();
     const th = $('thread'), q = th.dataset.chat === chat.id ? th.children[i] : null, back = q && q.querySelector('button[aria-label="Edit message"]');
     if (!sent && back) back.focus({ preventScroll: true }); else if (!isSmall()) $('input').focus({ preventScroll: true });
   };
@@ -48,7 +49,7 @@ export function editMessage(chat, i, box) {
   const go = async () => {
     const text = ta.value.trim(); if (!text) return;
     if (app.streaming) { toast('Wait until the reply is finished'); return; }
-    const c = app.chats.find(x => x.id === chat.id); if (!c || !c.messages[i]) return;
+    const c = app.chats.find(x => x.id === chat.id); if (!c || !c.messages[i] || questionKey(c, i) !== wrap.question) return;
     branchAt(c, i, [editedQuestion(c.messages[i], text)]); c.updatedAt = Date.now(); saveChats(); close(true);
     await runAssistant(c);
   };

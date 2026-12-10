@@ -115,7 +115,7 @@ test('agents of one round show as answering at the same time, then answered, und
   assert.equal(await answer().locator('.step.is-live .step-state .live-dot').count(), 3);
   assert.deepEqual(await answer().locator('.step .agent-dot').evaluateAll(l => l.map(d => d.dataset.i)), ['1', '2', '3']);
   assert.deepEqual(await rounds(), ['Round 1 · 0 of 3 answered']);
-  assert.equal(await answer().locator('.steps-head .step-stop').getAttribute('title'), 'Stop this reply (Esc)');
+  assert.equal(await answer().locator('.steps-wrap > .step-stop').getAttribute('title'), 'Stop this reply (Esc)');
   // two answer; the round waits for the third
   await others.release();
   await until(async () => (await states()).join() === 'Answered,Answering…,Answered', 'the Analyst and the Pragmatist to answer');
@@ -136,7 +136,7 @@ test('agents of one round show as answering at the same time, then answered, und
   await ui.reply(/The final answer\./);
   assert.equal(await head(), '3 agents discussed in 2 rounds');
   assert.deepEqual(await states(), [...Array(6).fill('Answered'), '']);
-  assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  assert.equal(await answer().locator('.steps-wrap > .step-stop').count(), 0);
   // a version of the app from before the row of the final answer draws a step it does not know as 'Used <name>'
   assert.equal(await ui.sl(() => window.__sl.current().messages.at(-1).steps.find(s => s.t === 'agent-final').name), 'Claude Sonnet 5 (Anthropic) for the final answer');
   // what each agent said opens under its row
@@ -174,7 +174,7 @@ test('a failed agent says why and the others go on', async () => {
   assert.equal(await answer().locator('.step.is-bad .step-body').first().innerText(), 'Anthropic had a problem: rate or spending limit reached. Slow down. The other agents went on without it.');
 });
 
-test('Stop in the head stops the discussion and marks the unfinished agents', async () => {
+test('Stop beside the head stops the discussion and marks the unfinished agents', async () => {
   await fresh({ set: { council: { on: true, rounds: 2 } } });
   app.model.script(panelists);
   let gate = await hold(agentIn('Critic', 1));
@@ -182,7 +182,7 @@ test('Stop in the head stops the discussion and marks the unfinished agents', as
   await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic to be the last one at work');
   // a click on Stop goes no further than Stop: the line it is in folds the box on a click
   await answer().evaluate(m => { window.stepsClicks = 0; m.addEventListener('click', () => { window.stepsClicks++; }); });
-  await answer().locator('.steps-head .step-stop').click();
+  await answer().locator('.steps-wrap > .step-stop').click();
   await ui.reply(/You stopped this reply/);
   await gate.drop();
   assert.equal(await ui.page.evaluate(() => window.stepsClicks), 0);
@@ -203,21 +203,21 @@ test('Stop in the head stops the discussion and marks the unfinished agents', as
   gate = await hold(agentIn('Critic', 1));
   await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
   await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic once more');
-  await answer().locator('.steps-head .step-stop').focus();
+  await answer().locator('.steps-wrap > .step-stop').focus();
   await ui.page.keyboard.press('Enter');
   await ui.reply(/You stopped this reply/);
   await gate.drop();
   await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
 });
 
-test('Stop in the head works when it is held down a moment, with the mouse or with Space, while the final answer is written', async () => {
+test('Stop beside the head works when it is held down a moment, with the mouse or with Space, while the final answer is written', async () => {
   await fresh({ set: { council: { on: true, rounds: 1 } } });
   // The final answer comes a word at a time, and the box with the steps is drawn anew with every word. A person lets
   // go of a button a moment after pressing it; by then the Stop that was pressed may have been drawn anew.
   const words = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ');
   app.model.script(r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : r.stream ? { text: words, slow: true } : null);
   const writing = () => ui.page.waitForFunction(() => (((([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText) || '').match(/word\d+/g) || []).length >= 3, null, { timeout: 20000 });
-  const stop = () => answer().locator('.steps-head .step-stop');
+  const stop = () => answer().locator('.steps-wrap > .step-stop');
   await ui.say('Tell me a long story.');
   await writing();
   assert.match(await head(), /^Writing the final answer with Claude Sonnet 5… \d:\d\d$/);
@@ -260,7 +260,7 @@ test('while a command of the final answer waits for an OK, the row of the final 
   assert.match(await head(), /^Waiting for your OK… \d:\d\d$/);
   assert.deepEqual((await steps()).slice(-2), ['Final answer | Claude Sonnet 5 · Anthropic', 'Wants to run a command | echo hi']);
   assert.deepEqual((await states()).slice(-2), ['Waiting…', ''], 'not Writing… under Waiting for your OK…');
-  await answer().locator('.steps-head .step-stop').click();
+  await answer().locator('.steps-wrap > .step-stop').click();
   await ui.reply(/You stopped this reply/);
   assert.deepEqual((await states()).slice(-2), ['Stopped', '']);
 });
@@ -303,7 +303,7 @@ test('a screen reader is told who is answering, each round and how the discussio
   assert.equal((await told()).length, all.length);
 });
 
-test('the line above a discussion is named by its words alone, and Stop in it stays a button of its own', async () => {
+test('the line above a discussion is named by its words alone, and Stop beside it is a button of its own', async () => {
   await fresh({ set: { council: { on: true, rounds: 2 } } });
   app.model.script(panelists);
   const gate = await hold(agentIn('Analyst|Critic|Pragmatist', 1));
@@ -311,7 +311,7 @@ test('the line above a discussion is named by its words alone, and Stop in it st
   await until(() => gate.count() === 3, 'the three agents of round 1');
   assert.match(await head(), /^Round 1 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
   assert.equal((await heard('summary.steps-head')).name, 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…', 'without the clock, and without Stop');
-  assert.deepEqual(await heard('.steps-head .step-stop'), { role: 'button', name: 'Stop' });
+  assert.deepEqual(await heard('.steps-wrap > .step-stop'), { role: 'button', name: 'Stop' });
   await gate.release();
   await ui.reply(/The final answer\./);
   assert.equal((await heard('summary.steps-head')).name, '3 agents discussed in 2 rounds');
@@ -323,10 +323,10 @@ test('a Stop that has the focus when the discussion ends by itself gives the foc
   const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
   await ui.say('Should we move the office?');
   await until(() => final.count() === 1, 'the final answer');
-  await answer().locator('.steps-head .step-stop').focus();
+  await answer().locator('.steps-wrap > .step-stop').focus();
   await final.release();
   await ui.reply(/The final answer\./);
-  assert.equal(await answer().locator('.steps-head .step-stop').count(), 0);
+  assert.equal(await answer().locator('.steps-wrap > .step-stop').count(), 0);
   await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
 });
 
@@ -336,7 +336,7 @@ test('Esc on Stop stops the discussion, as its title says, and the focus goes to
   const gate = await hold(agentIn('Critic', 1));
   await ui.say('Should we move the office?');
   await until(async () => gate.count() === 1 && (await states()).join() === 'Answered,Answering…,Answered', 'the Critic to be the last one at work');
-  const stop = answer().locator('.steps-head .step-stop');
+  const stop = answer().locator('.steps-wrap > .step-stop');
   assert.equal(await stop.getAttribute('title'), 'Stop this reply (Esc)');
   await stop.focus();
   await ui.page.keyboard.press('Escape');
@@ -357,7 +357,7 @@ test('on a touch screen Stop in the line above a discussion and the rounds of Se
     const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)), p);
     await phone.say('Should we move the office?');
     await until(() => final.count() === 1, 'the final answer');
-    const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = line.locator('.step-stop');
+    const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = p.locator('.msg-assistant').last().locator('.steps-wrap > .step-stop');
     const s = await stop.boundingBox(), h = await line.boundingBox();
     assert.ok(s.width >= 40 && s.height >= 40, `Stop is ${s.width}x${s.height}`);
     assert.ok(s.y >= h.y - 0.5 && s.y + s.height <= h.y + h.height + 0.5, `Stop stays in its line: ${JSON.stringify([s, h])}`);
