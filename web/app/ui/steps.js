@@ -191,10 +191,11 @@ export function stepsEl(m, live) {
   });
   if (!steps.some(st => kindOf(st).stop)) return box;
   news(m, steps, live);
-  // A discussion: the box in a wrapper, with Stop after it while one of its agents is at work. Stop is drawn in the line
-  // above the steps (CSS), and comes next after that line for Tab, once the box is folded.
+  // A discussion: the box in a wrapper, with Stop before it while one of its agents is at work. Stop is drawn in the line
+  // above the steps (CSS), and comes just before that line for Tab and for a screen reader, whether the steps are open
+  // or folded: not after the rows of the agents.
   const wrap = el('div', 'steps-wrap'); wrap.appendChild(box);
-  if (live && steps.some(st => !st.done && kindOf(st).stop)) wrap.appendChild(stopEl(ui));
+  if (live && steps.some(st => !st.done && kindOf(st).stop)) wrap.prepend(stopEl(ui));
   return wrap;
 }
 // While a reply is written its box is drawn again with every word (fresh), and only the lines that changed go into the
@@ -203,7 +204,7 @@ export function stepsEl(m, live) {
 // counts by itself, so it is not a change. The one Stop of a discussion moved into the fresh wrapper when that was drawn:
 // it goes back beside the line it came from, and goes when it is no longer wanted. Gives what is on the page now.
 export function updateSteps(old, fresh) {
-  const wrapped = x => x.matches('div.steps-wrap'), boxOf = x => wrapped(x) ? x.firstElementChild : x;
+  const wrapped = x => x.matches('div.steps-wrap'), boxOf = x => wrapped(x) ? x.querySelector(':scope > details.steps') : x;
   const o = boxOf(old), f = boxOf(fresh);
   if (wrapped(old) !== wrapped(fresh) || !o || !f || !o.matches('details.steps') || !f.matches('details.steps')) { old.replaceWith(fresh); return fresh; }
   o.open = f.open;
@@ -212,7 +213,7 @@ export function updateSteps(old, fresh) {
   have.slice(want.length).forEach(h => h.remove());
   if (wrapped(old)) {
     const stop = fresh.querySelector(':scope > .step-stop');
-    if (stop) old.appendChild(stop); else old.querySelectorAll(':scope > .step-stop').forEach(b => b.remove());
+    if (stop) old.prepend(stop); else old.querySelectorAll(':scope > .step-stop').forEach(b => b.remove());
   }
   return old;
 }

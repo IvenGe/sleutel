@@ -134,24 +134,34 @@ test('a message that cannot be drawn shows its text in its place, and the other 
 
 /* ================= dragging into the message box ================= */
 
+// A real drag, as the browser makes it, of these items ([mimeType, data] pairs) onto the middle of what the locator finds,
+// or onto the point { x, y }.
+async function dragOnto(where, items) {
+  const r = where.boundingBox ? await where.boundingBox() : null, x = r ? r.x + r.width / 2 : where.x, y = r ? r.y + r.height / 2 : where.y;
+  const data = { items: items.map(([mimeType, data]) => ({ mimeType, data })), dragOperationsMask: 1 };
+  const cdp = await ui.ctx.newCDPSession(page);
+  try {
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+  } finally { await cdp.detach().catch(() => {}); }
+}
+// Whether the page stopped the browser's own dragover and drop, seen after Sleutel's own listeners: from now on.
+const watchDrops = () => page.evaluate(() => {
+  window.dropped = []; window.over = [];
+  if (window.watching) return; window.watching = true;
+  window.addEventListener('dragover', e => window.over.push(e.defaultPrevented));
+  window.addEventListener('drop', e => window.dropped.push(e.defaultPrevented));
+});
+const drops = () => page.evaluate(() => ({ over: [...new Set(window.over)], dropped: window.dropped }));
+
 test('text dragged into the message box goes in, and a file dropped on it is still attached', async () => {
   await page.click('#newChat');
   await page.fill('#input', 'Hello ');
-  // Whether the page stopped the browser's own drop, seen after Sleutel's own listeners.
-  await page.evaluate(() => {
-    window.dropped = []; window.over = [];
-    window.addEventListener('dragover', e => window.over.push(e.defaultPrevented));
-    window.addEventListener('drop', e => window.dropped.push(e.defaultPrevented));
-  });
-  // A real drag of text, as the browser makes it, onto the end of the message box.
-  const cdp = await ui.ctx.newCDPSession(page);
-  try {
-    const r = await page.locator('#input').boundingBox(), x = r.x + r.width - 30, y = r.y + r.height / 2;
-    const data = { items: [{ mimeType: 'text/plain', data: 'world' }], dragOperationsMask: 1 };
-    for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
-  } finally { await cdp.detach().catch(() => {}); }
+  await watchDrops();
+  // a real drag of text onto the end of the message box
+  const r = await page.locator('#input').boundingBox();
+  await dragOnto({ x: r.x + r.width - 30, y: r.y + r.height / 2 }, [['text/plain', 'world']]);
   await until('the text in the box', async () => /world/.test(await page.inputValue('#input')), 5000);
-  assert.deepEqual(await page.evaluate(() => [window.over.every(p => !p), window.dropped]), [true, [false]]);
+  assert.deepEqual(await drops(), { over: [false], dropped: [false] });
   // a file still becomes an attachment, and the browser does not open it in place of Sleutel
   await page.evaluate(() => {
     const dt = new DataTransfer(); dt.items.add(new File(['Tulips and roses.'], 'flowers.txt', { type: 'text/plain' }));
@@ -162,6 +172,28 @@ test('text dragged into the message box goes in, and a file dropped on it is sti
   assert.deepEqual(await page.evaluate(() => [window.over.slice(-1)[0], window.dropped]), [true, [false, true]]);
   await page.click('#chips [aria-label="Remove flowers.txt"]');
   await page.fill('#input', '');
+});
+
+// A link dropped where nothing takes it would be opened by the browser in place of Sleutel, and a reply that is being
+// written would go with it: beside a field the page keeps every drop. Text still goes into any field it is dropped on.
+test('a link dragged onto a reply or the list of chats does nothing, so Sleutel stays, and text goes into any field', async () => {
+  await page.click('#newChat');
+  await ui.say('say: A reply to drop things on.'); await ui.reply(/A reply to drop things on/);
+  const url = page.url(), link = [['text/uri-list', 'https://example.com/'], ['text/plain', 'https://example.com/']];
+  for (const where of [answer().locator('.prose'), page.locator('#chatList .chat-item').first()]) {
+    await watchDrops();
+    await dragOnto(where, link);
+    assert.deepEqual(await drops(), { over: [true], dropped: [true] });
+  }
+  await sleep(300);
+  assert.equal(page.url(), url);
+  assert.match(await answer().innerText(), /A reply to drop things on/);
+  // text into the search field of the sidebar
+  await watchDrops();
+  await dragOnto(page.locator('#search'), [['text/plain', 'tulips']]);
+  await until('the text in the field', async () => (await page.inputValue('#search')) === 'tulips', 5000);
+  assert.deepEqual(await drops(), { over: [false], dropped: [false] });
+  await page.fill('#search', '');
 });
 
 /* ================= Copy says Copied ================= */
@@ -256,37 +288,55 @@ test('an edit box goes when an earlier question shows another version', { todo: 
 
 /* ================= Stop of a discussion ================= */
 
-test('the line above a live discussion is named by its words alone, Enter on it only folds the steps, and Tab goes on to Stop', async () => {
+// Where the focus is: a word for the line above the steps of the last reply and for its Stop, else the class and words.
+const focused = () => page.evaluate(() => {
+  const a = document.activeElement, msg = [...document.querySelectorAll('#thread .msg-assistant')].pop();
+  if (msg && a === msg.querySelector('summary.steps-head')) return 'the line';
+  if (msg && a === msg.querySelector('.steps-wrap > .step-stop')) return 'Stop';
+  return (a.className || a.tagName) + ': ' + (a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 40);
+});
+test('the line above a live discussion is named by its words alone, Enter on it only folds the steps, and Stop is next to it for Tab, open or folded', async () => {
   await discussion(ui, true);
   app.model.script(panel);
-  const gate = await hold(page, agents);
+  // The Analyst answers, so that its row holds what it said and can be opened: in the open box it is a stop for Tab.
+  const gate = await hold(page, b => /You are "(Critic|Pragmatist)"/.test(sysOf(b)));
   try {
     await page.click('#newChat');
     await ui.say('Should we paint the shed?');
-    await until('the three agents', () => gate.count() === 3);
+    await until('the Critic and the Pragmatist', () => gate.count() === 2);
+    await until('what the Analyst said', async () => (await answer().locator('details.step > summary.step-row').count()) === 1);
     const box = answer().locator('details.steps'), line = box.locator('summary.steps-head'), stop = answer().locator('.steps-wrap > .step-stop');
     // the line holds the words and the clock; Stop stands beside it, not in it
     assert.equal(await line.locator('button').count(), 0);
     assert.equal(await stop.count(), 1);
     const words = await line.locator('.step-label').evaluate(l => l.firstChild.textContent);
-    assert.match(words, /Analyst, Critic and Pragmatist are answering…$/);
+    assert.match(words, /Critic and Pragmatist are still answering…$/);
     assert.equal((await heard('#thread .msg-assistant summary.steps-head')).name, words);
     assert.deepEqual(await heard('#thread .msg-assistant .steps-wrap > .step-stop'), { role: 'button', name: 'Stop' });
     // Stop is drawn at the right end of the line, inside it, and the words keep clear of it
     const [s, h, w] = await page.evaluate(() => ['.steps-wrap > .step-stop', 'summary.steps-head', 'summary.steps-head .step-label']
       .map(q => { const r = [...document.querySelectorAll('#thread .msg-assistant ' + q)].pop().getBoundingClientRect(); return { x: r.x, y: r.y, r: r.right, b: r.bottom }; }));
     assert.ok(s.y >= h.y - 0.5 && s.b <= h.b + 0.5 && s.r <= h.r && s.r >= h.r - 20 && w.r <= s.x, JSON.stringify({ s, h, w }));
-    // Enter on the line folds the steps, and the discussion goes on
+    // With the steps open, as they are while the agents are at work, Stop is one key from the line, before the rows of
+    // the agents: Shift+Tab from the line, and Tab from Stop back to the line.
     await line.focus();
     assert.equal(await box.evaluate(d => d.open), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await focused(), 'Stop');
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(), 'the line');
+    await page.keyboard.press('Tab');
+    assert.match(await focused(), /step-row/, 'then the row of the Analyst');
+    // Enter on the line folds the steps, and the discussion goes on
+    await line.focus();
     await page.keyboard.press('Enter');
     await until('the steps folded', async () => !(await box.evaluate(d => d.open)), 5000);
     await sleep(300);
     assert.equal(await page.getAttribute('#send', 'aria-label'), 'Stop reply');
-    assert.equal(gate.count(), 3);
-    // Tab goes from the line to Stop, and Enter there stops the discussion; the focus then goes to the message box
-    await page.keyboard.press('Tab');
-    assert.deepEqual(await page.evaluate(() => [document.activeElement.className, document.activeElement.textContent]), ['btn-link step-stop', 'Stop']);
+    assert.equal(gate.count(), 2);
+    // folded, Stop is as near; Enter there stops the discussion, and the focus then goes to the message box
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await focused(), 'Stop');
     await page.keyboard.press('Enter');
     await ui.reply(/You stopped this reply/);
     await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000 });
@@ -307,6 +357,16 @@ test('on a touch screen Stop beside the line of a discussion is a 40px target in
       .map(q => { const r = [...document.querySelectorAll('#thread .msg-assistant ' + q)].pop().getBoundingClientRect(); return { x: r.x, y: r.y, r: r.right, b: r.bottom, w: r.width, h: r.height }; }));
     assert.ok(s.w >= 40 && s.h >= 40, `Stop is ${s.w}x${s.h}`);
     assert.ok(s.y >= h.y - 0.5 && s.b <= h.b + 0.5 && s.r <= h.r && w.r <= s.x, `Stop stays in its line: ${JSON.stringify({ s, h, w })}`);
+    // The words take two rows on a phone: the live dot, the first row of words, Stop and the arrow stand in one row.
+    const mid = await p.evaluate(() => ['.steps-wrap > .step-stop', 'summary.steps-head > .live-dot', 'summary.steps-head > .chev']
+      .map(q => [...document.querySelectorAll('#thread .msg-assistant ' + q)].pop().getBoundingClientRect()).map(r => r.y + r.height / 2));
+    const row = await p.evaluate(() => {
+      const l = [...document.querySelectorAll('#thread .msg-assistant summary.steps-head .step-label')].pop(), rg = document.createRange();
+      rg.selectNodeContents(l.firstChild); const r = rg.getClientRects()[0];
+      return [r.y + r.height / 2, l.getBoundingClientRect().height];
+    });
+    assert.ok(h.h > 50 && row[1] > 30, `the words take two rows: ${JSON.stringify({ h, row })}`);
+    assert.ok(mid.every(y => Math.abs(y - row[0]) <= 2), `Stop, dot and arrow ${mid.map(Math.round)} on the first row of words, at ${Math.round(row[0])}`);
     await answer(p).locator('.steps-wrap > .step-stop').tap();
     await phone.reply(/You stopped this reply/, 10000);
     assert.equal(await p.getAttribute('#send', 'aria-label'), 'Send message');

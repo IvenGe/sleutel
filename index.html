@@ -1227,6 +1227,11 @@ p.vm-key{line-height:1.45}
   .steps-wrap > .step-stop{height:40px;padding:0 12px}
   .steps-wrap:has(> .step-stop) > .steps > .steps-head{min-height:40px;padding-right:74px}
 }
+/* The words of that line can take two rows, as on a phone: the live dot and the arrow then stand in the first row,
+   beside Stop, rather than between the rows (a row of words is 21px high). */
+.steps-wrap:has(> .step-stop) > .steps > .steps-head{align-items:flex-start}
+.steps-wrap:has(> .step-stop) > .steps > .steps-head > .live-dot{margin-top:7px}
+.steps-wrap:has(> .step-stop) > .steps > .steps-head > .chev{margin-top:3.5px}
 /* What is left of a message that could not be drawn (ui/thread.js): its text as it was written. */
 .msg.is-raw .bubble,.msg.is-raw .prose{white-space:pre-wrap;overflow-wrap:anywhere}
 

@@ -122,11 +122,19 @@ function wireDrop() {
   ['dragenter', 'dragover'].forEach(t => comp.addEventListener(t, e => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); comp.classList.add('is-drop'); } }));
   ['dragleave', 'drop'].forEach(t => comp.addEventListener(t, () => comp.classList.remove('is-drop')));
   comp.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); } });
-  // A file dropped beside the message box is not opened by the browser in place of Sleutel. Dragged text is left to the
-  // browser: it goes into the box or field it is dropped on.
-  const files = e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); };
-  window.addEventListener('dragover', files);
-  window.addEventListener('drop', files);
+  // A file or a link dropped beside the message box is not opened by the browser in place of Sleutel, which would take a
+  // reply in the making with it. Text dragged onto a field that takes it is left to the browser: it goes in there.
+  const keep = e => { if (e.dataTransfer?.types?.includes('Files') || !takesText(e.target)) e.preventDefault(); };
+  window.addEventListener('dragover', keep);
+  window.addEventListener('drop', keep);
+}
+// Whether the browser puts dragged text into this element: a text field that can be typed in, or editable content.
+const TEXT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password']);
+function takesText(t) {
+  if (!(t instanceof Element)) return false;
+  if (t.isContentEditable) return true;
+  const f = t.closest('input, textarea');
+  return !!f && !f.disabled && !f.readOnly && (f.localName === 'textarea' || TEXT_TYPES.has(f.type));
 }
 // The button that jumps to the latest message follows the scrolling and the size of the conversation.
 function wireThread() {
