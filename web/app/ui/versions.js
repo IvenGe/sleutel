@@ -6,7 +6,7 @@ import { app } from '../core/app.js';
 import { plainText } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { branchAt, editedQuestion, stepVersion, versionsOf } from '../chat/versions.js';
-import { runAssistant } from '../chat/send.js';
+import { mayGoOut, runAssistant } from '../chat/send.js';
 import { toast } from './toast.js';
 import { questionKey, renderThread } from './thread.js';
 import { renderAll } from './navigation.js';
@@ -48,6 +48,10 @@ export function editMessage(chat, i, box) {
   cancel.addEventListener('click', () => close(false));
   const go = async () => {
     const text = ta.value.trim(); if (!text) return;
+    if (app.streaming) { toast('Wait until the reply is finished'); return; }
+    // A saved password or a key in the edited question asks first, as in the message box (chat/send.js); Cancel keeps
+    // the box as it is. A reply that started while it asked goes first.
+    if (!await mayGoOut(text)) { if (ta.isConnected) ta.focus(); return; }
     if (app.streaming) { toast('Wait until the reply is finished'); return; }
     const c = app.chats.find(x => x.id === chat.id); if (!c || !c.messages[i] || questionKey(c, i) !== wrap.question) return;
     branchAt(c, i, [editedQuestion(c.messages[i], text)]); c.updatedAt = Date.now(); saveChats(); close(true);

@@ -3,6 +3,7 @@ import { S } from '../core/settings.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { listItems, maskSecrets, secretsFor } from '../core/passwords.js';
 import { toast } from '../ui/toast.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -37,6 +38,50 @@ export const envPkgs = e => PKG_KINDS.reduce((n, [k]) => n + (e && Array.isArray
 export const envSpec = e => ({ id: e.id, image: e.image || 'base', net: e.net || 'none', hosts: e.hosts || [], registries: !!e.registries, scope: e.scope === 'shared' ? 'shared' : 'chat', storage: e.storage === 'disk' ? 'disk' : 'ram',
   memMb: e.memMb, cpus: e.cpus, pids: e.pids, diskMb: e.diskMb, idleMin: e.idleMin, setup: e.setup || '', start: e.start || '', vars: e.vars || {},
   ...Object.fromEntries(PKG_KINDS.filter(([k]) => Array.isArray(e[k]) && e[k].length).map(([k]) => [k, e[k]])), ...(e.workdir ? { workdir: e.workdir } : {}) });
+/* ---- sandbox secrets in a command ---- */
+// The id under which a sandbox secret is given to the default environment (Settings › Passwords & keys), as the server
+// names it too; environments of your own have other ids ('e…', 'artex').
+export const DEFAULT_ENV = 'default';
+// At most this many variables reach a command, and the environment of a command may be this long as JSON (the server
+// refuses more: runner/lib/spec.js, api/lib/sandbox.js); both counted with the sandbox secrets given to it.
+const VARS_MAX = 50, SPEC_MAX = 65536;
+// The sandbox secrets given to an environment (e: null for the default one), each name once: one given to that
+// environment wins over one given to all of them.
+function givenTo(e) {
+  const every = secretsFor(''), same = s => s.name + '\0' + s.value, inEvery = new Set(every.map(same));
+  return [...every, ...secretsFor(e ? e.id : DEFAULT_ENV).filter(s => !inEvery.has(same(s)))];
+}
+// The names of the variables with sandbox secrets that a command in this environment gets, for what the model is told.
+// knows: the server knows environments (sandbox/api.js sbxNew); without that the default environment gets none.
+export const secretNames = (e, knows) => e || knows ? [...new Set(givenTo(e).map(s => s.name))] : [];
+// What a command sends of the environment it runs in (e: null for the default one): what the server needs of it
+// (envSpec), with the sandbox secrets given to it among its variables, where a secret wins over a variable of the same
+// name. They join only here, as a command is sent: exportEnv (Copy as JSON) and the settings never hold them. The
+// default environment goes along only with a secret given to it, and only to a server that knows environments (knows).
+// Gives { env } (none for the default environment without secrets), or { error: the line for the step or the
+// terminal, long: what the model is told } when that is more than the server takes.
+export function runEnv(e, knows) {
+  const given = secretNames(e, knows).length ? givenTo(e) : [];
+  if (!e && !given.length) return {};
+  const vars = { ...(e && e.vars) };
+  for (const s of given) vars[s.name] = s.value;
+  const env = e ? { ...envSpec(e), vars } : { vars }, n = Object.keys(vars).length, name = envName(e);
+  const fix = `Tell the user: they can take variables out of the environment in Settings › Computer, or give it fewer sandbox secrets in Settings › Passwords & keys.`;
+  if (n > VARS_MAX) return { error: `Too many variables for “${name}”: at most ${VARS_MAX}, secrets included.`,
+    long: `the environment “${name}” has ${n} variables with the sandbox secrets given to it, and a command can get at most ${VARS_MAX}. ${fix}` };
+  if (JSON.stringify(env).length > SPEC_MAX) return { error: `The variables of “${name}” are too long together: at most 64 KB, secrets included.`,
+    long: `the variables of the environment “${name}”, with the sandbox secrets given to it, are longer together than the 64 KB a command can take. ${fix}` };
+  return { env };
+}
+// Every sandbox secret, to hide in what a command printed before the model or the screen gets it: all of them, not only
+// those of its environment, as one environment can print what another one was given (a shared workspace, a file). Each
+// also in small letters, as the network proxy writes the hosts it refused (runner/egress.js).
+export function allSecrets() {
+  const list = listItems('secret').filter(x => x.name && x.pass).map(x => ({ name: x.name, value: x.pass }));
+  return [...list, ...list.map(s => ({ name: s.name, value: s.value.toLowerCase() }))];
+}
+// Text with each value of those (list, allSecrets() when not given), and its base64 form, as [secret NAME].
+export const hideSecrets = (text, list = allSecrets()) => maskSecrets(text, list);
 // An environment that comes with Sleutel, as an option next to the default one: for working on the ARTEX project.
 // It builds and tests the code; its network reaches only GitHub and the package registries.
 export const ARTEX_ENV = () => ({ id: 'artex', name: 'ARTEX', image: 'dev', scope: 'shared', storage: 'disk', diskMb: 8192, net: 'limited', registries: true, hosts: [], memMb: 4096, cpus: 2, pids: 1024, idleMin: 120, workdir: '/workspace/artex',
@@ -79,6 +124,10 @@ export const cleanHost = h => String(h).trim().toLowerCase().replace(/^https?:\/
 // The parts of an environment that travel: what "Copy as JSON" gives and "Import" takes. Not its id.
 const ENV_KEYS = ['name', 'image', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'memMb', 'cpus', 'pids', 'idleMin', 'apt', 'pip', 'npm', 'workdir', 'setup', 'start', 'vars', 'approve', 'notes'];
 export const exportEnv = e => ({ sleutel: 'environment', ...Object.fromEntries(ENV_KEYS.filter(k => e[k] != null && e[k] !== '' && !(Array.isArray(e[k]) && !e[k].length) && !(k === 'vars' && !Object.keys(e[k]).length)).map(k => [k, e[k]])) });
+// When to ask before a command runs, from never to always. An environment from a file asks only when that is stricter
+// than what the person chose for all environments: a file from someone else cannot switch the question off.
+const RANK = { never: 0, risky: 1, always: 2 };
+const stricter = v => Object.hasOwn(RANK, v) && RANK[v] > RANK[Object.hasOwn(RANK, S.sandbox.approve) ? S.sandbox.approve : 'never'];
 // Reads what somebody pasted. Returns an environment to look at in the editor, where everything is checked again, or a sentence about what is wrong.
 export function importEnv(text) {
   let j; try { j = JSON.parse(text); } catch { return 'This is not JSON. Paste what “Copy as JSON” gave, from the first { to the last }.'; }
@@ -87,7 +136,7 @@ export function importEnv(text) {
   const vars = j.vars && typeof j.vars === 'object' && !Array.isArray(j.vars) ? Object.fromEntries(Object.entries(j.vars).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, String(v)])) : {};
   const out = { name: str('name') || '', image: str('image') || 'base', scope: j.scope === 'shared' ? 'shared' : 'chat', storage: j.storage === 'disk' ? 'disk' : 'ram', net: ['none', 'limited', 'open'].includes(j.net) ? j.net : 'none', registries: !!j.registries, hosts: list('hosts'),
     memMb: num('memMb'), cpus: num('cpus'), pids: num('pids'), diskMb: num('diskMb'), idleMin: num('idleMin'), apt: list('apt'), pip: list('pip'), npm: list('npm'), workdir: str('workdir') || '', setup: str('setup') || '', start: str('start') || '', vars,
-    approve: ['never', 'risky', 'always'].includes(j.approve) ? j.approve : '', notes: str('notes') || '' };
+    approve: stricter(j.approve) ? j.approve : '', notes: str('notes') || '' };
   if (!out.name && !out.setup && !envPkgs(out) && !out.hosts.length && !out.notes) return 'This JSON does not describe an environment.';
   return out;
 }

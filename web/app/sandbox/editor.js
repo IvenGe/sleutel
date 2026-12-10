@@ -13,7 +13,8 @@ import { openEditor } from '../ui/editor.js';
 
 // e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when
 // given. A form that Sleutel filled in says so first, under a title that says where it came from (title).
-export async function editEnv(e, preset, title) {
+// more: a line that the note of such a form adds (what an imported environment asks).
+export async function editEnv(e, preset, title, more) {
   const info = await sbxLoad();
   if (!info) { toast('The server could not be reached.'); return; }
   if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
@@ -29,7 +30,7 @@ export async function editEnv(e, preset, title) {
   const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
   const askText = { never: 'Never: the model works on its own', risky: 'Risky only: commands that send data out or delete kept work', always: 'Always: you approve every command' };
   const filledIn = !e && preset ? [{ id: 'hFrom', type: 'note', link: { label: 'Show setup script', to: 'setup' },
-    label: 'Sleutel filled this in. Read the setup script before you create it: it runs on your server.' }] : [];
+    label: 'Sleutel filled this in. Read the setup script before you create it: it runs on your server.' + (more ? ' ' + more : '') }] : [];
   openEditor({ title: e ? 'Edit environment' : (preset && title) || 'New environment', saveLabel: e ? 'Save environment' : 'Create environment', width: 660, values,
     fields: [
       ...filledIn,
@@ -72,7 +73,7 @@ export async function editEnv(e, preset, title) {
         { id: 'idleMin', label: 'Minutes without use before it stops', type: 'number', half: true, placeholder: String(d.idleMin), attrs: { min: 5, max: cap.idleMin, step: 5 }, help: `At most ${cap.idleMin}. A running job keeps it alive up to ${Math.round(cap.jobMin / 60)} hours longer.` },
         { id: 'start', label: 'Start script', type: 'textarea', mono: true, height: 70, placeholder: 'For example: start a database', help: 'Bash. Runs every time a sandbox of this environment starts, after the setup script. Use it for programs that have to be running.' },
         { id: 'vars', label: 'Variables', type: 'textarea', mono: true, height: 70, placeholder: 'NAME=value',
-          help: 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.' },
+          help: 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit. For a key, use a sandbox secret instead: Settings › Passwords & keys.' },
       ] },
     ],
     // Duplicate and Terminal work on the environment as it was saved: with changes not saved yet, they say so. Terminal
@@ -166,6 +167,7 @@ if [ -f go.mod ] && command -v go > /dev/null; then go mod download; fi
 if [ -f Cargo.toml ] && command -v cargo > /dev/null; then cargo fetch; fi`,
     start: '', vars: {}, notes: `The project ${url}${branch ? ` (${branch})` : ''} is checked out in ${at}, where your commands start. The setup script has installed what the project lists for npm, pip, Go or Rust, as far as it has such a list. Look at its README for how to build and test it.` };
 }
+const ASK_WORD = { never: 'never', risky: 'risky only', always: 'always' };
 // An environment that was copied as JSON, here or on another Sleutel. It opens in the editor too.
 export function envImport() {
   openEditor({ title: 'Import an environment', saveLabel: 'Continue', width: 560,
@@ -174,6 +176,10 @@ export function envImport() {
     onSave: v => {
       const preset = importEnv(v.json); if (typeof preset === 'string') return ['json', preset];
       preset.name = freeEnvName(preset.name || 'Imported');
-      setTimeout(() => editEnv(null, preset, 'Imported environment'), 0);
+      // When to ask comes from the file only when it is stricter than what you chose for all environments (importEnv).
+      const asked = JSON.parse(v.json).approve, now = S.sandbox.approve || 'never';
+      const asks = preset.approve === 'always' ? 'It asks you before every command.' : preset.approve === 'risky' ? 'It asks you before risky commands.'
+        : `It asks before a command runs as you chose for all environments (${ASK_WORD[now] || 'never'})${asked && asked !== now && Object.hasOwn(ASK_WORD, asked) ? `, not “${ASK_WORD[asked]}” as the file says` : ''}.`;
+      setTimeout(() => editEnv(null, preset, 'Imported environment', asks), 0);
     } });
 }

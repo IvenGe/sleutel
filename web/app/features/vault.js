@@ -36,8 +36,7 @@ const synced = () => SYNC.on() || !!ACCT;
 /* ---------------- the safety settings ---------------- */
 
 // S.vaultOpts holds only what was switched; the rest is the default. It is made the first time a switch is used.
-// warnSend has no switch on the page yet: the warning before a password is sent in a message comes later, with
-// chat/send.js, and until a message is checked no switch may say that it is (see safetySection).
+// warnSend: chat/send.js asks before a message that holds a saved password or a key goes out (core/passwords.js secretIn).
 const DEFAULTS = { askPassphrase: false, clearClipboard: false, warnSend: true };
 const opt = k => { const o = S.vaultOpts; return o && typeof o[k] === 'boolean' ? o[k] : DEFAULTS[k]; };
 // What saveSetting writes and undoes, one per switch, so that Undo in the foot knows it (and its switch, by el.id).
@@ -486,12 +485,12 @@ function switchRow(k, desc, off) {
   const s = SETTING[k], sw = switchEl({ id: s.el.id, checked: opt(k), disabled: off, onChange: v => saveSetting(s, v) });
   return settingRow({ name: s.label, desc, control: sw }).row;
 }
-// The switch of the warning before a password is sent (warnSend) joins these once a message is checked for one.
 function safetySection() {
   const sec = settingSection({ id: 'vaultSafety', title: 'Safety' });
   sec.append(
     switchRow('askPassphrase', S.lock ? 'Once typed, it is not asked again for 5 minutes.' : 'Once encryption is on. Once typed, it is not asked again for 5 minutes.', !S.lock),
     switchRow('clearClipboard', navigator.clipboard ? 'After 30 seconds.' : `After 30 seconds, on an https address. ${NO_CLEAR}`),
+    switchRow('warnSend', 'Sleutel asks before a message that holds one of your saved passwords or keys goes to an AI service.'),
     settingRow({ name: 'Where they are kept', desc: whereText(), control: { label: 'Security', id: 'vaultWhere', run: () => openSettingsAt('lockRow') } }).row);
   return sec;
 }
@@ -507,4 +506,4 @@ function fillPasswords(box) {
 // a way to a key, a password or a switch finds the page before it is drawn.
 export const vaultSettings = { box: 'setVault', holds: [/^vault-key-/, 'vaultSearch', 'ss-vaultKeys'], fill: fillKeys };
 export const passwordsSettings = { box: 'setPasswords', fill: fillPasswords,
-  holds: [/^vault-item-/, 'vaultAdd', 'vaultEncrypt', 'vaultAskPass', 'vaultClearClip', 'vaultWhere', 'ss-vaultItems', 'ss-vaultSafety'] };
+  holds: [/^vault-item-/, 'vaultAdd', 'vaultEncrypt', 'vaultAskPass', 'vaultClearClip', 'vaultWarnSend', 'vaultWhere', 'ss-vaultItems', 'ss-vaultSafety'] };

@@ -100,7 +100,7 @@ async function exportWith(pass = PASS) {
 test('import asks for encryption first, previews, and imports the checked items', async () => {
   await openVault();
   assert.deepEqual(await page.$$eval('#sec-vault .set-index a', a => a.map(x => x.textContent)),
-    ['Keys Sleutel uses', 'Saved passwords', 'Safety', 'Move to and from other password managers'], 'On this page');
+    ['Keys Sleutel uses', 'Sandbox secrets', 'Saved passwords', 'Safety', 'Move to and from other password managers'], 'On this page');
   assert.equal(await page.textContent('#ss-setVaultMove'), 'Move to and from other password managers');
   assert.deepEqual(await rowsOf('setVaultMove'), [
     ['Import', 'From Bitwarden, 1Password, KeePass or KeePassXC, your browser, LastPass, Proton Pass, Dashlane or Apple Passwords.', 'Import…'],

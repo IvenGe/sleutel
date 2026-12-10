@@ -68,7 +68,8 @@ test('Agent programs: what an environment brings and what Look for agent program
     assert.equal(await page.textContent('#ss-setAgents'), 'Agent programs (1)');
     assert.deepEqual(await page.$$eval('#setAgents [data-harness]', c => c.map(x => x.dataset.harness)), ['claude']);
     assert.equal(lines(await row('claude').innerText()), 'Claude Code | in environment “Agents” · try: claude -p "Say hello" in the terminal | Open terminal');
-    assert.equal(await page.locator('#setAgents .sbx-note').innerText(), 'It needs a key of its own, as a variable of the environment; the model can read it, so use a key with a spending limit.');
+    // The key goes in as a sandbox secret, and the button opens that section.
+    assert.equal(await page.locator('#setAgents .sbx-note').innerText(), 'It needs a key of its own: add it as a sandbox secret in Settings › Passwords & keys. Sandbox secrets');
     // An environment of one's own is edited from the row of its program.
     await button('Options for Claude Code', row('claude')).click();
     assert.deepEqual(await page.locator('.menu [role=menuitem]').allInnerTexts(), ['Edit environment']);

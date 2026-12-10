@@ -12,7 +12,7 @@ import { openSettingsAt } from '../ui/settings-pages.js';
 import { maskCount, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
-import { envById, envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
+import { allSecrets, envById, envGone, envName, envNet, envOfChat, envPkgs, hideSecrets, NET_TEXT, PKG_KINDS, runEnv, secretNames } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 
@@ -30,6 +30,7 @@ export function sandboxHint(chat) {
   const reach = e ? [e.registries ? 'GitHub and the package registries of npm, PyPI, Go and Rust' : '', (e.hosts || []).slice(0, 40).join(', ')].filter(Boolean).join(', and ') : '';
   const extra = e && sbxHas('packages') ? PKG_KINDS.map(([k, t]) => Array.isArray(e[k]) && e[k].length ? `${t} packages ${e[k].join(', ')}` : '').filter(Boolean).join('; ').slice(0, 1500) : '';
   const dir = e && e.workdir && e.workdir !== '/workspace' && sbxHas('workdir') ? e.workdir : '';
+  const keys = secretNames(e, sbxNew()).slice(0, 50);
   return '# Your sandbox computer\n' + [
     `You can run commands with the run_command tool in an isolated Linux sandbox ${shared ? `that all chats of the user in the environment “${envName(e)}” share, so files and programs from their other chats can be there too` : 'that belongs to this chat'}. ${img && img.hint ? img.hint : `It has ${SBX_BASE}.`}${extra ? ` This environment also has, already installed: ${extra}${e.npm && e.npm.length ? ' (the npm packages are commands)' : ''}.` : ''} You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.`,
     `- ${dir ? `Your commands start in ${dir}, or in /workspace as long as that folder does not exist` : 'Working folder: /workspace'}. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.`,
@@ -43,6 +44,7 @@ export function sandboxHint(chat) {
     mem ? `- It has ${mem} MB of memory; a program that needs more is killed (exit code 137).` : '',
     '- It cannot see the user\'s own computer or the server.',
     e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
+    keys.length ? `- These variables hold keys or passwords the user gave this environment: ${keys.join(', ')}. Use them by name (as $${keys[0]}); what you see of their values is hidden as [secret NAME], so do not try to print them.` : '',
     e && e.notes ? `- About this environment, from the user:\n${e.notes}` : '',
     '- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don\'t paste long raw output.',
   ].filter(Boolean).join('\n');
@@ -109,6 +111,8 @@ function keepFocus(w, u) {
 }
 /* ---- running a command ---- */
 export const sbxState = new Map();         // chat + environment -> { gen, up, sigs: the attachments that are in that sandbox, at }
+// What one request takes of the attached files, and the command of a request that only puts files in.
+const FILES_PER = 30, FILES_MAX = 20e6, FILES_ONLY = ': putting the attached files in /workspace/data';
 const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 export const sbxPause = (ms, signal) => new Promise((resolve, reject) => {
@@ -148,31 +152,60 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
   }
+  // The environment as the server gets it, with the sandbox secrets given to it: only the default environment can have
+  // none, and it gets them only from a server that knows environments (asked again when that is not known yet).
+  if (!e && secretNames(null, true).length && !sbxNew()) await sbxLoad(true);
+  const spec = runEnv(e, sbxNew());
+  if (spec.error) return refuse(spec.error, spec.long);
+  // Every answer hides each sandbox secret before the screen or the model gets any of it (hideRun), also the ones of other
+  // environments: a shared workspace or a file can hold those.
+  const secrets = allSecrets(), hide = res => hideRun(res, secrets);
   // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again. What
-  // does not go along is said to the model once for every change of what that is (fileNotes below).
-  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat, maskOn(chat, prov)), sig = f => f.name + ':' + (f.bytes ? f.bytes.length : f.size);
+  // does not go along is said to the model once for every change of what that is (fileNotes below). A file is known by
+  // its signature (features/python.js fileSig), and only the files that go are read.
+  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat, maskOn(chat, prov)), sig = f => f.sig;
   const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0, told: '' };
   if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
   const before = { gen: known.gen, up: known.up }, t0 = Date.now();
+  // A request takes at most FILES_PER files and FILES_MAX bytes of them (api/lib/sandbox.js, runner/lib/files.js). What
+  // does not fit with the command goes first, in requests that run nothing (FILES_ONLY) but put the files in, until the
+  // rest fits. A file larger than FILES_MAX never goes, and the model is told (fileNotes). stuck: the server could not
+  // put the files of such a request in; the next ones then go with the command, whose answer says why.
+  const tooBig = all.filter(f => !known.sigs.has(f.sig) && f.size > FILES_MAX).map(f => f.name);
+  let stuck = false;
+  const nextBatch = () => {
+    const send = []; let total = 0;
+    for (const f of all) {
+      if (known.sigs.has(f.sig) || f.size > FILES_MAX) continue;
+      if (send.length === FILES_PER || total + f.size > FILES_MAX) return { send, more: !stuck };
+      total += f.size; send.push(f);
+    }
+    return { send, more: false };
+  };
   // inFlight: a request is on its way that can start the command. One sent while the extra packages are installed, with
-  // the files left out (gen 'none'), cannot: the server answers it before anything runs (runner/lib/run.js). Any other
-  // can, also one that waits there for the setup or for another command of the sandbox, as the command then starts
-  // within it: a Stop may come before that or while it runs.
+  // the files left out (gen 'none'), cannot: the server answers it before anything runs (runner/lib/run.js). Nor can one
+  // that only puts files in. Any other can, also one that waits there for the setup or for another command of the
+  // sandbox, as the command then starts within it: a Stop may come before that or while it runs.
   let r, inFlight = false;
   try {
     for (let again = 0, building = false; ; ) {
       // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
       // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
-      let total = 0; const send = building ? [] : all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
-      inFlight = !(building && all.length);
-      r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
-        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
+      const { send, more } = building ? { send: [], more: false } : nextBatch();
+      inFlight = !(building && all.length) && !more;
+      r = hide(await sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
+        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal));
       inFlight = false;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
       // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
       // filesIn false: the files could not be put in /workspace/data, so they go along again with the next command.
-      if (r.step !== 'image' && r.step !== 'queue') { if (r.filesIn !== false) send.forEach(f => known.sigs.add(sig(f))); Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known); }
+      if (r.step !== 'image' && r.step !== 'queue') {
+        if (r.filesIn !== false) send.forEach(f => known.sigs.add(f.sig)); else if (more) stuck = true;
+        Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known);
+      }
+      // Files in, nothing run: on to the next ones, and then the command.
+      if (more && !r.setup && r.step !== 'queue') { st.wait = 'Putting the attached files in the sandbox.'; queue(); continue; }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
       // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
       st.wait = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? 'Another command is still running in this sandbox. This one runs when it is done.'
@@ -231,7 +264,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
-  const about = fileNotes(all, known, sig);
+  const about = fileNotes(all, known, sig, tooBig);
   about.forEach(([toModel]) => notes.push(toModel));
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
@@ -240,14 +273,30 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
 }
+// What the server answered to a command, with each sandbox secret (list: allSecrets()) hidden wherever a command can
+// put one: what it printed, the logs of the scripts, the notes of the server, the hosts the network list refused and the
+// names of the files it left in /workspace/out. Such a file is kept with its name as shown and hidden: true, and its
+// real path stays in the memory of this page only (realPath), so that it can be downloaded while the page is open.
+const realPath = new WeakMap();
+export function hideRun(r, list) {
+  const hide = t => hideSecrets(String(t), list);
+  for (const k of ['stdout', 'stderr', 'log']) if (typeof r[k] === 'string') r[k] = hide(r[k]);
+  for (const k of ['notes', 'blocked']) if (Array.isArray(r[k])) r[k] = r[k].map(hide);
+  if (Array.isArray(r.files)) r.files = r.files.map(f => {
+    const real = String((f && f.path) || ''), shown = { ...f, path: hide(real) };
+    if (shown.path !== real) { shown.hidden = true; realPath.set(shown, real); }
+    return shown;
+  });
+  return r;
+}
 // What did not go along with the commands of a chat (features/python.js runFiles), as [what the model is told, what the
 // step says], each said once for every change of it: files whose contents this browser does not have, and under the
 // privacy mask the files it keeps out, those that went to the sandbox before it was on, and the PDFs that are there as
 // their text only. known: what the page knows of the sandbox of the chat (its files by sig), and what it said last.
-function fileNotes(all, known, sig) {
+function fileNotes(all, known, sig, big = []) {
   const one = a => a.length === 1, list = a => a.join(', '), is = a => one(a) ? 'is' : 'are', it = a => one(a) ? 'it' : 'them';
   const held = all.held || [], out = held.filter(f => !known.sigs.has(sig(f))).map(f => f.name), stays = held.filter(f => known.sigs.has(sig(f))).map(f => f.name);
-  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text]);
+  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big]);
   if (told === known.told) return [];
   known.told = told;
   return [
@@ -257,13 +306,19 @@ function fileNotes(all, known, sig) {
       `Not in the sandbox because of the privacy mask: ${list(out)}`],
     stays.length && [`Note: ${list(stays)} went to /workspace/data before the privacy mask was turned on, and ${is(stays)} still there. Leave ${it(stays)} alone while the mask is on: it cannot mask what is in ${it(stays)}.`,
       `In the sandbox from before the privacy mask: ${list(stays)}`],
+    big.length && [`Note: ${list(big)} ${is(big)} larger than ${FILES_MAX / 1e6} MB, more than the sandbox takes, so ${one(big) ? 'it' : 'they'} did not come along to /workspace/data. Ask the user for a smaller file, or for it in parts.`,
+      `Too large for the sandbox (over ${FILES_MAX / 1e6} MB): ${list(big)}`],
     text.length && [`Note: because of the privacy mask, ${list(text)} ${is(text)} in /workspace/data only as the text read from ${it(text)}: ${list(text.map(n => n + '.txt'))}.`,
       `Only as text, because of the privacy mask: ${list(text)}`],
   ].filter(Boolean);
 }
 async function sandboxDownload(chat, m, f) {
+  // A file whose name holds a sandbox secret goes by its real path, which only this page knows (hideRun), and is saved
+  // under the name it shows.
+  const path = f.hidden ? realPath.get(f) : f.path;
+  if (!path) { toast('The name of this file holds a sandbox secret, which Sleutel does not keep. Ask Sleutel to give the file another name, then download it.'); return; }
   try {
-    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path: f.path } : { session: chat.id, path: f.path }) });
+    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path } : { session: chat.id, path }) });
     if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
     const url = URL.createObjectURL(await res.blob()), a = el('a'); a.href = url; a.download = f.path.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }

@@ -5,6 +5,7 @@ import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { sectionHead, settingList } from '../ui/controls.js';
+import { openSettingsAt } from '../ui/settings-pages.js';
 import { envById, envName } from './envs.js';
 import { editEnv } from './editor.js';
 import { openTerminal } from './terminal.js';
@@ -27,7 +28,7 @@ async function detect() {
 // nothing to edit.
 function row({ harness: h, env, at }) {
   const own = env && envById(env.id);
-  return { key: `${h.cmd}:${env ? env.id : ''}`, name: h.name, data: { harness: h.cmd },
+  return { key: `${h.cmd}:${env ? env.id : ''}`, name: h.name, data: { harness: h.cmd, home: 'agentsDetect' },
     detail: [`in environment “${envName(env)}”`, h.example ? `try: ${h.example} in the terminal` : '', at ? `found at ${at}` : ''].filter(Boolean).join(' · '),
     // The programs found keep the environment they were found in; the terminal finds it again by its id.
     actions: [{ label: 'Open terminal', run: () => openTerminal(env || null, null) }],
@@ -38,19 +39,27 @@ const empty = () => !SYNC.on() ? 'Agent programs run on the sandbox computer of 
   : look.asked ? 'No agent programs found. Add one to an environment as an npm package, then choose Look for agent programs.'
   : 'Choose Look for agent programs to see which ones the sandbox computer has.';
 function fillAgents(box) {
-  // The action is drawn anew with its section head; a person who used it keeps the focus on it.
-  const had = document.activeElement && document.activeElement.id === 'agentsDetect';
+  // The action is drawn anew with its section head; a person who used it keeps the focus on it, as does one on a
+  // control of the box with an id of its own (a row's ⋯, Sandbox secrets).
+  const a = document.activeElement, had = a && a.id === 'agentsDetect', back = a && box.contains(a) ? a.id : '';
   box.textContent = '';
   const list = allHarnesses();
   sectionHead(box, { count: list.length || (look.asked ? 0 : null),
     action: { label: look.busy ? 'Looking…' : 'Look for agent programs', id: 'agentsDetect', run: detect } });
   const note = el('p', 'key-status'); note.id = 'agentsFound'; note.setAttribute('role', 'status'); note.textContent = look.note;
-  box.append(note, settingList({ id: 'setAgents', columns: ['Agent program'], rows: list.map(row), empty: empty(), search: 'Search agent programs' }));
+  const rows = settingList({ id: 'setAgents', columns: ['Agent program'], rows: list.map(row), empty: empty(), search: 'Search agent programs' });
+  // Each ⋯ has an id made from its row, so that the focus finds it again when the part is drawn anew.
+  rows.querySelectorAll('.pn-row[data-key]').forEach(r => { const m = r.querySelector('.row-menu'); if (m) m.id = 'agentOpts-' + r.dataset.key; });
+  box.append(note, rows);
   if (list.length) {
-    const k = el('p', 'sbx-note'); box.appendChild(k);
-    k.textContent = 'It needs a key of its own, as a variable of the environment; the model can read it, so use a key with a spending limit.';
+    // A key for the program goes in as a sandbox secret: commands get it, and what the model sees shows [secret NAME].
+    const k = el('p', 'sbx-note'), go = el('button', 'btn btn-small');
+    go.type = 'button'; go.id = 'agentsSecrets'; go.textContent = 'Sandbox secrets'; go.addEventListener('click', () => openSettingsAt('setSecrets'));
+    k.textContent = 'It needs a key of its own: add it as a sandbox secret in Settings › Passwords & keys. ';
+    k.appendChild(go); box.appendChild(k);
   }
   if (had && $('agentsDetect')) $('agentsDetect').focus();
+  else if (back && $(back) && (!document.activeElement || document.activeElement === document.body)) $(back).focus({ preventScroll: true });
 }
 // Draws the part again where it stands, and only it: after a look, and when the computer is switched on or off above it
 // on the same page (its empty line says what to do next), where drawing the whole page would take the switch away from

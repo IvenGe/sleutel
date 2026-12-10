@@ -41,11 +41,21 @@ self.onmessage = async e => {
 let pyWorker = null;
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map();
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
-// Base64 to bytes, once for each attached file (by its source): runFiles is asked again for every command.
+// Base64 to bytes, once for each attached file (by its source), and only when they go somewhere: runFiles is asked
+// again for every command, and the sandbox gets a file once (sandbox/tool.js).
 const b64ToBytes = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 const DECODED = new WeakMap();
 const bytesOf = source => { let u = DECODED.get(source); if (!u) DECODED.set(source, u = b64ToBytes(source.data)); return u; };
 const b64Size = d => Math.floor(d.length * 3 / 4) - (d.endsWith('==') ? 2 : d.endsWith('=') ? 1 : 0);
+// The signature of an attached file: the same for the same name and contents, and another one when the contents
+// change, also to contents of the same length. It is made from the base64 or the text of the file, without decoding
+// it: a hash of that, with the name and the size. data: a string, or bytes.
+export const fileSig = (name, size, data) => { let h = 0x811c9dc5; const t = typeof data === 'string'; for (let i = 0; i < data.length; i++) { h ^= t ? data.charCodeAt(i) : data[i]; h = Math.imul(h, 0x01000193); } return `${name}:${size}:${(h >>> 0).toString(36)}`; };
+// Made once for each block of a message (and each name it goes by): a chat can hold large files.
+const SIGS = new WeakMap();
+const sigOf = (b, name, size, data) => { const s = SIGS.get(b); if (s && s.name === name) return s.sig; const sig = fileSig(name, size, data); SIGS.set(b, { name, sig }); return sig; };
+// A file as runFiles gives it: its name, size and signature at once, its bytes only when asked for.
+const lazyFile = (name, size, sig, make) => { let bytes = null; return { name, size, sig, get bytes() { return bytes || (bytes = make()); } }; };
 export const bytesToB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 // The line of text that stands in for a file the services cannot read (ui/attachments.js), also in a chat from before
 // its bytes were kept.
@@ -55,7 +65,8 @@ const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;
 // cannot read with the bytes this page keeps of it (ui/attachments.js keptBytes). A file whose contents this browser
 // does not have is listed in missing, never put there as the line of text that stands in for it: such a file attached
 // before this page was loaded, or on another device, and a picture or a PDF that a full storage could not keep.
-// masked: the privacy mask is on, and what it holds back from the service stays out of reach of the model here too, as
+// Each file comes as { name, size, sig, bytes }: its signature (fileSig) and size without decoding it, its bytes when
+// they are read. masked: the privacy mask is on, and what it holds back from the service stays out of reach of the model here too, as
 // a command could print it back: pictures, files the services cannot read and PDFs without text read on this device
 // are listed in held ({ name, size }). A PDF whose text was read on this device goes as "<name>.txt", listed in asText:
 // its text as it is, as a text file goes. The mask read it for names before it went to the service, and what a command
@@ -66,19 +77,22 @@ export function runFiles(chat, masked = false) {
     if (!b.fileName || b.web) return;
     const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
     if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
-      const bytes = b.dropped ? null : keptBytes(b.fileRef);
-      if (!bytes) missing.add(name); else if (masked) held.set(name, bytes.length); else map.set(name, bytes);
+      const bytes = b.dropped ? null : keptBytes(b.fileRef), sig = bytes && sigOf(b, name, bytes.length, bytes);
+      if (!bytes) missing.add(name); else if (masked) held.set(name, { name, size: bytes.length, sig }); else map.set(name, lazyFile(name, bytes.length, sig, () => bytes));
     } else if (b.type === 'text') {
-      const extracted = /^<file [^>]*note="text extracted/.test(b.text);
-      map.set(extracted ? name + '.txt' : name, enc.encode(b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '')));
+      const extracted = /^<file [^>]*note="text extracted/.test(b.text), as = extracted ? name + '.txt' : name;
+      const text = () => b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, ''), bytes = () => enc.encode(text());
+      map.set(as, lazyFile(as, undefined, sigOf(b, as, b.text.length, b.text), bytes));
     } else if (!b.source || typeof b.source.data !== 'string') return;
-    else if (!masked) map.set(name, bytesOf(b.source));
-    else if (b.type === 'document' && typeof b.localText === 'string' && b.localText.replace(/--- page \d+ ---/g, '').trim()) { map.set(name + '.txt', enc.encode(b.localText)); asText.add(name); }
-    else held.set(name, b64Size(b.source.data));
+    else if (!masked) map.set(name, lazyFile(name, b64Size(b.source.data), sigOf(b, name, b64Size(b.source.data), b.source.data), () => bytesOf(b.source)));
+    else if (b.type === 'document' && typeof b.localText === 'string' && b.localText.replace(/--- page \d+ ---/g, '').trim()) {
+      map.set(name + '.txt', lazyFile(name + '.txt', undefined, sigOf(b, name + '.txt', b.localText.length, b.localText), () => enc.encode(b.localText))); asText.add(name);
+    } else held.set(name, { name, size: b64Size(b.source.data), sig: sigOf(b, name, b64Size(b.source.data), b.source.data) });
   }));
-  const files = [...map].map(([name, bytes]) => ({ name, bytes }));
+  // The size of a text is that of its bytes, which are made when it is first asked for.
+  const files = [...map.values()].map(f => f.size !== undefined ? f : Object.defineProperty(f, 'size', { get: () => f.bytes.length, enumerable: true }));
   files.missing = [...missing].filter(n => !map.has(n) && !held.has(n));
-  if (masked) { files.held = [...held].filter(([n]) => !map.has(n)).map(([name, size]) => ({ name, size })); files.asText = [...asText]; }
+  if (masked) { files.held = [...held.values()].filter(f => !map.has(f.name)); files.asText = [...asText]; }
   return files;
 }
 export function runUi(chat, m, code, tools, wrap) {
@@ -142,7 +156,7 @@ async function runPython(chat, m, key, code) {
     // A file whose contents this browser no longer has is not among them, and the output says so first.
     const given = runFiles(chat), gone = given.missing, one = gone.length === 1;
     if (gone.length) { live.out = `Not among the files of this run, as this browser no longer has ${one ? 'its' : 'their'} contents (attach ${one ? 'it' : 'them'} again): ${gone.join(', ')}\n`; repaint(); }
-    w.postMessage({ code, files: given, base: PYODIDE });
+    w.postMessage({ code, files: given.map(f => ({ name: f.name, bytes: f.bytes })), base: PYODIDE });
   });
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
