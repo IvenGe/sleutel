@@ -105,8 +105,9 @@ function createChange({ files, failed = () => {} }) {
 
 // dir: the folder that holds the folders of all users. mayEnter(email): could this address still sign in, as far
 // as the server can tell? awayDays: after so many days without a visit, the server does no more work for someone.
-// log(...): where a failure is written down that does not stop the request.
-module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30, log = () => {} }) {
+// log(...): where a failure is written down that does not stop the request. retryMs: how long a repair the disk
+// refused waits before a read of that account tries it again.
+module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30, log = () => {}, retryMs = 60000 }) {
   const userDir = email => path.join(usersDir, crypto.createHash('sha256').update(email).digest('hex').slice(0, 32));
   const metaFile = dir => path.join(dir, 'meta.json');
   const day = ms => new Date(ms).toISOString().slice(0, 10);      // the day of a moment, in UTC: 2026-03-27
@@ -117,6 +118,8 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // folder out again, so the next request repairs it.
   const met = new Set();
   const step = createChange({ files, failed: dir => met.delete(dir) });
+  // When a read last tried the repair of a folder and the disk refused it (folder → moment).
+  const tried = new Map();
 
   // The account in a folder: the index of its chats (as it is now), where its records are, and its change.
   function at(dir) {
@@ -141,10 +144,13 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
     return at(dir);
   }
   // A repair the disk refuses keeps nobody from their chats: it is logged, the request goes on with the folder as it
-  // is, and the next request tries again. (A change does not go on: see change.)
+  // is, and a request a minute later (retryMs) tries again: not every one, as the repair reads the whole folder and a
+  // full disk would hold up every read and fill the log. (A change does not go on: see change.)
   function meet(dir) {
     if (met.has(dir)) return;
-    try { repair(dir); } catch (e) { log('the repair of', path.basename(dir), 'at its first request failed:', e.message); }
+    const last = tried.get(dir), t = now();
+    if (last !== undefined && t >= last && t - last < retryMs) return;
+    try { repair(dir); tried.delete(dir); } catch (e) { tried.set(dir, t); log('the repair of', path.basename(dir), 'at its first request failed:', e.message, '(tried again in', Math.round(retryMs / 1000), 's)'); }
   }
   // What a crash left in the folder, put right by repairPlan, in one change: the chats it lists again take a revision
   // above the floor, in the index and in their record; the moves to the trash; then the index with its revision lifted
@@ -180,6 +186,7 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   }
   // change(dir, fn) of createChange, on an account that is repaired first when this is its first request in this
   // process (a scheduled task comes in through at() and change). A repair that fails fails the change: fn does not run.
+  // A change tries the repair whenever the folder needs it, also within the minute a read waits.
   function change(dir, fn) {
     if (!met.has(dir)) repair(dir);
     return step(dir, fn);

@@ -445,27 +445,29 @@ test('the repair does what repairPlan says: an interrupted delete goes to the tr
   assert.ok(logged.every(l => l.includes(path.basename(ANN))), 'each line names the account folder');
 });
 
-test('a repair that the disk refuses keeps nobody from their chats: it is logged, and tried again at the next request', () => {
-  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) }), write = files.writeJsonDurable;
+test('a repair that the disk refuses keeps nobody from their chats: it is logged, and tried again by a request a minute later', () => {
+  const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), write = files.writeJsonDurable;
   files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
   const tried = fullDurable(files);
   assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }, 'the index as it is');
   assert.equal(tried.n, 1); assert.match(logged.join('\n'), /repair[\s\S]*ENOSPC/);
-  accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again at the next request');
+  accounts.open('ann@example.com'); assert.equal(tried.n, 1, 'not at once');
+  clock.tick(60000); accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again a minute later');
   assert.throws(() => accounts.change(ANN, () => { throw new Error('fn ran'); }), /ENOSPC/, 'a change does not run on an account that could not be repaired');
-  files.writeJsonDurable = write;
-  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+  files.writeJsonDurable = write; clock.tick(60000);
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0 + 120000, chats: { 'chat-1': 5 }, deleted: {} });
 });
 
-test('a repair that stops while it reads the folder is tried again at the next request as well', () => {
-  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) }), readHead = files.readHead, tried = { n: 0 };
+test('a repair that stops while it reads the folder is tried again a minute later as well', () => {
+  const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), readHead = files.readHead, revOf = files.revOf, tried = { n: 0 };
   files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
-  files.readHead = () => { tried.n++; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); };
+  files.readHead = files.revOf = () => { tried.n++; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); };
   assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }, 'the index as it is');
   assert.match(logged.join('\n'), /repair[\s\S]*EIO/);
-  accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again at the next request');
-  files.readHead = readHead;
-  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+  accounts.open('ann@example.com'); assert.equal(tried.n, 1, 'not at once');
+  clock.tick(60000); accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again a minute later');
+  Object.assign(files, { readHead, revOf }); clock.tick(60000);
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0 + 120000, chats: { 'chat-1': 5 }, deleted: {} });
 });
 
 test('fakeChange (fakes.js) makes the same steps as change, without the repair: a test sees only what its own change wrote', () => {
@@ -563,4 +565,23 @@ test('the repair at the first request reads only the start and the end of a chat
   assert.equal(a.idx.chats['chat-cut'], T0 - 40); assert.match(logged.join('\n'), /unreadable chat-cut/);
   assert.ok(a.idx.chats['chat-new'] > T0); assert.match(logged.join('\n'), /listed chat-new/);
   for (let i = 1; i <= 3; i++) assert.equal(a.idx.chats['chat-' + i], T0 - 100 + i);
+});
+
+test('a repair the disk refuses is tried again a minute later, not at every request: the reads in between are not held up by it, nor is the log filled; a change still repairs first', () => {
+  const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), write = { json: files.writeJsonDurable, text: files.writeTextDurable, remove: files.removeDurable };
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  files.disk.set(ANN + '/chats/chat-2.json', { rev: 6, data: chatData('chat-2') });      // not listed: the repair has work
+  const tried = fullDurable(files), reads = { n: 0 }, names = files.names;
+  files.names = d => { reads.n++; return names(d); };
+  for (let i = 0; i < 3; i++) { assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }); clock.tick(1000); }
+  assert.equal(tried.n, 1, 'the repair ran once, at the first request'); assert.equal(reads.n, 2, 'the folder was read once (chats/ and trash/)');
+  assert.equal(logged.filter(l => /repair/.test(l)).length, 1, 'and logged once');
+  clock.tick(57000);      // a minute after the first try
+  accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again a minute later'); assert.equal(logged.filter(l => /repair/.test(l)).length, 2);
+  assert.throws(() => accounts.change(ANN, () => { throw new Error('fn ran'); }), /ENOSPC/, 'a change repairs first, also inside that minute, and does not run when it cannot');
+  assert.equal(tried.n, 3);
+  Object.assign(files, { writeJsonDurable: write.json, writeTextDurable: write.text, removeDurable: write.remove });
+  clock.tick(1000);
+  assert.equal(accounts.change(ANN, idx => idx.chats['chat-2']), T0 + 61001, 'the disk takes writes again: the change repairs (chat-2 listed above the floor of its clock), then runs');
+  assert.deepEqual(accounts.open('ann@example.com').idx.chats, { 'chat-1': 5, 'chat-2': T0 + 61001 });
 });
