@@ -174,6 +174,8 @@ test('the offer keeps the last available ones up to the limit, the main one last
   assert.deepStrictEqual(offerOf(['', 'artex', 'gone'], k => k !== 'gone'), ['', 'artex']);
   // Default can always run, whatever the page says of it.
   assert.deepStrictEqual(offerOf(['', 'equiet'], k => k === 'equiet'), ['', 'equiet']);
+  // So can a later second Default ('#2'), when the page asks whether its environment exists (envById('') is none).
+  assert.deepStrictEqual(offerOf(['', '#2', 'equiet'], k => k === 'equiet'), ['', '#2', 'equiet'], 'a second Default too');
   assert.deepStrictEqual(list, ['a', 'b', 'c', 'd'], 'the list itself is left as it was');
 });
 
@@ -291,4 +293,8 @@ test('reachesMore: none, limited and open, and two limited ones by their hosts a
   assert.strictEqual(reachesMore(lim(['x.example.com:8443']), lim(['*.example.com'])), true);
   // What is not a host on a's list allows nothing there.
   assert.strictEqual(reachesMore(lim(['api.example.com']), lim([5, null, '', '*.'])), true);
+  // An entry that is not a string is read as the runner reads it (runner/lib/hosts.js parseRule: as its text), so
+  // ['evil.example.net'] on b's list lets b reach evil.example.net.
+  assert.strictEqual(reachesMore(lim([['evil.example.net']]), lim(['api.example.com'])), true);
+  assert.strictEqual(reachesMore(lim([['api.example.com']]), lim(['api.example.com'])), false);
 });

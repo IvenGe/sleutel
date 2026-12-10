@@ -37,14 +37,14 @@ export function switched(chat, key, on, forNew) {
   return computers.length ? { computers, envId: computers[computers.length - 1] } : { computers };
 }
 
-// What one reply is offered: of those switched on, the ones that can run (available(key): its environment exists;
-// Default always), the last `limit` of them, so the main one stays. With none available: the main one alone, so that
-// the model and the person get today's refusal texts. An empty list offers nothing. limit: how many sandboxes the
-// server lets one person have; 3 while it does not say.
+// What one reply is offered: of those switched on, the ones that can run (available(key): its environment exists; a
+// computer of Default, '' or a later '#2', always), the last `limit` of them, so the main one stays. With none
+// available: the main one alone, so that the model and the person get today's refusal texts. An empty list offers
+// nothing. limit: how many sandboxes the server lets one person have; 3 while it does not say.
 export function offerOf(list, available, limit = 3) {
   if (!Array.isArray(list)) return [];
   const n = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
-  const ok = list.filter(k => k === '' || available(k)).slice(-n);
+  const ok = list.filter(k => envKey(k) === '' || available(k)).slice(-n);
   return ok.length ? ok : list.slice(-1);
 }
 
@@ -70,14 +70,14 @@ export function usedIn(chat) {
 // Whether environment b reaches more of the network than a: none < limited < open; between two limited ones, b reaches
 // more when it allows a host, or the package registries, that a does not. Takes { net, hosts, registries } as the page
 // keeps them; without a net it is none, as the page and the server read it. A host is read as the runner reads it
-// (runner/lib/hosts.js): "*.example.com" is every name under example.com, and without a port it is ports 443 and 80.
+// (runner/lib/hosts.js parseRule): any entry as its text, "*.example.com" as every name under example.com, and without
+// a port as ports 443 and 80. A list with an entry the runner refuses never runs: the runner refuses the environment.
 // Where it cannot tell (a registry host that one lists by name and the other through the registries), it says more:
 // the question that follows is then asked once too often, never once too few.
 const NETS = ['none', 'limited', 'open'];
 const netOf = e => Math.max(0, NETS.indexOf(e && e.net));
 function ruleOf(raw) {
-  if (typeof raw !== 'string') return null;
-  let s = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), port = 0;
+  let s = String(raw == null ? '' : raw).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), port = 0;
   const pm = /:(\d{1,5})$/.exec(s);
   if (pm) { port = +pm[1]; s = s.slice(0, pm.index); }
   s = s.replace(/\.$/, '');
