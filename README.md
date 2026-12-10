@@ -480,6 +480,17 @@ checks the layers of the page (see [The code](#the-code)) and the modules of the
 request formats, merging what two devices changed, encryption, search in a chat.
 
 ```bash
+node --test "test/unit/sync-sim/**/*.test.mjs"
+bash test/unit/sync-sim/mutants.sh
+```
+
+runs the prototypes of two sync designs (`test/unit/sync-sim/a` and `c`): random histories of three devices and a
+server (`SIM_SEEDS=60000` for more than the 300 it runs by default), the scenarios and the rules tests, and the
+probes that found holes in them. Each probe shows its hole in the prototype, and has a safe twin that waits (todo)
+for the page's own sync rules. `mutants.sh` breaks one rule at a time in a copy outside the checkout and says which
+test notices; run it by hand after a change to the rules.
+
+```bash
 node --test api/test/unit/*.test.js api/test/api.test.js
 ```
 
