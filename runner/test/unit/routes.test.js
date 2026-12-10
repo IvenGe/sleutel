@@ -59,6 +59,23 @@ test('/stop for one sandbox, one environment or everything goes to the part that
   assert.deepEqual(r.asked, [['stop', all], ['stop', one], ['stop', env], ['stop', nothing]]);
 });
 
+test('a stop with a session that is not one is refused and removes nothing', async () => {
+  const r = setup();
+  for (const session of ['x', '../etc', 5, '', 12345, ['chat-1'], { id: 'chat-1' }, 'chat 1', 'chat-1:alpha', 'x'.repeat(65)]) {
+    assert.deepEqual(await r.answer('/stop', { owner: ANN, session }), ['json', 400, { error: 'session' }], JSON.stringify(session));
+    assert.deepEqual(await r.answer('/stop', { owner: ANN, session, env: 'alpha', wipe: true }), ['json', 400, { error: 'session' }], 'also with an environment: ' + JSON.stringify(session));
+  }
+  assert.deepEqual(await r.answer('/stop', { owner: ANN, box: BOX, session: '../etc' }), ['json', 400, { error: 'session' }], 'also next to the name of a sandbox');
+  assert.deepEqual(await r.answer('/stop', { owner: ANN, box: 'nonsense', session: '../etc' }), ['json', 400, { error: 'box' }], 'the sandbox is still looked at first');
+  assert.deepEqual(r.asked, [], 'nothing was stopped');
+});
+
+test('a stop for a chat goes to the part that removes sandboxes with the chat', async () => {
+  const r = setup(), chat = { owner: ANN, session: 'chat-1' }, inEnv = { owner: ANN, session: 'chat_0001-x', env: 'alpha', wipe: true }, none = { owner: ANN, session: null, box: BOX };
+  for (const b of [chat, inEnv, none]) assert.deepEqual(await r.answer('/stop', b), ['json', 200, { from: 'stop' }]);
+  assert.deepEqual(r.asked, [['stop', chat], ['stop', inEnv], ['stop', none]]);
+});
+
 test('/file lets the part that reads the file send it', async () => {
   const r = setup(), b = { owner: ANN, box: BOX, path: 'plot.png' };
   assert.deepEqual(await r.answer('/file', b), ['download', 21, 'the bytes of the file']);

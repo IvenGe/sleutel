@@ -151,11 +151,15 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     }
     await boot(name, spec);
   }
-  // Removes sandboxes of a user: one (box), those of one environment (env), or all. Workspaces of shared
-  // environments are only removed with wipe. What the user removed herself has nothing to tell her chats: a note
-  // about why one of these sandboxes was replaced before goes with it.
-  async function stop({ owner, box, env, wipe }) {
-    const want = (name, labels) => box ? name === box : env ? (labels || {})['sleutel.env'] === env : true, done = new Set();
+  // Removes sandboxes of a user: one (box), those of one environment (env), those of one chat (session, and with env
+  // only that chat's one in that environment), or all. Workspaces of shared environments are only removed with wipe,
+  // and never for a chat: they belong to all chats. What the user removed herself has nothing to tell her chats: a
+  // note about why one of these sandboxes was replaced before goes with it.
+  async function stop({ owner, box, env, session, wipe }) {
+    // No label names the chat: a sandbox or a workspace is the chat's when its name is the one the chat would give it in
+    // its environment, which also holds for every one made before stopping by chat was there.
+    const ofChat = (name, L) => { const id = L['sleutel.env'] || 'default'; return L['sleutel.scope'] !== 'shared' && (!env || id === env) && name === boxName(owner, { id, scope: 'chat' }, session); };
+    const want = (name, labels) => box ? name === box : session ? ofChat(name, labels || {}) : env ? (labels || {})['sleutel.env'] === env : true, done = new Set();
     for (const c of await list(owner)) if (want(nameOf(c), c.Labels)) { await removeBox(nameOf(c), { scope: c.Labels['sleutel.scope'], wipe: !!wipe }); done.add(nameOf(c)); }
     for (const v of await volumes(owner)) {
       const n = volBox(v);

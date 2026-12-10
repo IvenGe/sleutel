@@ -2,7 +2,8 @@
 // What can be asked of the runner, as a table: one entry per route. An entry checks what the request says, as far
 // as the part behind it does not do that itself, and hands it to that part. Something new to ask for is a new entry.
 //   /status  what this server offers, and the sandboxes and workspaces of a user
-//   /stop    removes sandboxes of a user: one (box), those of one environment (env), or all
+//   /stop    removes sandboxes of a user: one (box), those of one environment (env), those of one chat (session; with
+//            env, that chat's one in that environment), or all
 //   /file    one file that a command left in /workspace/out
 //   /log     what the setup and start scripts of a sandbox wrote
 //   /run     runs a command in the sandbox of a chat, one command at a time per sandbox
@@ -29,6 +30,8 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
     ['/stop', async (b, answer) => {
       if (b.box != null && !BOX.test(b.box)) return answer.json(400, { error: 'box' });
       if (b.env != null && !ENV_ID.test(b.env)) return answer.json(400, { error: 'env' });
+      // A chat that is named must be one: a stop meant for one chat must never become a stop of everything.
+      if (b.session != null && (typeof b.session !== 'string' || !SESSION.test(b.session))) return answer.json(400, { error: 'session' });
       return answer.json(200, await stop(b));
     }],
     ['/file', async (b, answer) => {

@@ -103,7 +103,7 @@ test('with a Docker that answers, the whole runner reports what the server offer
   assert.equal(code, 200, JSON.stringify(status));
   assert.match(status.images[0].print, /^[0-9a-f]{32}$/);
   assert.deepEqual(status, { ok: true, images: [{ key: 'base', print: status.images[0].print, title: 'Python and friends', about: '', hint: '' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'],
-    sandboxes: [], features: ['workdir', 'usage', 'stop', 'packages'],
+    sandboxes: [], features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'],
     limits: { memMb: 4000, cpus: 2, pids: 512, diskMb: 10240, userDiskMb: 30720, workspaces: 2, idleMin: 720, perUser: 3, commandSec: 600, jobMin: 120, setupMin: 30, packages: 40, buildMin: 20 },
     defaults: { memMb: 768, cpus: 1, pids: 256, diskMb: 2048, idleMin: 30 } });
   assert.deepEqual(asked, ['GET /version', 'GET /images/sleutel-sandbox/json', 'GET /images/json', 'GET /info', 'GET /containers/json', 'GET /volumes']);

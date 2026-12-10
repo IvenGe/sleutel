@@ -31,7 +31,7 @@ test('what a server offers, its limits and its defaults', async () => {
     ok: true,
     images: [{ key: 'base', print: 'p-base', title: 'Base', about: 'Python and Node.', hint: '' }, { key: 'dev', print: 'p-dev', title: 'Development', about: 'Compilers.', hint: 'Use make.' }],
     nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], sandboxes: [],
-    features: ['workdir', 'usage', 'stop', 'packages'],
+    features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'],
     limits: { memMb: 4096, cpus: 2, pids: 1024, diskMb: 10240, userDiskMb: 30720, workspaces: 8, idleMin: 720, perUser: 3, commandSec: 600, jobMin: 120, setupMin: 30, packages: 40, buildMin: 20 },
     defaults: { memMb: 768, cpus: 1, pids: 256, diskMb: 2048, idleMin: 60 },
   });
@@ -52,8 +52,16 @@ test('only the kinds of network and storage that the server can give right now a
 });
 
 test('extra packages are only a feature when the server keeps images for them', async () => {
-  assert.deepEqual((await setup({ MAX_BUILT: 0 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop']);
-  assert.deepEqual((await setup({ MAX_BUILT: 1 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop', 'packages']);
+  assert.deepEqual((await setup({ MAX_BUILT: 0 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop', 'stop-chat']);
+  assert.deepEqual((await setup({ MAX_BUILT: 1 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop', 'stop-chat', 'packages']);
+});
+
+test('the status offers stop by chat', async () => {
+  for (const MAX_BUILT of [0, 12]) {
+    const f = (await setup({ MAX_BUILT }).status({ owner: ANN })).features;
+    assert.ok(f.includes('stop-chat'), 'a page may ask to stop the sandboxes of one chat: ' + f);
+    assert.equal(f.indexOf('stop-chat'), f.indexOf('stop') + 1, 'right after stop');
+  }
 });
 
 test('the defaults are never more than the limits', async () => {
