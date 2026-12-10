@@ -42,7 +42,9 @@ export function setLockFiles(read, keep) { lockFiles = { read, keep }; }
 const ON = 'On: chats, projects, keys and passwords are encrypted with your passphrase.';
 const LOCKED = 'Locked: type your passphrase to unlock Sleutel.';
 const offText = () => `Off: chats, projects and keys are stored readable on this device${synced() ? ' and on your Sleutel server' : ''}.`;
-const turnOffText = () => `Stores chats, projects and keys readable again. Saved passwords are deleted${synced() ? ' on all your devices' : ''}.`;
+// Turned off, what encryption sealed is stored readable: the connectors with their tokens and the memory too (core/secrets.js).
+const turnOffText = () => 'Stores chats, projects, keys, connectors and memory readable again. '
+  + `Saved passwords are deleted${synced() ? ' on all your devices' : ''}.`;
 // Each button looks at the lock again when it is clicked: a row left over from before the lock changed (here or on
 // another device) does nothing but show the lock as it is. Lock now without a lock would empty this device, and its next
 // push would empty the server.
@@ -154,8 +156,8 @@ async function turnLockOff() {
   const lock = S.lock, n = itemCount(), server = synced(), all = server ? ' on all your devices' : '';
   const gone = !n ? '' : n === 1 ? `Your saved password is deleted${all}, because it is only kept encrypted. Export it first if you want a copy. `
     : `Your ${n} saved passwords are deleted${all}, because they are only kept encrypted. Export them first if you want a copy. `;
-  const text = gone + (server ? 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.'
-    : 'Your chats, projects and keys will be stored readable again on this device.');
+  const text = gone + (server ? 'Your chats, projects, keys, connectors and memory will be stored readable again, on this device and on your Sleutel server.'
+    : 'Your chats, projects, keys, connectors and memory will be stored readable again on this device.');
   const answer = await confirmDialog('Turn encryption off?', text, n ? 'Delete passwords and turn off' : 'Turn off',
     { danger: true, alt: n ? 'Export first' : undefined });
   if (answer === 'alt') { openSettingsAt('vaultExport'); return; }

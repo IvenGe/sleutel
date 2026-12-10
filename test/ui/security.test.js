@@ -164,12 +164,13 @@ test('Turn encryption off names the server and asks with a red button', async ()
   assert.deepEqual(await rows(ui), [
     ['Encryption', 'On: chats, projects, keys and passwords are encrypted with your passphrase.', ['Change passphrase']],
     ['Lock now', 'Sleutel locks until your passphrase is typed again.', ['Lock now']],
-    ['Turn encryption off', 'Stores chats, projects and keys readable again. Saved passwords are deleted on all your devices.', ['Turn encryption off (red)']],
+    ['Turn encryption off', 'Stores chats, projects, keys, connectors and memory readable again. Saved passwords are deleted on all your devices.', ['Turn encryption off (red)']],
   ]);
   assert.equal(await shows(ui, 'idleLock'), true, 'Locking shows once encryption is on');
-  // Without saved passwords the question is about the chats, projects and keys, which the server gets readable again.
+  // Without saved passwords the question is about the chats, projects, keys, connectors and memory, which the server gets
+  // readable again.
   await press(ui, 'Turn encryption off');
-  const offQuestion = { title: 'Turn encryption off?', text: 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.',
+  const offQuestion = { title: 'Turn encryption off?', text: 'Your chats, projects, keys, connectors and memory will be stored readable again, on this device and on your Sleutel server.',
     yes: 'Turn off', red: true, alt: null, focus: 'cfNo' };
   assert.deepEqual(await question(ui), offQuestion);
   await ui.page.keyboard.press('Escape');
@@ -187,9 +188,9 @@ test('Turn encryption off names the server and asks with a red button', async ()
   await security(o);
   assert.deepEqual(await rows(o), [['Encryption', 'Off: chats, projects and keys are stored readable on this device.', ['Encrypt with a passphrase (primary)']]]);
   await encrypt(o);
-  assert.deepEqual((await rows(o))[2], ['Turn encryption off', 'Stores chats, projects and keys readable again. Saved passwords are deleted.', ['Turn encryption off (red)']]);
+  assert.deepEqual((await rows(o))[2], ['Turn encryption off', 'Stores chats, projects, keys, connectors and memory readable again. Saved passwords are deleted.', ['Turn encryption off (red)']]);
   await press(o, 'Turn encryption off');
-  assert.deepEqual(await question(o), { ...offQuestion, text: 'Your chats, projects and keys will be stored readable again on this device.' });
+  assert.deepEqual(await question(o), { ...offQuestion, text: 'Your chats, projects, keys, connectors and memory will be stored readable again on this device.' });
   await o.page.click('#cfNo');
   await closeSettings(o);
 });
@@ -200,7 +201,7 @@ test('with saved passwords it names their count on all devices and offers Export
   await put(ui, { kind: 'note', name: 'Door code', note: MARK + '-note-door' });
   await press(ui, 'Turn encryption off');
   const more = { title: 'Turn encryption off?', text: 'Your 2 saved passwords are deleted on all your devices, because they are only kept encrypted. Export them first if you want a copy. '
-    + 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.', yes: 'Delete passwords and turn off', red: true, alt: 'Export first', focus: 'cfNo' };
+    + 'Your chats, projects, keys, connectors and memory will be stored readable again, on this device and on your Sleutel server.', yes: 'Delete passwords and turn off', red: true, alt: 'Export first', focus: 'cfNo' };
   assert.deepEqual(await question(ui), more);
   // Export first closes the question and deletes nothing; Settings goes to the export of the saved passwords.
   await ui.page.click('#cfAlt');
@@ -213,7 +214,7 @@ test('with saved passwords it names their count on all devices and offers Export
   await ui.sl(async () => { const P = await import('/app/core/passwords.js'); P.dropItem(P.listItems().find(x => x.name === 'Door code').id); });
   await security(ui); await press(ui, 'Turn encryption off');
   assert.deepEqual(await question(ui), { ...more, text: 'Your saved password is deleted on all your devices, because it is only kept encrypted. Export it first if you want a copy. '
-    + 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.' });
+    + 'Your chats, projects, keys, connectors and memory will be stored readable again, on this device and on your Sleutel server.' });
   // Turned off: the password is gone here, from the browser's storage and from the settings on the server.
   await ui.page.click('#cfYes');
   await ui.page.waitForFunction(() => !window.__sl.S.lock);
