@@ -58,8 +58,8 @@ test('a new browser stores its settings with their keys in the same order as bef
 const PLUS_TOP = ['{clip} Add files or photos [Ctrl+U]', '{camera} Take a screenshot', '{spark} Create · Diagrams, presentations, images, charts and more [>]',
   '{slashIco} Prompts and commands · Use one, or type / in the box [>]'];
 const PLUS_END = ['#  ', '{gear} Settings · Models and keys, memory, appearance, privacy'];
-// A line that opens a menu has its arrow and says so (aria-haspopup); Multi-agent and Computer still pass a blank right
-// text of their own, which the arrow follows.
+// A line that opens a menu has its arrow and says so (aria-haspopup), and the line of Settings says that it opens a
+// dialog.
 test('the + menu: its lines, group by group, before anything is switched on', async () => {
   assert.deepEqual(await plusMenu(), [...PLUS_TOP,
     '# Project',
@@ -71,10 +71,10 @@ test('the + menu: its lines, group by group, before anything is switched on', as
     '# Tools',
     '{skill} Skills [>]',
     '{plug} Connectors [>]',
-    '{terminal} Computer · Sleutel runs commands in an isolated Linux sandbox [ >]',
+    '{terminal} Computer · Sleutel runs commands in an isolated Linux sandbox [>]',
     '# Modes',
     '{list} Work plan · Big tasks are split into steps and done one by one [>]',
-    '{agents} Multi-agent · Several agents discuss, then one answer [ >]',
+    '{agents} Multi-agent · Several agents discuss, then one answer [>]',
     '{cols} Compare models · Other models answer the same question, under the reply [>]',
     '{leaf} Save tokens · Your local model answers first [>]',
     '{shield} Privacy mask · Cloud models see ⟦NAME-1⟧ instead of real names [>]',
@@ -83,7 +83,7 @@ test('the + menu: its lines, group by group, before anything is switched on', as
   const kinds = await page.evaluate(() => [...document.querySelectorAll('.menu [role^="menuitem"]')].map(b => `${b.getAttribute('role')}${b.hasAttribute('aria-haspopup') ? ' ' + b.getAttribute('aria-haspopup') : ''}`));
   await closeAll();
   assert.deepEqual(kinds, ['menuitem', 'menuitem', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitemcheckbox', 'menuitemcheckbox', 'menuitemcheckbox',
-    'menuitem menu', 'menuitem menu', 'menuitem', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem']);
+    'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem menu', 'menuitem dialog']);
 });
 
 test('a browser that cannot share its screen has no screenshot line in the + menu', async () => {

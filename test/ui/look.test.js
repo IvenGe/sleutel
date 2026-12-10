@@ -1,8 +1,8 @@
 'use strict';
 // How Sleutel looks: Settings › Appearance with its Accessibility rows (theme, contrast, motion, popups, the scroll on
 // send), the selected and hovered rows of the light theme, small texts that can be read, General › Replies and This
-// app, the toast above whatever is open, and the question before a step that cannot be undone (ui/toast.js). With a
-// Sleutel of its own (see lib.js):
+// app, the toast above whatever is open, the question before a step that cannot be undone (ui/toast.js), and the ring
+// that shows where the keyboard is in a menu and on a toast. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/look.test.js
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -35,9 +35,27 @@ const attr = (name, p = page) => p.evaluate(n => document.documentElement.getAtt
 const barColour = (p = page) => p.evaluate(() => document.querySelector('meta[name=theme-color]').content);
 // A colour as the page draws it (a token resolves to rgb(...)).
 const drawn = (value, p = page) => p.evaluate(v => { const i = document.createElement('i'); i.style.color = v; document.body.appendChild(i); const c = getComputedStyle(i).color; i.remove(); return c; }, value);
+// The contrast of two colours as the page draws them (rgb(...)), by the sums of WCAG 2.
+function contrast(a, b) {
+  const lin = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const lum = s => { const [r, g, bl] = /rgba?\(([^)]+)\)/.exec(s)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl); };
+  const x = lum(a), y = lum(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
 // A choice of a group of choices in Settings (group: the id of the group, name: the choice).
 const choose = (group, name, p = page) => p.locator('#' + group).getByRole('radio', { name, exact: true }).click();
 const focused = (p = page) => p.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
+// What a screen reader gets for the element a selector finds: its role, its name and its description, from the
+// accessibility tree of the browser.
+async function heard(selector, p = page) {
+  const cdp = await p.context().newCDPSession(p);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const [n] = (await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false })).nodes;
+    return { role: n.role ? n.role.value : '', name: n.name ? n.name.value : '', description: n.description ? n.description.value : '' };
+  } finally { await cdp.detach().catch(() => {}); }
+}
 // The toast of ui/toast.js, shown from the page.
 const toast = (text, p = page) => p.evaluate(async t => (await import('/app/ui/toast.js')).toast(t), text);
 // Where the toast is and whether it is seen: its box, what holds it, and whether the element at its centre is the
@@ -370,6 +388,48 @@ test('Popups: Stay until closed keeps a toast with a close button', async () => 
   await sleep(1100); assert.equal((await toastSeen()).on, false, 'and gone after 4.5 s');
 });
 
+// The close button of a toast that stays is reached with Tab. The toast has the colours of the page the other way
+// round, so the accent ring of the focus is faint on it (1.8:1 in the dark theme): its ring reaches 3:1 on the toast.
+test('the close button of a toast that stays has a ring that can be seen on the toast, in both themes', async () => {
+  await chatOpen(ui);
+  const ring = () => page.evaluate(() => {
+    const x = document.activeElement, s = getComputedStyle(x);
+    return { visible: x.matches('.toast-x:focus-visible'), style: s.outlineStyle, width: s.outlineWidth, colour: s.outlineColor, toast: getComputedStyle(x.closest('.toast')).backgroundColor };
+  });
+  try {
+    for (const theme of ['Dark', 'Light']) {
+      await openPage('look'); await choose('lookTheme', theme); await page.selectOption('#lookPopups', 'stay'); await closeDialogs();
+      await page.focus('#input');
+      await toast('Link copied');
+      for (let i = 0; i < 30 && !(await page.evaluate(() => document.activeElement.matches('.toast-x'))); i++) await page.keyboard.press('Tab');
+      const r = await ring();
+      assert.deepEqual([r.visible, r.style, r.width], [true, 'solid', '2px'], `${theme}: ${JSON.stringify(r)}`);
+      assert.ok(contrast(r.colour, r.toast) >= 3, `${theme}: the ring ${r.colour} on the toast ${r.toast} is ${contrast(r.colour, r.toast).toFixed(2)}:1`);
+      await page.keyboard.press('Enter');
+      assert.equal((await toastSeen()).on, false);
+    }
+  } finally { await openPage('look'); await page.selectOption('#lookPopups', 'auto'); await choose('lookTheme', 'Dark'); await closeDialogs(); }
+});
+
+// A toast that comes while the close button of the one before has the focus takes its place with a close button of its
+// own: the focus goes there, not to the top of the page, and Enter closes the new one and gives the focus back to where
+// it was before the first toast.
+test('a new toast that stays keeps the focus on its close button when the one before had it', async () => {
+  await chatOpen(ui);
+  try {
+    await openPage('look'); await page.selectOption('#lookPopups', 'stay'); await closeDialogs();
+    await page.focus('#input');
+    await toast('Link copied');
+    await page.getByRole('button', { name: 'Close message' }).focus();
+    await toast('Saved to memory');
+    assert.deepEqual(await page.evaluate(() => { const a = document.activeElement, t = a.closest('#toast'); return [a.getAttribute('aria-label'), t ? t.textContent : null]; }),
+      ['Close message', 'Saved to memory']);
+    await page.keyboard.press('Enter');
+    assert.equal((await toastSeen()).on, false);
+    assert.equal(await focused(), 'input');
+  } finally { await openPage('look'); await page.selectOption('#lookPopups', 'auto'); await closeDialogs(); }
+});
+
 test('Scroll to the bottom on send: off keeps the place in the chat', async () => {
   // A chat longer than the screen.
   await page.click('#newChat');
@@ -550,6 +610,20 @@ test('confirmDialog: danger makes the button red, alt resolves alt, Esc resolves
   assert.equal(await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent), title);
 });
 
+// The focus starts on Cancel, so a screen reader reads the question as the focus enters it: its title and, as its
+// description, the text that says what goes and what stays. Without that text the person hears only 'Delete this task?'.
+test('the question is read out whole: its title names it and its text describes it', async () => {
+  const text = '“Morning check” and what it should do are removed from the server. The chat with its results stays.';
+  await page.focus('#input');
+  const answer = page.evaluate(t => import('/app/ui/toast.js').then(m => m.confirmDialog('Delete this task?', t, 'Delete task')), text);
+  await page.waitForFunction(() => document.getElementById('confirm').open);
+  assert.deepEqual(await heard('#confirm'), { role: 'dialog', name: 'Delete this task?', description: text });
+  assert.equal(await focused(), 'cfNo');
+  await page.keyboard.press('Escape');
+  assert.equal(await answer, false);
+  assert.equal(await focused(), 'input');
+});
+
 test('on a phone an open Settings page shows its name once, and keyboard hints are left out', async () => {
   if (!phone) phone = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
   const p = phone.page;
@@ -588,6 +662,27 @@ test('a menu that scrolls fades into its own background', async () => {
     assert.ok(fade.bg.includes(fade.surface), `the fade ends in the menu's own colour (${fade.bg})`);
     await page.keyboard.press('Escape');
   } finally { await page.setViewportSize(COMPUTER); }
+});
+
+// The fill of the line the keyboard is on is 1.2:1 against the menu, the same as the line under the pointer: too faint
+// to see which line Enter runs (a Delete, say). That line has a ring of 3:1 against the fill and the menu, in both themes.
+test('the line of a menu that the keyboard is on has a ring that can be seen, in both themes', async () => {
+  const ring = () => page.evaluate(() => {
+    const a = document.activeElement, s = getComputedStyle(a);
+    return { visible: a.matches('.menu button:focus-visible'), style: s.outlineStyle, width: s.outlineWidth, colour: s.outlineColor, fill: s.backgroundColor,
+      menu: getComputedStyle(a.closest('.menu')).backgroundColor };
+  });
+  try {
+    for (const theme of ['Dark', 'Light']) {
+      await openPage('look'); await choose('lookTheme', theme); await closeDialogs();
+      await page.focus('#attach'); await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+      await page.keyboard.press('ArrowDown');
+      const r = await ring();
+      assert.deepEqual([r.visible, r.style, r.width], [true, 'solid', '2px'], `${theme}: ${JSON.stringify(r)}`);
+      for (const ground of [r.fill, r.menu]) assert.ok(contrast(r.colour, ground) >= 3, `${theme}: the ring ${r.colour} on ${ground} is ${contrast(r.colour, ground).toFixed(2)}:1`);
+      await page.keyboard.press('Escape'); await page.waitForSelector('.menu', { state: 'detached' });
+    }
+  } finally { await openPage('look'); await choose('lookTheme', 'Dark'); await closeDialogs(); }
 });
 
 test('on a phone a toast leaves the head of Settings free: Back, the name of the page and Close are seen and can be tapped', async () => {

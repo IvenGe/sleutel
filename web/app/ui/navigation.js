@@ -5,13 +5,21 @@ import { current, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { setSide } from './theme.js';
 import { toBottom } from './thread.js';
+import { closeMenu } from './menu.js';
 
 // What is open right now: the chat, and the project it is in. Without a chat that is the project the next chat goes to.
 // The + menu, the pills and the / commands hand this to the features, so that those need not work it out themselves.
 export function nowOpen() { const chat = current(); return { chat, project: projectById(chat ? chat.projectId : app.draftProject || app.filterProject) }; }
 
-export function openChat(id) { const oc = app.chats.find(x => x.id === id); if (oc && oc.unread) { delete oc.unread; saveChats(); } app.currentId = id; app.draftProject = null; app.pendingFiles = []; renderAll(); toBottom(); $('input').focus(); }
-export function newChat() { app.currentId = null; app.draftProject = null; app.pendingFiles = []; app.privateNext = false; renderAll(); $('input').focus(); if (isSmall()) setSide(true); }
+// A menu that is open acts on the chat that was open (the + menu, a pill's menu): it closes when another one is opened.
+export function openChat(id) {
+  closeMenu(); const oc = app.chats.find(x => x.id === id); if (oc && oc.unread) { delete oc.unread; saveChats(); }
+  app.currentId = id; app.draftProject = null; app.pendingFiles = []; renderAll(); toBottom(); $('input').focus();
+}
+export function newChat() {
+  closeMenu(); app.currentId = null; app.draftProject = null; app.pendingFiles = []; app.privateNext = false;
+  renderAll(); $('input').focus(); if (isSmall()) setSide(true);
+}
 export const newCommand = { name: 'new', note: 'start a new chat', run: () => newChat() };
 
 // Every part of the screen that shows the open chat has a painter. main.js hands them over, in the order they run.

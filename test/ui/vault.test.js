@@ -376,6 +376,9 @@ test('Show in Passwords & keys from a Models & keys row opens the key\'s row', a
     return { page: document.querySelector('#setTabs .set-tab.is-on').id, focus: a.getAttribute('aria-label'), seen: r.top >= body.top && r.bottom <= body.bottom };
   });
   assert.deepEqual(at, { page: 'tab-vault', focus: 'Copy the OpenAI key', seen: true });
+  // The key's row is marked for a moment, not the whole section, and inside the list, which cuts off what stands out.
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#sec-vault .is-flash')].map(n => [n.id, getComputedStyle(n).outlineOffset])),
+    [['vault-key-openai', '-2px']]);
   await closeSettings();
 });
 

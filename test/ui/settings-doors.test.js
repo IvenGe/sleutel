@@ -165,6 +165,27 @@ test('on a phone the gear opens the page list, a door opens its page with the ba
   } finally { await phone.close(); }
 });
 
+// The button that was pressed stands on the page that is left, which is hidden: the focus goes where the rail puts it,
+// to the page that is shown, and not out of sight, where a screen reader says nothing of the new page.
+test('a button of At a glance shows its page with the focus on that page, as the rail does: its button on a computer, back on a phone', async () => {
+  for (const [id, how, tab] of [['glanceModels', 'Enter', 'models'], ['glanceStorage', 'Space', 'storage'], ['glanceTools', 'click', 'tools']]) {
+    await page.evaluate(() => window.__sl.openSettingsTab('general')); await page.waitForSelector('#' + id);
+    if (how === 'click') await page.click('#' + id); else { await page.focus('#' + id); await page.keyboard.press(how); }
+    await focusOn('tab-' + tab);
+    assert.equal((await where()).page, tab, id);
+    await closeSettings();
+  }
+  const phone = await open(app, { viewport: { width: 390, height: 844 } }), p = phone.page;
+  try {
+    await p.evaluate(() => window.__sl.openSettingsTab('general')); await p.waitForSelector('#glanceComputer');
+    await p.focus('#glanceComputer'); await p.keyboard.press('Enter');
+    await focusOn('setBack', p);
+    assert.equal(await p.textContent('#setTitle'), 'Computer');
+    await closeSettings(p);
+    assert.deepEqual(phone.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await phone.close(); }
+});
+
 test('after an environment edit or a task\'s Run, its rows repaint on their new page', async () => {
   // Environments: on Computer (it was Automation). An environment changed in code repaints its row through refreshPart,
   // as the features call it; a part on another page leaves the page as it is.

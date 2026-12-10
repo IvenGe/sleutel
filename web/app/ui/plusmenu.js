@@ -23,8 +23,9 @@ export function openPlusMenu() {
 
 // A pill opens the menu of its line here next to itself (ui/modes.js). While that menu, and the menus it leads to, are
 // open, pill is { find, why }: find gives the button of the pill as it is now (the pills are drawn again when something
-// is switched), and why is why the pill is greyed out, which its menu says at the top, where touch screens can read it.
-// A menu that closes without another one opening at the pill forgets it, and so does a pill that is gone.
+// is switched), and why gives why the pill is greyed out now, which its menu says at the top, where touch screens can
+// read it: a line of the menu, or a pull, may have taken the reason away. A menu that closes without another one opening
+// at the pill forgets it, and so does a pill that is gone.
 let pill = null;
 export function openPillMenu(find, why, run) {
   const from = pill = { find, why };
@@ -37,7 +38,8 @@ export function openPillMenu(find, why, run) {
 export function subMenu(items, opts = {}, back = openPlusMenu) {
   const from = pill, at = from && from.find(), again = from && !at ? running : null;
   if (!at) pill = null;
-  const why = at && from.why ? { intro: from.why + (opts.intro ? ' ' + opts.intro : '') } : {};
+  // The reason of a greyed-out pill comes first; a menu that gives the same reason itself says it once.
+  const reason = at ? from.why() : '', why = reason ? { intro: reason + (opts.intro && opts.intro !== reason ? ' ' + opts.intro : '') } : {};
   const onClose = () => {
     if (opts.onClose) opts.onClose();
     // A line that switches something closes the menu and opens it again at once; only a menu that stays closed forgets.
