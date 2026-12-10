@@ -181,7 +181,7 @@ test('today: an unlabelled upload is written into the record at once', async t =
   const r = await ok(p0(api).batch({ put: [c] }));
   assert.deepEqual(Object.keys(r), ['revs', 'now']); assert.equal(r.now, r.revs['chat-1']);
   assert.deepEqual(disk(api).chats['chat-1'], { rev: r.revs['chat-1'], data: c });
-  assert.deepEqual(disk(api).index, { chats: { 'chat-1': r.revs['chat-1'] }, deleted: {} });
+  const { rev: floor, ...index } = disk(api).index; assert.deepEqual(index, { chats: { 'chat-1': r.revs['chat-1'] }, deleted: {} }); assert.ok(floor <= r.revs['chat-1'], `${floor} <= ${r.revs['chat-1']}`);      // rev: the revision floor of the account's first request (3.2, since S1c)
   assert.deepEqual(disk(api).legacy, []);
 });
 

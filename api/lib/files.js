@@ -2,8 +2,16 @@
 // How records are kept on disk: one JSON file per record, readable by the server's own user only. A record is
 // written to a temporary file that then takes the place of the old one, so that stopping halfway never leaves
 // half a record. This is the only file that knows this; it does not know what a record means or where it belongs.
+// The synced records (SYNC-DESIGN 3.1) are written durably as well: the temporary file and the folder it is renamed
+// in are fsynced, so that what a change wrote is on the disk, in the order it was written, before the next step.
+// Their head is read without parsing their data (readHead), which is always their last key.
 const fs = require('fs');
 const path = require('path');
+const { kOf } = require('./sync-rules');
+
+// A folder whose fsync the file system does not offer (some network and virtual file systems, Windows): its writes
+// are as durable as that file system makes them. Any other failure of an fsync fails the write.
+const NO_FOLDER_SYNC = new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM', 'EBADF']);
 
 module.exports = function createFiles({ now, pid }) {
   // d: what to give when the file is not there or cannot be read as JSON.
@@ -18,5 +26,165 @@ module.exports = function createFiles({ now, pid }) {
   const remove = f => { try { fs.unlinkSync(f); } catch {} };                         // a file that is not there is fine
   const names = dir => { try { return fs.readdirSync(dir); } catch { return []; } };  // a folder that is not there holds nothing
   const modified = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };   // when a file or folder last changed; 0 when it is not there
-  return { readJson, writeJson, exists, remove, names, modified };
+
+  // ---- durable: what is written is on the disk before the call returns ----
+
+  function syncFolder(dir) {
+    let fd;
+    try { fd = fs.openSync(dir, 'r'); fs.fsyncSync(fd); }
+    catch (e) { if (!NO_FOLDER_SYNC.has(e.code)) throw e; }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  // Makes the folder of f (for the server alone) when it is not there, and puts every folder it made on the disk:
+  // the name of a new folder is kept in the folder above it.
+  function folderFor(f) {
+    const dir = path.dirname(f), made = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (made) for (let d = dir; ; d = path.dirname(d)) { syncFolder(path.dirname(d)); if (d === made || d === path.dirname(d)) break; }
+    return dir;
+  }
+  // A text as the whole of file f: written to a temporary file, fsynced, renamed into place, and the folder fsynced.
+  // A failure leaves the file as it was, and no temporary file.
+  function writeTextDurable(f, text) {
+    const dir = folderFor(f), tmp = `${f}.${pid}.${now()}.tmp`, buf = Buffer.from(text, 'utf8');
+    let fd;
+    try {
+      fd = fs.openSync(tmp, 'w', 0o600);
+      for (let at = 0; at < buf.length;) at += fs.writeSync(fd, buf, at, buf.length - at);
+      fs.fsyncSync(fd);
+      fs.closeSync(fd); fd = undefined;
+      fs.renameSync(tmp, f);
+    } catch (e) {
+      if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(tmp); } catch {}
+      throw e;
+    }
+    syncFolder(dir);
+  }
+  const writeJsonDurable = (f, v) => writeTextDurable(f, JSON.stringify(v));
+  // The text of a file; null when it is not there or cannot be read.
+  const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+  // Takes file f away and puts that on the disk; a file that is not there is fine.
+  function removeDurable(f) {
+    try { fs.unlinkSync(f); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+    syncFolder(path.dirname(f));
+  }
+  // Moves a file, also into a folder that is not there yet; both folders are put on the disk.
+  function rename(from, to) {
+    const dir = folderFor(to);
+    fs.renameSync(from, to);
+    syncFolder(dir);
+    if (path.dirname(from) !== dir) syncFolder(path.dirname(from));
+  }
+  // The bytes of a file; 0 when it is not there.
+  const size = f => { try { return fs.statSync(f).size; } catch { return 0; } };
+  // The head of the record in file f, with its data as text (see headOfText); null when it is not there or is no record.
+  const readHead = f => headOfText(readText(f));
+
+  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead };
 };
+
+// ---- the head of a record, read from its text ----
+// A record is {rev, by, wid, k, hist, shas, at, data}, with data the last key (3.1). Its head is read without parsing
+// its data, which can be tens of megabytes: the text is scanned for where each value of the record begins and ends,
+// the small values are parsed, and the data is handed back as the slice of the text it is (text), as the server
+// copies it into its answers. A record of today's format ({rev, data} or {rev, size, data}) reads with by 'p0:', wid
+// '', hist [], shas [], and k as kOf(data, '') says: for that the keys of the data are scanned, not parsed. A record
+// written by hand with data elsewhere than last reads the same way. Gives null for what is no record.
+
+const isSpace = c => c === 32 || c === 10 || c === 13 || c === 9;
+const skipSpace = (t, i) => { while (i < t.length && isSpace(t.charCodeAt(i))) i++; return i; };
+// Where the string that starts at t[i] (a quote) ends: just after its closing quote; -1 when it does not end.
+function stringEnd(t, i) {
+  for (let j = i + 1; ;) {
+    const q = t.indexOf('"', j);
+    if (q < 0) return -1;
+    let slashes = 0;
+    for (let k = q - 1; t.charCodeAt(k) === 92; k--) slashes++;
+    if (slashes % 2 === 0) return q + 1;
+    j = q + 1;
+  }
+}
+// Where the value that starts at t[i] ends; -1 when no value ends there. Inside an object or a list only the quotes
+// and the brackets are looked at, so a long text is passed over with indexOf.
+function valueEnd(t, i) {
+  const c = t.charCodeAt(i);
+  if (c === 34) return stringEnd(t, i);
+  if (c === 123 || c === 91) {
+    const marks = /["{}[\]]/g;
+    let depth = 0;
+    for (marks.lastIndex = i; ;) {
+      const m = marks.exec(t);
+      if (!m) return -1;
+      const d = m[0];
+      if (d === '"') { const e = stringEnd(t, m.index); if (e < 0) return -1; marks.lastIndex = e; }
+      else if (d === '{' || d === '[') depth++;
+      else if (--depth === 0) return m.index + 1;
+    }
+  }
+  let j = i;      // a number, true, false or null: up to the next comma, bracket or space
+  while (j < t.length) { const d = t.charCodeAt(j); if (d === 44 || d === 125 || d === 93 || isSpace(d)) break; j++; }
+  return j > i ? j : -1;
+}
+// The members of the object that starts at t[i] ('{'): [{key, start, end}] of each value, and where the object ends.
+function membersOf(t, i) {
+  const list = [];
+  let j = skipSpace(t, i + 1);
+  if (t.charCodeAt(j) === 125) return { list, end: j + 1 };
+  for (;;) {
+    if (t.charCodeAt(j) !== 34) return null;
+    const keyEnd = stringEnd(t, j);
+    if (keyEnd < 0) return null;
+    const key = JSON.parse(t.slice(j, keyEnd));
+    j = skipSpace(t, keyEnd);
+    if (t.charCodeAt(j) !== 58) return null;
+    const start = skipSpace(t, j + 1), end = valueEnd(t, start);
+    if (end < 0) return null;
+    list.push({ key, start, end });
+    j = skipSpace(t, end);
+    if (t.charCodeAt(j) === 44) { j = skipSpace(t, j + 1); continue; }
+    return t.charCodeAt(j) === 125 ? { list, end: j + 1 } : null;
+  }
+}
+// Is the JSON value t.slice(start, end) truthy, read without parsing a long one?
+function truthy(t, start, end) {
+  const c = t[start];
+  if (c === '"') return end - start > 2;
+  if (c === '{' || c === '[') return true;
+  return !!JSON.parse(t.slice(start, end));
+}
+// kOf(data, '') of the data that starts at t[start], from its keys enc and k.
+function kOfText(t, start) {
+  if (t[start] !== '{') return '';
+  const top = membersOf(t, start);
+  if (!top) return '';
+  const last = key => top.list.filter(m => m.key === key).pop();
+  const enc = last('enc'), k = last('k');
+  const data = { enc: !!enc && truthy(t, enc.start, enc.end) };
+  if (k && t[k.start] === '"') data.k = JSON.parse(t.slice(k.start, k.end));
+  return kOf(data, '');
+}
+function headOfText(text) {
+  if (typeof text !== 'string') return null;
+  const i = skipSpace(text, 0);
+  if (text.charCodeAt(i) !== 123) return null;
+  let top;
+  try { top = membersOf(text, i); } catch { return null; }
+  if (!top || skipSpace(text, top.end) !== text.length) return null;
+  const head = {};
+  let data = null;
+  try {
+    for (const m of top.list) {
+      if (m.key === 'data') data = m;
+      else if (m.key !== 'text' && m.key !== '__proto__') head[m.key] = JSON.parse(text.slice(m.start, m.end));
+    }
+  } catch { return null; }
+  if (!data) return null;
+  let k = head.k;
+  if (typeof k !== 'string') { try { k = kOfText(text, data.start); } catch { return null; } }
+  return {
+    ...head, by: typeof head.by === 'string' ? head.by : 'p0:', wid: typeof head.wid === 'string' ? head.wid : '', k,
+    hist: Array.isArray(head.hist) ? head.hist : [], shas: Array.isArray(head.shas) ? head.shas : [],
+    text: text.slice(data.start, data.end),
+  };
+}
+module.exports.headOfText = headOfText;

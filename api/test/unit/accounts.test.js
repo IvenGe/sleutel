@@ -26,7 +26,8 @@ test('the first time someone is seen, their folder gets a note of who, since whe
   const { accounts, files } = setup(), dir = folderOf('ann@example.com');
   accounts.open('ann@example.com');
   assert.deepEqual(files.disk.get(dir + '/meta.json'), { email: 'ann@example.com', createdAt: '2023-11-14T22:13:20.000Z', seenAt: '2023-11-14' });
-  assert.deepEqual([...files.disk.keys()], [dir + '/meta.json']);                              // and nothing else is made
+  assert.deepEqual([...files.disk.keys()], [dir + '/meta.json', dir + '/index.json']);         // and nothing else is made than the index of the first request (3.2: its revision floor)
+  assert.deepEqual(files.disk.get(dir + '/index.json'), { rev: 1700000000000, chats: {}, deleted: {} });
 });
 
 test('the day someone was seen last is kept, and written once a day at most', () => {
@@ -42,16 +43,17 @@ test('the day someone was seen last is kept, and written once a day at most', ()
 });
 
 // Makes every write fail, the way a full disk does; gives how often a write was tried.
-const fullDisk = files => { const tried = { n: 0 }; files.writeJson = () => { tried.n++; throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' }); }; return tried; };
+// (Every write: the plain ones and the durable ones of a change, as the repair at a first request.)
+const fullDisk = files => { const tried = { n: 0 }; files.writeJson = files.writeJsonDurable = files.writeTextDurable = () => { tried.n++; throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' }); }; return tried; };
 
 test('a visit whose day the disk refuses to keep is let in all the same; the failure is logged, and tried again the next day', () => {
   const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), dir = folderOf('ann@example.com'), write = files.writeJson;
   accounts.open('ann@example.com');                                                            // her first visit: the note is made
   const tried = fullDisk(files); clock.tick(DAY);                                              // the next day the disk is full
-  for (let k = 0; k < 3; k++) { const a = accounts.open('ann@example.com'); assert.equal(a.dir, dir); assert.deepEqual(a.idx, { chats: {}, deleted: {} }); }
+  for (let k = 0; k < 3; k++) { const a = accounts.open('ann@example.com'); assert.equal(a.dir, dir); assert.deepEqual(a.idx, { rev: 1700000000000, chats: {}, deleted: {} }); }
   assert.equal(tried.n, 1, 'a write that failed is not tried at every request'); assert.equal(logged.length, 1); assert.match(logged[0], /ENOSPC/);
   assert.equal(files.disk.get(dir + '/meta.json').seenAt, '2023-11-14');
-  files.writeJson = write; clock.tick(DAY); accounts.open('ann@example.com');                  // room again, a day later
+  files.writeJson = write; clock.tick(DAY); accounts.open('ann@example.com');                  // room again, a day later (the account was repaired on her first visit)
   assert.equal(files.disk.get(dir + '/meta.json').seenAt, '2023-11-16');
 });
 
@@ -60,14 +62,15 @@ test('a first visit is let in as well when the disk refuses the note of who it i
   fullDisk(files);
   const a = accounts.open('new@example.com');
   assert.equal(a.dir, folderOf('new@example.com')); assert.deepEqual(a.idx, { chats: {}, deleted: {} });
-  assert.equal(logged.length, 1); assert.equal(files.disk.size, 0);
+  assert.equal(logged.length, 2); assert.match(logged[0], /meta\.json[\s\S]*ENOSPC/); assert.match(logged[1], /repair[\s\S]*ENOSPC/);      // the note, and the index of the first request
+  assert.equal(files.disk.size, 0);
 });
 
 test('a folder from before the day was kept is read as it is: who and since when stay, the day comes with the next visit', () => {
   const { accounts, files } = setup(), dir = folderOf('old@example.com');
   files.disk.set(dir + '/meta.json', { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z' });
-  files.disk.set(dir + '/index.json', { chats: { 'chat-old': 5 }, deleted: {} });
-  assert.deepEqual(accounts.open('old@example.com').idx, { chats: { 'chat-old': 5 }, deleted: {} });
+  files.disk.set(dir + '/index.json', { chats: { 'chat-old': 5 }, deleted: {} }); files.disk.set(dir + '/chats/chat-old.json', { rev: 5, data: { id: 'chat-old' } });
+  assert.deepEqual(accounts.open('old@example.com').idx, { rev: 1700000000000, chats: { 'chat-old': 5 }, deleted: {} });      // as it is, with the revision floor of its first request
   assert.deepEqual(files.disk.get(dir + '/meta.json'), { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z', seenAt: '2023-11-14' });
 });
 
@@ -75,17 +78,17 @@ test('an account knows where its records are', () => {
   const { accounts } = setup(), a = accounts.open('ann@example.com');
   assert.equal(a.chatFile('chat-1'), a.dir + '/chats/chat-1.json');
   assert.equal(a.blob('settings'), a.dir + '/settings.json');
-  assert.deepEqual(a.idx, { chats: {}, deleted: {} });
+  assert.deepEqual(a.idx, { rev: 1700000000000, chats: {}, deleted: {} });
 });
 
 test('the index of chats is read when the account is opened and written when it is saved', () => {
   const { accounts, files } = setup(), a = accounts.open('ann@example.com');
   a.idx.chats['chat-1'] = 5; a.idx.deleted['chat-0'] = 4;
-  assert.equal(files.disk.has(a.dir + '/index.json'), false);      // nothing is written until it is saved
+  assert.deepEqual(files.disk.get(a.dir + '/index.json'), { rev: 1700000000000, chats: {}, deleted: {} });      // what the first request wrote; nothing more is written until it is saved
   a.saveIdx();
-  assert.deepEqual(files.disk.get(a.dir + '/index.json'), { chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
-  assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
-  assert.deepEqual(accounts.at(a.dir).idx, { chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
+  assert.deepEqual(files.disk.get(a.dir + '/index.json'), { rev: 1700000000000, chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: 1700000000000, chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
+  assert.deepEqual(accounts.at(a.dir).idx, { rev: 1700000000000, chats: { 'chat-1': 5 }, deleted: { 'chat-0': 4 } });
 });
 
 test('at() gives the account in a folder without making anything', () => {
@@ -166,4 +169,328 @@ test('settingsOf gives what the user saved in the app, and nothing when there is
   assert.deepEqual(accounts.settingsOf('/data/users/abc'), {});
   files.disk.set('/data/users/abc/settings.json', null);
   assert.deepEqual(accounts.settingsOf('/data/users/abc'), {});
+});
+
+/* ---------------- change: one step of an account, written durably and in order (SYNC-DESIGN 3.1, 3.2) ---------------- */
+// The steps of a change are written with the durable functions of the files (writeJsonDurable, writeTextDurable,
+// removeDurable); files.log of the fake files lists them in the order they were made.
+const fs = require('fs'), os = require('os'), path = require('path');
+const createFiles = require('../../lib/files');
+const { fakeChange, fakeAccount } = require('./fakes');
+const ANN = folderOf('ann@example.com'), T0 = 1700000000000;
+// A head as Release 1 writes it, data last.
+const headAt = (rev, data, more = {}) => ({ rev, by: 'p1:tab-a', wid: 'w' + rev, k: '', hist: [], shas: [], at: rev, ...more, data });
+const chatData = (id, text = 'hello') => ({ id, title: id, messages: [{ role: 'user', content: [{ type: 'text', text }] }] });
+const indexOf = (files, dir = ANN) => files.disk.get(dir + '/index.json');
+const indexWrites = (files, dir = ANN) => files.log.filter(e => e[0] === 'write' && e[1] === dir + '/index.json').length;
+// Every durable write fails, the way a full disk does; gives how often one was tried.
+const fullDurable = files => {
+  const tried = { n: 0 }, no = () => { tried.n++; throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  files.writeJsonDurable = no; files.writeTextDurable = no; files.removeDurable = no;
+  return tried;
+};
+
+test('change hands fn the index and io, and writes what fn asked for in this order: records, trash moves, proposals, the index', () => {
+  const { accounts, files, clock } = setup();
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-old': 5 }, deleted: {} });
+  files.disk.set(ANN + '/chats/chat-old.json', headAt(5, chatData('chat-old')));
+  files.disk.set(ANN + '/legacy/p-0001.json', { pid: 'p-0001', kind: 'del', id: 'chat-x', by: 'p0:0123456789ab', at: 1, k: '', sha: 'chat-x', size: 0 });
+  accounts.open('ann@example.com'); files.log.length = 0;
+  const proposal = { pid: 'p-0002', kind: 'chat', id: 'chat-y', by: 'p0:0123456789ab', at: clock.now(), k: '', sha: '0123456789abcdef', size: 2, data: {} };
+  const answer = accounts.change(ANN, (idx, io) => {
+    assert.deepEqual(idx, { rev: T0, chats: { 'chat-old': 5 }, deleted: {} });
+    io.writeProposal(proposal);                                                    // asked for in another order than they are made
+    io.moveToTrash({ name: 'chat-old@5', id: 'chat-old', rev: 5, at: clock.now(), by: 'p1:tab-b' });
+    io.removeProposal('p-0001');
+    io.write(io.chatFile('chat-new'), headAt(T0 + 1, chatData('chat-new')));
+    idx.rev = T0 + 2; idx.chats['chat-new'] = T0 + 1; delete idx.chats['chat-old']; idx.deleted['chat-old'] = T0 + 2;
+    return { revs: { 'chat-new': T0 + 1 } };
+  });
+  assert.deepEqual(answer, { revs: { 'chat-new': T0 + 1 } }, 'what fn gives is the answer');
+  assert.deepEqual(files.log, [
+    ['write', ANN + '/chats/chat-new.json'],
+    ['write', ANN + '/trash/chat-old@5.json'], ['remove', ANN + '/chats/chat-old.json'],
+    ['write', ANN + '/legacy/p-0002.json'], ['remove', ANN + '/legacy/p-0001.json'],
+    ['write', ANN + '/index.json'],
+  ]);
+  assert.deepEqual(files.disk.get(ANN + '/trash/chat-old@5.json'), { at: T0, by: 'p1:tab-b', rec: headAt(5, chatData('chat-old')) });
+  assert.deepEqual(files.disk.get(ANN + '/legacy/p-0002.json'), proposal);
+  assert.deepEqual(indexOf(files), { rev: T0 + 2, chats: { 'chat-new': T0 + 1 }, deleted: { 'chat-old': T0 + 2 } });
+  assert.deepEqual(accounts.at(ANN).idx, indexOf(files));
+});
+
+test('a change that asks for nothing writes nothing; one that only changes the index writes only the index, and one that leaves the index as it was does not write it', () => {
+  const { accounts, files } = setup();
+  accounts.open('ann@example.com'); files.log.length = 0;
+  assert.equal(accounts.change(ANN, idx => idx.chats['chat-1']), undefined);
+  assert.equal(accounts.change(ANN, (idx, io) => { io.readFile(ANN + '/tasks.json', null); return 'read only'; }), 'read only');
+  assert.deepEqual(files.log, []);
+  accounts.change(ANN, idx => { idx.oldSeen = T0; });
+  assert.deepEqual(files.log, [['write', ANN + '/index.json']]); assert.equal(indexOf(files).oldSeen, T0);
+  files.log.length = 0;
+  accounts.change(ANN, (idx, io) => { io.write(ANN + '/tasks.json', []); });
+  assert.deepEqual(files.log, [['write', ANN + '/tasks.json']], 'a record alone: one durable write, not two');
+  assert.equal(accounts.at(ANN).change(idx => idx.oldSeen), T0, 'an account gives its own change');
+});
+
+test('when fn throws, nothing is written: not the records, not the trash, not the proposals, not the index', () => {
+  const { accounts, files, clock } = setup();
+  files.disk.set(ANN + '/chats/chat-old.json', headAt(5, chatData('chat-old')));
+  accounts.open('ann@example.com'); files.log.length = 0;
+  const before = new Map(files.disk);
+  let kept;
+  assert.throws(() => accounts.change(ANN, (idx, io) => {
+    kept = io;
+    io.write(io.chatFile('chat-new'), headAt(T0 + 1, chatData('chat-new'))); io.moveToTrash({ name: 'chat-old@5', id: 'chat-old', rev: 5, at: clock.now(), by: 'x' });
+    io.writeProposal({ pid: 'p-0003', kind: 'del', id: 'chat-z' }); io.removeProposal('p-0001');
+    idx.rev = T0 + 9; idx.chats['chat-new'] = T0 + 1;
+    throw new Error('a rule said no');
+  }), /a rule said no/);
+  assert.deepEqual(files.log, []); assert.deepEqual(files.disk, before);
+  for (const use of [() => kept.write(kept.chatFile('late'), {}), () => kept.moveToTrash({ name: 'chat-old@5', id: 'chat-old' }), () => kept.writeProposal({ pid: 'p-0004' }), () => kept.removeProposal('p-0004')])
+    assert.throws(use, /after its change/, 'io is closed once its change is over');
+});
+
+test('fn is synchronous: an async fn, or one that gives a promise, is refused before anything is written', async () => {
+  const { accounts, files } = setup();
+  accounts.open('ann@example.com'); files.log.length = 0;
+  let ran = false;
+  assert.throws(() => accounts.change(ANN, async (idx, io) => { ran = true; io.write(io.chatFile('chat-1'), {}); }), TypeError);
+  assert.equal(ran, false, 'an async fn is not even called');
+  assert.throws(() => accounts.change(ANN, (idx, io) => { io.write(io.chatFile('chat-1'), headAt(1, {})); idx.rev = 1e15; return Promise.resolve('later'); }), /synchronous/);
+  assert.throws(() => accounts.change(ANN, () => Promise.reject(new Error('rejected later'))), /synchronous/);
+  assert.throws(() => accounts.change(ANN, () => ({ then() {} })), /synchronous/);
+  await new Promise(done => setImmediate(done));      // a promise that was refused rejects without an unhandled rejection
+  assert.deepEqual(files.log, []); assert.equal(indexOf(files).rev, T0);
+  assert.throws(() => accounts.change(ANN, 'not a function'), TypeError);
+});
+
+test('a change of an account inside a change of the same account is refused, so the outer one cannot write back an index read before the inner one', () => {
+  const { accounts, files } = setup(), bob = folderOf('bob@example.com');
+  accounts.open('ann@example.com'); accounts.open('bob@example.com'); files.log.length = 0;
+  assert.throws(() => accounts.change(ANN, idx => { idx.oldSeen = 1; accounts.change(ANN, inner => { inner.oldSeen = 2; }); }), /already/);
+  assert.deepEqual(files.log, [], 'neither the inner nor the outer change wrote');
+  assert.throws(() => accounts.change(ANN, () => accounts.at(ANN).change(() => {})), /already/, 'also through the account of at()');
+  // another account may be changed inside, and the account is free again once its change is over, also after a throw
+  accounts.change(ANN, idx => { idx.oldSeen = 3; accounts.change(bob, inner => { inner.oldSeen = 4; }); });
+  assert.equal(indexOf(files).oldSeen, 3); assert.equal(indexOf(files, bob).oldSeen, 4);
+  assert.throws(() => accounts.change(ANN, () => { throw new Error('no'); }), /no/);
+  accounts.change(ANN, idx => { idx.oldSeen = 5; }); assert.equal(indexOf(files).oldSeen, 5);
+  const fake = fakeFiles();
+  assert.throws(() => fakeChange(fake)(ANN, () => fakeChange(fake)(ANN, () => {})), /already/, 'fakeChange refuses it as well');
+  assert.throws(() => fakeAccount(fake).change(() => fakeAccount(fake).change(() => {})), /already/, 'also through two fake accounts on the same files');
+});
+
+test('io reads what is on disk, and refuses to write outside the account, its own index, or a name that leaves its folder', () => {
+  const { accounts, files } = setup();
+  files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  files.disk.set(ANN + '/tasks.json', { tasks: [] });
+  accounts.open('ann@example.com'); files.log.length = 0;
+  accounts.change(ANN, (idx, io) => {
+    assert.equal(io.dir, ANN); assert.equal(io.chatFile('chat-1'), ANN + '/chats/chat-1.json'); assert.equal(io.blob('settings'), ANN + '/settings.json');
+    assert.deepEqual(io.readFile(ANN + '/tasks.json', null), { tasks: [] }); assert.equal(io.readFile(ANN + '/none.json', 'nothing'), 'nothing');
+    assert.deepEqual(io.readHead(io.chatFile('chat-1')), { rev: 5, by: 'p0:', wid: '', k: '', hist: [], shas: [], text: JSON.stringify(chatData('chat-1')) });
+    assert.equal(io.readHead(io.chatFile('chat-none')), null);
+    assert.deepEqual(io.names('chats'), ['chat-1.json']); assert.deepEqual(io.names('trash'), []);
+    for (const f of ['/data/users/other/chats/x.json', ANN + '/../other/x.json', ANN + '/index.json', ANN, ANN + 'x/chats/c.json', 'chats/x.json'])
+      assert.throws(() => io.write(f, {}), TypeError, f);
+    for (const name of ['../x@1', 'a/b@1', '', '.hidden@1', 7]) assert.throws(() => io.moveToTrash({ name, id: 'chat-1', at: 1, by: 'x' }), TypeError, String(name));
+    assert.throws(() => io.moveToTrash({ name: 'chat-1@5', id: '../index', at: 1, by: 'x' }), TypeError);
+    for (const pid of ['../x', 'a/b', '', '.x', 7, undefined]) { assert.throws(() => io.writeProposal({ pid }), TypeError, String(pid)); assert.throws(() => io.removeProposal(pid), TypeError, String(pid)); }
+  });
+  assert.deepEqual(files.log, []);
+});
+
+test('a move to the trash keeps the record as it was with when and who; with drop it only takes the record away', () => {
+  const { accounts, files } = setup(), old = headAt(5, chatData('chat-1'), { hist: [[3, 'w3']] });
+  files.disk.set(ANN + '/chats/chat-1.json', old); files.disk.set(ANN + '/chats/chat-2.json', { rev: 6, data: chatData('chat-2') });
+  files.disk.set(ANN + '/trash/chat-2@6.json', { at: 2, by: 'p1:tab-first', rec: { rev: 6, data: chatData('chat-2') } });
+  accounts.open('ann@example.com'); files.log.length = 0;
+  accounts.change(ANN, (idx, io) => {
+    io.moveToTrash({ name: 'chat-1@5', id: 'chat-1', rev: 5, at: T0, by: 'p1:tab-b' });
+    io.moveToTrash({ name: 'chat-2@6', id: 'chat-2', rev: 6, at: T0, by: 'repair', drop: true });
+    io.moveToTrash({ name: 'chat-3@7', id: 'chat-3', rev: 7, at: T0, by: 'repair' });      // no file: nothing to move
+  });
+  assert.deepEqual(files.disk.get(ANN + '/trash/chat-1@5.json'), { at: T0, by: 'p1:tab-b', rec: old });
+  assert.deepEqual(files.disk.get(ANN + '/trash/chat-2@6.json'), { at: 2, by: 'p1:tab-first', rec: { rev: 6, data: chatData('chat-2') } }, 'the entry and who deleted it stay');
+  assert.equal(files.disk.has(ANN + '/chats/chat-1.json'), false); assert.equal(files.disk.has(ANN + '/chats/chat-2.json'), false);
+  assert.equal(files.disk.has(ANN + '/trash/chat-3@7.json'), false);
+});
+
+test('change on a real disk: the trash entry holds the record file text for text, and what change wrote is read back', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-change-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const clock = fakeClock(T0), files = createFiles({ now: clock.now, pid: 4242 }), accounts = createAccounts({ dir: root, files, now: clock.now });
+  const dir = accounts.open('ann@example.com').dir, file = path.join(dir, 'chats', 'chat-1.json');
+  const text = JSON.stringify(headAt(T0 + 1, { ...chatData('chat-1', 'a "quoted" } text'), enc: '' }));
+  accounts.change(dir, (idx, io) => { io.write(file, JSON.parse(text)); idx.rev = T0 + 1; idx.chats['chat-1'] = T0 + 1; });
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  accounts.change(dir, (idx, io) => {
+    assert.equal(io.readHead(file).text, JSON.stringify(JSON.parse(text).data));
+    io.moveToTrash({ name: 'chat-1@' + (T0 + 1), id: 'chat-1', rev: T0 + 1, at: T0 + 2, by: 'p1:tab-"b"' });
+    idx.rev = T0 + 2; delete idx.chats['chat-1']; idx.deleted['chat-1'] = T0 + 2;
+  });
+  assert.equal(fs.readFileSync(path.join(dir, 'trash', `chat-1@${T0 + 1}.json`), 'utf8'), `{"at":${T0 + 2},"by":"p1:tab-\\"b\\"","rec":${text}}`);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')), { rev: T0 + 2, chats: {}, deleted: { 'chat-1': T0 + 2 } });
+  for (const d of ['', 'chats', 'trash']) assert.equal(fs.statSync(path.join(dir, d)).mode & 0o777, 0o700, d);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'chats')), [], 'no temporary file stays behind');
+});
+
+/* ---------------- the repair at an account's first request (3.2 repairPlan, 7.6) ---------------- */
+
+test('the repair runs once per account and process, at its first request, whether it reads or writes; a new process repairs again', () => {
+  const { accounts, files, clock } = setup(), bob = folderOf('bob@example.com');
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  accounts.at(ANN); assert.equal(indexWrites(files), 0, 'at() alone reads, as the scheduler does');
+  accounts.open('ann@example.com');                                                              // her first request, a read (GET /sync)
+  assert.equal(indexWrites(files), 1); assert.deepEqual(indexOf(files), { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+  clock.tick(1000);
+  accounts.open('ann@example.com'); accounts.open('ann@example.com'); accounts.change(ANN, () => {});
+  assert.equal(indexWrites(files), 1, 'once per account and process');
+  // Bob's first request is a change (a task does at() and then change): the repair comes first, and fn sees it
+  files.disk.set(bob + '/chats/chat-b.json', { rev: 7, data: chatData('chat-b') });
+  const seen = accounts.change(bob, idx => ({ ...idx }));
+  assert.deepEqual(seen, { rev: T0 + 1000, chats: { 'chat-b': 7 }, deleted: {} }); assert.equal(indexWrites(files, bob), 1);
+  accounts.open('bob@example.com'); assert.equal(indexWrites(files, bob), 1);
+  // the next process of the server
+  clock.tick(1000);
+  const next = createAccounts({ dir: '/data/users', files, now: clock.now });
+  next.open('ann@example.com'); next.open('ann@example.com');
+  assert.equal(indexWrites(files), 2); assert.equal(indexOf(files).rev, T0 + 2000);
+});
+
+test('the floor: the first request lifts idx.rev above every revision on disk and to at least its clock; a new account starts with an index at that rev', () => {
+  const { accounts, files, clock } = setup(), bob = folderOf('bob@example.com'), cy = folderOf('cy@example.com');
+  accounts.open('new@example.com');
+  assert.deepEqual(indexOf(files, folderOf('new@example.com')), { rev: T0, chats: {}, deleted: {} });
+  // revisions on disk ahead of the clock (a clock that went back): the floor is the highest of them
+  files.disk.set(bob + '/index.json', { chats: { 'chat-1': T0 + 5000 }, deleted: { 'chat-0': T0 + 7000 } });
+  files.disk.set(bob + '/chats/chat-1.json', { rev: T0 + 5000, data: chatData('chat-1') });
+  files.disk.set(bob + '/settings.json', { rev: T0 + 9000, data: { theme: 'dark' } }); files.disk.set(bob + '/projects.json', headAt(T0 + 8000, []));
+  accounts.open('bob@example.com');
+  assert.deepEqual(indexOf(files, bob), { rev: T0 + 9000, chats: { 'chat-1': T0 + 5000 }, deleted: { 'chat-0': T0 + 7000 } });
+  // an index whose own counter is ahead keeps it; the rest of what it holds stays as it is
+  files.disk.set(cy + '/index.json', { rev: T0 + 20000, chats: {}, deleted: {}, p0: 'open', oldSeen: T0 - 5 });
+  clock.tick(10);
+  accounts.open('cy@example.com');
+  assert.deepEqual(indexOf(files, cy), { rev: T0 + 20000, chats: {}, deleted: {}, p0: 'open', oldSeen: T0 - 5 });
+  assert.equal(indexWrites(files, cy), 0, 'an index that needs nothing is not written again');
+});
+
+test('a crash between the record write and the index write leaves a folder that the next process repairs to the record\'s rev', () => {
+  const { accounts, files, clock } = setup(), logged = [];
+  accounts.open('ann@example.com');
+  const write = files.writeJsonDurable, crash = () => { throw Object.assign(new Error('the process stopped here'), { code: 'CRASH' }); };
+  files.writeJsonDurable = (f, v) => (f === ANN + '/index.json' ? crash() : write(f, v));
+  clock.tick(10);
+  assert.throws(() => accounts.change(ANN, (idx, io) => { idx.rev = T0 + 10; idx.chats['chat-1'] = T0 + 10; io.write(io.chatFile('chat-1'), headAt(T0 + 10, chatData('chat-1'))); }), /stopped here/);
+  files.writeJsonDurable = write;
+  assert.deepEqual(indexOf(files), { rev: T0, chats: {}, deleted: {} }, 'the record is written, the index is not');
+  assert.equal(files.disk.get(ANN + '/chats/chat-1.json').rev, T0 + 10);
+  clock.tick(10);
+  const next = createAccounts({ dir: '/data/users', files, now: clock.now, log: (...a) => logged.push(a.join(' ')) });
+  next.open('ann@example.com');
+  assert.deepEqual(indexOf(files), { rev: T0 + 20, chats: { 'chat-1': T0 + 10 }, deleted: {} });
+  assert.match(logged.join('\n'), /listed chat-1 at 1700000000010/);
+});
+
+test('a crash between the move to the trash and the index write: the next process finishes the delete', () => {
+  const { accounts, files, clock } = setup();
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': T0 - 50 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', headAt(T0 - 50, chatData('chat-1')));
+  accounts.open('ann@example.com');
+  const write = files.writeJsonDurable;
+  files.writeJsonDurable = (f, v) => { if (f === ANN + '/index.json') throw new Error('the process stopped here'); write(f, v); };
+  assert.throws(() => accounts.change(ANN, (idx, io) => { io.moveToTrash({ name: `chat-1@${T0 - 50}`, id: 'chat-1', rev: T0 - 50, at: T0, by: 'p1:tab-a' }); idx.rev = T0 + 1; delete idx.chats['chat-1']; idx.deleted['chat-1'] = T0 + 1; }), /stopped/);
+  files.writeJsonDurable = write;
+  assert.deepEqual(indexOf(files).chats, { 'chat-1': T0 - 50 }); assert.equal(files.disk.has(ANN + '/chats/chat-1.json'), false);
+  clock.tick(100);
+  createAccounts({ dir: '/data/users', files, now: clock.now }).open('ann@example.com');
+  assert.deepEqual(indexOf(files), { rev: T0 + 101, chats: {}, deleted: { 'chat-1': T0 + 101 } }, 'a tombstone after the floor');
+  assert.deepEqual(files.disk.get(ANN + `/trash/chat-1@${T0 - 50}.json`).by, 'p1:tab-a');
+});
+
+test('a change that failed while writing makes the same process repair the account again at its next request', () => {
+  const { accounts, files, clock } = setup();
+  accounts.open('ann@example.com');
+  const write = files.writeJsonDurable;
+  files.writeJsonDurable = (f, v) => { if (f === ANN + '/index.json') throw new Error('EIO: i/o error, write'); write(f, v); };
+  assert.throws(() => accounts.change(ANN, (idx, io) => { idx.rev = T0 + 1; idx.chats['chat-1'] = T0 + 1; io.write(io.chatFile('chat-1'), headAt(T0 + 1, chatData('chat-1'))); }), /EIO/);
+  files.writeJsonDurable = write; clock.tick(5);
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0 + 5, chats: { 'chat-1': T0 + 1 }, deleted: {} });
+  const writes = indexWrites(files); accounts.open('ann@example.com'); assert.equal(indexWrites(files), writes);
+  // a change whose fn threw wrote nothing, so nothing needs repairing
+  assert.throws(() => accounts.change(ANN, () => { throw new Error('no'); }), /no/);
+  accounts.open('ann@example.com'); assert.equal(indexWrites(files), writes);
+});
+
+test('the repair does what repairPlan says: an interrupted delete goes to the trash, a missing file is no delete, and each step is logged', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) });
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-ok': 100, 'chat-lost': 160, 'chat-trashed': 170 }, deleted: { 'chat-late': 250, 'chat-back': 200 } });
+  files.disk.set(ANN + '/chats/chat-ok.json', { rev: 100, data: chatData('chat-ok') });
+  files.disk.set(ANN + '/chats/chat-late.json', { rev: 150, data: chatData('chat-late') });
+  files.disk.set(ANN + '/chats/chat-back.json', headAt(300, chatData('chat-back')));
+  files.disk.set(ANN + '/chats/chat-bad.json', 'no record');
+  files.disk.set(ANN + '/chats/chat-ok.json.4242.1700000000000.tmp', { rev: 999, data: {} });      // left by a write that stopped: no record
+  files.disk.set(ANN + '/chats/chat.v2.json', { rev: 120, data: {} });      // a name that is no id: no route reads or writes it, so it is no chat
+  files.disk.set(ANN + '/trash/chat-trashed@170.json', { at: 1, by: 'p1:tab-0', rec: { rev: 170, data: chatData('chat-trashed') } });
+  accounts.open('ann@example.com');
+  assert.deepEqual(indexOf(files), { rev: T0 + 1, chats: { 'chat-ok': 100, 'chat-back': 300 }, deleted: { 'chat-late': 250, 'chat-trashed': T0 + 1 } });
+  assert.deepEqual(files.disk.get(ANN + '/trash/chat-late@150.json'), { at: T0, by: 'repair', rec: { rev: 150, data: chatData('chat-late') } });
+  assert.equal(files.disk.has(ANN + '/chats/chat-late.json'), false); assert.equal(files.disk.get(ANN + '/chats/chat-bad.json'), 'no record');
+  const lines = logged.join('\n');
+  for (const line of [/lost chat-lost/, /trashed chat-late@150/, /restored chat-back at 300/, /deleted chat-trashed at 1700000000001/, /unreadable chat-bad/]) assert.match(lines, line);
+  assert.ok(logged.every(l => l.includes(path.basename(ANN))), 'each line names the account folder');
+});
+
+test('a repair that the disk refuses keeps nobody from their chats: it is logged, and tried again at the next request', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) }), write = files.writeJsonDurable;
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  const tried = fullDurable(files);
+  assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }, 'the index as it is');
+  assert.equal(tried.n, 1); assert.match(logged.join('\n'), /repair[\s\S]*ENOSPC/);
+  accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again at the next request');
+  assert.throws(() => accounts.change(ANN, () => { throw new Error('fn ran'); }), /ENOSPC/, 'a change does not run on an account that could not be repaired');
+  files.writeJsonDurable = write;
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+});
+
+test('a repair that stops while it reads the folder is tried again at the next request as well', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')) }), readHead = files.readHead, tried = { n: 0 };
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  files.readHead = () => { tried.n++; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); };
+  assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }, 'the index as it is');
+  assert.match(logged.join('\n'), /repair[\s\S]*EIO/);
+  accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again at the next request');
+  files.readHead = readHead;
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+});
+
+test('fakeChange (fakes.js) makes the same steps as change, without the repair: a test sees only what its own change wrote', () => {
+  const fn = (idx, io) => {
+    io.writeProposal({ pid: 'p-1', kind: 'del', id: 'chat-old' }); io.moveToTrash({ name: 'chat-old@5', id: 'chat-old', rev: 5, at: T0, by: 'p1:t' });
+    io.write(io.chatFile('chat-new'), headAt(T0 + 1, chatData('chat-new'))); io.removeProposal('p-0');
+    idx.rev = T0 + 2; idx.chats['chat-new'] = T0 + 1; delete idx.chats['chat-old']; idx.deleted['chat-old'] = T0 + 2;
+    return 'answer';
+  };
+  const seed = files => { files.disk.set(ANN + '/index.json', { rev: T0, chats: { 'chat-old': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-old.json', headAt(5, chatData('chat-old'))); files.disk.set(ANN + '/legacy/p-0.json', { pid: 'p-0' }); };
+  const real = setup(); seed(real.files); real.accounts.open('ann@example.com'); real.files.log.length = 0;
+  const fake = fakeFiles(); seed(fake);
+  assert.equal(real.accounts.change(ANN, fn), 'answer'); assert.equal(fakeChange(fake)(ANN, fn), 'answer');
+  assert.deepEqual(fake.log, real.files.log);
+  const inAnn = files => new Map([...files.disk].filter(([f]) => f.startsWith(ANN + '/') && !f.endsWith('/meta.json')));
+  assert.deepEqual(inAnn(fake), inAnn(real.files));
+  // and without a repair: a listed chat without its file stays listed
+  const bare = fakeFiles(); bare.disk.set('/users/ann/index.json', { chats: { 'chat-x': 3 }, deleted: {} });
+  assert.deepEqual(fakeAccount(bare).change(idx => idx), { chats: { 'chat-x': 3 }, deleted: {} }); assert.deepEqual(bare.log, []);
+  assert.throws(() => fakeAccount(bare).change(async () => {}), TypeError);
+});
+
+test('a data folder given as a relative path (DATA_DIR=./data, as the README runs it by hand) takes the changes of its accounts', () => {
+  const clock = fakeClock(T0), files = fakeFiles(), accounts = createAccounts({ dir: 'data/users', files, now: clock.now });
+  const a = accounts.open('ann@example.com');
+  assert.equal(path.isAbsolute(a.dir), false);
+  a.change((idx, io) => { io.write(io.chatFile('chat-1'), headAt(T0 + 1, chatData('chat-1'))); idx.rev = T0 + 1; idx.chats['chat-1'] = T0 + 1; });
+  assert.equal(files.disk.get(a.dir + '/chats/chat-1.json').rev, T0 + 1); assert.deepEqual(files.disk.get(a.dir + '/index.json').chats, { 'chat-1': T0 + 1 });
+  assert.throws(() => a.change((idx, io) => io.write('data/users/other/chats/x.json', {})), TypeError);
+  assert.throws(() => a.change((idx, io) => io.write(path.resolve(a.dir, '..', 'x.json'), {})), TypeError);
 });

@@ -80,3 +80,160 @@ test('modified gives when a file or a folder was changed last, and 0 for what is
   assert.equal(files.modified(f), then.getTime());
   assert.ok(Math.abs(files.modified(path.join(dir, 'kb')) - Date.now()) < 60000);      // a folder changes when a file in it comes or goes
 });
+
+/* ---------------- durable writes and the heads of records (SYNC-DESIGN 3.1) ---------------- */
+
+// Watches the calls files.js makes to fs while fn runs, by the path each one is about (a descriptor counts as the
+// path it was opened for). Gives the list of [what, path(, to)] in the order the calls were made.
+function watchFs(t, { fail = () => null } = {}) {
+  const calls = [], fds = new Map();
+  const real = { openSync: fs.openSync, writeSync: fs.writeSync, fsyncSync: fs.fsyncSync, closeSync: fs.closeSync, renameSync: fs.renameSync, unlinkSync: fs.unlinkSync };
+  const step = (what, ...args) => { calls.push([what, ...args]); const e = fail(what, ...args); if (e) throw e; };
+  t.mock.method(fs, 'openSync', (f, ...rest) => { step('open', f); const fd = real.openSync(f, ...rest); fds.set(fd, f); return fd; });
+  t.mock.method(fs, 'writeSync', (fd, ...rest) => { step('write', fds.get(fd)); return real.writeSync(fd, ...rest); });
+  t.mock.method(fs, 'fsyncSync', fd => { step('fsync', fds.get(fd)); return real.fsyncSync(fd); });
+  t.mock.method(fs, 'closeSync', fd => { const f = fds.get(fd); fds.delete(fd); step('close', f); return real.closeSync(fd); });
+  t.mock.method(fs, 'renameSync', (from, to) => { step('rename', from, to); return real.renameSync(from, to); });
+  t.mock.method(fs, 'unlinkSync', f => { step('unlink', f); return real.unlinkSync(f); });
+  return { calls, open: () => [...fds.values()] };
+}
+const only = (calls, kinds) => calls.filter(c => kinds.includes(c[0]));
+
+test('a durable write: the temporary file is written and fsynced, renamed into place, and then the folder is fsynced', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'a.json'), tmp = f + '.4242.1700000000000.tmp';
+  fs.writeFileSync(f, '{"v":1}');
+  const w = watchFs(t);
+  files.writeJsonDurable(f, { v: 2, text: 'hé €' });
+  assert.deepEqual(only(w.calls, ['write', 'fsync', 'rename']).filter((c, i, all) => c[0] !== 'write' || all[i - 1]?.[0] !== 'write'),
+    [['write', tmp], ['fsync', tmp], ['rename', tmp, f], ['fsync', dir]]);
+  assert.deepEqual(w.open(), [], 'every file and folder that was opened is closed again');
+  assert.equal(fs.readFileSync(f, 'utf8'), '{"v":2,"text":"hé €"}');
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(dir), ['a.json']);
+});
+
+test('a durable write into folders that are not there yet makes them for the server alone, and fsyncs the folder above each new one', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'users', 'abc', 'trash', 'c1@5.json');
+  fs.mkdirSync(path.join(dir, 'users'));
+  const w = watchFs(t);
+  files.writeJsonDurable(f, { ok: true });
+  const synced = only(w.calls, ['fsync']).map(c => c[1]);
+  for (const d of [path.join(dir, 'users'), path.join(dir, 'users', 'abc'), path.join(dir, 'users', 'abc', 'trash')]) assert.ok(synced.includes(d), 'fsync of ' + d + ' in ' + synced.join(', '));
+  assert.ok(synced.indexOf(path.join(dir, 'users', 'abc')) < synced.indexOf(f + '.4242.1700000000000.tmp'), 'the new folders are on disk before the record is written into them');
+  for (const d of ['users/abc', 'users/abc/trash']) assert.equal(fs.statSync(path.join(dir, d)).mode & 0o777, 0o700, d);
+  assert.deepEqual(files.readJson(f, null), { ok: true });
+});
+
+test('a durable write that fails leaves the record as it was, and no temporary file', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'a.json');
+  files.writeJsonDurable(f, { v: 1 });
+  for (const at of ['write', 'fsync', 'rename']) {
+    const w = watchFs(t, { fail: what => (what === at ? Object.assign(new Error('EIO: i/o error, ' + at), { code: 'EIO' }) : null) });
+    assert.throws(() => files.writeJsonDurable(f, { v: 2 }), /EIO/, at);
+    assert.deepEqual(files.readJson(f, null), { v: 1 }, at); assert.deepEqual(fs.readdirSync(dir), ['a.json'], at);
+    assert.deepEqual(w.open(), [], at);
+    t.mock.restoreAll();
+  }
+});
+
+test('a file system that cannot fsync a folder (EINVAL) still takes a durable write; another failure of the folder fails it', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'a.json');
+  watchFs(t, { fail: (what, p) => (what === 'fsync' && p === dir ? Object.assign(new Error('EINVAL: invalid argument, fsync'), { code: 'EINVAL' }) : null) });
+  files.writeJsonDurable(f, { v: 1 });
+  assert.deepEqual(files.readJson(f, null), { v: 1 });
+  t.mock.restoreAll();
+  watchFs(t, { fail: (what, p) => (what === 'fsync' && p === dir ? Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }) : null) });
+  assert.throws(() => files.writeJsonDurable(f, { v: 2 }), /EIO/);
+});
+
+test('writeTextDurable writes a text as it is; readText gives it back, and null for a file that is not there', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'x', 't.json');
+  assert.equal(files.readText(f), null);
+  files.writeTextDurable(f, '{"at":1,"rec":{"rev":5,"data":"é"}}');
+  assert.equal(files.readText(f), '{"at":1,"rec":{"rev":5,"data":"é"}}');
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  assert.equal(files.readText(path.join(dir, 'x')), null);      // a folder is no text
+});
+
+test('removeDurable takes a file away and fsyncs its folder; a file that is not there is fine', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'chats', 'c1.json');
+  files.writeJsonDurable(f, { rev: 1 });
+  const w = watchFs(t);
+  files.removeDurable(f);
+  assert.deepEqual(only(w.calls, ['unlink', 'fsync']), [['unlink', f], ['fsync', path.join(dir, 'chats')]]);
+  assert.equal(files.exists(f), false);
+  assert.doesNotThrow(() => files.removeDurable(f));
+});
+
+test('rename moves a file, also into a folder that is not there yet, and fsyncs both folders; size gives its bytes', t => {
+  const { dir, files } = setup(t), from = path.join(dir, 'chats', 'c1.json'), to = path.join(dir, 'trash', 'c1@5.json');
+  files.writeJsonDurable(from, { rev: 5, data: 'é' });
+  assert.equal(files.size(from), Buffer.byteLength('{"rev":5,"data":"é"}')); assert.equal(files.size(to), 0);
+  const w = watchFs(t);
+  files.rename(from, to);
+  assert.equal(files.exists(from), false); assert.deepEqual(files.readJson(to, null), { rev: 5, data: 'é' });
+  const synced = only(w.calls, ['fsync']).map(c => c[1]);
+  assert.ok(synced.includes(path.join(dir, 'trash')) && synced.includes(path.join(dir, 'chats')), synced.join(', '));
+  assert.equal(fs.statSync(path.join(dir, 'trash')).mode & 0o777, 0o700);
+  assert.equal(files.size(to), 21); assert.equal(files.size(path.join(dir, 'none.json')), 0);
+  assert.throws(() => files.rename(from, to), e => e.code === 'ENOENT');      // what is not there cannot be moved
+});
+
+// Data that makes a careless reader of the text go wrong: quotes, braces and "data": inside strings, escapes.
+const TRICKY = { id: 'chat-1', title: 'a "quoted" {brace} [bracket] \\ back\\slash', messages: [{ role: 'user', content: [{ type: 'text', text: '"data": {"rev": 9}, }' }] }, { data: [1, 2.5e3, -1e-7, null, true, false, 'é€😀\n\t\u0000'] }], nested: { data: { data: 'x' } } };
+
+test('readHead reads the head of a record and hands its data back as text, without parsing the data', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'chats', 'chat-1.json');
+  const head = { rev: 1700000000005, by: 'p1:tab-"data":', wid: 'w,"data":{', k: '', hist: [[1700000000001, 'w0']], shas: ['0123456789abcdef'], at: 1700000000005, data: TRICKY };
+  files.writeJsonDurable(f, head);
+  const parsed = [], parse = JSON.parse;
+  t.mock.method(JSON, 'parse', (s, ...rest) => { parsed.push(String(s)); return parse(s, ...rest); });
+  const h = files.readHead(f);
+  t.mock.restoreAll();
+  const { data, ...rest } = head;
+  assert.deepEqual(h, { ...rest, text: JSON.stringify(data) });
+  assert.equal(h.text, JSON.stringify(TRICKY), 'the data slice is the JSON text of the data');
+  assert.deepEqual(JSON.parse(h.text), TRICKY);
+  assert.equal(parsed.some(s => s.includes('quoted') || s.includes('nested')), false, 'the data itself was not parsed: ' + parsed.join(' | '));
+});
+
+test('readHead reads a record of today\'s format ({rev, data} or {rev, size, data}) with what 3.1 says is missing', t => {
+  const { dir, files } = setup(t), f = name => path.join(dir, 'chats', name + '.json');
+  files.writeJson(f('plain'), { rev: 5, data: TRICKY });
+  files.writeJson(f('sized'), { rev: 6, size: 12, data: { id: 'sized', title: 'x' } });
+  files.writeJson(f('sealed'), { rev: 7, data: { id: 'sealed', updatedAt: 3, enc: 'v1:abc' } });
+  files.writeJson(f('sealed-k'), { rev: 8, data: { id: 'sealed-k', updatedAt: 3, enc: 'v1:abc', k: 'salt-F' } });
+  files.writeJson(f('k-not-sealed'), { rev: 9, data: { id: 'k', enc: '', k: 'salt-F' } });
+  files.writeJson(f('odd-k'), { rev: 10, data: { id: 'odd', enc: { parts: ['a'] }, k: 7 } });
+  files.writeJson(f('not-an-object'), { rev: 11, data: ['enc', 'k'] });
+  const empty = { by: 'p0:', wid: '', hist: [], shas: [] };
+  assert.deepEqual(files.readHead(f('plain')), { rev: 5, ...empty, k: '', text: JSON.stringify(TRICKY) });
+  assert.deepEqual(files.readHead(f('sized')), { rev: 6, size: 12, ...empty, k: '', text: '{"id":"sized","title":"x"}' });
+  assert.equal(files.readHead(f('sealed')).k, '');           // sealed by today's page: k '' (kOf(data, ''))
+  assert.equal(files.readHead(f('sealed-k')).k, 'salt-F');
+  assert.equal(files.readHead(f('k-not-sealed')).k, '');     // no enc: plain, whatever k says
+  assert.equal(files.readHead(f('odd-k')).k, '');            // sealed, k no text: the fp, which is '' here
+  assert.equal(files.readHead(f('not-an-object')).k, '');
+  for (const name of ['plain', 'sized', 'sealed', 'sealed-k']) assert.deepEqual(JSON.parse(files.readHead(f(name)).text), files.readJson(f(name)).data, name);
+});
+
+test('readHead: data that is no object, data that is not the last key, and white space between the parts', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'r.json');
+  for (const data of [null, 'text "with" quotes', 12.5, [], {}, [[{}], '}'], true]) {
+    files.writeJsonDurable(f, { rev: 3, by: 'task:t1', wid: '', k: '', hist: [], shas: [], at: 3, data });
+    assert.equal(files.readHead(f).text, JSON.stringify(data), JSON.stringify(data));
+  }
+  fs.writeFileSync(f, '{"data":{"a":[1,{"b":"}"}]},"rev":4,"by":"p1:t"}');       // written by hand, data first
+  assert.deepEqual(files.readHead(f), { rev: 4, by: 'p1:t', wid: '', k: '', hist: [], shas: [], text: '{"a":[1,{"b":"}"}]}' });
+  fs.writeFileSync(f, ' {\n  "rev" : 5 ,\n  "data" : { "a" : 1 }\n}\n');           // pretty-printed by a person
+  assert.deepEqual(files.readHead(f), { rev: 5, by: 'p0:', wid: '', k: '', hist: [], shas: [], text: '{ "a" : 1 }' });
+});
+
+test('readHead gives null for a file that is not there or is no record', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'r.json');
+  assert.equal(files.readHead(f), null);
+  for (const text of ['', 'null', '[1,2]', '"text"', '{"rev":5}', '{"rev":5,"data":', '{"rev":5,"data":{"a":"b}', '{"rev":5,"data":{}} trailing', '{"rev":5,"data":{},}', '{"rev":x,"data":{}}', '{rev:5,"data":{}}']) {
+    fs.writeFileSync(f, text);
+    assert.equal(files.readHead(f), null, text);
+  }
+  assert.equal(files.readHead(dir), null);
+});

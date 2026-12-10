@@ -1865,7 +1865,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
   assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700); assert.equal(fs.statSync(shared).mode & 0o777, 0o600);
   assert.equal(path.basename(p.dir), crypto.createHash('sha256').update(p.email).digest('hex').slice(0, 32));      // the folder is named after the address, not by it
   assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now()); assert.match(file('meta.json').seenAt, /^\d{4}-\d\d-\d\d$/);
-  assert.deepEqual(file('index.json'), { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } });
+  const { rev: floor, ...index } = file('index.json'); assert.deepEqual(index, { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } }); assert.ok(Number.isInteger(floor) && floor <= put.revs['chat-0001'], String(floor));      // rev: the revision floor of the account's first request (SYNC-DESIGN 3.2)
   assert.deepEqual(file('chats/chat-0001.json'), { rev: put.revs['chat-0001'], data: mine });
   assert.deepEqual(file('settings.json'), { rev: set.rev, data: { theme: 'dark' } }); assert.deepEqual(file('projects.json'), { rev: pro.rev, data: [{ id: 'proj-1' }] });
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });

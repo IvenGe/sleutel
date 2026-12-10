@@ -1,9 +1,99 @@
 'use strict';
 // Where the records of a user are: one folder per e-mail address (named after a hash of the address, so that no
-// address shows in a path), with an index of the chats in it.
-// Not here: what is kept in the folder and when (the routes do that), and the revision numbers (revisions.js).
+// address shows in a path), with an index of the chats in it. And how an account is changed (change): one step that
+// reads the index, lets a function decide, and writes what it decided durably and in the order a crash can be
+// repaired from (SYNC-DESIGN 3.1, 3.2): the record files, the moves to the trash, the proposals of old pages, and
+// the index last. The first request of each account in a process repairs what a crash left (repairPlan).
+// Not here: what is kept in the folder and when (the routes and sync-rules.js decide that).
 const path = require('path');
 const crypto = require('crypto');
+const { isId } = require('./ids');
+const { repairPlan } = require('./sync-rules');
+
+const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
+// A name that stays inside its folder: no slash, no dot in front, no '..'.
+const safeName = s => typeof s === 'string' && s.length <= 200 && /^[A-Za-z0-9_-][A-Za-z0-9_@.-]*$/.test(s) && !s.includes('..');
+const refuse = what => { throw new TypeError(what); };
+
+// change(dir, fn) → what fn gives. It reads the index of the account in folder dir ({chats: {}, deleted: {}} when
+// there is none), calls fn(idx, io), and then makes what fn asked for, each step written durably, in this order: the
+// record files (io.write), the moves to the trash (io.moveToTrash), the proposals written (io.writeProposal) and
+// taken away (io.removeProposal), and last the index, when fn changed it. fn is synchronous: Node runs one step at a
+// time, so no other request of the account comes between its read and its writes; a fn that awaits would let one
+// in, and is refused before anything is written (one API process per data folder: SYNC-DESIGN 3.1, 11.2). A change of
+// an account inside a change of the same account is refused as well: the outer one would write back an index it read
+// before the inner one wrote. When fn throws, nothing is written. io (usable only while fn runs):
+//   dir, chatFile(id), blob(name)    where the records of the account are
+//   readFile(file, d), readHead(file), names(sub)    what is on disk now (files.readJson, files.readHead, the names
+//                                    in a folder of the account)
+//   write(file, record)              a record file of the account (a chat, the settings, the projects)
+//   moveToTrash({name, id, at, by, drop})   chats/<id>.json goes to trash/<name>.json as {at, by, rec}, rec the record
+//                                    file text for text; with drop the trash has that entry already, and the record
+//                                    file only goes (repairPlan's moves and applyDelete's trash have this shape)
+//   writeProposal(item)              legacy/<item.pid>.json (built by sync-rules' proposal())
+//   removeProposal(pid)              legacy/<pid>.json goes (a proposal a newer page merged)
+// failed(dir): told when a step was written and a later one failed, so the folder may hold what only a repair puts
+// right.
+function createChange({ files, failed = () => {} }) {
+  const busy = new Set();      // the folders of the accounts whose change is under way
+  return function change(dir, fn) {
+    if (typeof fn !== 'function') refuse('change takes a function (idx, io) => answer');
+    if (/^Async/.test(fn.constructor && fn.constructor.name)) refuse('change takes a synchronous function: one that awaits lets other requests of the account in between its read and its writes');
+    const key = path.resolve(dir);
+    if (busy.has(key)) refuse('a change of this account is already under way: a change inside it would be overwritten by the index the outer one read');
+    busy.add(key);
+    try { return perform(dir, fn); } finally { busy.delete(key); }
+  };
+  function perform(dir, fn) {
+    const idxFile = path.join(dir, 'index.json'), read = files.readJson(idxFile, null), idx = isObject(read) ? read : {};
+    if (!isObject(idx.chats)) idx.chats = {};
+    if (!isObject(idx.deleted)) idx.deleted = {};
+    const before = JSON.stringify(idx), records = [], moves = [], proposals = [], removals = [];
+    let open = true;
+    const inside = f => { if (!open) refuse('io of a change is used after its change is over'); return f; };
+    const record = f => {
+      const rel = typeof f === 'string' && f ? path.relative(path.resolve(dir), path.resolve(f)) : '';      // a data folder may be given relative (DATA_DIR=./data)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel === 'index.json') refuse('io.write takes a record file of the account in ' + dir + ', not ' + f);
+      return f;
+    };
+    const pidOf = pid => (safeName(pid) ? pid : refuse('a proposal is named by its pid, which stays in legacy/: not ' + pid));
+    const io = {
+      dir, chatFile: id => path.join(dir, 'chats', id + '.json'), blob: name => path.join(dir, name + '.json'),
+      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), names: sub => files.names(path.join(dir, sub)),
+      write: (f, value) => { records.push([record(inside(f)), value]); },
+      moveToTrash: move => {
+        inside(move);
+        if (!isObject(move) || !safeName(move.name) || !isId(move.id)) refuse('a move to the trash is {name, id, at, by, drop}, with a name and an id that stay in their folders');
+        moves.push(move);
+      },
+      writeProposal: item => { inside(item); proposals.push([pidOf(isObject(item) ? item.pid : undefined), item]); },
+      removeProposal: pid => { inside(pid); removals.push(pidOf(pid)); },
+    };
+    let answer;
+    try { answer = fn(idx, io); } finally { open = false; }
+    if (answer && typeof answer.then === 'function') {
+      Promise.resolve(answer).catch(() => {});      // refused: whatever it comes to is not waited for
+      refuse('change takes a synchronous function, and this one gave a promise: nothing was written');
+    }
+    const after = JSON.stringify(idx);
+    try {
+      for (const [f, value] of records) files.writeJsonDurable(f, value);
+      for (const move of moves) {
+        const from = io.chatFile(move.id);
+        if (!move.drop) {
+          const text = files.readText(from);
+          if (text === null) continue;      // no file: nothing to move
+          files.writeTextDurable(path.join(dir, 'trash', move.name + '.json'), `{"at":${JSON.stringify(move.at ?? null)},"by":${JSON.stringify(move.by ?? '')},"rec":${text}}`);
+        }
+        files.removeDurable(from);
+      }
+      for (const [pid, item] of proposals) files.writeJsonDurable(path.join(dir, 'legacy', pid + '.json'), item);
+      for (const pid of removals) files.removeDurable(path.join(dir, 'legacy', pid + '.json'));
+      if (after !== before) files.writeJsonDurable(idxFile, idx);
+    } catch (e) { failed(dir); throw e; }
+    return answer;
+  }
+}
 
 // dir: the folder that holds the folders of all users. mayEnter(email): could this address still sign in, as far
 // as the server can tell? awayDays: after so many days without a visit, the server does no more work for someone.
@@ -15,7 +105,12 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // The folders whose visit was written down today, or tried: once a day is enough, also when the write fails.
   let noted = { day: '', dirs: new Set() };
 
-  // The account in a folder: the index of its chats (as it is now) and where its records are.
+  // The folders whose first request in this process has been repaired (met). A change that failed halfway takes its
+  // folder out again, so the next request repairs it.
+  const met = new Set();
+  const step = createChange({ files, failed: dir => met.delete(dir) });
+
+  // The account in a folder: the index of its chats (as it is now), where its records are, and its change.
   function at(dir) {
     const idxFile = path.join(dir, 'index.json');
     const idx = files.readJson(idxFile, { chats: {}, deleted: {} });
@@ -24,15 +119,52 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
       saveIdx: () => files.writeJson(idxFile, idx),
       chatFile: id => path.join(dir, 'chats', id + '.json'),
       blob: name => path.join(dir, name + '.json'),
+      change: fn => change(dir, fn),
     };
   }
   // The account of someone who is signed in. It is made the first time they are seen, and it keeps the day they
-  // were seen last (written once a day at most), so the server knows for whom it still has to do work.
+  // were seen last (written once a day at most), so the server knows for whom it still has to do work. Every route
+  // comes through here, so the first request of an account in this process, a read as well, repairs it first.
   function open(email) {
     const dir = userDir(email), today = day(now());
     if (noted.day !== today) noted = { day: today, dirs: new Set() };
     if (!noted.dirs.has(dir)) { noted.dirs.add(dir); noteVisit(dir, email, today); }
+    meet(dir);
     return at(dir);
+  }
+  // A repair the disk refuses keeps nobody from their chats: it is logged, the request goes on with the folder as it
+  // is, and the next request tries again. (A change does not go on: see change.)
+  function meet(dir) {
+    if (met.has(dir)) return;
+    try { repair(dir); } catch (e) { log('the repair of', path.basename(dir), 'at its first request failed:', e.message); }
+  }
+  // What a crash left in the folder, put right by repairPlan, in one change: the moves to the trash, then the index
+  // with its revision lifted by the floor (above every revision on disk, and at least the clock of this request), so
+  // that no revision given out later falls below a cursor a page holds. Today's pages hold clock readings.
+  function repair(dir) {
+    const lines = step(dir, (idx, io) => {
+      const disk = { chats: {} };
+      for (const name of io.names('chats')) {
+        const id = name.endsWith('.json') ? name.slice(0, -5) : '';
+        if (!isId(id)) continue;      // a temporary file left by a write that stopped, or what no route writes
+        const head = io.readHead(io.chatFile(id));
+        disk.chats[id] = head && Number.isFinite(head.rev) ? head.rev : null;
+      }
+      for (const kind of ['settings', 'projects']) { const head = io.readHead(io.blob(kind)); if (head) disk[kind] = head.rev; }
+      const plan = repairPlan(idx, disk, io.names('trash'), now());
+      for (const key of Object.keys(idx)) delete idx[key];
+      Object.assign(idx, { rev: plan.idx.rev }, plan.idx);
+      for (const move of plan.moves) io.moveToTrash(move);
+      return plan.log;
+    });
+    met.add(dir);
+    for (const line of lines) log('repair of', path.basename(dir) + ':', line);
+  }
+  // change(dir, fn) of createChange, on an account that is repaired first when this is its first request in this
+  // process (a scheduled task comes in through at() and change). A repair that fails fails the change: fn does not run.
+  function change(dir, fn) {
+    if (!met.has(dir)) repair(dir);
+    return step(dir, fn);
   }
   // That note is bookkeeping for the scheduler. A disk that refuses it (full, or broken) must not keep anyone from
   // their chats: the failure is logged, and the request goes on. It is tried again the next day.
@@ -70,5 +202,6 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // The settings the user saved in the app; nothing when there are none.
   const settingsOf = dir => (files.readJson(path.join(dir, 'settings.json'), null) || {}).data || {};
 
-  return { open, at, dirs, activeDirs, settingsOf };
+  return { open, at, dirs, activeDirs, settingsOf, change };
 };
+module.exports.createChange = createChange;
