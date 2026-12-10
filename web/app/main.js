@@ -52,7 +52,7 @@ import { voiceSettings, wireMic } from './features/voice.js';
 import { commandsSettings, promptsCommand, promptsEntry, promptsSettings, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
 import { canvasCommand, paintCanvas } from './features/canvas.js';
 import { memoryCommand, memorySettings } from './features/memory.js';
-import { filesCommand, projectFilesEntry } from './features/kb.js';
+import { filesCommand, kbFiles, kbKeep, projectFilesEntry } from './features/kb.js';
 import { readLinksEntry } from './features/links.js';
 import { researchEntry, toolsNote, webPill, webSearchEntry, webToolsSettings } from './features/web.js';
 import { compareCommand, compareEntry, comparePill, compareSettings } from './features/compare.js';
@@ -83,7 +83,7 @@ import { repaintOpenPage, setSettingsPages } from './ui/settings-pages.js';
 import './ui/editor.js';
 import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
-import { idleSettings, showUnlock, wireIdleLock } from './ui/lock.js';
+import { idleSettings, setLockFiles, showUnlock, wireIdleLock } from './ui/lock.js';
 import './ui/backup.js';
 import { buildKeyBlocks, paintClaudeKey, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
@@ -111,6 +111,7 @@ on('model-checked', renderModes);
 on('claude-route-known', paintUser);
 on('claude-route-known', paintClaudeKey);
 on('claude-route-known', ensureModel);
+setLockFiles(kbFiles, kbKeep);                  // the text of the project files follows the lock when it changes here
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([

@@ -98,7 +98,9 @@ async function takeSettings(theirs, mix) {
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
-  if (!S.lock && app.vaultKey) { leaveVault(); schedule(); }          // encryption turned off elsewhere
+  // Encryption turned off elsewhere. The key goes, and is told along to what this browser keeps sealed with it apart from
+  // the vault: the text of the project files (features/kb.js), which is kept readable again.
+  if (!S.lock && app.vaultKey) { const key = app.vaultKey; leaveVault(); schedule(); emit('encryption-off-elsewhere', key); }
   writeSettingsLocal();
   return sendBack;
 }
@@ -151,9 +153,10 @@ function takeCarried() {
 // browser. They come back from the server once it is unlocked. first: this device had not synced yet; the chats it
 // had are kept aside and merged after unlocking. Its secrets are kept aside too, so that the settings anyone at the
 // locked device can read hold none, and come back once it is unlocked (takeKept); a second relock before that keeps
-// what the first kept.
+// what the first kept. What else this browser keeps hears it last, with the key it had ('relocked': features/kb.js).
 async function relock(theirs, first) {
   if (first) carry = app.chats.filter(syncable);
+  const key = app.vaultKey;
   await takeSettings(theirs, false);
   // A device that never synced has no addresses of its own: those the server sent stand in until the vault is opened,
   // and stay when it holds none (sealed by an older version), so that it does not send its own empty ones to every device.
@@ -164,6 +167,7 @@ async function relock(theirs, first) {
   Object.assign(S, empty);
   dropLocalCopy();
   Object.assign(meta, { since: 0, sig: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
+  emit('relocked', key);
 }
 
 // Unlocked after a relock: the secrets this device kept aside come back, under what was put here since. The settings
@@ -312,7 +316,9 @@ function tellTooBig(c) {
 }
 // A push in ms (one that waits is replaced by it). merged: a pull has just taken the news in, so the push does not.
 function schedule(ms = 1500, merged = false) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(() => push(merged), ms); }
-function resume() { if (on) pull(); }
+// Sleutel was unlocked (ui/lock.js): sync goes on. What else this browser keeps sealed hears it once the pull that this
+// starts has ended (features/kb.js): it then follows the lock as the server has it, not one changed elsewhere meanwhile.
+async function resume() { if (on) await pull(); emit('unlocked'); }
 async function signOut() {
   if (on) { try { await push(); } catch {} }
   forgetDevice();

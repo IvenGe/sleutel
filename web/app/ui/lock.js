@@ -2,6 +2,7 @@
 // rows of Encryption and, while encryption is on, the row of Locking: locking when idle, set per device.
 import { $, el } from '../core/dom.js';
 import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, LSK, read } from '../core/storage.js';
+import { forgetFiles } from '../core/account.js';
 import { app } from '../core/app.js';
 import { placeServices, S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
@@ -25,6 +26,14 @@ import { saveSetting } from './settings-save.js';
 const lockState = () => !S.lock ? 'off' : app.vaultKey ? 'on' : 'locked';
 // This browser syncs with a Sleutel server (or did, and is signed in): what is readable here is readable there too.
 const synced = () => SYNC.on() || !!ACCT;
+// The lock by its salt, which every passphrase set anew changes ('' without a lock). A pull brings the settings as new
+// objects, also when the lock in them is the same: a wait compares this, not the object S.lock.
+const lockTag = () => S.lock ? S.lock.salt : '';
+// The text of the project files follows the lock changed here (features/kb.js, a layer above: main.js hands in its two
+// steps). read gives every file readable with the key in hand, before anything changes; keep keeps them again once the
+// lock changed, here and on the server: sealed with the new key, or readable without a lock.
+let lockFiles = { read: async () => [], keep: () => {} };
+export function setLockFiles(read, keep) { lockFiles = { read, keep }; }
 
 /* ---------------- Settings › Security › Encryption ---------------- */
 
@@ -94,7 +103,7 @@ const isFull = e => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ER
 // without the vault it opens, which would leave the next page that opens locked and empty.
 async function enableLock(pass) {
   const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-  const was = lockState(), before = S.lock, change = was === 'on';
+  const was = lockState(), tag = lockTag(), change = was === 'on';
   if (was === 'locked') return;
   const failed = e => {
     if (!isFull(e)) console.error(e);
@@ -102,8 +111,13 @@ async function enableLock(pass) {
     toast(isFull(e) ? `Browser storage is full, so ${what}. Export and delete old chats, then try again.`
       : change ? 'The passphrase could not be changed in this browser.' : 'Encryption could not be turned on in this browser.');
   };
-  let key, lock, vault;
+  let files, before, key, lock, vault;
   try {
+    // The project files are read first, with the key from before, while nothing has changed: a reload meanwhile changes
+    // nothing, and a lock changed meanwhile (another device, Lock now) is not changed here. A pull may bring the same one.
+    files = await lockFiles.read();
+    if (lockTag() !== tag || lockState() !== was) { paintLock(); return; }
+    before = S.lock;
     key = await deriveKey(pass, salt);
     lock = { salt, check: await seal({ ok: true }, key) };
     vault = JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) }, key));
@@ -127,6 +141,7 @@ async function enableLock(pass) {
   localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ);
   paintLock(); toast('Encryption is on');
   armIdle(true);
+  lockFiles.keep(files);
 }
 // Saved passwords are only kept encrypted (core/passwords.js): turning encryption off deletes them, here at once and,
 // through the settings without a lock, on the other devices. The question says how many go, and offers to export them
@@ -143,11 +158,15 @@ async function turnLockOff() {
   if (answer === 'alt') { openSettingsAt('vaultExport'); return; }
   // The lock may have changed while the question was open (another device, the lock when idle).
   if (answer !== true || S.lock !== lock || lockState() !== 'on') { paintLock(); return; }
+  // The project files are read with the key before it goes (a pull meanwhile may bring the same lock anew).
+  const files = await lockFiles.read();
+  if (lockTag() !== lock.salt || lockState() !== 'on') { paintLock(); return; }
   dropAllPasswords();
   // As when another device turned it off (core/sync.js): the key goes, with a write of the vault that was waiting, and
   // the chats are written readable without the private ones.
   delete S.lock; leaveVault();
   saveSettings(); paintLock(); toast('Encryption is off');
+  lockFiles.keep(files);
 }
 // The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
 // write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, then put away
@@ -226,7 +245,7 @@ export function showUnlock() {
     : async () => {
       if (!(await confirmDialog('Forget everything?', 'The encrypted chats, projects and keys on this device will be deleted. '
         + 'Without the passphrase there is no other way in.', 'Delete everything'))) return;
-      localStorage.removeItem(LS_VAULT); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll();
+      localStorage.removeItem(LS_VAULT); forgetFiles(); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll();
     };
   if (!d.open) d.showModal();
   inp.focus();
