@@ -10,7 +10,7 @@ import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
 import { toBottom } from './thread.js';
 import { newChat } from './navigation.js';
-import { openSettings } from './settings.js';
+import { openSettingsHome } from './settings.js';
 import { settingRow } from './controls.js';
 
 /* ---- keyboard shortcuts ---- */
@@ -34,6 +34,10 @@ const SHORTCUTS = [
   ['This list', '[Ctrl+/] or [?]'],
   ['Open Settings', '[Ctrl+,]'],
   ['Open the menu of a chat or project', '[Shift+F10] or the [Menu] key'],
+  // The keys of the list of chats (ui/sidebar.js), which nothing else on the screen names.
+  ['Go to the chat or project above or below', '[↑] or [↓] in the list of chats'],
+  ['Rename a chat', '[F2] in the list of chats'],
+  ['Delete a chat or project (asks first)', '[Delete] in the list of chats'],
 ];
 function keysEl(keys) {
   const s = el('span', 'kbd-keys');
@@ -64,11 +68,12 @@ let listOpen = () => false;
 // A dialog that is open keeps the keys that would act behind it: a new chat would leave its form, or the file it is
 // about, behind. Those keys then do nothing, also not what the browser would do with them. A menu that is open goes
 // before Settings opens: left open behind it, it would take the first Esc, which closes nothing that can be seen
-// (ui/events.js), and the focus would not come back to its button.
+// (ui/events.js), and the focus would not come back to its button. Ctrl+, opens Settings where the gear does: at the
+// key field of Anthropic as long as no service is ready (openSettingsHome), so that a first visit starts there.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
   if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
-  else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettings(); } }
+  else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettingsHome(); } }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
   else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }

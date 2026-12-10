@@ -261,7 +261,7 @@ test('a field that a door marks again while its mark still shows keeps the new m
   await closeSettings();
 });
 
-test('while no service is ready, + › Settings and the gear open the Anthropic key field, on a computer and on a phone', async () => {
+test('while no service is ready, + › Settings, the gear and Ctrl+, open the Anthropic key field, on a computer and on a phone', async () => {
   // A Sleutel of its own whose site includes no Claude: no key of the site and no hand-made road (see claude.test.js).
   const bare = await stack({ env: { SITE_ANTHROPIC_KEY: '' } });
   bare.model.handMade(false);
@@ -276,6 +276,10 @@ test('while no service is ready, + › Settings and the gear open the Anthropic 
         await focusOn('key-anthropic', p);
         assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': + › Settings');
         assert.equal(await p.evaluate(() => document.getElementById('settings').classList.contains('is-index')), false, size + ': a page, not the list of pages');
+        await closeSettings(p);
+        await p.focus('#input'); await p.keyboard.press('Control+Comma');
+        await focusOn('key-anthropic', p);
+        assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': Ctrl+,');
         await closeSettings(p);
         // The gear is at the foot of the sidebar, which a phone keeps closed until it is shown.
         if (viewport.width < 800) { await p.click('#openSide'); await p.waitForFunction(() => document.getElementById('side').getBoundingClientRect().left >= -0.5); }
@@ -565,6 +569,24 @@ test('on a touch screen the links of the index of a page are 40px high, as the o
     const links = await p.$$eval('#settings .set-index a', l => l.filter(a => a.getClientRects().length > 0).map(a => [a.textContent, Math.round(a.getBoundingClientRect().height)]));
     assert.ok(links.length >= 2, 'Models & keys has an index');
     assert.deepEqual(links.filter(([, h]) => h < 40), []);
+    await closeSettings(p);
+  } finally { await phone.close(); }
+});
+
+test('on a touch screen the folds of every page are 40px high, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    // Each page in turn, as the list of pages names them; a fold that is out of sight (in a part that is closed) is left out.
+    await phone.sl(() => window.__sl.openSettingsTab('general'));
+    const tabs = await p.$$eval('#setTabs .set-tab', l => l.map(b => b.id.replace(/^tab-/, '')));
+    const folds = [];
+    for (const tab of tabs) {
+      await phone.sl(t => window.__sl.openSettingsTab(t), tab);
+      folds.push(...await p.$$eval('#settings .set-more > summary', (l, t) => l.filter(s => s.getClientRects().length > 0).map(s => [t, s.textContent, Math.round(s.getBoundingClientRect().height)]), tab));
+    }
+    // Voice, Models & keys, Security and Account have one at least (the Computer has its own test: computer-page.test.js).
+    assert.deepEqual(['voice', 'models', 'security', 'account'].filter(t => !folds.some(([at]) => at === t)), []);
+    assert.deepEqual(folds.filter(([, , h]) => h < 40), []);
     await closeSettings(p);
   } finally { await phone.close(); }
 });

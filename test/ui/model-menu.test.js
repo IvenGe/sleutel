@@ -263,6 +263,31 @@ test('an error note\'s button opens the field it names', async () => {
   } finally { await backToClaude(); }
 });
 
+test('Check the key gets the focus back when Settings closes, also when the chat was drawn anew meanwhile', async () => {
+  // The control that has the focus, by its name and where it is.
+  const focused = () => page.evaluate(() => { const a = document.activeElement;
+    return !a || a === document.body ? 'BODY' : a.id === 'input' ? '#input' : (a.closest('.msg-error-box') ? 'error note: ' : '') + (a.getAttribute('aria-label') || a.textContent.trim()); });
+  // Settings has closed, and the focus has left it (the browser sends the close event a moment later: ui/dialog.js).
+  const closed = () => page.waitForFunction(() => { const d = document.getElementById('settings'), a = document.activeElement;
+    return !d.open && !!a && a !== document.body && !d.contains(a); });
+  await page.click('#newChat');
+  await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
+  // the chat goes to the server and comes back from it (its echo draws the conversation anew) before the keys are pressed
+  await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
+  const check = () => page.locator('.msg-assistant').last().getByRole('button', { name: 'Check the key' });
+  await check().focus(); await page.keyboard.press('Enter');
+  await focusOn('key-anthropic');
+  await page.keyboard.press('Escape'); await closed();
+  assert.equal(await focused(), 'error note: Check the key');
+  // Settings can draw the conversation anew while it is open (after a sync): the button drawn in its place gets the focus.
+  await page.keyboard.press('Enter'); await focusOn('key-anthropic');
+  await ui.sl(() => window.__sl.renderAll());
+  await page.keyboard.press('Escape'); await closed();
+  assert.equal(await focused(), 'error note: Check the key');
+  // and the button says that it opens a dialog
+  assert.equal(await check().getAttribute('aria-haspopup'), 'dialog');
+});
+
 test('Usage & costs names the service and the price it used for each model', async () => {
   const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
   const row = (n = 1) => ({ in: 1e6, out: 1e6, n });

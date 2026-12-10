@@ -184,6 +184,29 @@ test('Archive and Delete from the title give the focus to the message box', asyn
   assert.notEqual(await focused(p), 'input');
 });
 
+// So are Private on the start screen and Show the work plan, which stands between the title and Canvas in a chat whose
+// plan is put away.
+test('on a touch screen the buttons of the top bar are as large as the button of the sidebar, 40px', async () => {
+  const touch = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await touch.sl(() => window.__sl.newChat());
+    // The buttons that are shown in the top bar, from left to right.
+    const size = () => p.$$eval('.topbar button', l => l.filter(b => b.getClientRects().length)
+      .map(b => { const r = b.getBoundingClientRect(); return [b.id, r.width >= 40, Math.round(r.height)]; }));
+    assert.deepEqual(await size(), [['openSide', true, 40], ['privBtn', true, 40]]);
+    await touch.say('say: A script.\n\n```python\nprint(1)\n```'); await touch.reply(/A script/);
+    // the canvas, opened from the code and closed again, leaves its button in the top bar
+    await p.locator('.msg-assistant').last().locator('.code-head button', { hasText: 'Canvas' }).tap();
+    await p.locator('#canvas [data-key=close]').tap();
+    assert.deepEqual(await size(), [['openSide', true, 40], ['topTitleBtn', true, 40], ['canvasBtn', true, 40]]);
+    await touch.sl(() => { const sl = window.__sl, c = sl.current();
+      c.plan = { title: 'Two parts', state: 'done', hidden: true, steps: [1, 2].map(n => ({ title: 'Write part ' + n, status: 'done' })) };
+      sl.saveChats(); sl.renderAll(); });
+    assert.deepEqual(await size(), [['openSide', true, 40], ['topTitleBtn', true, 40], ['planBtn', true, 40], ['canvasBtn', true, 40]]);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

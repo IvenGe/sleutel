@@ -619,6 +619,27 @@ test('an export read back is here already, also items without a name, and the br
   assert.equal(texts.reduce((n, t) => n + records(t) - 1, 0), web + 250);
 });
 
+// A finger on a phone: the line that picks all items and the line that uses a key are as high as the other touch
+// targets (40px), as the lines of the items are. The page of these tests becomes a phone with a touch screen for it (a
+// new device would have to be unlocked before it is in sync), and a computer again after it.
+test('on a touch screen All items and Use as … key are 40px high', async () => {
+  const touch = await page.context().newCDPSession(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  try {
+    assert.equal(await page.evaluate(() => matchMedia('(pointer:coarse)').matches), true);
+    await openVault(); await openImport();
+    await choose(chromeCsv([['Garden', 'https://garden.example.com', 'alice', 'fake-garden-1', ''], ['OpenAI', 'https://platform.openai.com', 'alice', 'sk-proj-' + 'Ef5'.repeat(16), '']]));
+    // each line by its words (without the shortened key) and its height
+    const high = sel => page.$$eval(sel, l => l.filter(n => n.getClientRects().length).map(n => [n.textContent.trim().replace(/sk-.*$/, ''), Math.round(n.getBoundingClientRect().height)]));
+    assert.deepEqual(await high('#vmPreview .vm-all, #vmList label.vm-key'), [['All items', 40], ['Use as OpenAI key', 40]]);
+    await page.click('#edCancel'); await page.click('#cfYes'); await closed();
+  } finally {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false }); await touch.detach();
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+});
+
 // The browser logs the 401 with which the pretend OpenRouter refused the key; nothing else.
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of 401 /.test(e)), []);

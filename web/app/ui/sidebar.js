@@ -169,7 +169,7 @@ function stepRow(e) {
 }
 // The ⋯ of a row in the list (a chat, a project) opens the menu of that row and says so (aria-haspopup, and
 // aria-expanded while it is open); Shift+F10, the Menu key or a right click on the row opens the same menu, the arrow
-// keys go to the row above or below, and Delete is Delete of the menu (F2, Rename, is in chatItem). Esc gives the focus back to
+// keys go to the row above or below, and Delete (or Backspace) is Delete of the menu (F2, Rename, is in chatItem). Esc gives the focus back to
 // where the menu was opened from, the name of the row or its ⋯, and so does a picked line, before it runs: what the
 // line does next (a dialog, the rename box) then comes back there too. Both are found again by their data-key, because
 // the list may have been drawn anew while the menu was open. items: a function that makes the lines when it opens, given
@@ -197,8 +197,9 @@ export function menuOnRow(row, more, items) {
     if (isMenuKey(e)) { open(e); return; }                          // preventDefault: and so no menu of the browser
     if (mods(e)) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') stepRow(e);
-    // Delete does what Delete in the menu does, which asks first.
-    else if (e.key === 'Delete') { const del = btn._row.items(btn).find(l => l.danger); if (del) { e.preventDefault(); del.run(); } }
+    // Delete does what Delete in the menu does, which asks first. So does Backspace: the key of a Mac laptop that is called
+    // delete is that one. The box for a new name is no row of this kind: there both keys take away a letter.
+    else if (e.key === 'Delete' || e.key === 'Backspace') { const del = btn._row.items(btn).find(l => l.danger); if (del) { e.preventDefault(); del.run(); } }
   });
   // A right click (or a long press) on the row opens its menu, at its ⋯, instead of the menu of the browser.
   row.addEventListener('contextmenu', open);
