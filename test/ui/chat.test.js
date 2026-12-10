@@ -138,6 +138,27 @@ test('an interrupted reply that is no longer the last does not ask for Retry', a
   assert.equal(await first.getByRole('button', { name: 'Retry' }).count(), 0);
 });
 
+// The same for the note of an error: under the last reply it says to choose Retry, which stands under it; under a reply
+// with a question after it, it says what went wrong, without that advice. A note that asks for another step (Check the
+// key) keeps its words and its button there.
+test('an error under a reply that is no longer the last does not ask for Retry', async () => {
+  await ui.page.click('#newChat');
+  // Each reply as its note and its buttons for Retry and for the step the note asks for.
+  const notes = () => ui.page.$$eval('.msg-assistant', ms => ms.map(m => [m.querySelector('.msg-error').textContent,
+    ...[...m.querySelectorAll('button')].map(b => b.textContent.trim()).filter(t => /^(Retry|Check the key)$/.test(t))]));
+  await ui.say('fail: 500 boom'); await ui.reply();
+  assert.deepEqual(await notes(), [["Anthropic's API had a problem. Choose Retry to send the message again.", 'Retry']]);
+  await ui.say('fail: 529 Overloaded'); await ui.reply();
+  await ui.say('fail: 402 No credit'); await ui.reply();
+  assert.deepEqual((await notes()).slice(1), [["Anthropic's servers are busy right now."],
+    ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', 'Retry']]);
+  await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
+  await ui.say('fail: 400 This model does not take that setting.'); await ui.reply();
+  assert.deepEqual(await notes(), [["Anthropic's API had a problem."], ["Anthropic's servers are busy right now."],
+    ['Your Anthropic account has no credit left. Add credit at Anthropic.'], ['The Anthropic key was rejected. Check the key in Settings.', 'Check the key'],
+    ['This model does not take that setting.', 'Retry']]);
+});
+
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
 // stays open. The press and the release are apart, as from a hand: several words come in between. A chat of its own,
 // short enough that the thread does not scroll under the pointer.

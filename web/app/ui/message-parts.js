@@ -92,9 +92,12 @@ const ERROR_STEPS = {
   model: { label: 'Choose a model', menu: true, run: (m, b) => openModelMenu({ returnTo: b }) },
   local: { label: 'Check the local model', run: () => openKeyFor('local') },
 };
-export function errorNote({ chat, m, i }) {
+// Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it,
+// as the note of an agent that could not answer does (features/council.js). What is saved stays as it was.
+const withoutRetry = t => t.replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
+export function errorNote({ chat, m, i, isLast }) {
   if (!m.error) return null;
-  const text = note('msg-error', m.error), step = ERROR_STEPS[errorKindOf(m.error)];
+  const text = note('msg-error', isLast ? m.error : withoutRetry(m.error)), step = ERROR_STEPS[errorKindOf(m.error)];
   if (!step) return text;
   const box = el('div', 'msg-error-box'), b = el('button', 'btn btn-small'); b.type = 'button';
   b.textContent = step.label; b.addEventListener('click', () => step.run(m, b));
