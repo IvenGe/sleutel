@@ -5,8 +5,8 @@
 //                  switches of S.vaultOpts and where the passwords are kept
 // A key is replaced and removed where Models & keys does it (features/services.js), a token in the editor of its
 // connector: nothing about a key is done in two ways. Saved passwords are read and changed only through
-// core/passwords.js. Between them stands the sandbox secrets section (sandbox/secrets.js), and under them the move to
-// and from other password managers (features/vault-import.js), which come later.
+// core/passwords.js. Between them stands the sandbox secrets section (sandbox/secrets.js), which comes later, and under
+// them the move to and from other password managers (features/vault-import.js).
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
@@ -24,6 +24,7 @@ import { saveSetting } from '../ui/settings-save.js';
 import { settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { editConnector } from './connectors.js';
 import { removeLabel, removeService, replaceKey } from './services.js';
+import { openImport } from './vault-import.js';
 
 const SHOW_MS = 20000;                    // Show shows a key or a password this long
 const CLEAR_MS = 30000;                   // a copy is cleared from the clipboard after this long, when that is on
@@ -463,9 +464,9 @@ function itemsSection() {
     return sec;
   }
   const items = listItems().filter(x => x.kind !== 'secret').sort(byName);
-  // The move from other password managers (features/vault-import.js) adds its line, Import from a password manager…,
-  // at the end of this menu.
-  const add = [{ label: 'Add a password', run: () => editItem('login') }, { label: 'Add a note', run: () => editItem('note') }];
+  // The last line opens the import from other password managers (features/vault-import.js).
+  const add = [{ label: 'Add a password', run: () => editItem('login') }, { label: 'Add a note', run: () => editItem('note') },
+    { label: 'Import from a password manager…', run: () => openImport() }];
   const sec = settingSection({ id: 'vaultItems', title, count: items.length, action: { label: '+ Add ▾', id: 'vaultAdd', menu: add } });
   sec.appendChild(named(settingList({ id: 'vaultItems', columns: ['Name'], rows: items.map(itemRow), search: false,
     empty: 'No saved passwords. Add one, or import them from another password manager.' }), 'vault-item-'));

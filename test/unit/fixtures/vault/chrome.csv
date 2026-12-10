@@ -1,0 +1,5 @@
+name,url,username,password,note
+example.com,https://example.com/login,alice,fake-Passw0rd-7,Shared with Bob.
+shop.example.com,https://shop.example.com/,alice,"fake,Passw0rd-8",
+passkey.example.org,https://passkey.example.org/,alice,,
+Example App,android://ZmFrZS1oYXNo@com.example.app/,alice,fake-app-pass,

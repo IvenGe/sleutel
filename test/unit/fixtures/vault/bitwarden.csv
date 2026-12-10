@@ -1,0 +1,6 @@
+folder,favorite,type,name,notes,fields,reprompt,archivedDate,login_uri,login_username,login_password,login_totp
+Work,1,login,Example,Shared with Bob.,PIN: 1234,0,,"https://example.com/login,https://shop.example.com",alice,fake-Passw0rd-1,JBSWY3DPEHPK3PXP
+,,note,Two-line note,"Line one
+Line two",,0,,,,,
+Archive,,login,Old router,,,0,2026-11-01T10:00:00.000Z,https://router.example.net,admin,"fake,pass ""quoted""",
+Work,,,,,,,,,,,

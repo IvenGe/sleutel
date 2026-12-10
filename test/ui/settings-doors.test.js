@@ -117,10 +117,10 @@ test('a door whose target is absent falls back to its section, then to the top o
   assert.deepEqual(sec, { title: 'Add a service', marked: true, focus: 'keyShow' });
   assert.equal((await where()).page, 'models');
   await closeSettings();
-  // The import of passwords is not drawn yet and its section is left out: the page opens at its top, with the focus on
-  // its button in the rail.
+  // The sandbox secrets are not drawn yet and their section is left out: a door to one opens the page at its top, with
+  // the focus on its button in the rail.
   await page.evaluate(() => { document.getElementById('setBody').scrollTop = 0; });
-  await ui.sl(() => window.__sl.openSettingsAt('vaultImport'));
+  await ui.sl(() => window.__sl.openSettingsAt('secret-EXAMPLE_TOKEN'));
   const top = await where(); delete top.seen;            // the rail is beside the page: whether it is "in view" says nothing here
   assert.deepEqual(top, { open: true, page: 'vault', focus: 'tab-vault', marked: false });
   assert.equal(await page.evaluate(() => document.getElementById('setBody').scrollTop), 0);

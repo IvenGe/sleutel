@@ -1,0 +1,9 @@
+{
+  "encrypted": true,
+  "passwordProtected": true,
+  "salt": "ZmFrZS1zYWx0LWZvci10ZXN0cw==",
+  "kdfType": 0,
+  "kdfIterations": 600000,
+  "encKeyValidation_DO_NOT_EDIT": "2.ZmFrZS1pdg==|ZmFrZS1jaXBoZXJ0ZXh0|ZmFrZS1tYWM=",
+  "data": "2.ZmFrZS1pdg==|ZmFrZS1jaXBoZXJ0ZXh0|ZmFrZS1tYWM="
+}
