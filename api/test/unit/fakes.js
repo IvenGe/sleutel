@@ -1,9 +1,12 @@
 'use strict';
 // Stand-ins that the unit tests share: a clock that only moves when it is told to, records kept in memory
-// instead of on disk, an account made of those, an answer that only remembers what was written to it, and a way
-// to call one route of a part and see what it answered. Nothing here touches the disk, the network or the time.
+// instead of on disk, an account made of those, a change of an account (accounts.change) on those records, an
+// answer that only remembers what was written to it, and a way to call one route of a part and see what it
+// answered. Nothing here touches the disk, the network or the time.
 const { EventEmitter } = require('events');
 const { createRouter } = require('../../lib/http');
+const { headOfText } = require('../../lib/files');
+const { createChange } = require('../../lib/accounts');
 
 // clock.now() gives the time; clock.tick(ms) moves it on; clock.set(ms) puts it somewhere else.
 function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
@@ -13,23 +16,43 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
 // times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
+// log: the durable steps in the order they were made: ['write', file], ['remove', file], ['rename', from, to].
+// A record's head is read by the code of lib/files.js (headOfText), from the record's JSON text.
 function fakeFiles(disk = new Map()) {
-  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map();
+  const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map(), log = [];
+  const text = f => (disk.has(f) && disk.get(f) !== undefined ? JSON.stringify(disk.get(f)) : null);
   return {
-    disk, times,
+    disk, times, log,
     modified: f => times.get(f) || 0,
     readJson: (f, d) => (disk.has(f) ? copy(disk.get(f)) : d),
     writeJson: (f, v) => { disk.set(f, copy(v)); },
     exists: f => disk.has(f),
     remove: f => { disk.delete(f); },
     names: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
+    writeJsonDurable: (f, v) => { log.push(['write', f]); disk.set(f, copy(v)); },
+    writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
+    readText: text,
+    readHead: f => headOfText(text(f)),
+    removeDurable: f => { if (disk.has(f)) log.push(['remove', f]); disk.delete(f); },
+    rename: (from, to) => {
+      if (!disk.has(from)) throw Object.assign(new Error(`ENOENT: no such file or directory, rename '${from}' -> '${to}'`), { code: 'ENOENT' });
+      log.push(['rename', from, to]); disk.set(to, disk.get(from)); disk.delete(from);
+    },
+    size: f => (disk.has(f) ? Buffer.byteLength(text(f) || '') : 0),
   };
 }
 
-// What lib/accounts.js gives for one user, on fake files.
+// accounts.change on fake files: the same steps in the same order (lib/accounts.js createChange), without the repair
+// at an account's first request, so a test sets up the folder it needs and sees only what its own change wrote.
+// change(dir, fn) → what fn gave; files.log shows what was written. One change per fake files, as one per process:
+// a change inside a change of the same account is refused, also through two fake accounts of that folder.
+const changes = new WeakMap();
+const fakeChange = files => { if (!changes.has(files)) changes.set(files, createChange({ files })); return changes.get(files); };
+
+// What lib/accounts.js gives for one user, on fake files. change(fn) is fakeChange's, on this folder.
 function fakeAccount(files, dir = '/users/ann') {
   const idxFile = dir + '/index.json', idx = files.readJson(idxFile, { chats: {}, deleted: {} });
-  return { dir, idx, saveIdx: () => files.writeJson(idxFile, idx), chatFile: id => `${dir}/chats/${id}.json`, blob: name => `${dir}/${name}.json` };
+  return { dir, idx, saveIdx: () => files.writeJson(idxFile, idx), chatFile: id => `${dir}/chats/${id}.json`, blob: name => `${dir}/${name}.json`, change: fn => fakeChange(files)(dir, fn) };
 }
 
 // An answer to a request that only remembers what was written to it. res.emit('close') plays a caller who left.
@@ -62,4 +85,4 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
   return out;
 }
 
-module.exports = { fakeClock, fakeFiles, fakeAccount, fakeRes, call };
+module.exports = { fakeClock, fakeFiles, fakeChange, fakeAccount, fakeRes, call };
