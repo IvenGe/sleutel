@@ -9,7 +9,7 @@ const { MAX_PKGS } = require('./packages');
 // list, volumes: the sandboxes and volumes of a user (inventory.js). bootState(name): how the scripts of a
 // sandbox stand (setup.js). nets, stores: the kinds of network and storage. busy.has(name): the sandbox runs a
 // command. lastUse, idleMin, usage, disks: what the runner remembers per sandbox. The rest are settings (config.js).
-// Returns status({ owner, detail }).
+// Returns status({ owner, detail, chats }). chats: true from an API that passes the chat of a stop on (api/lib/sandbox.js).
 module.exports = function createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks,
   MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_DISK, MAX_USER_DISK, MAX_STORED, IDLE_MIN, MAX_IDLE, MAX_PER_USER, JOB_MAX_MIN, SETUP_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN }) {
   // Memory a sandbox holds right now, in MB, without what the kernel only keeps as a cache of files.
@@ -18,7 +18,7 @@ module.exports = function createStatus({ docker, images, memLimits, list, volume
     return m.usage ? Math.max(0, Math.round((m.usage - cache) / 1048576)) : null;
   }, () => null);
   // What this server offers, its limits, and the user's sandboxes and stored workspaces.
-  return async function status({ owner, detail }) {
+  return async function status({ owner, detail, chats }) {
     const imgs = [...(await images()).values()].filter(x => !x.missing).map(({ ref, id, missing, ...x }) => x), lim = await memLimits();
     const cs = await list(owner), vs = await volumes(owner), out = new Map();
     for (const c of cs) {
@@ -35,9 +35,11 @@ module.exports = function createStatus({ docker, images, memLimits, list, volume
       const [setup, used] = await Promise.all([bootState(o.box).then(x => x.state, () => 'none'), memUse(o.box)]);
       o.setup = setup; if (used != null) o.usedMemMb = used;
     }));
-    // Of the kinds of network and storage, only those this server can give right now.
+    // Of the kinds of network and storage, only those this server can give right now. Stop by chat only through an API
+    // that says it passes the chat of a stop on: an older one drops it, and the stop that reaches this runner then names
+    // nothing, which is every sandbox and workspace of the user.
     return { ok: true, images: imgs, nets: [...nets].filter(([, n]) => !n.refusal()).map(([k]) => k), storage: [...stores].filter(([, x]) => !x.refusal()).map(([k]) => k), sandboxes: [...out.values()],
-      features: ['workdir', 'usage', 'stop', ...(MAX_BUILT > 0 ? ['packages'] : [])],
+      features: ['workdir', 'usage', 'stop', ...(chats === true ? ['stop-chat'] : []), ...(MAX_BUILT > 0 ? ['packages'] : [])],
       limits: { memMb: lim.one, cpus: MAX_CPUS, pids: MAX_PIDS, diskMb: MAX_DISK, userDiskMb: MAX_USER_DISK, workspaces: MAX_STORED, idleMin: MAX_IDLE, perUser: MAX_PER_USER, commandSec: 600, jobMin: JOB_MAX_MIN, setupMin: SETUP_MAX_MIN, packages: MAX_PKGS, buildMin: BUILD_MAX_MIN },
       defaults: { memMb: Math.min(MEM, lim.one), cpus: CPUS, pids: 256, diskMb: Math.min(2048, MAX_DISK), idleMin: IDLE_MIN } };
   };

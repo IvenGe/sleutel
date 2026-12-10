@@ -1668,8 +1668,8 @@ test('log, stop and status go to the runner under the owner the server knows, no
   await ok(sandbox(p, 'log', { box: 'box-1', session: 'chat-0001', owner: 'someone-else' })); assert.deepEqual(last(p), ['/log', { owner: p.owner, box: 'box-1' }]);
   await ok(sandbox(p, 'stop', { box: 'box-1', env: 'e'.repeat(80), wipe: 'yes', owner: 'someone-else' })); assert.deepEqual(last(p), ['/stop', { owner: p.owner, box: 'box-1', env: 'e'.repeat(64), wipe: true }]);
   await ok(sandbox(p, 'stop', { env: { id: 'x' } })); assert.deepEqual(last(p), ['/stop', { owner: p.owner, wipe: false }]);
-  await ok(sandbox(p, 'status', { detail: 1, owner: 'someone-else' })); assert.deepEqual(last(p), ['/status', { owner: p.owner, detail: true }]);
-  await ok(sandbox(p, 'status')); assert.deepEqual(last(p), ['/status', { owner: p.owner, detail: false }]);
+  await ok(sandbox(p, 'status', { detail: 1, owner: 'someone-else' })); assert.deepEqual(last(p), ['/status', { owner: p.owner, detail: true, chats: true }]);
+  await ok(sandbox(p, 'status')); assert.deepEqual(last(p), ['/status', { owner: p.owner, detail: false, chats: true }]);
 });
 
 test('what the runner answers comes through as it is; a runner that cannot be reached is a 502', async () => {

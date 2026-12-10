@@ -393,6 +393,115 @@ test('stop never touches what belongs to somebody else, or a workspace that is b
   assert.equal(left(r), 'a1 a2 a3 b1 a2-ws a2-home a3-ws a3-home a4-ws a4-home a5-ws a5-home');
 });
 
+/* ---------------- stop by chat ---------------- */
+
+// Sandboxes made by the runner as it makes them, one per [owner, chat, spec]. Gives each one's name under a short
+// key: "chat-1 alpha", and "bob chat-1 alpha" for Bob's.
+async function made(r, list) {
+  const names = {};
+  for (const [who, chat, spec] of list) names[`${who === BOB ? 'bob ' : ''}${chat} ${spec.id}`] = (await r.ensure(who, chat, spec)).name;
+  return names;
+}
+// Two chats of Ann, each with a sandbox in two environments: chat-1 in alpha and in beta (beta with a workspace on
+// disk), chat-2 in alpha and in gamma (gamma on disk too). Bob has a chat-1 in alpha as well.
+const twoChats = r => made(r, [[ANN, 'chat-1', aSpec({ id: 'alpha' })], [ANN, 'chat-1', onDisk({ id: 'beta' })],
+  [ANN, 'chat-2', aSpec({ id: 'alpha' })], [ANN, 'chat-2', onDisk({ id: 'gamma' })], [BOB, 'chat-1', aSpec({ id: 'alpha' })]]);
+// What is left on the server, by those keys: the containers, then the volumes of the workspaces on disk.
+const kept = (r, names) => {
+  const key = new Map(Object.entries(names).map(([k, n]) => [n, k])), of = n => key.get(n) || n;
+  return [...[...r.docker.containers.keys()].map(of), ...[...r.docker.volumes.keys()].map(v => { const b = v.replace(/-(ws|home)$/, ''); return of(b) + v.slice(b.length); })];
+};
+
+test('stop can be asked for the sandboxes of one chat, in every environment', async () => {
+  const r = setup({ MAX_PER_USER: 9 }), names = await twoChats(r);
+  for (const k of ['chat-1 alpha', 'chat-2 alpha']) r.notes.replaced.set(names[k], { reason: 'idle', jobs: [], at: 0, idleMin: 60 });
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1' }), { ok: true, removed: 2 });
+  assert.deepEqual(kept(r, names), ['chat-2 alpha', 'chat-2 gamma', 'bob chat-1 alpha', 'chat-2 gamma-ws', 'chat-2 gamma-home'],
+    'chat-1 in alpha and in beta are gone with the workspace of beta; chat-2 keeps both of its sandboxes, and Bob his');
+  assert.deepEqual([r.notes.replaced.has(names['chat-1 alpha']), r.notes.replaced.has(names['chat-2 alpha'])], [false, true], 'what she removed herself has nothing to tell');
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1' }), { ok: true, removed: 0 }, 'a second time there is nothing left of that chat');
+  assert.deepEqual(kept(r, names), ['chat-2 alpha', 'chat-2 gamma', 'bob chat-1 alpha', 'chat-2 gamma-ws', 'chat-2 gamma-home']);
+});
+
+test('stop for one chat and one environment removes that one sandbox', async () => {
+  const r = setup({ MAX_PER_USER: 9 }), names = await twoChats(r);
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1', env: 'alpha' }), { ok: true, removed: 1 });
+  assert.deepEqual(kept(r, names), ['chat-1 beta', 'chat-2 alpha', 'chat-2 gamma', 'bob chat-1 alpha', 'chat-1 beta-ws', 'chat-1 beta-home', 'chat-2 gamma-ws', 'chat-2 gamma-home'],
+    'the alpha sandbox of chat-2 stays, though it is of the same environment');
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-2', env: 'beta', wipe: true }), { ok: true, removed: 0 }, 'chat-2 has no sandbox in beta');
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1', env: 'beta' }), { ok: true, removed: 1 });
+  assert.deepEqual(kept(r, names), ['chat-2 alpha', 'chat-2 gamma', 'bob chat-1 alpha', 'chat-2 gamma-ws', 'chat-2 gamma-home']);
+});
+
+test('stop for a chat never touches a shared workspace, also with wipe', async () => {
+  const r = setup({ MAX_PER_USER: 9 }), shared = onDisk({ id: 'proj', scope: 'shared' });
+  const names = await made(r, [[ANN, 'chat-1', shared], [ANN, 'chat-1', aSpec({ id: 'alpha' })], [ANN, 'chat-2', shared]]);
+  assert.equal(names['chat-1 proj'], names['chat-2 proj'], 'one sandbox for all chats of a shared environment');
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1', wipe: true }), { ok: true, removed: 1 });
+  assert.deepEqual(kept(r, names), ['chat-2 proj', 'chat-2 proj-ws', 'chat-2 proj-home'], 'only the alpha sandbox of chat-1 went');
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1', env: 'proj', wipe: true }), { ok: true, removed: 0 }, 'not even when the environment is named');
+  await r.removeBox(names['chat-1 proj']);                                    // its container goes; the workspace stays stored
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-2', wipe: true }), { ok: true, removed: 0 }, 'nor when it is only stored');
+  assert.deepEqual(kept(r, names), ['chat-2 proj-ws', 'chat-2 proj-home']);
+});
+
+test('stop for a chat removes its workspace on disk as stop by box does', async () => {
+  // chat-1 has a sandbox with a workspace on disk in beta, and a workspace in delta that is stored without its
+  // sandbox; chat-2 has one in gamma. The same server twice: once stopped by chat, once box by box.
+  const seen = [];
+  for (const how of ['by chat', 'by box']) {
+    const r = setup({ MAX_PER_USER: 9 }), names = await made(r, [[ANN, 'chat-1', onDisk({ id: 'beta' })], [ANN, 'chat-1', onDisk({ id: 'delta' })], [ANN, 'chat-2', onDisk({ id: 'gamma' })]]);
+    await r.removeBox(names['chat-1 delta'], { scope: 'shared' });              // stored: as a sandbox about to be made again leaves it
+    r.docker.forget(); r.egress.removed.length = 0;
+    if (how === 'by chat') assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1' }), { ok: true, removed: 2 });
+    else for (const k of ['chat-1 beta', 'chat-1 delta']) assert.deepEqual(await r.stop({ owner: ANN, box: names[k] }), { ok: true, removed: 1 });
+    assert.deepEqual(kept(r, names), ['chat-2 gamma', 'chat-2 gamma-ws', 'chat-2 gamma-home'], how);
+    for (const note of ['lastUse', 'idleMin', 'started', 'disks', 'usage']) assert.equal(r.notes[note].has(names['chat-1 beta']), false, `${how}: ${note}`);
+    assert.equal(r.notes.usage.has(names['chat-1 delta']), false, `${how}: the size of the stored workspace is forgotten`);
+    assert.equal(r.notes.usage.has(names['chat-2 gamma']), true, 'what is known of chat-2 stays');
+    const notes = Object.fromEntries(Object.entries(r.notes).filter(([, m]) => m instanceof Map || m instanceof Set).map(([k, m]) => [k, [...m.keys()].sort()]));
+    seen.push({ egress: r.egress.removed.slice(), removed: r.docker.asked().filter(a => a.startsWith('DELETE')), notes });
+  }
+  assert.deepEqual(seen[0], seen[1], 'the same containers and volumes are removed, in the same order, and the same is remembered after');
+});
+
+test('stop for a chat leaves a workspace alone that is being made', async () => {
+  const r = setup({ MAX_PER_USER: 9 }), names = await made(r, [[ANN, 'chat-1', onDisk({ id: 'beta' })]]);
+  await r.removeBox(names['chat-1 beta'], { scope: 'shared' });
+  r.notes.making.add(names['chat-1 beta']);                                   // its sandbox is being made again
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1', wipe: true }), { ok: true, removed: 0 });
+  assert.deepEqual(kept(r, names), ['chat-1 beta-ws', 'chat-1 beta-home']);
+});
+
+test('stop for a chat finds sandboxes made before this change', async () => {
+  // A container and a stored workspace with the labels the runner gives them today, which name no chat; and a
+  // sandbox of the default environment from before environments were labelled at all.
+  const r = setup(), name = (env, chat) => boxName(ANN, { id: env, scope: 'chat' }, chat);
+  for (const chat of ['chat-1', 'chat-2']) {
+    r.docker.box(name('alpha', chat), { labels: labels(ANN, { 'sleutel.env': 'alpha' }) });
+    for (const s of ['ws', 'home']) r.docker.volume(`${name('beta', chat)}-${s}`, { 'sleutel.owner': ANN, 'sleutel.env': 'beta', 'sleutel.scope': 'chat', 'sleutel.disk': '2048' });
+    r.docker.box(name('default', chat), { labels: { 'sleutel.owner': ANN, 'sleutel.spec': 'spec-0' } });
+  }
+  const names = { 'chat-2 alpha': name('alpha', 'chat-2'), 'chat-2 beta': name('beta', 'chat-2'), 'chat-2 default': name('default', 'chat-2') };
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1' }), { ok: true, removed: 3 });
+  assert.deepEqual(kept(r, names), ['chat-2 alpha', 'chat-2 default', 'chat-2 beta-ws', 'chat-2 beta-home']);
+});
+
+test('stop for a chat leaves a chat whose name only starts the same alone', async () => {
+  const r = setup({ MAX_PER_USER: 9 });
+  const names = await made(r, [[ANN, 'chat-1', aSpec({ id: 'alpha' })], [ANN, 'chat-10', aSpec({ id: 'alpha' })], [ANN, 'chat-1_alpha-2', aSpec({ id: 'alpha' })], [ANN, 'chat-1x', onDisk({ id: 'beta' })]]);
+  assert.deepEqual(await r.stop({ owner: ANN, session: 'chat-1' }), { ok: true, removed: 1 });
+  assert.deepEqual(kept(r, names), ['chat-10 alpha', 'chat-1_alpha-2 alpha', 'chat-1x beta', 'chat-1x beta-ws', 'chat-1x beta-home']);
+});
+
+test('stop by box still wins over a chat, and naming nothing still means everything', async () => {
+  const r = setup({ MAX_PER_USER: 9 }), names = await twoChats(r);
+  assert.deepEqual(await r.stop({ owner: ANN, box: names['chat-2 gamma'], session: 'chat-1' }), { ok: true, removed: 1 });
+  assert.deepEqual(kept(r, names), ['chat-1 alpha', 'chat-1 beta', 'chat-2 alpha', 'bob chat-1 alpha', 'chat-1 beta-ws', 'chat-1 beta-home']);
+  assert.deepEqual(await r.stop({ owner: ANN }), { ok: true, removed: 3 });
+  assert.deepEqual(kept(r, names), ['bob chat-1 alpha']);
+});
+
 /* ---------------- why a sandbox was replaced ---------------- */
 
 // What the next answer to the chat of a sandbox will say about it (run.js), as far as this part noted it.

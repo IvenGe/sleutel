@@ -99,17 +99,19 @@ test('with a Docker that answers, the whole runner reports what the server offer
   const asked = await pretendDocker(t, 'docker.sock');
   fs.mkdirSync(path.join(DIR, 'egress'), { recursive: true }); fs.writeFileSync(path.join(DIR, 'egress', '.alive'), '');        // the proxy "runs"
   const r = await start(t, { DOCKER_SOCK: 'docker.sock', EGRESS_HOST_DIR: '/srv/sleutel/egress', SANDBOX_MEM_MB: '768', MAX_PIDS: '512', IDLE_MIN: '30', MAX_WORKSPACES: '2' });
-  const [code, status] = await ask(r.port, '/status', { owner: ANN, detail: true });
+  // The API says that it passes the chat of a stop on (chats: true); only then is stop by chat offered.
+  const [code, status] = await ask(r.port, '/status', { owner: ANN, detail: true, chats: true });
   assert.equal(code, 200, JSON.stringify(status));
   assert.match(status.images[0].print, /^[0-9a-f]{32}$/);
   assert.deepEqual(status, { ok: true, images: [{ key: 'base', print: status.images[0].print, title: 'Python and friends', about: '', hint: '' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'],
-    sandboxes: [], features: ['workdir', 'usage', 'stop', 'packages'],
+    sandboxes: [], features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'],
     limits: { memMb: 4000, cpus: 2, pids: 512, diskMb: 10240, userDiskMb: 30720, workspaces: 2, idleMin: 720, perUser: 3, commandSec: 600, jobMin: 120, setupMin: 30, packages: 40, buildMin: 20 },
     defaults: { memMb: 768, cpus: 1, pids: 256, diskMb: 2048, idleMin: 30 } });
   assert.deepEqual(asked, ['GET /version', 'GET /images/sleutel-sandbox/json', 'GET /images/json', 'GET /info', 'GET /containers/json', 'GET /volumes']);
   asked.length = 0;
   assert.deepEqual(await ask(r.port, '/stop', { owner: ANN }), [200, { ok: true, removed: 0 }]);
   assert.deepEqual(asked, ['GET /containers/json', 'GET /volumes'], 'nothing to remove: Docker is only asked what there is');
+  assert.deepEqual((await ask(r.port, '/status', { owner: ANN, detail: true }))[1].features, ['workdir', 'usage', 'stop', 'packages'], 'an older API is not told about stop by chat');
   assert.deepEqual(await ask(r.port, '/log', { owner: ANN, box: 'sbx-0123456789abcdef0123' }), [404, { error: 'not found' }]);
   assert.deepEqual(await ask(r.port, '/file', { owner: ANN, box: 'sbx-0123456789abcdef0123', path: 'a.txt' }), [404, { error: 'not found' }]);
   assert.deepEqual(await ask(r.port, '/run', { owner: ANN, session: 'chat-1', command: 'ls', env: { image: 'gone' } }), [400, { error: 'The image "gone" of this environment is not installed on the server.' }]);
