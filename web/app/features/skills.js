@@ -102,8 +102,8 @@ function skillRow(k, next) {
     onChange: v => { if (find(k)) saveSetting(onSetting(k), v); else { toast(GONE); refreshPart(BOX); } } });
   // A row that goes while its editor or its question is open gives the focus to the row next to it (ui/dialog.js).
   return { key: k.id, name: k.name, detail: firstLine(k.instructions), data: { home: homeOf(next) }, actions: [on],
-    menu: [{ label: 'Edit', run: () => { const x = find(k); if (x) editSkill(x); else { toast(GONE); refreshPart(BOX); } } },
-      { label: 'Delete', danger: true, run: () => deleteSkill(k) }] };
+    menu: [{ label: 'Edit', dialog: true, run: () => { const x = find(k); if (x) editSkill(x); else { toast(GONE); refreshPart(BOX); } } },
+      { label: 'Delete', danger: true, dialog: true, run: () => deleteSkill(k) }] };
 }
 function fillSkills(box) {
   redraw(box, () => {

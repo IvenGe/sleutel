@@ -3,7 +3,7 @@ import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { answerOf, current } from '../core/chats.js';
 import { toast } from './toast.js';
-import { menuEl } from './menu.js';
+import { closeMenu, menuEl } from './menu.js';
 import { openPanel } from './panel.js';
 import { setSide } from './theme.js';
 import { editMessage } from './versions.js';
@@ -62,11 +62,13 @@ const isStop = t => !!t && !!t.classList && t.classList.contains('step-stop');
 // Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
 let listOpen = () => false;
 // A dialog that is open keeps the keys that would act behind it: a new chat would leave its form, or the file it is
-// about, behind. Those keys then do nothing, also not what the browser would do with them.
+// about, behind. Those keys then do nothing, also not what the browser would do with them. A menu that is open goes
+// before Settings opens: left open behind it, it would take the first Esc, which closes nothing that can be seen
+// (ui/events.js), and the focus would not come back to its button.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
   if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
-  else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) openSettings(); }
+  else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettings(); } }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
   else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }

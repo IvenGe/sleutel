@@ -97,9 +97,11 @@ async function fromMenu(name, line) {
   await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
   await page.getByRole('menuitem', { name: line, exact: true }).click();
 }
+// The lines of Options for <name> as their label, red ones with a '!', and what each opens: '!Delete dialog'.
 const optionsOf = async name => {
   await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click(); await page.waitForSelector('.menu');
-  const lines = await page.$$eval('.menu [role^=menuitem]', bs => bs.map(b => (b.classList.contains('is-danger') ? '!' : '') + b.querySelector('span').firstChild.textContent));
+  const lines = await page.$$eval('.menu [role^=menuitem]', bs => bs.map(b =>
+    `${b.classList.contains('is-danger') ? '!' : ''}${b.querySelector('span').firstChild.textContent} ${b.getAttribute('aria-haspopup') || ''}`.trim()));
   await page.keyboard.press('Escape'); return lines;
 };
 // The skills, connectors and prompts of the settings: keep() takes them, and put() brings them back.
@@ -214,7 +216,7 @@ test('Skills: add, switch, edit and delete (it asks)', async () => {
       ['Code reviewer', ['switch off Code reviewer', 'Options for Code reviewer']], ['Study coach', ['switch off Study coach', 'Options for Study coach']]]);
     assert.ok(three.every(r => r[1].length <= 90 && r[1].endsWith('…')), 'the first line of what it does, cut short');
     assert.equal(three[0][1].slice(0, 40), 'Explain things in plain language. Use sh');
-    assert.deepEqual(await optionsOf('Study coach'), ['Edit', '!Delete']);
+    assert.deepEqual(await optionsOf('Study coach'), ['Edit dialog', '!Delete dialog']);
 
     // New skill: it is on once made.
     await page.click('#skillNew'); await page.waitForSelector('#editor[open]');
@@ -299,7 +301,7 @@ test('Connectors: add, edit and remove (it asks); the note names Anthropic and O
     await page.waitForSelector('#setConnectors .pn-row');
     assert.equal(await heading('setConnectors'), 'Connectors (1)');
     assert.deepEqual(await rows('setConnectors'), [['tickets', 'https://tickets.example.com/mcp', ['switch on tickets', 'Options for tickets']]]);
-    assert.deepEqual(await optionsOf('tickets'), ['Edit', '!Remove']);
+    assert.deepEqual(await optionsOf('tickets'), ['Edit dialog', '!Remove dialog']);
     assert.equal(await page.inputValue('#ed-token'), '', 'the token is not left in the closed editor');
     const id = await S(() => window.__sl.S.connectors[0].id);
     assert.deepEqual((await pills()).filter(p => p.startsWith('tickets')), ['tickets — Connector']);
@@ -382,7 +384,7 @@ test('Prompts & commands: a prompt is used, a command runs, a prompt is deleted 
     assert.deepEqual(prompts.map(r => r[0]), ['/summarize', '/translate', '/email', '/improve', '/explain', '/review', '/minutes']);
     assert.deepEqual(prompts[0], ['/summarize', 'Summarize the following text in at most 5 clear points: {{text}}', ['Use /summarize', 'Options for /summarize']]);
     assert.equal(await page.isVisible('#setPrompts input[type=search]'), false, 'no search for 7 prompts');
-    assert.deepEqual(await optionsOf('/summarize'), ['Edit', '!Delete']);
+    assert.deepEqual(await optionsOf('/summarize'), ['Edit dialog', '!Delete dialog']);
     // The commands: those of the / list, in its order.
     await closeSettings();
     await page.fill('#input', ''); await sleep(200); await page.fill('#input', '/'); await page.waitForSelector('#slash:not([hidden])');
@@ -450,6 +452,50 @@ test('Prompts & commands: a prompt is used, a command runs, a prompt is deleted 
   } finally { await closeAll(); await closeSettings(); await page.fill('#input', ''); await put(had); }
 });
 
+// Use and Run close Settings, which first asks about a key that was typed and not saved. However long the answer takes,
+// the prompt goes into the message box, and the command runs, after Settings has given the focus back to what opened it
+// (here the + of the message box): the focus ends in the message box. Before, an answer slower than 300 ms left it on
+// the +, so that typing went nowhere and Enter opened the + menu.
+test('Use and Run after Settings asked about a key typed and not saved: the focus is in the message box', async () => {
+  const had = await keep();
+  const where = () => page.evaluate(() => ({ settings: document.getElementById('settings').open, focus: document.activeElement ? document.activeElement.id : null }));
+  // Settings opened from + › Settings, a key typed on Models & keys and not saved, then Prompts & commands.
+  const withTypedKey = async ready => {
+    await closeAll(); await page.click('#attach'); await lineOf('Settings').click(); await page.waitForSelector('#settings[open]');
+    await settingsPage('models', '#keyBlocks');
+    const field = await page.isVisible('#key-anthropic') ? '#key-anthropic' : '#key-openai';
+    await page.click(field); await page.keyboard.type('sk-test-typed-not-saved');
+    await settingsPage('prompts', ready);
+  };
+  // Discard, answered after a while, as a person answers.
+  const discardLater = async () => {
+    assert.match((await question())[0], /^Discard the .+ key you typed\?$/);
+    await sleep(700); await page.click('#cfYes');
+  };
+  try {
+    await S(() => { const sl = window.__sl; sl.S.prompts.push({ id: 'plain-one', name: 'plainone', text: 'A text without words to fill in.' }); sl.saveSettings(); });
+    await page.fill('#input', '');
+    await withTypedKey('#setPrompts .pn-row');
+    await page.click('[aria-label="Use /plainone"]'); await discardLater();
+    await page.waitForFunction(() => !document.getElementById('settings').open && document.getElementById('input').value !== '');
+    await sleep(500);
+    assert.deepEqual(await where(), { settings: false, focus: 'input' }, 'Use');
+    assert.equal(await page.inputValue('#input'), 'A text without words to fill in.');
+    await page.fill('#input', '');
+
+    await withTypedKey('#setCommands .pn-row');
+    await page.click('[aria-label="Run /new"]'); await discardLater();
+    await page.waitForFunction(() => !document.getElementById('settings').open);
+    await sleep(500);
+    assert.deepEqual(await where(), { settings: false, focus: 'input' }, 'Run');
+    assert.deepEqual(await page.evaluate(async () => (await import('/app/ui/settings-save.js')).unsavedIds()), [], 'the typed key is gone');
+  } finally {
+    // A test that failed halfway leaves no typed key behind, which Settings would ask about when it closes next.
+    await page.evaluate(async () => (await import('/app/ui/settings-save.js')).discardUnsaved());
+    await closeAll(); await closeSettings(); await page.fill('#input', ''); await put(had);
+  }
+});
+
 // The shortcuts of the panel are the rows of Settings › Prompts & commands › Keyboard shortcuts, Ctrl+, among them, and
 // Ctrl+, opens Settings: General on a computer, the list of pages on a phone. Behind an open dialog it does nothing.
 test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
@@ -499,6 +545,53 @@ test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
     await closeAll(); await closeSettings(); await page.setViewportSize({ width: 1280, height: 860 });
     if (await page.evaluate(() => document.getElementById('app').classList.contains('side-closed'))) await page.click('#openSide');
   }
+});
+
+// Ctrl+, over an open menu (the + menu, the model menu): the menu closes before Settings opens, so that one Esc closes
+// Settings and the focus goes back to the button of that menu. Before, the menu stayed open behind Settings, and the
+// first Esc only closed that menu, out of sight.
+test('Ctrl+, over an open menu closes that menu, and one Esc closes Settings', async () => {
+  const state = button => page.evaluate(b => ({ settings: document.getElementById('settings').open, menu: !!document.querySelector('.menu'),
+    expanded: document.querySelector(b).getAttribute('aria-expanded'), focus: document.activeElement ? document.activeElement.id : null }), button);
+  try {
+    for (const button of ['#attach', '#modelBtn']) {
+      await closeAll(); await page.click(button); await page.waitForSelector('.menu');
+      await page.keyboard.press('Control+Comma'); await page.waitForSelector('#settings[open]');
+      const open = await state(button);
+      assert.deepEqual([open.settings, open.menu, open.expanded], [true, false, 'false'], `${button}: Settings is open and the menu is gone`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.getElementById('settings').open, null, { timeout: 3000 }).catch(() => {});
+      assert.deepEqual(await state(button), { settings: false, menu: false, expanded: 'false', focus: button.slice(1) }, `${button}: one Esc`);
+    }
+  } finally { await closeAll(); await closeSettings(); }
+});
+
+// On a Mac the keys are written as a Mac writes them, in its order (⌥ before ⇧ before ⌘): in the panel, in Settings and
+// in the hint of the start screen. ⌘, opens Settings.
+test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,', async () => {
+  const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu'];
+  const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
+  try {
+    await ctx.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+      try { localStorage.setItem('sleutel.test', '1'); } catch {}
+    });
+    await ctx.route(/\/api\//, r => r.abort());
+    await ctx.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+    const mac = await ctx.newPage(); await mac.goto(app.url);
+    await mac.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    assert.equal(await mac.evaluate(() => navigator.platform), 'MacIntel');
+    await mac.evaluate(async () => (await import('/app/ui/shortcuts.js')).openShortcuts());
+    await mac.waitForSelector('#panel[open]');
+    assert.deepEqual(await mac.$$eval('#panel .kbd-list kbd', ks => ks.map(k => k.textContent)), MAC);
+    await mac.click('#pnClose'); await mac.waitForFunction(() => !document.getElementById('panel').open);
+    assert.equal(await mac.textContent('#startHint'), 'Type / for your prompts and commands. Press ⌘/ for shortcuts.');
+    await mac.focus('#input'); await mac.keyboard.press('Meta+Comma'); await mac.waitForSelector('#settings[open]');
+    await mac.evaluate(() => window.__sl.openSettingsTab('prompts')); await mac.waitForSelector('#setKeys .set-row');
+    assert.deepEqual(await mac.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)), MAC);
+    assert.deepEqual(await mac.$$eval('#setKeys .set-row', rs => rs.filter(r => /^(New chat|Open Settings|Copy the last reply)$/.test(r.querySelector('.set-row-name').textContent))
+      .map(r => `${r.querySelector('.set-row-name').textContent}: ${r.querySelector('.set-row-ctl').textContent}`)), ['New chat: ⇧⌘O', 'Copy the last reply: ⇧⌘;', 'Open Settings: ⌘,']);
+  } finally { await ctx.close(); }
 });
 
 // A touch screen shows the buttons under a message: the note says what they do, and not how to point at them.
