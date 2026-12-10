@@ -234,6 +234,14 @@ test('a sandbox secret needs encryption and the server', async () => {
     assert.deepEqual(await notes(), [['Sandbox secrets need the Sleutel server.', 'Commands run in a sandbox on your server. Open Sleutel through its own web address to give them keys.']]);
   } finally { await S(async () => { const { SYNC } = await import('/app/core/sync.js'); SYNC.on = SYNC.wasOn; delete SYNC.wasOn; await window.__sl.refreshPart('setSecrets'); }); }
 
+  // When the Encryption row of Security is not there to press, its button opens Security at that row.
+  await page.evaluate(() => { document.getElementById('lockRow').dataset.lock = 'gone'; });
+  await page.click('#secretEncrypt');
+  await focusOn('#lockRow button');
+  assert.equal(await page.evaluate(() => document.querySelector('#setTabs .set-tab.is-on').id), 'tab-security');
+  assert.equal(await page.locator('#editor[open]').count(), 0);
+  await page.evaluate(() => { const r = document.getElementById('lockRow'); if (r.dataset.lock === 'gone') r.dataset.lock = 'off'; });
+  await openVault();
   // Its button starts encryption as Security does; then the list is there, empty, under + New secret.
   await page.click('#secretEncrypt'); await page.waitForSelector('#editor[open]');
   assert.equal(await page.textContent('#edTitle'), 'Choose a passphrase');
@@ -262,6 +270,8 @@ test('a sandbox secret needs encryption and the server', async () => {
   await focusOn('#secretNew');
   // It reaches the default environment, which has the open internet: the row says so.
   assert.deepEqual(await secrets(), [['GITHUB_TOKEN', 'All environments', 'Open internet']]);
+  // What that badge means stands under the list, for every way of reading the page.
+  assert.equal(await page.locator('#setSecrets .pn-note').innerText(), 'Open internet: a command in that environment can send what it reads anywhere on the internet.');
   assert.deepEqual(await items('secret'), [{ kind: 'secret', name: 'GITHUB_TOKEN', env: '*', pass: TOKEN }]);
   assert.deepEqual(await holding(TOKEN), { fields: [], markup: false });
   assert.ok(!(await kept()).includes(TOKEN), 'kept encrypted only');
@@ -307,6 +317,24 @@ test('a sandbox secret needs encryption and the server', async () => {
   await toastAfter('OLD_KEY deleted', () => page.click('#cfYes'));
   assert.deepEqual(await secrets(), [['GITHUB_TOKEN', 'All environments', 'Open internet']]);
   await focusOn('#setSecrets .pn-row[id^="secret-"] .row-menu');
+
+  // A secret given to no environment yet (an import without one) says so, and its editor keeps it there until another
+  // place is chosen.
+  const loose = await put({ kind: 'secret', name: 'LOOSE_KEY', pass: 'zq-loose-made-up-8' });
+  await page.evaluate(() => window.__sl.refreshPart('setSecrets'));
+  assert.deepEqual(await secrets(), [['GITHUB_TOKEN', 'All environments', 'Open internet'], ['LOOSE_KEY', 'No environment yet', '']]);
+  await fromMenu('LOOSE_KEY', 'Edit');
+  await page.waitForSelector('#editor[open]');
+  assert.deepEqual(await page.$eval('#ed-env', s => [s.value, s.selectedOptions[0].textContent, s.options[0].textContent]), ['', 'No environment yet', 'No environment yet']);
+  await toastAfter('Secret saved', () => page.click('#edSave'));
+  assert.deepEqual((await items('secret')).find(x => x.name === 'LOOSE_KEY'), { kind: 'secret', name: 'LOOSE_KEY', pass: 'zq-loose-made-up-8' });
+  // Renamed on another device while its row is shown: Delete asks about it by the name it has now.
+  await focusOn('#setSecrets .pn-row[id^="secret-"] .row-menu');
+  await S(async id => { const P = await import('/app/core/passwords.js'), x = P.listItems('secret').find(i => i.id === id); P.putItem({ ...x, name: 'RENAMED_KEY' }); }, loose);
+  await fromMenu('LOOSE_KEY', 'Delete');
+  assert.deepEqual(await question(), ['Delete RENAMED_KEY?', 'Commands no longer get it.']);
+  await toastAfter('RENAMED_KEY deleted', () => page.click('#cfYes'));
+  assert.deepEqual(await secrets(), [['GITHUB_TOKEN', 'All environments', 'Open internet']]);
   await page.click('#setClose');
 });
 
@@ -336,6 +364,13 @@ test('a saved password typed into a message asks before sending, and no saved pa
   await page.fill('#input', 'say: my key is sk-test-openai-made-up'); await page.click('#send');
   assert.deepEqual(await question(), ['Send a key?', 'This message holds one of the keys Sleutel uses. It would go to Anthropic, an AI service.']);
   await page.keyboard.press('Escape');
+  // To a model on a server of your own, the question says that.
+  await ui.use('local', 'local-test-model');
+  try {
+    await page.fill('#input', text); await page.click('#send');
+    assert.deepEqual(await question(), ['Send a saved password?', 'This message holds one of your saved passwords. It would go to your local model, the model server you set up.']);
+    await page.keyboard.press('Escape');
+  } finally { await ui.use('anthropic', 'claude-sonnet-5'); await S(() => { delete window.__sl.S.localUrl; window.__sl.saveSettings(); }); }
   await page.waitForFunction(() => !document.getElementById('confirm').open);
   await sleep(300);
   assert.equal(app.model.requests.length, n, 'nothing went out');
@@ -366,6 +401,28 @@ test('a saved password typed into a message asks before sending, and no saved pa
     await ui.reply(/Once more/);
     assert.equal(await page.locator('#confirm[open]').count(), 0);
   } finally { await S(() => { const S = window.__sl.S; delete S.vaultOpts.warnSend; delete S.keys.openai; window.__sl.saveSettings(); }); }
+});
+
+test('an edited question sent while a reply is written says to wait first, without asking about the saved password in it', async () => {
+  await reset();
+  await ui.say('say: A first question.');
+  await ui.reply(/A first question\./);
+  const mine = page.locator('.msg-user').first();
+  await mine.hover(); await mine.locator('[aria-label="Edit message"]').click();
+  await page.fill('.edit-box textarea', `say: Edited with ${LOGIN} in it.`);
+  // The message box starts a reply while the edit box is open.
+  await say('slow: ' + Array.from({ length: 80 }, (_, i) => 'word' + i).join(' '));
+  try {
+    await toastAfter('Wait until the reply is finished', () => page.click('.edit-box .btn-primary'));
+    await sleep(300);
+    assert.equal(await page.locator('#confirm[open]').count(), 0, 'no question whose answer is not kept');
+    assert.equal(await page.inputValue('.edit-box textarea'), `say: Edited with ${LOGIN} in it.`);
+  } finally { await S(() => { const b = document.getElementById('send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); }); }
+  await page.waitForSelector('#send[aria-label="Send message"]');
+  // Once it is done, the edited question asks before it goes.
+  await page.click('.edit-box .btn-primary');
+  assert.deepEqual(await question(), ['Send a saved password?', 'This message holds one of your saved passwords. It would go to Anthropic, an AI service.']);
+  await page.click('#cfNo');
 });
 
 // The switch is drawn by features/vault.js, which the merge changes: see Lines for the merge in the report of vault-use.
@@ -439,6 +496,65 @@ test('the model sees [secret NAME] instead of the value', { skip: runner }, asyn
   assert.equal(await typeIn('echo "$DEPLOY_KEY"; echo "$GITHUB_TOKEN" | base64'), '$ echo "$DEPLOY_KEY"; echo "$GITHUB_TOKEN" | base64\n[secret DEPLOY_KEY]\n[secret GITHUB_TOKEN]\n');
   assert.deepEqual(runs().pop().body.env.vars, { GREETING: 'hello', GITHUB_TOKEN: TOKEN, DEPLOY_KEY: DEPLOY });
   await page.click('#pnClose');
+});
+
+test('a secret in the name of a file a command left, or in a host the network list refused, is hidden too', { skip: runner }, async () => {
+  await reset();
+  // With capitals: the network proxy writes the hosts it refused in small letters (runner/egress.js).
+  const HOST = 'ZqHostMadeUp0007', anyCase = new RegExp(HOST, 'i');
+  const LIMITED = { ...ELSE, id: 'evu-limited', name: 'Limited', net: 'limited', hosts: ['example.org'] };
+  const FAILS = { ...LIMITED, id: 'evu-fails', name: 'Setup fails', setup: 'curl -s -m 8 -o /dev/null "https://$HOST_KEY.example.com/" || exit 3' };
+  await addEnvs([LIMITED, FAILS]);
+  await put({ kind: 'secret', name: 'HOST_KEY', pass: HOST, env: '*' });
+  // Nowhere on the page and in nothing the chat keeps, also not in small letters.
+  const nowhere = async what => {
+    assert.deepEqual(leaks(app.model.requests, anyCase), [], what + ': the model got it');
+    assert.ok(!anyCase.test(await page.evaluate(() => document.documentElement.outerHTML)), what + ': the page shows it');
+    assert.ok(!anyCase.test(await S(() => JSON.stringify(window.__sl.chats))), what + ': the chats hold it');
+  };
+  try {
+    // A file in /workspace/out with the secret in its name: the model and the button under the reply get its name with
+    // [secret HOST_KEY], and that button still downloads the file, under the name it shows.
+    await pick('');
+    await ask('run: mkdir -p /workspace/out; echo hi > "/workspace/out/$HOST_KEY.txt"');
+    assert.deepEqual(results(), [ok('') + '\n--- files in /workspace/out ---\n[secret HOST_KEY].txt (3 bytes)']);
+    const file = page.locator('.msg-assistant').last().locator('.sbx-files button');
+    assert.equal(await file.innerText(), '[secret HOST_KEY].txt (1 KB)');
+    await nowhere('a file');
+    const [download] = await Promise.all([page.waitForEvent('download'), file.click()]);
+    assert.equal(download.suggestedFilename(), '[secret HOST_KEY].txt');
+    assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'hi\n');
+    // Its real name stays in the memory of this page only: a copy of the chat (after a sync, or once the page is loaded
+    // again) says why it cannot be downloaded.
+    await S(() => { const sl = window.__sl, c = sl.current(); c.messages = JSON.parse(JSON.stringify(c.messages)); sl.renderAll(); });
+    await toastAfter('The name of this file holds a sandbox secret, which Sleutel does not keep. Ask Sleutel to give the file another name, then download it.',
+      () => page.locator('.msg-assistant').last().locator('.sbx-files button').click());
+
+    // A host with the secret in its name that the network list refused: in what the model is told and in the step.
+    await reset();
+    await pick(LIMITED.id);
+    await ask('run: curl -s -m 8 -o /dev/null "https://$HOST_KEY.example.com/"; echo done');
+    assert.deepEqual(results(), ['Note: the network list of this environment refused: [secret HOST_KEY].example.com. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.\n'
+      + ok('done\n')]);
+    assert.equal((await steps())[0].note, 'Refused by the network list: [secret HOST_KEY].example.com');
+    await nowhere('a host');
+    // The same in the terminal, for both (another host: the proxy notes a host it just refused only once).
+    await terminal(LIMITED.id);
+    assert.equal(await typeIn('curl -s -m 8 -o /dev/null "https://term-$HOST_KEY.example.com/"; mkdir -p /workspace/out; echo hi > "/workspace/out/$HOST_KEY.txt"'),
+      '$ curl -s -m 8 -o /dev/null "https://term-$HOST_KEY.example.com/"; mkdir -p /workspace/out; echo hi > "/workspace/out/$HOST_KEY.txt"\n'
+      + '[refused by the network list: term-[secret HOST_KEY].example.com]\n');
+    assert.equal(await page.locator('#pnBody .sbx-files button').innerText(), '[secret HOST_KEY].txt (1 KB)');
+    await nowhere('the terminal');
+    await page.click('#pnClose');
+
+    // A setup script that a refused host made fail.
+    await reset();
+    await pick(FAILS.id);
+    await ask('run: echo after-the-setup', 90000);
+    assert.match(results()[0], /^The command was not run, because the setup script of this sandbox environment failed with exit code 3\.\n[\s\S]*\n--- hosts that the network list of this environment refused ---\n\[secret HOST_KEY\]\.example\.com\n/);
+    assert.equal((await steps())[0].note, 'Refused by the network list: [secret HOST_KEY].example.com');
+    await nowhere('a setup script');
+  } finally { await drop('HOST_KEY'); }
 });
 
 test('too many variables are refused with the count', { skip: runner }, async () => {

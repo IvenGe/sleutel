@@ -58,7 +58,7 @@ function keptAs(chat, m) {
 // says which one, nor shows it. Cancel leaves the message in the box.
 const holdsSecret = text => !!text && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
 function sendAnyway(what) {
-  const p = PROVIDERS[S.provider] || {}, to = p.onDevice ? `${p.name || 'your local model'}, the model server you set up` : `${p.name || 'the AI service'}, an AI service`;
+  const p = PROVIDERS[S.provider] || {}, to = p.onDevice ? 'your local model, the model server you set up' : `${p.name || 'the AI service'}, an AI service`;
   return confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
     `This message holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${to}.`, 'Send anyway', { danger: true });
 }

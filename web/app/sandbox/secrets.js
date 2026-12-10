@@ -8,7 +8,7 @@ import { ALL_ENVS, canKeep, dropItem, listItems, putItem } from '../core/passwor
 import { confirmDialog, toast } from '../ui/toast.js';
 import { badge, sectionHead, settingList, settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
-import { refreshPart } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { DEFAULT_ENV, envById, envName, envNet, sbxEnvs } from './envs.js';
 
 // The name a variable can have (the server takes no other: runner/lib/spec.js), and the longest value it takes.
@@ -19,8 +19,10 @@ const lost = () => { const a = document.activeElement; return !a || a === docume
 
 /* ---- where a secret is given ---- */
 const envOf = id => id === DEFAULT_ENV ? null : envById(id);
-// The line under its name: every environment, one of them, or one that is gone (deleted, or not on this device yet).
+// The line under its name: every environment, one of them, one that is gone (deleted, or not on this device yet), or none
+// yet (an import without one: core/passwords.js).
 function givenText(x) {
+  if (!x.env) return 'No environment yet';
   if (x.env === ALL_ENVS) return 'All environments';
   if (x.env === DEFAULT_ENV) return 'Only “Default”';
   const e = envById(x.env);
@@ -31,8 +33,10 @@ function reachesOpen(x) {
   const all = [null, ...sbxEnvs()];
   return (x.env === ALL_ENVS ? all : x.env === DEFAULT_ENV ? [null] : all.filter(e => e && e.id === x.env)).some(e => envNet(e) === 'open');
 }
-// Two secrets with the same name may not reach the same environment: which of them would a command get?
-const overlaps = (a, b) => a === ALL_ENVS || b === ALL_ENVS || a === b;
+// Two secrets with the same name may not reach the same environment: which of them would a command get? One given to
+// none yet reaches none.
+const overlaps = (a, b) => !!a && !!b && (a === ALL_ENVS || b === ALL_ENVS || a === b);
+const OPEN_NOTE = 'Open internet: a command in that environment can send what it reads anywhere on the internet.';
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || givenText(a).localeCompare(givenText(b));
 
 /* ---- drawing the page again ---- */
@@ -55,7 +59,10 @@ const menuAt = at => () => { const r = rows(), row = r[Math.min(at, r.length - 1
 // keeps the one there is. The value is kept as it was typed (raw), and the editor empties it when it closes.
 function editSecret(was, opener = document.activeElement) {
   const where = [[ALL_ENVS, 'All environments'], [DEFAULT_ENV, 'Default'], ...sbxEnvs().map(e => [e.id, envName(e)])];
-  if (was && !where.some(([id]) => id === was.env)) where.push([was.env, 'An environment that no longer exists', true]);
+  // One given to no environment yet stays so until another place is chosen. The editor shows the first choice for an
+  // empty value, so that one comes first.
+  if (was && !was.env) where.unshift(['', 'No environment yet']);
+  else if (was && !where.some(([id]) => id === was.env)) where.push([was.env, 'An environment that no longer exists', true]);
   const nameOf = v => NAME_RULE.test(v.name) ? v.name : 'NAME';
   // The variables of an environment that this secret would take the place of: a secret wins over a variable.
   const clash = v => {
@@ -96,10 +103,12 @@ function editSecret(was, opener = document.activeElement) {
     } : null,
   });
 }
-// Delete asks first. Says whether it is gone.
+// Delete asks first, by the name the secret has then: another device may have renamed it. Says whether it is gone.
 async function deleteSecret(x) {
-  if (!await confirmDialog(`Delete ${x.name}?`, 'Commands no longer get it.', 'Delete', { danger: true })) return false;
-  if (!dropItem(x.id)) toast('It was deleted meanwhile.'); else toast(`${x.name} deleted`);
+  const nameNow = () => (listItems('secret').find(i => i.id === x.id) || x).name;
+  if (!await confirmDialog(`Delete ${nameNow()}?`, 'Commands no longer get it.', 'Delete', { danger: true })) return false;
+  const name = nameNow();
+  if (!dropItem(x.id)) toast('It was deleted meanwhile.'); else toast(`${name} deleted`);
   return true;
 }
 // A row acts on the secret by its id, as it is kept when the button is pressed: another device may have changed it.
@@ -110,14 +119,15 @@ function kept(x) {
 }
 async function deleteRow(x) {
   const at = rows().findIndex(r => r.id === rowId(x));
-  if (!kept(x) || !await deleteSecret(x)) return;
+  const y = kept(x);
+  if (!y || !await deleteSecret(y)) return;
   wish = { until: Date.now() + 5000, to: menuAt(at) };
   await refreshPart('setSecrets');
   land();
 }
 function secretRow({ pass, ...x }) {
   const open = reachesOpen(x), b = open ? badge('Open internet', 'warn') : null;
-  if (b) b.title = 'A command there can send what it reads anywhere on the internet.';
+  if (b) b.title = OPEN_NOTE;                    // and in words under the list (fillSecrets), for every way of reading
   return { key: x.id, name: x.name, detail: givenText(x), data: { home: HOME, words: [x.name, givenText(x)].join(' ').toLowerCase() },
     actions: b ? [b] : [],
     menu: [{ label: 'Edit', dialog: true, run: () => { const y = kept(x); if (y) editSecret(y, $(rowId(x) + '-more')); } },
@@ -126,10 +136,11 @@ function secretRow({ pass, ...x }) {
 
 /* ---- the section ---- */
 // Encryption is turned on by the Encryption row of Security (ui/lock.js), which this button presses: the page is drawn
-// anew once it is on (features/vault.js watches that row).
+// anew once it is on (features/vault.js watches that row). When that row is not there to press, Security opens at it.
 function encrypt() {
+  if (S.lock) return;
   const b = document.querySelector('#lockRow[data-lock="off"] button.btn-primary');
-  if (b && !S.lock) b.click();
+  if (b) b.click(); else openSettingsAt('lockRow');
 }
 function fillSecrets(box) {
   // The focus on a control of the section (its + New secret stands in the head, above the box) goes back to it after
@@ -155,6 +166,8 @@ function fillSecrets(box) {
       empty: 'No sandbox secrets. Add a key that commands in a sandbox need, such as GITHUB_TOKEN: it stays out of what the model sees.' }));
     // Each row has the id of its secret, and its ⋯ that id + '-more', so that the focus finds them again after a drawing.
     list.querySelectorAll('.pn-row[data-key]').forEach(r => { r.id = 'secret-' + r.dataset.key; const m = r.querySelector('.row-menu'); if (m) m.id = r.id + '-more'; });
+    // What the badge Open internet means, in words that a keyboard, a touch screen and a screen reader all reach.
+    if (items.some(reachesOpen)) box.appendChild(el('p', 'pn-note')).textContent = OPEN_NOTE;
   }
   // The page is drawn anew when a dialog closes over it (Settings does that after the editor): the focus that was here
   // goes back to the same control.

@@ -157,9 +157,9 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (!e && secretNames(null, true).length && !sbxNew()) await sbxLoad(true);
   const spec = runEnv(e, sbxNew());
   if (spec.error) return refuse(spec.error, spec.long);
-  // What the command prints, and the logs of the scripts, hide every sandbox secret before the screen or the model gets
-  // them, also the ones of other environments: a shared workspace or a file can hold those.
-  const secrets = allSecrets(), hide = res => { for (const k of ['stdout', 'stderr', 'log']) if (typeof res[k] === 'string') res[k] = hideSecrets(res[k], secrets); return res; };
+  // Every answer hides each sandbox secret before the screen or the model gets any of it (hideRun), also the ones of other
+  // environments: a shared workspace or a file can hold those.
+  const secrets = allSecrets(), hide = res => hideRun(res, secrets);
   // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again. What
   // does not go along is said to the model once for every change of what that is (fileNotes below). A file is known by
   // its signature (features/python.js fileSig), and only the files that go are read.
@@ -273,6 +273,22 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
 }
+// What the server answered to a command, with each sandbox secret (list: allSecrets()) hidden wherever a command can
+// put one: what it printed, the logs of the scripts, the notes of the server, the hosts the network list refused and the
+// names of the files it left in /workspace/out. Such a file is kept with its name as shown and hidden: true, and its
+// real path stays in the memory of this page only (realPath), so that it can be downloaded while the page is open.
+const realPath = new WeakMap();
+export function hideRun(r, list) {
+  const hide = t => hideSecrets(String(t), list);
+  for (const k of ['stdout', 'stderr', 'log']) if (typeof r[k] === 'string') r[k] = hide(r[k]);
+  for (const k of ['notes', 'blocked']) if (Array.isArray(r[k])) r[k] = r[k].map(hide);
+  if (Array.isArray(r.files)) r.files = r.files.map(f => {
+    const real = String((f && f.path) || ''), shown = { ...f, path: hide(real) };
+    if (shown.path !== real) { shown.hidden = true; realPath.set(shown, real); }
+    return shown;
+  });
+  return r;
+}
 // What did not go along with the commands of a chat (features/python.js runFiles), as [what the model is told, what the
 // step says], each said once for every change of it: files whose contents this browser does not have, and under the
 // privacy mask the files it keeps out, those that went to the sandbox before it was on, and the PDFs that are there as
@@ -297,8 +313,12 @@ function fileNotes(all, known, sig, big = []) {
   ].filter(Boolean);
 }
 async function sandboxDownload(chat, m, f) {
+  // A file whose name holds a sandbox secret goes by its real path, which only this page knows (hideRun), and is saved
+  // under the name it shows.
+  const path = f.hidden ? realPath.get(f) : f.path;
+  if (!path) { toast('The name of this file holds a sandbox secret, which Sleutel does not keep. Ask Sleutel to give the file another name, then download it.'); return; }
   try {
-    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path: f.path } : { session: chat.id, path: f.path }) });
+    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path } : { session: chat.id, path }) });
     if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
     const url = URL.createObjectURL(await res.blob()), a = el('a'); a.href = url; a.download = f.path.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }

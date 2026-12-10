@@ -7,7 +7,7 @@ import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
 import { allSecrets, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
-import { sandboxFilesEl, sbxPause } from './tool.js';
+import { hideRun, sandboxFilesEl, sbxPause } from './tool.js';
 
 /* ---- a terminal of your own ---- */
 // The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
@@ -46,7 +46,8 @@ export function openTerminal(e, chat) {
     sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
     state.setAttribute('role', 'status');
     form.append(sign, inp, go); b.append(note, out, form, state, files);
-    // What a command printed shows every sandbox secret as [secret NAME], as it does for the model (sandbox/tool.js).
+    // What a command printed, the hosts it was refused and the files it left show every sandbox secret as [secret NAME],
+    // as they do for the model (sandbox/tool.js hideRun); so does what is typed here.
     let secrets = [];
     const print = t => { out.textContent = (out.textContent + hideSecrets(t, secrets)).slice(-200000); out.scrollTop = out.scrollHeight; };
     const line = t => print(`[${t}]\n`);
@@ -63,9 +64,9 @@ export function openTerminal(e, chat) {
         if (spec.error) throw new Error(spec.error.replace(/\.$/, '') + '; the command was not run');
         let r;
         for (;;) {
-          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [] }, ctl.signal);
+          r = hideRun(await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [] }, ctl.signal), secrets);
           if (r.setup !== 'running' && r.setup !== 'ready') break;
-          state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${hideSecrets(String(r.log || '').trim().slice(-700), secrets) || '(nothing yet)'}`;
+          state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
           if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
           if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
         }

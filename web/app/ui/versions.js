@@ -39,8 +39,9 @@ export function editMessage(chat, i, box) {
   cancel.addEventListener('click', close);
   const go = async () => {
     const text = ta.value.trim(); if (!text) return;
+    if (app.streaming) { toast('Wait until the reply is finished'); return; }
     // A saved password or a key in the edited question asks first, as in the message box (chat/send.js); Cancel keeps
-    // the box as it is.
+    // the box as it is. A reply that started while it asked goes first.
     if (!await mayGoOut(text)) { if (ta.isConnected) ta.focus(); return; }
     if (app.streaming) { toast('Wait until the reply is finished'); return; }
     const c = app.chats.find(x => x.id === chat.id); if (!c || !c.messages[i]) return;

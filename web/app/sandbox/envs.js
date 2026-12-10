@@ -74,8 +74,12 @@ export function runEnv(e, knows) {
   return { env };
 }
 // Every sandbox secret, to hide in what a command printed before the model or the screen gets it: all of them, not only
-// those of its environment, as one environment can print what another one was given (a shared workspace, a file).
-export const allSecrets = () => listItems('secret').filter(x => x.name && x.pass).map(x => ({ name: x.name, value: x.pass }));
+// those of its environment, as one environment can print what another one was given (a shared workspace, a file). Each
+// also in small letters, as the network proxy writes the hosts it refused (runner/egress.js).
+export function allSecrets() {
+  const list = listItems('secret').filter(x => x.name && x.pass).map(x => ({ name: x.name, value: x.pass }));
+  return [...list, ...list.map(s => ({ name: s.name, value: s.value.toLowerCase() }))];
+}
 // Text with each value of those (list, allSecrets() when not given), and its base64 form, as [secret NAME].
 export const hideSecrets = (text, list = allSecrets()) => maskSecrets(text, list);
 // An environment that comes with Sleutel, as an option next to the default one: for working on the ARTEX project.
