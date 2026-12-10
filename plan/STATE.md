@@ -945,3 +945,14 @@ Thu Dec  3 16:34:14 UTC 2026
   lint 0e/4w, arch 10, unit 308 (1 todo), api 617 (3 skip, 43 todo), runner 445, install 71, ui 985 pass / 2 fail (tasks 862
   focus-back and topbar 916 rename: both files pass alone 2x: 26/26, 8/8), sync-sim 94/81/13 todo, sync-v1 74/32/42 todo.
 - Local-session card proposed for the user (task_c6ea9e28): update the server via ssh from the laptop.
+- PUSHED ALL (user: "push alles en al de instructies op github"): main + claude/eloquent-euler-aqrkrr at 655f295 (README:
+  how to update a running server). WIP: claude/wip-auto-update (0e672d5, page step untested), claude/wip-security-render
+  (ed411e2). Old: claude/old-fix-small, claude/old-solid-send, claude/old-fix-sync1. Notes: claude/notes (orphan, a419dd2:
+  README in Dutch, plan/, rules/, tooling/, reports/), worktree $S/notes-wt. Scanned for e-mail, server IP, keys: none.
+- MASK HOLD (user: "never send to claude even when it fails, give the local models some time"): main + branch at 562beab
+  (1788506 + mock fix). Under the mask nothing goes out when the local model did not read all (slow/away/none/error/
+  useless): MaskHeld error "Your local model ..., so nothing was sent: ...", step "Nothing was sent | <why>", Retry.
+  S.mask.wait (60/180 default/600/0) in Settings > Modes > Privacy mask (#maskWait). saysNone(): "no names" in words =
+  []; other unusable answers asked once more at once, then hold (tries/givenUp removed). Mock answers names with [].
+  Checks: lint 0e/4w, arch 10, unit 308, api 617, runner 445, install 71, ui 987/2 flaky (security, notify pass alone).
+  The 5 new tests failed on the old code. Recurring batch task trig_016owg5PaqpHajaNc7v1vfRq (Wed+Sat 10:17 UTC).

@@ -34,6 +34,9 @@ vaak.
   en de map van iemand wordt rechtgezet na een crash. Ook opgelost: chats die verdwenen als twee apparaten tegelijk
   opslaan (eerst 26 tot 29 van 60 chats kwijt bij de proef, nu geen enkele).
 - README (655f295): hoe je een draaiende server bijwerkt.
+- Privacymasker (562beab): er gaat niets naar een dienst als het lokale model niet alles kon nakijken (te traag,
+  onbereikbaar, fout of geen bruikbaar antwoord); het antwoord zegt waarom, met Retry. Het lokale model krijgt standaard
+  3 minuten, instelbaar in Instellingen › Modes › Privacy mask (1 minuut, 3 minuten, 10 minuten, zo lang als nodig).
 
 Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, installatie 71, browser 985 van 987
 (de twee andere slagen apart telkens), sync-simulaties 81 en sync-v1 32 zonder fouten (de rest staat als todo).
@@ -50,13 +53,14 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 
 In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
 
-1. Auto-update afmaken: de pagina-stap testen, de twee controles, samenvoegen, alle tests, naar `main`.
-2. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
-3. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).
-4. Updates 5 en 6: MASK-AFTER in twee delen (`tooling/pkg-args/mask-after.checked.json`).
-5. De rest van SYNC: server B en C samen met de sync-pagina. Die moeten samen uitgerold worden, omdat de server vanaf
+1. (Klaar: het privacymasker houdt tegen bij een fout van het lokale model.)
+2. Auto-update afmaken: de pagina-stap testen, de twee controles, samenvoegen, alle tests, naar `main`.
+3. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
+4. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).
+5. Updates 5 en 6: MASK-AFTER in twee delen (`tooling/pkg-args/mask-after.checked.json`).
+6. De rest van SYNC: server B en C samen met de sync-pagina. Die moeten samen uitgerold worden, omdat de server vanaf
    stap s1e de huidige pagina anders antwoordt (zie `plan/SYNC-DESIGN.md`, deel 10).
-6. Meerdere computers per chat, het paginagedeelte (vraag #213).
+7. Meerdere computers per chat, het paginagedeelte (vraag #213).
 
 Elk stuk wordt apart gebouwd, eerst met tests die falen, dan getest, en pas dan naar `main` geduwd. Zo kan de server
 in kleine stappen bijgewerkt worden.
