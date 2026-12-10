@@ -31,7 +31,15 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
     },
     file: { attachment: true, forward: (b, { owner, box, session }) => ({ owner, box, session, path: String(b.path || '') }) },
     log: { forward: (b, { owner, box }) => ({ owner, box }) },
-    stop: { logged: true, forward: (b, { owner, box }) => ({ owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, wipe: !!b.wipe }) },
+    // A stop names one sandbox (box), one environment (env), one chat (session), a chat in one environment, or
+    // nothing, which is everything of the user. A chat that is named but is not a chat id is refused: passed on
+    // without it, a stop meant for one chat would stop everything. The session only goes along when there is one,
+    // so a stop without a chat reaches the runner exactly as before.
+    stop: {
+      logged: true,
+      refuse: (b, { session }) => (b.session != null && !session ? [400, 'This is not the id of a chat.'] : null),
+      forward: (b, { owner, box, session }) => ({ owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, ...(session ? { session } : {}), wipe: !!b.wipe }),
+    },
     status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail }) },
   };
 
