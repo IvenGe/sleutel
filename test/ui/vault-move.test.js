@@ -62,13 +62,18 @@ async function choose(file) {
   await page.setInputFiles('#ed-file', typeof file === 'string' ? path.join(FIX, file) : { mimeType: 'text/csv', ...file });
   await page.waitForFunction(() => { const s = document.getElementById('vmSum').textContent; return (!!s && s !== 'Reading the file…') || !!document.getElementById('vmErr').textContent; });
 }
-// What the preview shows: the summary, the refusal, the remarks, each item as [checked, name, line under it, badge],
-// and what the Import button says.
+// What the preview shows: the summary, the refusal, the remarks, each item as [checked ('x', ' ', or '-' for a box that
+// cannot be checked), name, line under it, badge], and what the Import button says.
 const preview = () => page.evaluate(() => ({ sum: document.getElementById('vmSum').textContent, err: document.getElementById('vmErr').textContent,
   notes: [...document.querySelectorAll('#vmBody .vm-notes li')].map(x => x.textContent),
-  rows: [...document.querySelectorAll('#vmList .vm-item')].map(li => [li.querySelector('.vm-line input').checked ? 'x' : ' ', li.querySelector('.vm-name').textContent,
-    li.querySelector('.vm-info').textContent, (li.querySelector('.vm-line .badge') || { textContent: '' }).textContent]),
+  rows: [...document.querySelectorAll('#vmList .vm-item')].map(li => {
+    const box = li.querySelector('.vm-line input');
+    return [box.disabled ? '-' : box.checked ? 'x' : ' ', li.querySelector('.vm-name').textContent, li.querySelector('.vm-info').textContent,
+      (li.querySelector('.vm-line .badge') || { textContent: '' }).textContent];
+  }),
   save: document.getElementById('edSave').textContent }));
+// A CSV of a browser (Chrome's columns) with these rows, each [name, url, username, password, note].
+const chromeCsv = (rows, name = 'passwords.csv') => ({ name, buffer: Buffer.from(`name,url,username,password,note\n${rows.map(r => r.join(',')).join('\n')}\n`) });
 const saveSays = () => page.textContent('#edSave');
 // The line under the form of the editor says text.
 const lineSays = text => page.waitForFunction(t => document.querySelector('#edBody > .key-status.bad').textContent === t, text, { timeout: 10000 });
@@ -108,12 +113,27 @@ test('import asks for encryption first, previews, and imports the checked items'
     lines: ['Sleutel keeps passwords only encrypted, so without encryption it has none to export. Turn encryption on, save or import your passwords, then export them.'] });
   await page.click('#edCancel');
   await focusOn('#vaultExport');
+  // Its button is the one of the Encryption row, pressed once this form has closed: the passphrase form opens from the
+  // same button, and Cancel or Esc there brings the focus back to it, also when Settings drew the page anew meanwhile
+  // (it does after every form): the button that took its place has it then.
+  for (const [door, how] of [['#vaultExport', 'Cancel'], ['#vaultExport', 'Escape'], ['#vaultImport', 'Cancel'], ['#vaultImport', 'Escape']]) {
+    await page.click(door);
+    await page.waitForSelector('#editor[open]');
+    await page.click('#edSave');
+    await page.waitForFunction(() => document.getElementById('edTitle').textContent === 'Choose a passphrase' && document.getElementById('editor').open);
+    await focusOn('#ed-p1');
+    await page.evaluate(d => { document.querySelector(d).dataset.old = '1'; }, door);
+    if (how === 'Cancel') await page.click('#edCancel'); else await page.keyboard.press('Escape');
+    await closed();
+    await page.waitForFunction(d => { const b = document.querySelector(d); return !!b && !b.dataset.old && document.activeElement === b; }, door, { timeout: 5000 });
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => document.activeElement.id), door.slice(1), `${how} on the passphrase form opened from ${door}`);
+  }
   await page.click('#vaultImport');
   await page.waitForSelector('#editor[open]');
   assert.deepEqual(await form(), { title: 'Import passwords', save: 'Encrypt with a passphrase', size: 'l', fields: [],
     lines: ['Sleutel keeps passwords only encrypted, with a passphrase that only you know. Turn encryption on first; then choose the file to import.'] });
-  // Its button is the one of the Encryption row: the passphrase form takes its place, and once encryption is on the
-  // import goes on.
+  // Once encryption is on, the import goes on.
   await page.click('#edSave');
   await page.waitForFunction(() => document.getElementById('edTitle').textContent === 'Choose a passphrase');
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
@@ -172,9 +192,9 @@ test('items already here are marked and not doubled', async () => {
   await page.getByRole('menuitem', { name: 'Import from a password manager…', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('editor').open && !!document.getElementById('ed-file'));
   assert.equal(await page.textContent('#edTitle'), 'Import passwords');
-  // The same file again: the login is here already (not checked), the note is new.
+  // The same file again: the login is here already (it cannot be checked: there is nothing to import), the note is new.
   await choose('bitwarden.json');
-  assert.deepEqual((await preview()).rows, [[' ', 'Example', 'alice · example.com', 'Already here'], ['x', 'Two-line note', 'Note', '']]);
+  assert.deepEqual((await preview()).rows, [['-', 'Example', 'alice · example.com', 'Already here'], ['x', 'Two-line note', 'Note', '']]);
   assert.equal(await saveSays(), 'Import 1 item');
   await toastAfter('Imported 1 note.', () => page.click('#edSave'));
   await closed();
@@ -189,7 +209,7 @@ test('items already here are marked and not doubled', async () => {
   const xml = await preview();
   assert.equal(xml.sum, '1 login and 1 note. Skipped 1 deleted item.');
   assert.deepEqual(xml.notes, ['1 attachment was not imported: Sleutel keeps no files.', 'Items marked Changed differ from the ones Sleutel keeps: check them to replace those.']);
-  assert.deepEqual(xml.rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed'], [' ', 'Two-line note', 'Note', 'Already here']]);
+  assert.deepEqual(xml.rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed'], ['-', 'Two-line note', 'Note', 'Already here']]);
   assert.equal(await page.$eval('#vmList .badge', b => b.className), 'badge is-warn');
   assert.equal(xml.save, 'Import');
   await page.click('#edSave');
@@ -218,15 +238,16 @@ test('items already here are marked and not doubled', async () => {
   [now] = await login();
   assert.deepEqual([now.id, now.name, now.pass, now.note, now.totp], [was.id, 'Example', 'fake-Passw0rd-7', 'Shared with Bob.', was.totp]);
 
-  // A Proton Pass zip (opened with JSZip): All items checks the ones here as well; they are put in their own place, and
-  // nothing is doubled.
+  // A Proton Pass zip (opened with JSZip): All items checks the ones that can be imported, not the one here already; the
+  // changed one is put in its own place, and nothing is doubled.
   await openImport();
   await page.selectOption('#ed-from', 'proton');
   await choose('proton.zip');
-  assert.deepEqual((await preview()).rows.map(r => [r[1], r[3]]), [['Example', 'Changed'], ['Two-line note', 'Already here']]);
+  assert.deepEqual((await preview()).rows.map(r => [r[0], r[1], r[3]]), [[' ', 'Example', 'Changed'], ['-', 'Two-line note', 'Already here']]);
   await page.check('#vmAll');
-  assert.equal(await saveSays(), 'Import 2 items');
-  await toastAfter('Imported 2 passwords and notes.', () => page.click('#edSave'));
+  assert.deepEqual((await preview()).rows.map(r => r[0]), ['x', '-']);
+  assert.equal(await saveSays(), 'Import 1 item');
+  await toastAfter('Imported 1 password.', () => page.click('#edSave'));
   await closed();
   await toastSays('Delete the export file now: it is not encrypted.');
   assert.deepEqual((await items()).map(x => `${x.kind}: ${x.name}: ${x.pass || x.note}`),
@@ -306,8 +327,13 @@ test('a key of an AI service in the file is used only when checked, after the ch
 });
 
 test('export asks for the passphrase and a red confirm, and leaves keys and secrets out unless checked', async () => {
-  // A sandbox secret besides the login, the note and the OpenAI key.
+  // A sandbox secret besides the login, the note and the OpenAI key; and the other keys Sleutel uses, the key of the
+  // local model and the token of a connector (made up, and used by nothing here: the local model has no address and
+  // the connector is off).
   await ui.sl(async () => { const P = await import('/app/core/passwords.js'); if (!P.putItem({ kind: 'secret', name: 'EXAMPLE_TOKEN', pass: 'fake-token-1', env: '*' })) throw new Error('not kept'); });
+  const had = await ui.sl(() => { const S = window.__sl.S, was = { localKey: S.localKey, connectors: S.connectors };
+    S.localKey = 'fake-local-key-1'; S.connectors = [{ id: 'vm-c1', name: 'Example', url: 'https://mcp.example.com/', token: 'fake-connector-token-1', on: false }];
+    return was; });
   // A door to Export… (as Security's 'Export first' opens it) brings the page and puts the focus on the button.
   await ui.sl(() => window.__sl.openSettingsAt('vaultExport'));
   await focusOn('#vaultExport');
@@ -320,7 +346,7 @@ test('export asks for the passphrase and a red confirm, and leaves keys and secr
   assert.deepEqual(await page.$$eval('#ed-format option', o => o.map(x => x.textContent)), ['Bitwarden (.json)', 'Bitwarden (.csv)', 'Browser (.csv): Chrome, Edge, Firefox, Safari']);
   assert.deepEqual(await page.$$eval('#ed-keys, #ed-secrets', c => c.map(x => x.checked)), [false, false], 'both off');
   await page.check('#ed-keys'); await page.check('#ed-secrets');
-  assert.equal(await page.textContent('#edf-what'), 'It holds 3 passwords, 1 note, 1 sandbox secret and 1 key.');
+  assert.equal(await page.textContent('#edf-what'), 'It holds 3 passwords, 1 note, 1 sandbox secret and 3 keys.');
   await page.uncheck('#ed-keys'); await page.uncheck('#ed-secrets');
 
   // The passphrase, as typed: none, a wrong one, and the right one with a space after it, are each refused.
@@ -354,7 +380,8 @@ test('export asks for the passphrase and a red confirm, and leaves keys and secr
   assert.equal(json.encrypted, false);
   assert.ok(!text.includes(NEXT_KEY) && !text.includes('EXAMPLE_TOKEN') && !text.includes('sleutel:'), 'no key and no secret');
 
-  // Checked, the key and the secret go along (a Bitwarden .csv), and the question says keys as well.
+  // Checked, the keys and the secret go along (a Bitwarden .csv), named as Passwords & keys names them, and the question
+  // says keys as well.
   await page.click('#vaultExport');
   await page.waitForSelector('#editor[open]');
   await page.selectOption('#ed-format', 'bitwarden-csv');
@@ -367,9 +394,12 @@ test('export asks for the passphrase and a red confirm, and leaves keys and secr
   assert.equal(file.suggestedFilename(), `sleutel-passwords-${day}.csv`);
   const lines = csv.split('\r\n');
   assert.equal(lines[0], 'folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp');
-  assert.deepEqual(lines.slice(1).map(l => l.split(',')[3]), ['Example', 'Two-line note', 'shop.example.com', 'Example App', 'EXAMPLE_TOKEN', 'OpenAI API key']);
+  assert.deepEqual(lines.slice(1).map(l => l.split(',')[3]), ['Example', 'Two-line note', 'shop.example.com', 'Example App', 'EXAMPLE_TOKEN', 'OpenAI API key',
+    'Local model key', 'Example connector token']);
   assert.ok(csv.includes(NEXT_KEY) && csv.includes('sleutel:key: openai') && csv.includes('fake-token-1'));
+  assert.ok(csv.includes(',fake-local-key-1,') && csv.includes('sleutel:key: local') && csv.includes(',https://mcp.example.com/,,fake-connector-token-1,'));
   await closed();
+  await ui.sl(was => { for (const [k, v] of Object.entries(was)) { if (v === undefined) delete window.__sl.S[k]; else window.__sl.S[k] = v; } }, had);
 
   // A browser's CSV holds the logins with a website only; the two checkboxes are not there for it.
   await page.click('#vaultExport');
@@ -385,6 +415,208 @@ test('export asks for the passphrase and a red confirm, and leaves keys and secr
   assert.ok(text.includes(',alice,"fake,Passw0rd-8",'));
   assert.ok(!text.includes('Line one') && !text.includes(NEXT_KEY) && !text.includes('EXAMPLE_TOKEN'), 'only the logins');
   await closed();
+});
+
+test('two entries of a file for one saved login: one is matched with it, the other is an item of its own', async () => {
+  const url = 'https://example.com/login', [ex] = await login();
+  await openVault();
+  await openImport();
+  await page.selectOption('#ed-from', 'chrome');
+  // The second entry holds what Sleutel keeps: it is here already. The first, another password for the same login, is
+  // that login twice in the file and is not checked.
+  await choose(chromeCsv([['Example', url, 'alice', 'fake-older-0', ''], ['Example', url, 'alice', ex.pass, '']]));
+  let p = await preview();
+  assert.deepEqual([p.rows, p.save], [[[' ', 'Example', 'alice · example.com', 'Twice in the file'], ['-', 'Example', 'alice · example.com', 'Already here']], 'Import']);
+  assert.deepEqual(p.notes, ['Items marked Twice in the file have another entry in it for the same item: check them to keep them as items of their own.']);
+  await page.click('#edSave');
+  await lineSays('Check the items to import.');
+  // Two other passwords: the first entry is the Changed one, the second is there twice. Both checked, the first takes
+  // the place of the saved password, the second is kept as a login of its own, and the message counts what was kept.
+  await choose(chromeCsv([['Example', url, 'alice', 'fake-first-1', ''], ['Example', url, 'alice', 'fake-second-2', '']]));
+  p = await preview();
+  assert.deepEqual(p.rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed'], [' ', 'Example', 'alice · example.com', 'Twice in the file']]);
+  await page.check('#vmAll');
+  assert.equal(await saveSays(), 'Import 2 items');
+  await toastAfter('Imported 2 passwords.', () => page.click('#edSave'));
+  await closed();
+  await toastSays('Delete the export file now: it is not encrypted.');
+  const both = (await login()).filter(x => x.url === url);
+  assert.deepEqual(both.map(x => [x.id === ex.id, x.pass, x.totp]), [[true, 'fake-first-1', ex.totp], [false, 'fake-second-2', undefined]]);
+  // Back as it was, for the tests after this one.
+  await ui.sl(async ([id, pass, extra]) => {
+    const P = await import('/app/core/passwords.js');
+    P.putItem({ ...P.listItems().find(x => x.id === id), pass }); P.dropItem(extra);
+  }, [ex.id, ex.pass, both[1].id]);
+});
+
+test('a saved item changed after the file was read keeps that change, and one deleted meanwhile comes back as the file has it', async () => {
+  const url = 'https://example.com/login', [ex] = await login();
+  await openImport();
+  await page.selectOption('#ed-from', 'chrome');
+  await choose(chromeCsv([['Example', url, 'alice', 'fake-from-file-3', '']]));
+  assert.deepEqual((await preview()).rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed']]);
+  // Meanwhile the saved login gets another note and one-time code (on the Passwords page, or on another device): Import
+  // writes the password of the file onto the login as it is now.
+  await ui.sl(async id => {
+    const P = await import('/app/core/passwords.js');
+    P.putItem({ ...P.listItems().find(x => x.id === id), note: 'A newer note', totp: 'NEWERTOTPSECRET' });
+  }, ex.id);
+  await page.check('#vmItem-0');
+  await toastAfter('Imported 1 password.', () => page.click('#edSave'));
+  await closed();
+  await toastSays('Delete the export file now: it is not encrypted.');
+  let now = (await login()).filter(x => x.url === url);
+  assert.deepEqual(now.map(x => [x.id, x.pass, x.note, x.totp]), [[ex.id, 'fake-from-file-3', 'A newer note', 'NEWERTOTPSECRET']]);
+
+  // Given the password of the file meanwhile (another device imported the same file), the checked row has nothing left
+  // to write: nothing is written, not even a time of change, and the message says so.
+  await openImport();
+  await page.selectOption('#ed-from', 'chrome');
+  await choose(chromeCsv([['Example', url, 'alice', 'fake-from-file-4', '']]));
+  assert.deepEqual((await preview()).rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed']]);
+  const saved = await ui.sl(async id => {
+    const P = await import('/app/core/passwords.js');
+    P.putItem({ ...P.listItems().find(x => x.id === id), pass: 'fake-from-file-4' });
+    return P.listItems().find(x => x.id === id);
+  }, ex.id);
+  await page.check('#vmItem-0');
+  await toastAfter('Nothing changed: the checked items are here already.', () => page.click('#edSave'));
+  await closed();
+  await toastSays('Delete the export file now: it is not encrypted.');
+  assert.deepEqual(await ui.sl(async id => (await import('/app/core/passwords.js')).listItems().find(x => x.id === id), ex.id), saved);
+
+  // Deleted meanwhile, the login is added as the file has it, without what the deleted one held besides.
+  await openImport();
+  await page.selectOption('#ed-from', 'chrome');
+  await choose(chromeCsv([['Example', url, 'alice', ex.pass, '']]));
+  assert.deepEqual((await preview()).rows, [[' ', 'Example', 'alice · example.com · other password', 'Changed']]);
+  await ui.sl(async id => { (await import('/app/core/passwords.js')).dropItem(id); }, ex.id);
+  await page.check('#vmItem-0');
+  await toastAfter('Imported 1 password.', () => page.click('#edSave'));
+  await closed();
+  await toastSays('Delete the export file now: it is not encrypted.');
+  now = (await login()).filter(x => x.url === url);
+  assert.equal(now.length, 1);
+  assert.notEqual(now[0].id, ex.id);
+  assert.deepEqual([now[0].name, now[0].user, now[0].pass, now[0].note, now[0].totp], ['Example', 'alice', ex.pass, undefined, undefined]);
+  // Back as it was, for the tests after this one.
+  await ui.sl(async ([id, was]) => {
+    const P = await import('/app/core/passwords.js');
+    P.putItem({ ...P.listItems().find(x => x.id === id), note: was.note, totp: was.totp });
+  }, [now[0].id, ex]);
+});
+
+test('a CSV that is no export of passwords is not checked until a column is picked', async () => {
+  await openImport();
+  await page.selectOption('#ed-from', 'other');
+  await choose({ name: 'statement.csv', buffer: Buffer.from('date,amount,description\n2026-01-01,12.50,coffee\n2026-01-02,30.00,books\n') });
+  const p = await preview();
+  assert.equal(p.sum, '2 notes.');
+  assert.deepEqual(p.notes, ['No column of this file is a password, a username or a website. Pick the columns, or choose the export file of your password manager.']);
+  assert.deepEqual([p.rows, p.save], [[[' ', 'Untitled note', 'Note', ''], [' ', 'Untitled note', 'Note', '']], 'Import']);
+  // The remark stands above the columns.
+  assert.ok(await page.$eval('#vmBody .vm-notes', n => !!(n.compareDocumentPosition(document.querySelector('#vmBody .vm-map')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  await page.click('#edSave');
+  await lineSays('Check the items to import.');
+  // A column picked as the name: the rows are checked, and the remark goes.
+  await page.selectOption('#vmMap-name', '2');
+  await page.waitForFunction(() => document.getElementById('edSave').textContent === 'Import 2 items');
+  const q = await preview();
+  assert.deepEqual([q.notes, q.rows], [[], [['x', 'coffee', 'Note', ''], ['x', 'books', 'Note', '']]]);
+  await page.click('#edCancel');
+  assert.equal((await question())[0], 'Discard your changes?');
+  await page.click('#cfYes');
+  await closed();
+});
+
+test('what a file cannot give as it is, is said: Windows text, and a sandbox secret that a sandbox cannot take', async () => {
+  await openImport();
+  // A browser's CSV saved as Windows text (é is one byte there): read all the same, with a remark.
+  await page.selectOption('#ed-from', 'chrome');
+  await choose({ name: 'windows.csv', buffer: Buffer.from('name,url,username,password,note\nCafé,https://cafe.example.com/,alice,fake-café-1,\n', 'latin1') });
+  let p = await preview();
+  assert.deepEqual([p.notes, p.rows], [['The file is not UTF-8, so it was read as Windows text. Check the names and passwords for odd characters.'],
+    [['x', 'Café', 'alice · cafe.example.com', '']]]);
+  // Sleutel's own export with a sandbox secret whose name a sandbox cannot take: it is read as a login.
+  await page.selectOption('#ed-from', 'bitwarden');
+  const mark = [{ name: 'sleutel:kind', value: 'secret', type: 0 }, { name: 'sleutel:env', value: '*', type: 0 }];
+  await choose({ name: 'odd.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ encrypted: false, items: [
+    { type: 1, name: 'my token', fields: mark, login: { password: 'fake-token-2' } }] })) });
+  p = await preview();
+  assert.deepEqual([p.notes, p.rows], [['1 sandbox secret has a name or a value that a sandbox cannot take: it is read as a login.'], [['x', 'my token', 'No username', '']]]);
+  await page.click('#edCancel');
+  await page.click('#cfYes');
+  await closed();
+});
+
+test('an export read back is here already, also items without a name, and the browser line says what is cut and split', async () => {
+  // A note without a name, and a login without a name or website: the export names them Untitled note and Untitled.
+  await ui.sl(async () => {
+    const P = await import('/app/core/passwords.js');
+    if (!P.putItems([{ kind: 'note', note: 'A note without a name' }, { kind: 'login', user: 'bob', pass: 'fake-bob-1' }])) throw new Error('not kept');
+  });
+  await openVault();
+  await page.click('#vaultExport');
+  await page.waitForSelector('#editor[open]');
+  await page.check('#ed-secrets');
+  const [name, text] = await exportWith();
+  await closed();
+  assert.deepEqual(JSON.parse(text).items.map(x => x.name).filter(n => /^Untitled/.test(n)), ['Untitled note', 'Untitled']);
+  // Read back, every item is here already: none can be checked, and Import says so.
+  await openImport();
+  await choose({ name, buffer: Buffer.from(text), mimeType: 'application/json' });
+  const p = await preview();
+  assert.equal(p.rows.length, (await items()).length);
+  assert.deepEqual(p.rows.filter(r => r[0] !== '-' || r[3] !== 'Already here'), []);
+  assert.deepEqual(await page.$eval('#vmAll', b => [b.disabled, b.checked]), [true, false]);
+  await page.click('#edSave');
+  await lineSays('Every item in this file is here already.');
+  await page.click('#edCancel');
+  await page.click('#cfYes');
+  await closed();
+
+  // A browser's file: the note of a password that is longer than a browser keeps is cut, and the line says so.
+  await ui.sl(async () => {
+    const P = await import('/app/core/passwords.js');
+    if (!P.putItem({ kind: 'login', name: 'Long note', url: 'https://notes.example.com/', user: 'alice', pass: 'fake-long-1', note: 'Note '.repeat(250) })) throw new Error('not kept');
+  });
+  const web = (await login()).filter(x => x.pass && /^https?:\/\//.test(x.url || '')).length;
+  await openVault();
+  await page.click('#vaultExport');
+  await page.waitForSelector('#editor[open]');
+  await page.selectOption('#ed-format', 'browser-csv');
+  const cut = `It holds the ${web} passwords with a website. Notes, sandbox secrets and keys are left out. The note of 1 password is cut to 1000 bytes, the most a browser takes.`;
+  assert.equal(await page.textContent('#edf-what'), cut);
+  await page.click('#edCancel');
+  await page.click('#cfYes');
+  await closed();
+  // More than a browser takes in one file (about 1 MB): it is saved as two, and the line and the message say so.
+  await ui.sl(async () => {
+    const P = await import('/app/core/passwords.js');
+    const big = i => ({ kind: 'login', name: 'Site ' + i, url: `https://site${i}.example.com/${'a'.repeat(1900)}`, user: 'u'.repeat(1000), pass: 'fake-' + 'p'.repeat(995),
+      note: 'n'.repeat(1000) });
+    if (!P.putItems(Array.from({ length: 250 }, (_, i) => big(i)))) throw new Error('not kept');
+  });
+  await openVault();
+  await page.click('#vaultExport');
+  await page.waitForSelector('#editor[open]');
+  await page.selectOption('#ed-format', 'browser-csv');
+  assert.equal(await page.textContent('#edf-what'), cut.replace(`the ${web} passwords`, `the ${web + 250} passwords`)
+    + ' It is saved as 2 files: a browser takes at most 3000 passwords, or about 1 MB, per file.');
+  await page.fill('#ed-pass', PASS);
+  await page.click('#edSave');
+  await question();
+  const files = [];
+  const two = new Promise(ok => { const on = d => { files.push(d); if (files.length === 2) { page.off('download', on); ok(); } }; page.on('download', on); });
+  await toastAfter('Passwords exported as 2 files. Delete them after importing them.', async () => { await page.click('#cfYes'); await two; });
+  await closed();
+  const day = await today();
+  assert.deepEqual(files.map(f => f.suggestedFilename()), [`sleutel-passwords-${day}-1.csv`, `sleutel-passwords-${day}-2.csv`]);
+  const texts = await Promise.all(files.map(async f => fs.readFileSync(await f.path(), 'utf8')));
+  assert.ok(texts.every(t => Buffer.byteLength(t) <= 1024000 && t.startsWith('Title,URL,Username,Password,Notes,OTPAuth\n')));
+  // The rows of both files (a line break inside quotes is part of a note), without the two header lines.
+  const records = t => { let n = 0, quoted = false; for (const c of t) { if (c === '"') quoted = !quoted; else if (c === '\n' && !quoted) n++; } return n; };
+  assert.equal(texts.reduce((n, t) => n + records(t) - 1, 0), web + 250);
 });
 
 // The browser logs the 401 with which the pretend OpenRouter refused the key; nothing else.

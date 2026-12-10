@@ -1,7 +1,8 @@
-// The export files of other password managers, read in the browser, and the files Sleutel writes for them. Pure: it
-// does not touch the page. A zip is opened with the JSZip it is given and KeePass XML with the DOMParser it is given, so
-// that the unit tests run the same code (test/unit/vault-formats.test.js). The format is told by what a file holds,
-// never by its name: names are translated, and two kinds of export can share one.
+// The export files of other password managers, read in the browser, how their items compare with the ones Sleutel
+// keeps, and the files Sleutel writes for them. Pure: it does not touch the page. A zip is opened with the JSZip it is
+// given and KeePass XML with the DOMParser it is given, so that the unit tests run the same code
+// (test/unit/vault-formats.test.js). The format is told by what a file holds, never by its name: names are translated,
+// and two kinds of export can share one.
 
 export const MAX_BYTES = 20 * 1024 * 1024;              // the largest file the import reads
 // Where a file can come from: the 'From' of the import, and the name of the format that a file turns out to be.
@@ -121,7 +122,8 @@ const cell = (v, always = /[",\r\n]|^\s|\s$/) => always.test(v) ? '"' + v.replac
 
 // A reading: where the file comes from (a SOURCES id), its format, the items to import as core/passwords.js keeps
 // them (kind and the text fields that have a value), what was left out as { name, reason }, and what is said once
-// (said: attachments, passkeys, unreadable values, deletedUnknown, ansi).
+// (said: attachments, passkeys, unreadable values, deletedUnknown, ansi, notSecret). Another CSV adds its columns, the
+// mapping and whether a column holds a name, website, user name or password (mapped).
 const reading = (source, format) => ({ source, format, items: [], skipped: [], said: {} });
 const skip = (r, name, reason) => { r.skipped.push({ name: trim(name), reason }); };
 const tell = (r, what, n = 1) => { if (n > 0) r.said[what] = (r.said[what] || 0) + n; };
@@ -133,7 +135,7 @@ export function together(readings) {
   if (!done.length) return readings.find(x => x && x.refused) || reading('other', 'none');
   const r = reading(done[0].source, done[0].format);
   for (const x of done) { r.items.push(...x.items); r.skipped.push(...x.skipped); for (const [k, n] of Object.entries(x.said)) tell(r, k, n); }
-  if (done[0].columns) Object.assign(r, { columns: done[0].columns, mapping: done[0].mapping });
+  if (done[0].columns) Object.assign(r, { columns: done[0].columns, mapping: done[0].mapping, mapped: done[0].mapped });
   return r;
 }
 const joinNote = (note, lines) => [str(note).replace(/\r\n?/g, '\n').trim(), lines.filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
@@ -141,10 +143,14 @@ const joinNote = (note, lines) => [str(note).replace(/\r\n?/g, '\n').trim(), lin
 // user, password, website or one-time code, else a note when it has text; an item with only a name is left out as
 // empty. More websites and fields of the item go into its note as 'Name: value' lines. marks: Sleutel's own fields of
 // its Bitwarden export (sleutel:kind, sleutel:env and sleutel:key), which make the item a sandbox secret or a key again.
+// A secret only with a name and a value that a sandbox takes (as the runner checks them): else it stays a login.
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, SECRET_MAX = 8000;
+const fitsSandbox = v => SECRET_NAME.test(v.name) && v.pass.length <= SECRET_MAX && !v.pass.includes('\0');
 function add(r, kind, f, lines = [], marks = {}) {
   const v = { name: trim(f.name), url: webAddress(f.url), user: trim(f.user), pass: str(f.pass), note: joinNote(f.note, lines), totp: trim(f.totp), env: '' };
-  const login = !!(v.user || v.pass || v.url || v.totp);
-  if (marks.kind === 'secret' && v.name && v.pass) { kind = 'secret'; v.env = trim(marks.env); v.url = v.user = v.totp = ''; }
+  const login = !!(v.user || v.pass || v.url || v.totp), secret = marks.kind === 'secret' && !!v.name && !!v.pass;
+  if (secret && !fitsSandbox(v)) tell(r, 'notSecret');
+  if (secret && fitsSandbox(v)) { kind = 'secret'; v.env = trim(marks.env); v.url = v.user = v.totp = ''; }
   else if (kind === 'auto') kind = login ? 'login' : v.note ? 'note' : '';
   else if (kind === 'login' && !login && !v.note) kind = '';
   else if (kind === 'note' && !v.note) kind = '';
@@ -674,7 +680,9 @@ function otherCsv(text, mapping) {
     const lines = columns.map((c, i) => !used.has(i) && trim(row[i]) ? `${c || 'Column ' + (i + 1)}: ${str(row[i])}` : '').filter(Boolean);
     add(r, 'auto', { name: at(m.name), url: at(m.url), user: at(m.user), pass: at(m.pass), note: at(m.note), totp: at(m.totp) }, lines);
   }
-  r.columns = columns; r.mapping = m;
+  // Without a column for a name, a website, a user name or a password, the file is likely no export of passwords (a
+  // bank statement): its rows are notes, which the import does not check until such a column is picked.
+  r.columns = columns; r.mapping = m; r.mapped = ['name', 'url', 'user', 'pass'].some(f => m[f] >= 0 && m[f] < columns.length);
   return r;
 }
 
@@ -753,13 +761,66 @@ export function keysIn(x) {
   return found;
 }
 
+/* ---------------- an item of a file next to the ones Sleutel keeps ---------------- */
+
+// The names the export below gives an item without one (nameFor): read back, they stand for no name.
+const NO_NAME = { note: 'untitled note', login: 'untitled' };
+const low = v => trim(v).toLowerCase();
+const nameKey = x => low(x.name) === NO_NAME[x.kind] ? '' : low(x.name);
+// What makes two items the same one: for a login its website and user name (its name when it has no website), for a
+// note its name, for a sandbox secret its name and environment. An item with nothing of that (a note without a name, a
+// login without a website or a name) is the same as a kept one only when it holds the same.
+const identity = x => x.kind === 'note' ? 'note|' + nameKey(x) : x.kind === 'secret' ? `secret|${x.name}|${x.env || ''}`
+  : `login|${hostOf(x.url) || low(x.url) || 'name:' + nameKey(x)}|${low(x.user)}`;
+const unmarked = x => x.kind === 'note' ? !nameKey(x) : x.kind !== 'secret' && !hostOf(x.url) && !low(x.url) && !nameKey(x);
+const CONTENT = { login: ['pass', 'totp', 'note'], note: ['note'], secret: ['pass', 'note'] };
+// A one-time code as what makes it, whether it is written as an otpauth:// address or as its bare secret.
+function codeOf(t) {
+  const s = trim(t), bare = v => v.replace(/[\s=]/g, '').toUpperCase();
+  if (!/^otpauth:\/\//i.test(s)) return `totp|${bare(s)}|SHA1|6|30`;
+  try {
+    const u = new URL(s), q = u.searchParams;
+    return `${u.host.toLowerCase()}|${bare(q.get('secret') || '')}|${(q.get('algorithm') || 'SHA1').toUpperCase()}|${q.get('digits') || 6}|${q.get('period') || 30}`;
+  } catch { return s; }
+}
+const same = (k, a, b) => k === 'totp' ? codeOf(a) === codeOf(b) : a === (b || '');
+// The values of an item of a file that differ from a kept one: only those the file has a value for, so that a
+// browser's file, which has no one-time codes, leaves the code of a kept login as it is.
+export const changesOf = (item, kept) => (CONTENT[item.kind] || CONTENT.login).filter(k => item[k] && !same(k, item[k], kept[k]));
+// Each item of a file next to the items Sleutel keeps (each with its id), as { item, state, was, changes }: 'here' when
+// a kept one (was) holds the same, 'changed' when was is the same item with another password, one-time code or text
+// (changes says which), 'twice' when another entry of the file is the same item and was matched or comes first, else
+// 'new'. A kept item is the match of an entry that holds the same first, else of the first other entry that is the same
+// item, and of that one only: a second entry for one website and user name never takes the place of what another entry
+// matched. An entry that holds the same as a kept one twice is here twice. An item without what makes it the same (a
+// note without a name) is the same as a kept one only when it holds the same, and is never twice.
+export function matchItems(items, kept) {
+  const by = new Map(), taken = new Set();
+  for (const x of kept) { const k = identity(x); by.set(k, [...(by.get(k) || []), x]); }
+  const rows = items.map(item => {
+    const like = (by.get(identity(item)) || []).filter(y => !changesOf(item, y).length), was = like.find(y => !taken.has(y.id)) || like[0] || null;
+    if (was) taken.add(was.id);
+    return { item, state: was ? 'here' : 'new', was, changes: [] };
+  });
+  const seen = new Set(rows.filter(r => r.was).map(r => identity(r.item)));
+  for (const r of rows) {
+    if (r.was || unmarked(r.item)) continue;
+    const k = identity(r.item), was = (by.get(k) || []).find(y => !taken.has(y.id));
+    if (was) { taken.add(was.id); Object.assign(r, { state: 'changed', was, changes: changesOf(r.item, was) }); }
+    else if (seen.has(k)) r.state = 'twice';
+    seen.add(k);
+  }
+  return rows;
+}
+
 /* ---------------- the files Sleutel writes ---------------- */
 
 const nameFor = x => x.name || hostOf(x.url) || x.url || (x.kind === 'note' ? 'Untitled note' : 'Untitled');
 const fullUrl = u => { const w = webAddress(u); try { return /^https?:\/\//i.test(w) ? new URL(w).href : w; } catch { return w; } };
 // Each item of an export as Bitwarden has it: a login, a note, or a login with only a password for a sandbox secret and
 // for a key. Sleutel's own fields say what a secret and a key were, so that its import makes them that again.
-// keys: [{ service, name (of the service), key, url (where its keys are made) }].
+// keys: [{ service, name (of the service), key, url (where its keys are made, or where it is used) }]; the item is
+// named '<name> API key', or title when the key has one (the key of the local model, the token of a connector).
 function bitwardenItems(items, keys) {
   const mark = (k, v) => ({ name: 'sleutel:' + k, value: v, type: 0, linkedId: null });
   const one = (type, name, notes, fields, inner) => ({ type, name, notes: notes || null, favorite: false, reprompt: 0, folderId: null, organizationId: null,
@@ -769,7 +830,7 @@ function bitwardenItems(items, keys) {
     ...items.map(x => x.kind === 'note' ? one(2, nameFor(x), x.note, [], { secureNote: { type: 0 } })
       : x.kind === 'secret' ? one(1, x.name, x.note, [mark('kind', 'secret'), ...(x.env ? [mark('env', x.env)] : [])], login('', '', x.pass, ''))
         : one(1, nameFor(x), x.note, [], login(x.url, x.user, x.pass, x.totp))),
-    ...keys.map(k => one(1, `${k.name} API key`, '', [mark('key', k.service)], login(k.url, '', k.key, ''))),
+    ...keys.map(k => one(1, k.title || `${k.name} API key`, '', [mark('key', k.service)], login(k.url, '', k.key, ''))),
   ];
 }
 export function toBitwardenJson(items, keys = []) {
@@ -788,7 +849,18 @@ export function toBitwardenCsv(items, keys = []) {
 // website. Chrome skips a row whose note, user name or password is longer than 1000 bytes, and a file of more than
 // 3000 rows or 1,024,000 bytes: notes are cut, such rows left out and counted, and more rows go into more files.
 const bytesOf = t => new TextEncoder().encode(t).length;
-function cutTo(t, max) { let s = t; while (bytesOf(s) > max) s = s.slice(0, -1); return s; }
+// The text cut to at most max bytes of UTF-8 at once, at the start of a character: a byte 10xxxxxx is inside one.
+function cutTo(t, max) {
+  const b = new TextEncoder().encode(t);
+  if (b.length <= max) return t;
+  let end = max;
+  while (end > 0 && (b[end] & 0xC0) === 0x80) end--;
+  return new TextDecoder().decode(b.subarray(0, end));
+}
+// Does an item go into a browser's file? A login with a password and a website, whose password and user name a browser
+// takes (the note is cut instead).
+export const forBrowser = x => x.kind === 'login' && !!x.pass && /^https?:\/\//i.test(fullUrl(x.url)) && bytesOf(x.pass) <= 1000 && bytesOf(x.user || '') <= 1000
+  && bytesOf(fullUrl(x.url)) <= 2048;
 function otpForBrowser(x) {
   const t = trim(x.totp);
   if (!t || /^otpauth:\/\//i.test(t) || !/^[A-Z2-7 =]+$/i.test(t)) return t;
@@ -799,9 +871,8 @@ export function toBrowserCsv(items) {
   const head = 'Title,URL,Username,Password,Notes,OTPAuth', files = [];
   let rows = [], size = bytesOf(head) + 1, left = 0, cut = 0;
   for (const x of items) {
-    const url = fullUrl(x.url);
-    if (x.kind !== 'login' || !x.pass || !/^https?:\/\//i.test(url) || bytesOf(x.pass) > 1000 || bytesOf(x.user || '') > 1000 || bytesOf(url) > 2048) { left++; continue; }
-    const note = cutTo(x.note || '', 1000);
+    if (!forBrowser(x)) { left++; continue; }
+    const url = fullUrl(x.url), note = cutTo(x.note || '', 1000);
     if (note !== (x.note || '')) cut++;
     const title = x.name || `${hostOf(url)}${x.user ? ` (${x.user})` : ''}`;
     const line = [title, url, x.user || '', x.pass, note, otpForBrowser(x)].map(v => cell(v, /[",\r\n]/)).join(',') + '\n';
