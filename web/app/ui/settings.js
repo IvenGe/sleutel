@@ -218,7 +218,8 @@ export async function closeSettingsDialog() {
 // the key fields instead, and says it there (emptyKeyFields), once: the close comes after its key is gone.
 export function settingsClosed() { flushFields(); if (unsavedIds().length && !SYNC.paused()) toast('Key not saved'); }
 // The last line of the + menu.
-export const settingsEntry = () => ({ label: 'Settings', sub: 'Models and keys, memory, appearance, privacy', icon: I.gear, run: () => openSettingsHome() });
+export const settingsEntry = () => ({ label: 'Settings', sub: 'Models and keys, memory, appearance, privacy', icon: I.gear, dialog: true,
+  run: () => openSettingsHome() });
 const cleanLocal = v => { v = v.trim().replace(/\/+$/, ''); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = 'http://' + v; try { const u = new URL(v); if (u.pathname === '/' || u.pathname === '') v = u.origin + '/v1'; } catch {} return v; };
 // A check takes a while, and the field can change meanwhile. Every check of a key ('key-openai') or of the local model
 // ('local') gets a number, and so does every step that saves or discards what was typed there: a check that ends after

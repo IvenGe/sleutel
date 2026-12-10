@@ -25,7 +25,8 @@ function textOf(kind, r) {
   const t = el('button', 'pill-text'); t.type = 'button';
   if (kind === 'menu') {
     t.setAttribute('aria-haspopup', 'menu');
-    t.addEventListener('click', () => openPillMenu(() => (shown.get(r.key) === r && r.w.isConnected ? r.t : null), r.p.off ? r.p.title || '' : '', r.line.run));
+    const find = () => (shown.get(r.key) === r && r.w.isConnected ? r.t : null), why = () => (r.p.off ? r.p.title || '' : '');
+    t.addEventListener('click', () => openPillMenu(find, why, r.line.run));
   } else t.addEventListener('click', () => toast(r.p.title));
   return t;
 }
@@ -41,7 +42,9 @@ function drawPill(key, p, line) {
   const kind = line ? 'menu' : p.off && p.title ? 'why' : 'plain';
   if (r.kind !== kind) { const t = textOf(kind, r); if (r.t) r.t.replaceWith(t); else r.w.prepend(t); r.t = t; r.kind = kind; }
   r.w.className = 'pill' + (p.off ? ' is-off' : '');
-  if (p.title) r.w.title = p.title; else r.w.removeAttribute('title');
+  // The title shows on the whole pill; on its text it is also what a screen reader says after the name, such as why a
+  // greyed-out pill does nothing, which a title on the pill around it is not.
+  for (const n of [r.w, r.t]) { if (p.title) n.title = p.title; else n.removeAttribute('title'); }
   const icon = p.icon || (line && line.icon);
   r.t.innerHTML = icon ? sized(icon, 14) : ''; r.t.append(p.text);
   r.x.setAttribute('aria-label', p.removeLabel || `Turn off ${p.text}`);

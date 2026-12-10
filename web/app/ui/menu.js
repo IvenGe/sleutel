@@ -83,6 +83,16 @@ function place(m, anchor, alignRight) {
   m.style.left = left + 'px'; m.style.top = top + 'px';
 }
 
+// Whether the middle of the button of a menu can be seen: inside the window, not scrolled out of the box it is in, and
+// not under something that stays in place, such as the heading at the top of a page of Settings. The menu itself does
+// not count.
+function seen(anchor, m) {
+  const r = anchor.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+  const was = m.style.pointerEvents; m.style.pointerEvents = 'none';
+  try { const hit = document.elementFromPoint(x, y); return !!hit && anchor.contains(hit); } finally { m.style.pointerEvents = was; }
+}
+
 // Scrolls the menu so that a line is in sight, and nothing around the menu.
 function inSight(m, b) {
   if (b.offsetTop < m.scrollTop) m.scrollTop = b.offsetTop;
@@ -99,7 +109,11 @@ export function openMenu(anchor, items, opts = {}) {
   // Under a modal dialog the rest of the page is inert: a menu there would be seen, but could not be clicked or focused.
   const host = anchor.closest('dialog[open]');
   const m = el('div', 'menu'); m.setAttribute('role', 'menu'); m._anchor = anchor; m._returnTo = opts.returnTo || anchor;
-  if (opts.intro) { const n = el('div', 'menu-intro'); n.textContent = opts.intro; m.appendChild(n); }
+  // A screen reader in a menu reads only its lines: the text above them (why a greyed-out pill does nothing, say) is
+  // the description of the menu, which it says as the focus enters.
+  if (opts.intro) {
+    const n = el('div', 'menu-intro'); n.id = 'menuIntro'; n.textContent = opts.intro; m.appendChild(n); m.setAttribute('aria-describedby', n.id);
+  }
   const lines = [], kept = [];
   items.forEach(it => {
     if (it.heading) { const h = el('div', 'menu-head'); h.textContent = it.heading; m.appendChild(h); return; }
@@ -136,11 +150,23 @@ export function openMenu(anchor, items, opts = {}) {
       lines[i < 0 ? (down ? 0 : lines.length - 1) : (i + (down ? 1 : -1) + lines.length) % lines.length].focus();
     }
   };
+  // The box the button is in may scroll while the menu is open (a page of Settings, the chat): the menu goes with its
+  // button, so that its lines never lie over another row, and closes once the button is out of sight or gone. The scroll
+  // of the menu itself, and of a box the button is not in, leave it where it is.
+  const follow = e => {
+    if (menuEl !== m || m.contains(e.target)) return;
+    if (!anchor.isConnected) { closeMenu(); return; }
+    if (e.target !== document && !(e.target instanceof Node && e.target.contains(anchor))) return;
+    if (!seen(anchor, m)) { closeMenu(); return; }
+    const top = m.scrollTop; m.style.maxHeight = ''; place(m, anchor, opts.alignRight); m.scrollTop = top; cue();
+  };
   document.addEventListener('pointerdown', onDown, true); document.addEventListener('keydown', onKey);
+  document.addEventListener('scroll', follow, { capture: true, passive: true });
   if (host && !watched.has(host)) { watched.add(host); host.addEventListener('close', () => { if (menuEl && host.contains(menuEl)) closeMenu(); }); }
   opts.onOpen && opts.onOpen();
   menuCleanup = () => {
     document.removeEventListener('pointerdown', onDown, true); document.removeEventListener('keydown', onKey);
+    document.removeEventListener('scroll', follow, true);
     opts.onClose && opts.onClose();
   };
 }

@@ -307,7 +307,12 @@ function openMixService(p) {
 // and, with three agents or more, removing it. Without a model of its own, the agent takes the chat model, or its turn
 // when Mix AI services is on: the first choice says which. at: as for openCouncilMenu.
 function openAgentMenu(a, at) {
-  const pick = key => () => { a.model = key; saveSettings(); renderModes(); openAgentMenu(a); };
+  // A choice goes to the agent as the settings hold it now, as the menu may have stayed open across a sync pull; when
+  // the agent was removed meanwhile, the list of agents comes back instead.
+  const pick = key => () => {
+    const x = S.council.agents.find(sameAgent(a)); if (!x) { openCouncilMenu(); return; }
+    x.model = key; saveSettings(); renderModes(); openAgentMenu(x);
+  };
   const turn = agentModel({ ...a, model: '' }, Math.max(0, S.council.agents.findIndex(sameAgent(a))), current());
   const seat = `${modelName(turn.prov, turn.model)} · ${placeOf(turn.prov)}${free(turn.prov)}`;
   const mixed = turn.how === 'mix' && !(turn.prov === S.provider && turn.model === S.model), own = !!ownSeat(a);
@@ -327,7 +332,8 @@ function openAgentMenu(a, at) {
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the + menu that opens the menu above.
-export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents, right: S.council.on ? 'On' : ' ', menu: true, run: openCouncilMenu });
+export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents discuss, then one answer', icon: I.agents,
+  right: S.council.on ? 'On' : '', menu: true, run: openCouncilMenu });
 // Multi-agent as a pill: how many agents, and whether they are spread over several AI services for the open chat.
 export const councilPill = ({ chat }) => S.council.on && { text: `${S.council.agents.length} agents${mixOn() && mixServices(chat).length > 1 ? ', mixed' : ''}`,
   title: `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`,
