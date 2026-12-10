@@ -65,7 +65,7 @@ const readBody = req => new Promise((resolve, reject) => { const c = []; req.on(
 
 // What to answer to a request: see the top of this file.
 const systemOf = b => typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('')
-  : textOf(((b.messages || b.input || []).find(m => m && m.role === 'system') || {}).content) || b.instructions || '';
+  : textOf(([].concat(b.messages || []).concat(Array.isArray(b.input) ? b.input : []).find(m => m && m.role === 'system') || {}).content) || b.instructions || '';
 function decide(req, state) {
   const own = state.script && state.script(req);
   if (own) return own;
