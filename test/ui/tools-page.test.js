@@ -568,21 +568,27 @@ test('Ctrl+, over an open menu closes that menu, and one Esc closes Settings', a
   } finally { await closeAll(); await closeSettings(); }
 });
 
+// A page of Sleutel in a browser of its own that says it runs on a Mac, without the server.
+async function macPage(ctx) {
+  await ctx.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+    try { localStorage.setItem('sleutel.test', '1'); } catch {}
+  });
+  await ctx.route(/\/api\//, r => r.abort());
+  await ctx.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+  const mac = await ctx.newPage(); await mac.goto(app.url);
+  await mac.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+  assert.equal(await mac.evaluate(() => navigator.platform), 'MacIntel');
+  return mac;
+}
+
 // On a Mac the keys are written as a Mac writes them, in its order (⌥ before ⇧ before ⌘): in the panel, in Settings and
 // in the hint of the start screen. ⌘, opens Settings.
 test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,', async () => {
   const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
-    await ctx.addInitScript(() => {
-      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
-      try { localStorage.setItem('sleutel.test', '1'); } catch {}
-    });
-    await ctx.route(/\/api\//, r => r.abort());
-    await ctx.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
-    const mac = await ctx.newPage(); await mac.goto(app.url);
-    await mac.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
-    assert.equal(await mac.evaluate(() => navigator.platform), 'MacIntel');
+    const mac = await macPage(ctx);
     await mac.evaluate(async () => (await import('/app/ui/shortcuts.js')).openShortcuts());
     await mac.waitForSelector('#panel[open]');
     assert.deepEqual(await mac.$$eval('#panel .kbd-list kbd', ks => ks.map(k => k.textContent)), MAC);
@@ -593,6 +599,33 @@ test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,',
     assert.deepEqual(await mac.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)), MAC);
     assert.deepEqual(await mac.$$eval('#setKeys .set-row', rs => rs.filter(r => /^(New chat|Open Settings|Copy the last reply)$/.test(r.querySelector('.set-row-name').textContent))
       .map(r => `${r.querySelector('.set-row-name').textContent}: ${r.querySelector('.set-row-ctl').textContent}`)), ['New chat: ⇧⌘O', 'Copy the last reply: ⇧⌘;', 'Open Settings: ⌘,']);
+  } finally { await ctx.close(); }
+});
+
+// The list of shortcuts says Delete in the list of chats. The key of a Mac laptop that is called delete is the one that
+// goes back a letter (Backspace): on a chat, and on its ⋯, it asks to delete that chat as Delete does. In the box for a
+// new name it still takes away a letter.
+test('on a Mac the delete key on a chat in the list asks to delete that chat', async () => {
+  const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
+  try {
+    const mac = await macPage(ctx);
+    await mac.evaluate(() => { const sl = window.__sl, now = Date.now();
+      sl.app.chats.push({ id: 'mac-chat', title: 'Test chat', pinned: false, createdAt: now, updatedAt: now, messages: [] }); sl.saveChats(); sl.renderAll(); });
+    const asked = async () => { await mac.waitForSelector('#confirm[open]', { timeout: 3000 }).catch(() => {});
+      const q = await mac.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent);
+      if (q) { await mac.click('#cfNo'); await mac.waitForFunction(() => !document.getElementById('confirm').open); }
+      return q;
+    };
+    for (const at of ['[data-key="chat:mac-chat"]', '[data-key="chat-more:mac-chat"]']) {
+      await mac.focus(at); await mac.keyboard.press('Backspace');
+      assert.equal(await asked(), 'Delete this chat?', at);
+    }
+    assert.equal(await mac.evaluate(() => window.__sl.app.chats.some(c => c.id === 'mac-chat')), true);       // Cancel keeps it
+    await mac.focus('[data-key="chat:mac-chat"]'); await mac.keyboard.press('F2'); await mac.waitForSelector('.chat-rename');
+    await mac.focus('.chat-rename'); await mac.keyboard.press('End'); await mac.keyboard.press('Backspace');
+    assert.equal(await mac.inputValue('.chat-rename'), 'Test cha');
+    assert.equal(await mac.evaluate(() => document.getElementById('confirm').open), false);
+    await mac.keyboard.press('Escape');
   } finally { await ctx.close(); }
 });
 
