@@ -28,7 +28,8 @@
 //                              the page as it is given, a field such as computer included
 //   anything else              a short fixed answer
 // After a tool result it answers "Result: <start of the result>". A request that is not streamed (the name of a
-// chat, a summary, a scheduled task) gets "Test chat" unless it says one of the things above.
+// chat, a summary, a scheduled task) gets "Test chat" unless it says one of the things above. A question for the names
+// in a text (the privacy mask asks the local model that) finds none: [].
 //
 // A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
 // results, tools, web }; format is 'anthropic', 'chat' or 'responses')
@@ -63,9 +64,12 @@ const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'applic
 const readBody = req => new Promise((resolve, reject) => { const c = []; req.on('data', d => c.push(d)); req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString() || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
 
 // What to answer to a request: see the top of this file.
+const systemOf = b => typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('')
+  : textOf(((b.messages || b.input || []).find(m => m && m.role === 'system') || {}).content) || b.instructions || '';
 function decide(req, state) {
   const own = state.script && state.script(req);
   if (own) return own;
+  if (/^List the personal names/.test(systemOf(req.body || {}))) return { text: '[]' };
   if (req.results.length) return { text: 'Result: ' + req.results.join('\n=====\n').slice(0, 1500) };
   const m = /^\s*(run2?|say|slow|think|search|fail|answer):\s*([\s\S]*)$/.exec(req.said);
   if (!m) return { text: req.stream ? 'Say "run: <command>" and I will run it.' : 'Test chat' };

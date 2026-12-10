@@ -12,7 +12,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { ownTexts, systemText } from '../chat/system.js';
-import { MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
+import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -133,7 +133,9 @@ async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   const st = step({ t: 'route', label: 'Masking private values', reason: '' });
   const before = maskCount(chat), say = t => { st.reason = t; queue(); }, mine = [...ownTexts(chat), ...agentTexts()];
   await maskFiles(chat, chat, say);                     // reads the PDFs on this device, so that their names can be looked for
-  const note = await readForNames(chat, signal, { msgs: [...new Set([...chat.messages, ...sendChat.messages])], mine, files: true, say });
+  let note;
+  try { note = await readForNames(chat, signal, { msgs: [...new Set([...chat.messages, ...sendChat.messages])], mine, files: true, say }); }
+  catch (e) { heldStep(st, e); queue(); throw e; }
   sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); });
   mine.forEach(t => maskText(chat, t));
   const now = maskCount(chat);
@@ -148,7 +150,9 @@ async function hideSaid(chat, heard, seats, reply, more, step, queue, signal) {
   const here = heard.filter((x, i) => x && PROVIDERS[seats[i].prov] && PROVIDERS[seats[i].prov].onDevice).map(x => x.text);
   if (!onward || !here.length || !S.mask.detect || !ready('local')) return;
   const st = step({ t: 'route', label: 'Masking private values', reason: '' });
-  const note = await readForNames(chat, signal, { texts: here, keep: false, say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in what was said' });
+  let note;
+  try { note = await readForNames(chat, signal, { texts: here, keep: false, say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in what was said' }); }
+  catch (e) { heldStep(st, e); queue(); throw e; }
   st.label = 'Looked for names in what was said'; st.reason = note; st.done = true; queue();
 }
 // Why an agent could not answer, without the advice to choose Retry: the discussion went on without it. A model that its

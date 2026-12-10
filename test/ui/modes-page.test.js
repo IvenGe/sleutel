@@ -119,6 +119,7 @@ test('Settings › Modes: a section for each mode, with the switches and choices
   assert.deepEqual(await rows('setMask'), [
     'Privacy mask | Cloud models see ⟦NAME-1⟧ instead of names, companies, e-mails, phone and account numbers, also inside PDFs. | switch off',
     '  Let your local model spot names | It reads each message first and adds the names it finds. | switch on (disabled)',     // on from the start too
+    '  Wait for your local model | How long it may take to look for names. When it does not finish, or cannot be reached, nothing is sent and the reply says so, with Retry. | select 3 minutes (disabled)',
     'Words to always hide | 4 words | button Edit']);
   assert.equal(await page.getAttribute('#saveAllowed', 'aria-haspopup'), 'menu');
   // without a model on this computer, Save tokens asks for one, and the local model cannot spot names
@@ -582,4 +583,23 @@ test('the pages logged no errors', () => {
   const real = e => !/Failed to load resource/.test(e);
   assert.deepEqual(ui.errors.filter(real), []);
   if (phone) assert.deepEqual(phone.errors.filter(real), []);
+});
+
+test('Privacy mask: how long the local model may take to look for names is a setting of its own, 3 minutes from the start', async () => {
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await settingsAt('maskWait');
+  assert.equal(await page.inputValue('#maskWait'), '180');
+  assert.deepEqual(await page.locator('#maskWait option').allInnerTexts(), ['1 minute', '3 minutes', '10 minutes', 'As long as it takes']);
+  assert.match(await page.locator('#maskWait-d').innerText(), /When it does not finish, or cannot be reached, nothing is sent/);
+  await page.selectOption('#maskWait', '0');
+  assert.equal(await foot(), 'Saved: Wait for your local model');
+  assert.equal(await S(() => window.__sl.S.mask.wait), 0);
+  await page.selectOption('#maskWait', '600');
+  assert.equal(await S(() => window.__sl.S.mask.wait), 600);
+  await closeAll();
+  // without a local model there is nothing to wait for
+  await fresh({ set: { mask: { on: true } } });
+  await settingsAt('maskOn');
+  assert.equal(await page.locator('#maskWait').count(), 0);
+  await closeAll();
 });

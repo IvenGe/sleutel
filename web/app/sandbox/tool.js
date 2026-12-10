@@ -9,7 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
-import { maskCount, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
+import { heldStep, maskCount, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
 import { allSecrets, envById, envGone, envName, envNet, envOfChat, envPkgs, hideSecrets, NET_TEXT, PKG_KINDS, runEnv, secretNames } from './envs.js';
@@ -230,7 +230,9 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     if (!maskOn(chat, prov)) return t;
     let rs = null;
     const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
-    const note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' });
+    let note;
+    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' }); }
+    catch (e) { if (!rs) say(''); heldStep(rs, e); queue(); throw e; }
     const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
     if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
     else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }

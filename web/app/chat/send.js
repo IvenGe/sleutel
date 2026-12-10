@@ -22,7 +22,7 @@ import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize, syncSend } from '../ui/composer.js';
-import { MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readAll, readForNames, unmaskText } from '../features/mask.js';
+import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readAll, readForNames, unmaskText } from '../features/mask.js';
 import { agentTexts, runCouncil } from '../features/council.js';
 import { makePlan, planNote, planWords } from '../features/plan.js';
 import { speak } from '../features/voice.js';
@@ -196,7 +196,10 @@ export async function runAssistant(chat, opts = {}) {
       const mine = [...ownTexts(chat), ...(S.council.on && !opts.noCouncil ? agentTexts() : [])];
       const texts = [opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : []),
         sandboxReady(chat, prov) && !opts.noTools ? sandboxHint(chat) : ''];
-      const note = await readForNames(chat, controller.signal, { msgs, mine, texts, files: true, say });
+      // When the local model did not read all of it, nothing goes out: the step and the error say why, with Retry.
+      let note;
+      try { note = await readForNames(chat, controller.signal, { msgs, mine, texts, files: true, say }); }
+      catch (e) { heldStep(st, e); queue(); throw e; }
       // The reply comes back with placeholders for the names the mask knows, so it is not read for names; unless the
       // local model left something unread, so that the service may have seen a name and written it back (and see below).
       msg.masked = !note;

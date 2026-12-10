@@ -301,7 +301,7 @@ test('the description of a picture that the service wrote under the mask is not 
   assert.deepEqual(sent('names').map(r => r.said), ['Draw my neighbour Sofie Janssens with her dog.']);
 });
 
-test('when the local model could not read the description of a picture, the screen says so', async () => {
+test('when the local model could not read the description of a picture, no picture is asked for and the picture says why', async () => {
   await fresh({ keys: { openai: 'sk-test-openai' }, imageModel: 'gpt-image-1', imageModels: ['gpt-image-1'] });
   await ui.use('local', 'local-test-model');                     // the reply that describes the picture is written on this computer
   const asked = [], stop = await drawing(asked);
@@ -310,10 +310,10 @@ test('when the local model could not read the description of a picture, the scre
       : r.stream ? { text: 'Here she is.\n\n```image\nA portrait of Sofie Janssens with her dog in the garden\n```' } : null);
     await ui.say('Draw my neighbour Sofie Janssens with her dog.');
     await ui.reply(/Here she is/);
-    await until(() => asked.length, 'the request for the picture');
+    await ui.page.locator('.vis-err').last().waitFor();
   } finally { await stop(); }
-  await until(async () => /Privacy mask/.test(await toast()), 'the note about the mask');
-  assert.equal(await toast(), 'Privacy mask: your local model gave an error, so only the built-in patterns were used.');
+  assert.deepEqual(asked, [], 'no picture was asked for');
+  assert.match(await ui.page.locator('.vis-err').last().innerText(), /^Your local model gave an error while it looked for names, so nothing was sent: /);
 });
 
 test('what a command prints is read for names before it goes to the service', { skip: process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner' }, async () => {

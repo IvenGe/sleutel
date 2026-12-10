@@ -79,8 +79,9 @@ async function hold(pick) {
   const gate = { count: () => waiting.length, release: end('fallback'), drop: end('abort') };
   gates.push(gate); return gate;
 }
-// The local model gets 45 seconds to read for names, and 60 more for the files. quick() makes those limits last a
-// moment (1.5 and 2 seconds), so that a test sees what happens when they run out; fresh() puts the real ones back.
+// The local model gets 3 minutes to read for names (Settings › Modes › Privacy mask), and as long again for the files.
+// quick() makes such limits last a moment (6 seconds; 2 for 1 minute), so that a test sees what happens when they run
+// out; fresh() puts the real ones back.
 const quick = () => ui.sl(() => { const t = AbortSignal.timeout; if (!t.real) AbortSignal.timeout = Object.assign(ms => t.call(AbortSignal, ms >= 45000 ? ms / 30 : ms), { real: t }); });
 const unquick = () => ui.sl(() => { if (AbortSignal.timeout.real) AbortSignal.timeout = AbortSignal.timeout.real; });
 // What the server holds, asked the way another device would ask.
@@ -305,21 +306,25 @@ test('the local model is not asked for names once that is switched off', async (
   assert.equal(sent('chat')[0].said, 'say: Sofie Janssens says hello to ⟦EMAIL-1⟧.');     // a bare name is not found by the built-in patterns
 });
 
-test('when the local model cannot be reached, the built-in patterns still mask and the step says so', async () => {
+test('when the local model cannot be reached, nothing goes to the service, and Retry sends it masked once it can be', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   const down = route => { let b = null; try { b = route.request().postDataJSON(); } catch {} return b && /^List the personal names/.test(bodySys(b)) ? route.abort() : route.fallback(); };
   await ui.page.route(MODEL, down);
   try {
     await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes.\nMail: tom@voorbeeld.be\n'));
     await ui.say('say: Sofie Janssens mails jan@voorbeeld.be.');
-    await ui.reply(/Sofie Janssens mails jan@voorbeeld\.be\./);
+    await ui.reply();
   } finally { await ui.page.unroute(MODEL, down); }
-  const [r] = sent('chat');
-  assert.equal(r.said, 'say: Sofie Janssens mails ⟦EMAIL-1⟧.');                        // nobody looked for names; the addresses are hidden all the same
-  assert.deepEqual(leaks(r, /voorbeeld/), []);
-  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, your local model could not be reached, so only the built-in patterns were used']);
-  // the line above the folded steps says it too: it is all that shows of them
-  assert.equal(await head(), 'Masked 2 private values (your local model could not be reached)');
+  assert.deepEqual(sent('chat'), [], 'nothing went to the service, not even with the addresses hidden');
+  const box = ui.page.locator('.msg-error-box').last();
+  assert.equal(await box.locator('.msg-error').innerText(), 'Your local model could not be reached to look for names, so nothing was sent: the privacy mask sends nothing your local model has not read. Check that it runs, then choose Retry.');
+  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Check the local model']);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model could not be reached to look for names']);
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Tom Maes')(r) : null);
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/mails/);
+  assert.match(sent('chat')[0].said, /^say: ⟦NAME-\d⟧ mails ⟦EMAIL-\d⟧\.$/);
+  assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens|Maes|voorbeeld/), []);
 });
 
 test('a chat with the local model itself is not masked', async () => {
@@ -1684,19 +1689,19 @@ test('under the mask, a message read for names is not read again after the page 
   assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens/), []);
 });
 
-test('under the mask, a message the local model could not read for names is read the next time', async () => {
+test('under the mask, a message the local model could not read for names is held, and read on Retry once it works', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   let down = true;
   app.model.script(r => kind(r) !== 'names' ? null : down ? { error: { status: 500, message: 'The model is still loading.' } } : { text: JSON.stringify(someNames(r.said)) });
   await ui.say('say: Sofie Janssens moved in.');
-  await ui.reply(/moved in/);
+  await ui.reply();
   assert.equal(sent('names').length, 1);
+  assert.deepEqual(sent('chat'), []);
   down = false;
   app.model.requests.length = 0;
-  await ui.say('say: What should I bring her?');
-  await ui.reply(/bring her/);
-  // the new message first; then the earlier one, with the reply to it: the service saw the name and may have written it
-  assert.deepEqual(sent('names').map(r => r.said), ['say: What should I bring her?', 'Sofie Janssens moved in.\n\nsay: Sofie Janssens moved in.']);
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/moved in/);
+  assert.deepEqual(sent('names').map(r => r.said), ['say: Sofie Janssens moved in.']);
   assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens/), []);
 });
 
@@ -1737,40 +1742,37 @@ test('under the mask, the newest message is read for names first, before earlier
   assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
 });
 
-test('under the mask, a message the local server will not read does not keep the messages after it from being read', async () => {
+test('under the mask, a message the local server will not read holds the reply, and Retry sends it once the server reads it', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
-  // the local server is too small for the first message: every request with that message in it gets an error
-  app.model.script(r => kind(r) !== 'names' ? null : /tulips/.test(r.said) ? { error: { status: 400, message: 'The context is too long for this model.' } } : finds('Jan Peeters')(r));
+  let small = true;
+  // the local server is too small for the message: it refuses it, also when it is asked with less room for the answer
+  app.model.script(r => kind(r) !== 'names' ? null : small && /tulips/.test(r.said) ? { error: { status: 400, message: 'The context is too long for this model.' } } : finds('Sofie Janssens')(r));
   await ui.say('say: Sofie Janssens grows tulips.');
+  await ui.reply();
+  assert.deepEqual(sent('names').map(r => r.said).filter(s => /tulips/.test(s)), ['say: Sofie Janssens grows tulips.', 'say: Sofie Janssens grows tulips.']);
+  assert.deepEqual(sent('chat'), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model gave an error while it looked for names']);
+  small = false;
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
   await ui.reply(/grows tulips/);
-  assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave an error, so only the built-in patterns were used']);
-  app.model.requests.length = 0;
-  await ui.say('say: And what about Jan Peeters?');
-  await ui.reply(/what about/);
-  // the new message on its own; then the earlier message and the reply to it, together, and one by one when that fails;
-  // each refused text once more with less room for the answer, as a server with a small context may need
-  const both = 'Sofie Janssens grows tulips.\n\nsay: Sofie Janssens grows tulips.', reply = 'Sofie Janssens grows tulips.', mine = 'say: Sofie Janssens grows tulips.';
-  assert.deepEqual(sent('names').map(r => r.said), ['say: And what about Jan Peeters?', both, both, reply, reply, mine, mine]);
-  assert.deepEqual(leaks(sent('chat'), /Peeters/), []);
-  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new, your local model gave an error, so the built-in patterns covered the rest']);
+  assert.equal(sent('chat')[0].said, 'say: ⟦NAME-1⟧ grows tulips.');
 });
 
-for (const [what, bad] of [['answers in words', 'Sorry, I cannot help with listing personal data.'], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma'],
+for (const [what, bad] of [['refuses in words', 'Sorry, I cannot help with listing personal data.'], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma'],
   ['answers with something else than a list of names', '[{"name": "Sofie Janssens", "type": "person"}]']]) {
-  test(`under the mask, a message is read for names again the next time when the local model ${what}`, async () => {
+  test(`under the mask, nothing is sent when the local model ${what}, also when it is asked once more`, async () => {
     await fresh({ local: true, set: { mask: { on: true } } });
     let broken = true;
     app.model.script(r => kind(r) !== 'names' ? null : broken ? { text: bad } : finds('Sofie Janssens')(r));
     await ui.say('say: Sofie Janssens moved in.');
-    await ui.reply(/moved in/);
-    assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave no usable answer, so only the built-in patterns were used']);
+    await ui.reply();
+    assert.deepEqual(sent('names').map(r => r.said).filter(s => /moved in/.test(s)), ['say: Sofie Janssens moved in.', 'say: Sofie Janssens moved in.'], 'asked once more at once');
+    assert.deepEqual(sent('chat'), []);
+    assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names']);
     broken = false;
-    app.model.requests.length = 0;
-    await ui.say('say: What should I bring her?');
-    await ui.reply(/bring her/);
-    // the earlier message is read with the reply to it, which the service wrote after it saw the name
-    assert.deepEqual(sent('names').map(r => r.said), ['say: What should I bring her?', 'Sofie Janssens moved in.\n\nsay: Sofie Janssens moved in.']);
-    assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens/), []);
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+    await ui.reply(/moved in/);
+    assert.equal(sent('chat')[0].said, 'say: ⟦NAME-1⟧ moved in.');
   });
 }
 
@@ -1801,19 +1803,21 @@ test('under the mask, Stop ends the reply at once while the local model reads fo
   assert.deepEqual(sent('chat'), []);
 });
 
-test('under the mask, a file the local server would not read is read again the next time, and does not hold back the other files', async () => {
+test('under the mask, a file the local server would not read holds the reply, the other files are read all the same, and Retry reads only what was left', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   let down = true;
   app.model.script(r => kind(r) !== 'names' ? null : down && /Sofie/.test(r.said) ? { error: { status: 500, message: 'The model is still loading.' } } : finds('Sofie Janssens', 'Tom Maes')(r));
   await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens.\n'));
   await attach('guests.txt', 'text/plain', Buffer.from('Guests. Present: Tom Maes.\n'));
   await ui.say('say: Keep these lists.');
-  await ui.reply(/Keep these lists/);
-  assert.deepEqual(leaks(sent('chat'), /Maes/), [], 'the file after the one that was not read is read all the same');
+  await ui.reply();
+  assert.deepEqual(sent('chat'), []);
+  assert.ok(sent('names').some(r => /Tom Maes/.test(r.said)), 'the file after the one that was not read is read all the same');
   down = false;
   app.model.requests.length = 0;
-  await ui.say('say: Who was there?');
-  await ui.reply(/Who was there/);
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/Keep these lists/);
+  assert.ok(!sent('names').some(r => /Tom Maes/.test(r.said) && !/Sofie/.test(r.said)), 'the file that was read is not read again');
   assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens|Maes/), []);
 });
 
@@ -1847,7 +1851,7 @@ test('under the mask, the name of an attached picture is read for names with the
   assert.equal(sent('chat')[0].body.messages[0].content[0].text, '[The image "Passport ⟦NAME-1⟧.png" was not sent: the privacy mask is on and images can\'t be masked.]');
 });
 
-test('under the mask, a turn on which the local model is too slow does not wait for it again over the files of earlier turns', async () => {
+test('under the mask, a turn on which the local model is too slow sends nothing, and does not wait for it again over the files of earlier turns', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
   app.model.script(r => r.stream ? { text: 'Noted.' } : null);
@@ -1858,13 +1862,29 @@ test('under the mask, a turn on which the local model is too slow does not wait 
   await quick();
   const stuck = await hold(forNames);                              // the local model does not answer at all
   await ui.say('say: Who was there?');
-  await ui.reply(/Noted\./);
+  await ui.reply();
   assert.equal(stuck.count(), 1, 'the local model was asked once: for the newest message, not for the file of the earlier turn as well');
-  assert.deepEqual(await steps(), ['Nothing private found to mask | your local model was too slow, so only the built-in patterns were used']);
+  assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local'), [], 'nothing went to the service');
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model did not finish looking for names within 3 minutes']);
+  assert.equal(await answer().locator('.msg-error').innerText(), 'Your local model did not finish looking for names within 3 minutes, so nothing was sent: the privacy mask sends nothing your local model has not read. Choose Retry, or let it wait longer in Settings › Modes › Privacy mask.');
 });
 
-test('under the mask, the files of earlier turns share one time limit, and the step says when it ran out', async () => {
+test('under the mask, the local model gets 3 minutes to look for names, as long as you set, or as long as it takes', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
+  // every time limit the page sets, in milliseconds
+  await ui.sl(() => { const t = AbortSignal.timeout; window.__limits = []; AbortSignal.timeout = Object.assign(ms => { window.__limits.push(ms); return t.call(AbortSignal, ms); }, { real: t }); });
+  const limits = async q => { await ui.sl(() => { window.__limits.length = 0; }); await ui.say('say: ' + q); await ui.reply(new RegExp(esc(q))); return ui.sl(() => window.__limits.slice()); };
+  assert.ok((await limits('First.')).includes(180000), 'three minutes from the start');
+  await ui.sl(() => { window.__sl.S.mask.wait = 600; window.__sl.saveSettings(); });
+  assert.ok((await limits('Second.')).includes(600000), 'ten minutes when that is set');
+  await ui.sl(() => { window.__sl.S.mask.wait = 0; window.__sl.saveSettings(); });
+  const none = await limits('Third.');
+  assert.ok(!none.includes(180000) && !none.includes(600000), 'no limit for the local model when it may take as long as it takes: ' + none.join(', '));
+  await unquick();
+});
+
+test('under the mask, the files of earlier turns share one time limit, and nothing is sent when it runs out', async () => {
+  await fresh({ local: true, set: { mask: { on: true, wait: 60 } } });
   await ui.use('local', 'local-test-model');
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Tom Maes')(r) : r.stream ? { text: 'Noted.' } : null);
   await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens.\n'));
@@ -1873,7 +1893,7 @@ test('under the mask, the files of earlier turns share one time limit, and the s
   await ui.reply(/Noted\./);
   await ui.use('anthropic', 'claude-sonnet-5');
   await quick();
-  // the local model needs 1.2 seconds for each file, and the files may take 2 seconds together
+  // the local model needs 1.2 seconds for each file, and the files may take 2 seconds together (1 minute, made quick)
   const slowFiles = async route => {
     let b = null; try { b = route.request().postDataJSON(); } catch {}
     if (b && forNames(b) && /Sofie Janssens|Tom Maes/.test(JSON.stringify(b))) await new Promise(r => setTimeout(r, 1200));
@@ -1882,9 +1902,10 @@ test('under the mask, the files of earlier turns share one time limit, and the s
   await ui.page.route(MODEL, slowFiles);
   try {
     await ui.say('say: Who was there?');
-    await ui.reply(/Noted\./);
+    await ui.reply();
   } finally { await ui.page.unroute(MODEL, slowFiles); }
-  assert.match((await steps())[0], /, your local model was too slow, so the built-in patterns covered the rest$/);
+  assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local' && kind(r) !== 'names'), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model did not finish looking for names within 1 minute']);
 });
 
 test('under the mask, the names in an attached file are hidden from the request for a work plan', async () => {
@@ -1934,7 +1955,7 @@ test('under the mask, a reply written while the mask was off is read for names b
   assert.deepEqual(sent('names').map(r => r.said), ['Shorter, please.']);
 });
 
-test('under the mask, while the local model reads what an agent on your computer said, a step says so', async () => {
+test('under the mask, while the local model reads what an agent on your computer said, a step says so, and nothing goes on when it fails', async () => {
   await fresh({ local: true, set: { mask: { on: true }, council: { on: true, rounds: 2 } } });
   await ui.sl(() => { const S = window.__sl.S; S.council.agents[0].model = 'local::local-test-model'; window.__sl.saveSettings(); });
   app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(someNames(r.said)) } : agentOf(r) === 'Analyst' ? { text: 'Bring Sofie some flowers.' } : panelists(r));
@@ -1942,10 +1963,11 @@ test('under the mask, while the local model reads what an agent on your computer
   await ui.say('Sofie Janssens is my neighbour. What should I bring her?');
   await until(() => reading.count() > 0, 'the local model reading what the Analyst said');
   await until(async () => (await steps()).includes('Masking private values | your local model looks for names in what was said'), 'the step while it reads');
+  const before = app.model.requests.length;
   await reading.drop();                                          // the local server goes away halfway
-  await ui.reply(/The final answer\./);
-  assert.deepEqual((await steps()).filter(s => /what was said/.test(s)),
-    ['Looked for names in what was said | your local model could not be reached, so only the built-in patterns were used', 'Looked for names in what was said']);
+  await ui.reply();
+  assert.deepEqual(app.model.requests.slice(before).filter(r => r.provider !== 'local' && kind(r) !== 'names').map(kind), [], 'no second round and no final answer');
+  assert.deepEqual((await steps()).filter(s => /^Nothing was sent/.test(s)), ['Nothing was sent | your local model could not be reached to look for names']);
 });
 
 test('under the mask, the step says that what your connectors return is not masked', async () => {
@@ -2069,7 +2091,7 @@ test('under the mask, a name that a PDF breaks over two lines is hidden too', as
   assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens|Maes/), []);
 });
 
-test('under the mask, a text about which the local model only answers in words is not asked about again and again', async () => {
+test('under the mask, a small local model that says in words that there are no names is taken at its word', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
   // a small local model: when there are no names it says so in a sentence, not with []
@@ -2084,8 +2106,8 @@ test('under the mask, a text about which the local model only answers in words i
     asks.push(sent('names').filter(r => /hedge|fence/.test(r.said)).length);
   }
   assert.ok(asks[0] > 0, 'the turns that stayed on this computer are asked about');
-  assert.deepEqual(asks.slice(1), [1, 0], 'once more, and then not again');
-  assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave no usable answer, so only the built-in patterns were used']);
+  assert.deepEqual(asks.slice(1), [0, 0], 'and then not again: they were read');
+  assert.deepEqual(await steps(), ['Nothing private found to mask']);
 });
 
 test('under the mask, messages that the local server will not read together are read one by one', async () => {
@@ -2106,22 +2128,25 @@ test('under the mask, messages that the local server will not read together are 
   assert.deepEqual(await steps(), ['Masked 1 private value | 1 new']);
 });
 
-test('under the mask, a reply written while the local model could not read is read for names before the chat goes on', async () => {
+test('under the mask, a message held while the local model gave an error goes out masked on Retry once it works', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   let down = true;
-  app.model.script(r => kind(r) === 'names' ? (down ? { error: { status: 500, message: 'The model is still loading.' } } : finds('Sofie Janssens', 'Ms Janssens')(r))
-    : r.stream ? { text: r.provider === 'anthropic' ? 'Dear Ms Janssens, we would love to see you at the party.' : 'A shorter invitation.' } : null);
+  app.model.script(r => kind(r) === 'names' ? (down ? { error: { status: 500, message: 'The model is still loading.' } } : finds('Sofie Janssens')(r))
+    : r.stream ? { text: 'Dear ⟦NAME-1⟧, we would love to see you at the party.' } : null);
   await ui.say('Write an invitation to my neighbour Sofie Janssens for the party.');
-  await ui.reply(/Dear Ms Janssens/);
-  // the service saw the names, as the step says, and may have written them in its reply
-  assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave an error, so only the built-in patterns were used']);
+  await ui.reply();
+  assert.deepEqual(sent('chat'), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model gave an error while it looked for names']);
+  assert.match(await answer().locator('.msg-error').innerText(), /^Your local model gave an error while it looked for names, so nothing was sent: /);
   down = false;
-  await ui.use('openai', 'gpt-6-sol');
+  await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/Dear Sofie Janssens/);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Janssens/), []);
+  // the reply came back under the mask while all that went out was read: the next turn does not read it for names
   app.model.requests.length = 0;
   await ui.say('Make it shorter.');
-  await ui.reply(/A shorter invitation/);
-  assert.deepEqual(sent('names').map(r => r.said), ['Make it shorter.', 'Dear Ms Janssens, we would love to see you at the party.\n\nWrite an invitation to my neighbour Sofie Janssens for the party.']);
-  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Janssens/), []);
+  await ui.reply();
+  assert.deepEqual(sent('names').map(r => r.said), ['Make it shorter.']);
 });
 
 test('under the mask, an answer of your local model that you choose in Compare models is read for names before the chat goes on', async () => {
@@ -2180,13 +2205,15 @@ test('under the mask, a work plan the service made is not read for names again a
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens/), []);
 });
 
-test('under the mask, when the local model could not read before a work plan was asked for, the plan says so', async () => {
+test('under the mask, when the local model could not read before a work plan was asked for, no plan is asked for and nothing is sent', async () => {
   await fresh({ local: true, set: { mask: { on: true }, planMode: true, planReview: true } });
   app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'out of memory' } }
     : kind(r) === 'plan' ? { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' } : null);
   await ui.say('Write two mails for Sofie Janssens.');
-  await planIs(/not started$/);
-  assert.deepEqual(await steps(), ['Nothing private found to mask | your local model gave an error, so only the built-in patterns were used']);
+  await answer().locator('.msg-error').waitFor();
+  await ui.reply();
+  assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local').map(kind), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model gave an error while it looked for names']);
 });
 
 test('under the mask, Stop while the local model reads what an agent said leaves that step stopped', async () => {
@@ -2314,7 +2341,7 @@ test('under the mask, a work plan made while the local model did not look for na
 });
 
 /* ---- how often the local model is asked ---- */
-// A small local model: when there are no names it says so in a sentence, not with [].
+// A small local model: when there are no names it says so in a sentence, not with []. That counts as read.
 const inWords = { text: 'There are no personal names in this text.' };
 // One turn on the service: how many requests for names it made, and how many of them were about texts that fit about.
 async function turn(q, about) {
@@ -2324,7 +2351,7 @@ async function turn(q, about) {
   return [sent('names').length, sent('names').filter(r => about.test(r.said)).length];
 }
 
-test('under the mask, earlier texts about which the local model only answers in words are asked about together, and not again after the page is loaded again', async () => {
+test('under the mask, earlier texts about which the local model says in words that there are no names are asked about together, once, also after the page is loaded again', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
   app.model.script(r => kind(r) === 'names' ? inWords : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
@@ -2335,11 +2362,11 @@ test('under the mask, earlier texts about which the local model only answers in 
   await ui.reload();
   await ui.sl(id => window.__sl.openChat(id), id);
   turns.push(await turn('After the reload?', /Garden note/));
-  // each turn: the new message on its own and the earlier texts together; a text asked about twice is not asked again
-  assert.deepEqual(turns, [[2, 1], [2, 1], [2, 0], [2, 0]]);
+  // the first turn: the new message on its own and the earlier texts together; after that only the new message
+  assert.deepEqual(turns, [[2, 1], [1, 0], [1, 0], [1, 0]]);
 });
 
-test('under the mask, what is remembered about which the local model only answers in words is not asked about again in every new chat', async () => {
+test('under the mask, what is remembered about which the local model says in words that there are no names is not asked about again in every new chat', async () => {
   const facts = Array.from({ length: 8 }, (_, i) => ({ id: 'f' + i, text: `The user waters raised bed number ${i} on Mondays.`, at: 1 }));
   await fresh({ local: true, set: { mask: { on: true }, memory: { on: true, items: facts } } });
   app.model.script(r => kind(r) === 'names' ? inWords : null);
@@ -2348,27 +2375,33 @@ test('under the mask, what is remembered about which the local model only answer
     await ui.page.click('#newChat');
     asked.push((await turn(q, /raised bed/))[1], (await turn('Thanks.', /raised bed/))[1]);
   }
-  // in the first chat they are asked about together, on two turns; after that they count as read, also in a new chat
-  assert.deepEqual(asked, [1, 1, 0, 0, 0, 0]);
+  // in the first chat they are asked about together, once; after that they count as read, also in a new chat
+  assert.deepEqual(asked, [1, 0, 0, 0, 0, 0]);
 });
 
-test('under the mask, a local server that gives an error is not asked more often on every turn', async () => {
+test('under the mask, a local server that gives an error holds every turn, and is not asked more often on every turn', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'model failed to load' } } : null);
   const asked = [];
-  for (const q of ['Question 1?', 'Question 2?', 'Question 3?', 'Question 4?']) asked.push((await turn(q, /./))[0]);
+  for (const q of ['Question 1?', 'Question 2?', 'Question 3?', 'Question 4?']) {
+    app.model.requests.length = 0;
+    await ui.say('say: ' + q);
+    await ui.reply();
+    assert.deepEqual(sent('chat'), [], q);
+    asked.push(sent('names').length);
+  }
   // the new message on its own, then the earlier texts together: they stay unread, to be read once the server works
   assert.deepEqual(asked, [1, 2, 2, 2]);
 });
 
-test('under the mask, a file about which the local model only answers in words is not read again on every turn', async () => {
+test('under the mask, a file about which the local model says in words that there are no names is read once', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   app.model.script(r => kind(r) === 'names' ? inWords : null);
   const weeks = Array.from({ length: 40 }, (_, i) => `Week ${i + 1}: the hedge was trimmed, the roses got water and the fence got a new coat of paint.`).join('\n');
   await attach('garden.txt', 'text/plain', Buffer.from(weeks));
   const reads = [];
   for (const q of ['What did we do in the garden?', 'Thanks.', 'And now?', 'One more.']) reads.push((await turn(q, /Week 1:/))[1]);
-  assert.deepEqual(reads, [1, 1, 0, 0]);
+  assert.deepEqual(reads, [1, 0, 0, 0]);
 });
 
 /* ---- Compare models with the mask off ---- */

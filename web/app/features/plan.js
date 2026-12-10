@@ -9,7 +9,7 @@ import { toast } from '../ui/toast.js';
 import { retry, runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
-import { markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
+import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce } from './council.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -47,7 +47,8 @@ export async function makePlan(chat) {
     if (masked) {
       const say = t => { shield.reason = t; renderThread(); };
       await maskFiles(chat, chat, say);
-      note = await readForNames(chat, controller.signal, { msgs: chat.messages, mine: [S.system], files: true, say });
+      try { note = await readForNames(chat, controller.signal, { msgs: chat.messages, mine: [S.system], files: true, say }); }
+      catch (e) { heldStep(shield, e); throw e; }
       const before = maskCount(chat);
       [...chat.messages.filter(m => !m.pending).flatMap(m => [plainText(m), ...m.content.filter(b => b.type === 'text' && b.fileName).map(b => b.text)]), S.system].forEach(t => maskText(chat, t));
       const now = maskCount(chat);

@@ -14,7 +14,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
 import { extOf, officeText, readAs } from '../ui/attachments.js';
-import { maskOn, pdfText, readForNames } from './mask.js';
+import { heldStep, maskOn, pdfText, readForNames } from './mask.js';
 import { htmlToText } from './links.js';
 import { openPlusMenu } from '../ui/plusmenu.js';
 
@@ -306,7 +306,10 @@ export async function knowledgeNote(chat, history, step, queue, prov, signal) {
   if (!picked.length) { st.done = true; return ''; }
   const body = picked.map(p => `<file name="${p.name}"${p.part ? ` part="${p.part}"` : ''}>\n${p.text}\n</file>`).join('\n\n');
   if (maskOn(chat, prov)) {           // names in the passages are masked too: the local model reads each passage whole, once
-    const names = st.reason, note = await readForNames(chat, signal, { texts: picked.map(p => `${p.name}\n${p.text}`), say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in the passages' });
+    const names = st.reason;
+    let note;
+    try { note = await readForNames(chat, signal, { texts: picked.map(p => `${p.name}\n${p.text}`), say: t => { st.reason = t; queue(); }, reading: 'your local model looks for names in the passages' }); }
+    catch (e) { heldStep(st, e); queue(); throw e; }
     st.reason = [names, note].filter(Boolean).join(', ');
   }
   st.done = true; queue();
