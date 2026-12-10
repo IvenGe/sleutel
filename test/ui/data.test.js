@@ -30,14 +30,22 @@ const chat = (id, title, extra = {}) => ({ id, title, pinned: false, createdAt: 
   messages: [{ role: 'user', content: [{ type: 'text', text: 'About ' + title }] }, { role: 'assistant', content: [{ type: 'text', text: 'All about ' + title }], provider: 'anthropic', model: 'claude-sonnet-5' }], ...extra });
 // The chats of the page: these and no others, saved and in the sidebar, and on the server as well; open: the id of the
 // one that is open (a private chat stays only while it is open). The server has to be in step before the test goes on:
-// a pull that comes before the deletes went up brings back a chat that went up after the last pull (core/sync.js).
+// a pull that comes before the deletes went up brings back a chat that went up after the last pull (core/sync.js). So
+// does a pull that asks for what changed since a time before they went up (one that was under way, or the pull every
+// 30 seconds): a chat that a test then takes out here only (goes()) comes back from the server as news. So the test
+// goes on once a pull that came after them has ended, which is when the time this device has seen up to (since) is past
+// them.
 const chats = (list, open = null) => ui.sl(async ([list, open]) => {
-  const sl = window.__sl, want = list.filter(c => !c.private).map(c => c.id).sort().join();
+  const sl = window.__sl, want = list.filter(c => !c.private).map(c => c.id).sort().join(), all = list.map(c => c.id).sort().join();
+  const acct = sl.sync.account(), since = () => { try { return JSON.parse(localStorage.getItem(acct ? `sleutel.u.${acct}.sync.v1` : 'sleutel.sync.v1') || '{}').since || 0; } catch { return 0; } };
   for (let i = 0; i < 60; i++) {
     sl.app.chats.splice(0, sl.app.chats.length, ...structuredClone(list)); sl.app.currentId = open; sl.saveChats(); sl.renderAll();
     await sl.sync.push();
     const r = await sl.sync.api('GET', '/sync?since=0');
-    if (r.chats.map(x => x.data.id).sort().join() === want && sl.app.chats.length === list.length) return;
+    if (r.chats.map(x => x.data.id).sort().join() === want && sl.app.chats.length === list.length) {
+      for (let j = 0; j < 100 && since() < r.now; j++) { await sl.sync.pull(); await new Promise(ok => setTimeout(ok, 100)); }
+      if (since() >= r.now && sl.app.chats.map(c => c.id).sort().join() === all) return;
+    }
     await new Promise(ok => setTimeout(ok, 250));
   }
   throw new Error('the server did not take the chats');
