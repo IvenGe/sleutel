@@ -182,11 +182,13 @@ test('Settings: the pages in their groups and what stands on each', async () => 
       '## Accessibility: #setAccess', foot],
     ['App › {speaker} Voice', 'Voice: Reading replies aloud, and speaking instead of typing.', '#setVoice', foot],
     ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', '#setNotify', foot],
-    ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
+    ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', '## Your prompts (7): #setPrompts',
+      '## Commands: #setCommands', '## Keyboard shortcuts: #setKeys', foot],
     ['AI › {key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
       '## Your AI services: #setMine', '## Add a service: .set-rows #keyBlocks #key-anthropic-n, #setServices',
       '## On this computer (Sleutel has one local model; add other servers by their address.): .set-rows #fLocal-n #fLocal-d, #setFound', foot],
-    ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Computer: #setComputerTool', foot],
+    ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Web: #setWeb',
+      '## Skills (3): #setSkills', '## Connectors (0) (Work with Anthropic and OpenAI models.): #setConnectors', '## Pictures: #setPictures', '## Computer: #setComputerTool', foot],
     ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Work plan: #setPlan', '## Multi-agent: #setCouncil', '## Compare models: #setCompare', '## Save tokens: #setSaveTokens', '## Privacy mask: #setMask', foot],
     ['AI › {coin} Usage & costs', 'Usage & costs: What your use of the AI services costs, by estimate.', '#setUsage', foot],
     ['Automation › {terminal} Computer', 'Computer: The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.', '#setSandbox', '## Agent programs: #setAgents', foot],
@@ -619,13 +621,15 @@ test('+ › Prompts and commands: a prompt is used, a command runs', async () =>
 });
 
 // While the / list is open the message box is a combobox that controls it, and names the chosen line; when the list
-// closes, the box is a plain text box again. A list that opens anew starts on its first line.
+// closes, the box is a plain text box again. A list that opens anew starts on its first line. A list that finds nothing
+// has the note that says so as its one line, which cannot be chosen: the box names it, so a screen reader reads it out.
 test('the message box is a combobox while the / list is open', async () => {
   const aria = () => page.evaluate(() => {
     const i = document.querySelector('#input'), a = {};
     for (const n of ['role', 'aria-expanded', 'aria-controls', 'aria-autocomplete', 'aria-activedescendant']) if (i.hasAttribute(n)) a[n] = i.getAttribute(n);
     const d = a['aria-activedescendant'] && document.getElementById(a['aria-activedescendant']);
-    return { ...a, chosen: d ? `${d.getAttribute('role')} ${d.getAttribute('aria-selected')} ${d.querySelector('b').textContent}` : null, selected: document.querySelectorAll('#slash [aria-selected="true"]').length };
+    const state = d && (d.getAttribute('aria-disabled') === 'true' ? 'disabled' : d.getAttribute('aria-selected'));
+    return { ...a, chosen: d ? `${d.getAttribute('role')} ${state} ${(d.querySelector('b') || d).textContent}` : null, selected: document.querySelectorAll('#slash [aria-selected="true"]').length };
   });
   const combo = { role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'slash', 'aria-autocomplete': 'list' };
   try {
@@ -638,9 +642,10 @@ test('the message box is a combobox while the / list is open', async () => {
       ['listbox', 'Prompts and commands']);
     await page.press('#input', 'ArrowDown');
     assert.deepEqual(await aria(), { ...combo, 'aria-activedescendant': 'slash-1', chosen: 'option true /translate', selected: 1 });
+    const none = 'No prompt or command with that name. Add your own under + › Prompts and commands.';
     await page.fill('#input', '/zzz'); await page.waitForSelector('#slash .slash-note');
-    assert.equal(await page.textContent('#slash .slash-note'), 'No prompt or command with that name. Add your own under + › Prompts and commands.');
-    assert.deepEqual(await aria(), { ...combo, chosen: null, selected: 0 });
+    assert.equal(await page.textContent('#slash .slash-note'), none);
+    assert.deepEqual(await aria(), { ...combo, 'aria-activedescendant': 'slash-none', chosen: 'option disabled ' + none, selected: 0 });
     await page.press('#input', 'Escape');
     assert.equal(await page.isHidden('#slash'), true);
     assert.deepEqual(await aria(), { chosen: null, selected: 0 });
