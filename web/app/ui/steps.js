@@ -175,6 +175,30 @@ export function stepsEl(m, live) {
   if (steps.some(st => kindOf(st).stop)) news(m, steps, live);
   return box;
 }
+// While a reply is written its box is drawn again with every word (fresh), and only the lines that changed go into the
+// box on the page (old): a row under the pointer stays there while it is clicked (a click whose row is taken away
+// between press and release is lost), and stays open or closed as the person left it. The clock of the line above
+// counts by itself, so it is not a change. Gives the box that is on the page now.
+export function updateSteps(old, fresh) {
+  if (!old.matches('details.steps') || !fresh.matches('details.steps')) { old.replaceWith(fresh); return fresh; }
+  old.open = fresh.open;
+  const have = [...old.children], want = [...fresh.children];
+  want.forEach((w, i) => {
+    const h = have[i];
+    if (!h) old.appendChild(w);
+    else if (!sameLine(h, w)) h.replaceWith(w);
+    else { const stop = w.querySelector('.step-stop'); if (stop) h.appendChild(stop); }      // the one Stop of the reply goes back to the line it came from
+  });
+  have.slice(want.length).forEach(h => h.remove());
+  return old;
+}
+// The Stop of the reply moved into the fresh line when that was drawn, so it is only left out on that side: a line on
+// the page that still has a Stop which is no longer wanted is a change.
+function sameLine(h, w) {
+  if (!h.matches('summary.steps-head')) return h.isEqualNode(w);
+  const bare = (x, drop) => { const c = x.cloneNode(true); c.querySelectorAll(drop).forEach(n => n.remove()); return c; };
+  return bare(h, '.is-timed').isEqualNode(bare(w, '.is-timed, .step-stop'));
+}
 // What a screen reader is told of a discussion: the words of the line above its steps, without the clock, each time
 // they change, and once it is done what it came to. In #replyNews, a status line outside the thread (index.html), as
 // the thread is drawn anew with every word of a reply. Only a discussion that was in the making in this page is told.

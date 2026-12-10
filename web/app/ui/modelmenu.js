@@ -1,30 +1,76 @@
-// The menu of the model button: the model that answers and how hard it thinks.
+// The menu of the model button: the model that answers and how hard it thinks. The services that are ready come first,
+// each with its models; what can still be added is together at the end, under 'Add a service'.
 import { I } from '../core/icons.js';
 import { $ } from '../core/dom.js';
 import { ALL, EFFORTS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
-import { closeMenu, openMenu } from './menu.js';
+import { closeMenu, menuEl, openMenu } from './menu.js';
 import { ensureModel, hiddenIds, modelList } from '../chat/models.js';
-import { openKeyFor } from './settings.js';
+import { openKeyFor, openSettingsAt } from './settings.js';
 
+const NOTE = 'The model you pick answers your next message. You can switch in the middle of a chat.';
+const levelOf = () => EFFORTS.find(e => e.id === S.effort) || EFFORTS[1];
+const article = name => /^[aeiou]/i.test(name) ? 'an' : 'a';
+
+// Back goes to the model menu, on its Effort line, where this menu was opened from.
 function openEffortMenu() {
-  openMenu($('modelBtn'), EFFORTS.map(e => ({ label: e.label, badge: e.badge || e.warn, warnBadge: !!e.warn, checked: e.id === S.effort,
-    run: () => { S.effort = e.id; ensureModel(); saveSettings(); $('input').focus(); } })),
-    { alignRight: true, intro: 'Higher effort means more thorough replies, but takes longer and costs more tokens.', note: 'Models that lack a level get the nearest one they support. Models without thinking ignore this.' });
+  const levels = EFFORTS.map(e => ({ label: e.label, badge: e.badge || e.warn, warnBadge: !!e.warn, checked: e.id === S.effort,
+    run: () => { S.effort = e.id; ensureModel(); saveSettings(); $('input').focus(); } }));
+  openMenu($('modelBtn'), [{ label: 'Back', icon: I.back, run: () => openModelMenu({ focus: 'first' }) }, ...levels],
+    { alignRight: true, pick: true, intro: 'Higher effort means more thorough replies, but takes longer and costs more tokens.',
+      note: 'Models that lack a level get the nearest one they support. Models without thinking ignore this.' });
 }
-function openModelMenu() {
-  const items = [{ label: 'Effort', right: (EFFORTS.find(e => e.id === S.effort) || EFFORTS[1]).label, keep: true, run: () => { closeMenu(); openEffortMenu(); } }];
-  ALL.forEach(p => {
-    if (PROVIDERS[p].extra && !ready(p)) return;              // a service set up from its card shows up once it is set up
-    items.push({ heading: PROVIDERS[p].name });
-    if (!ready(p)) { items.push({ label: p === 'local' ? 'Connect a local model' : `Add ${/^[aeiou]/i.test(PROVIDERS[p].name) ? 'an' : 'a'} ${PROVIDERS[p].name} key`, icon: I.key(16, 1.8), run: () => openKeyFor(p) }); return; }
-    if (!modelList(p).length) { items.push({ label: 'No models found. Check the connection', run: () => openKeyFor(p) }); return; }
-    modelList(p).forEach(m => items.push({ label: m.name, sub: m.name !== m.id ? m.id : '', checked: p === S.provider && m.id === S.model,
-      run: () => { S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
-    const hidden = hiddenIds(p).size;
-    if (hidden) items.push({ label: S.allModels ? 'Hide older and dated models' : `Show ${hidden} older and dated models`, icon: I.chev, keep: true, run: () => { S.allModels = !S.allModels; saveSettings(); closeMenu(); $('modelBtn').click(); } });
+
+// A line per model: its name, and its id where the pointer rests. The id is a second line only where it tells what the
+// name does not: the maker of a model of a service that offers those of many makers (OpenRouter), or which of two
+// models of the same name this one is.
+function modelLines(p, twice) {
+  return modelList(p).map(m => ({ label: m.name, title: m.id, checked: p === S.provider && m.id === S.model,
+    sub: m.id !== m.name && ((PROVIDERS[p].catalog && m.id.includes('/')) || twice.has(m.name)) ? m.id : '',
+    run: () => { S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
+}
+
+// The older and dated models are one setting for every service, so one switch after the models turns them on.
+function olderLine(ready) {
+  const hidden = ready.reduce((n, p) => n + hiddenIds(p).size, 0);
+  return hidden ? [{ label: `Show ${hidden} older and dated models`, on: !!S.allModels, keep: true, run: switchOlder }] : [];
+}
+function switchOlder() {
+  S.allModels = !S.allModels; saveSettings(); closeMenu(); openModelMenu();
+  // More models stand above the switch now, or fewer: the focus stays on the switch, wherever it went.
+  const line = menuEl && menuEl.querySelector('[role=menuitemcheckbox]');
+  if (line) { line.focus({ preventScroll: true }); line.scrollIntoView({ block: 'nearest' }); }
+}
+
+// More AI services lands on the first of them that is not added yet: Gemini, OpenRouter, or any AI by its address.
+function openMoreServices() {
+  const p = ['gemini', 'openrouter'].find(x => !ready(x));
+  return p ? openKeyFor(p) : openSettingsAt('svcOwnAddress');
+}
+// Each line opens the field that it names, in Settings › Models & keys.
+function addLines() {
+  const key = I.key(16, 1.8);
+  const lines = ['anthropic', 'openai', 'deepseek'].filter(p => !ready(p)).map(p => {
+    const name = PROVIDERS[p].name;
+    return { label: `Add ${article(name)} ${name} key`, icon: key, dialog: true, run: () => openKeyFor(p) };
   });
-  openMenu($('modelBtn'), items, { alignRight: true, note: 'The model you pick answers your next message. You can switch in the middle of a chat.' });
+  lines.push({ label: 'More AI services…', sub: 'Gemini (free key), OpenRouter, or any AI by its address', icon: I.plus, dialog: true, run: openMoreServices });
+  if (!ready('local')) lines.push({ label: 'Connect a local model', icon: key, dialog: true, run: () => openKeyFor('local') });
+  return [{ heading: 'Add a service' }, ...lines];
 }
-export function wireModelButton() { $('modelBtn').addEventListener('click', openModelMenu); }
+
+// focus: 'first' opens it on Effort (from Back); else it opens on the model that answers now.
+export function openModelMenu(opts = {}) {
+  const usable = ALL.filter(ready), names = usable.flatMap(p => modelList(p).map(m => m.name));
+  const twice = new Set(names.filter((n, i) => names.indexOf(n) !== i));
+  const items = [{ label: 'Effort', right: levelOf().label, menu: true, keep: true, run: () => { closeMenu(); openEffortMenu(); } }];
+  usable.forEach(p => {
+    items.push({ heading: PROVIDERS[p].name });
+    if (!modelList(p).length) items.push({ label: 'No models found. Check the connection', dialog: true, run: () => openKeyFor(p) });
+    else items.push(...modelLines(p, twice));
+  });
+  items.push(...olderLine(usable), ...addLines());
+  openMenu($('modelBtn'), items, { alignRight: true, pick: true, note: NOTE, focus: opts.focus });
+}
+export function wireModelButton() { $('modelBtn').addEventListener('click', () => openModelMenu()); }

@@ -26,6 +26,7 @@ function start(ctx) {
   const body = { model: ctx.model, stream: true, store: false, input: ctx.mask(inputOf(ctx.messages)), tools, ...(ctx.system ? { instructions: ctx.system } : {}) };
   const byId = {};                                   // the id of an output item -> its step
   let wanted = [];                                   // the function calls of this round: { call_id, name, arguments, st }
+  let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
   return {
     url: ctx.base + '/responses', headers: ctx.headers, variants,
     body: variant => ({ ...body, ...variant.fields }),
@@ -47,7 +48,8 @@ function start(ctx) {
       else if (t === 'response.output_item.done' && ev.item && ev.item.type === 'function_call') wanted.push({ call_id: ev.item.call_id, name: ev.item.name, arguments: ev.item.arguments || '{}', st: byId[ev.item.id] });
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
-        const r = ev.response || {}, u = r.usage || {}; reply.usage(u.input_tokens || 0, u.output_tokens || 0);
+        const r = ev.response || {}, u = r.usage || {}; roundIn = u.input_tokens || 0; roundOut = u.output_tokens || 0;
+        reply.usage(inDone + roundIn, outDone + roundOut);
         if (t === 'response.incomplete') reply.stop((r.incomplete_details && r.incomplete_details.reason) === 'max_output_tokens' ? 'max_tokens' : 'refusal');
       }
       else if (t === 'response.failed') throw new Error(ev.response?.error?.message || 'The reply failed.');
@@ -64,11 +66,11 @@ function start(ctx) {
       body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),
         ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
         ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: results[k] })));
-      wanted = [];
+      wanted = []; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0;
     },
     paused: () => false,
     resume() {},
-    rewind() { wanted = []; },
+    rewind() { wanted = []; roundIn = roundOut = 0; },
   };
 }
 

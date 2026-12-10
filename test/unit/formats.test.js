@@ -386,6 +386,21 @@ test('chat completions: a round that broke off is forgotten', async () => {
   assert.equal(first().messages[1].reasoning_content, 'New thought.');
 });
 
+// Each round of tools is a request of its own, and each is paid for: the line under the reply counts them all.
+test('chat completions: the tokens of every round of tools add up, those of a round that broke off do not', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  for (const p of ['deepseek', 'local', 'openai']) {
+    const { wire, seen } = began(FORMATS.chat, PROVIDERS[p], { tools: [RUN] });
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"command":"echo a"}')] }), C.d({}, 'tool_calls'), C.usage(11, 7));
+    assert.deepEqual(seen.usage, { in: 11, out: 7 }, p);
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_2', 'run_command', '{}')] }), C.usage(500, 500));
+    wire.rewind();
+    feed(wire, C.d({ content: 'Done.' }), C.d({}, 'stop'), C.usage(20, 4));
+    assert.deepEqual([seen.text, seen.usage], ['Done.', { in: 31, out: 11 }], p);
+  }
+});
+
 test('responses: text, a refusal, reasoning in parts, searches, a tool of a connector, citations, tokens', async () => {
   const { FORMATS, PROVIDERS } = await loadAll();
   const { wire, seen } = began(FORMATS.responses, PROVIDERS.openai, { searches: 5, connectors: CONNECTORS });
@@ -436,6 +451,18 @@ test('responses: function calls and the next input; how a reply stops; what fail
   assert.throws(() => feed(wire, { type: 'error', error: { message: 'Inside.' } }), /^Error: Inside\.$/);
   assert.throws(() => feed(wire, { type: 'error' }), /^Error: The reply was interrupted\.$/);
   assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), true, 'a stream that just ends is a whole reply here');
+});
+
+test('responses: the tokens of every round of tools add up, those of a round that broke off do not', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const { wire, seen } = began(FORMATS.responses, PROVIDERS.openai, { tools: [RUN] });
+  feed(wire, R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }), R.completed(11, 7));
+  assert.deepEqual(seen.usage, { in: 11, out: 7 });
+  wire.answer(wire.calls(), ['one'], '');
+  feed(wire, R.done({ type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'run_command', arguments: '{}' }), R.completed(500, 500));
+  wire.rewind();
+  feed(wire, R.text('Done.'), R.completed(20, 4));
+  assert.deepEqual([seen.text, seen.usage], ['Done.', { in: 31, out: 11 }]);
 });
 
 /* ---- one question, one answer ---- */

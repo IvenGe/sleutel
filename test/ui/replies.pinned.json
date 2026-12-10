@@ -445,7 +445,7 @@
     {"t":"cmd","command":"","done":true,"error":"Empty command"},
     {"t":"cmd","command":"echo b","done":true,"output":"ran: echo b\n","exit":0,"ms":12,"note":""}
    ],
-   "usage": {"in":40,"out":2},
+   "usage": {"in":60,"out":8},
    "effort": "medium",
    "stopReason": "stop"
   }
@@ -594,7 +594,7 @@
     {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""},
     {"t":"cmd","command":"","done":true,"error":"Empty command"}
    ],
-   "usage": {"in":25,"out":2},
+   "usage": {"in":40,"out":7},
    "effort": "medium"
   }
  ]

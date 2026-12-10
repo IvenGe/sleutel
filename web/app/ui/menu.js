@@ -36,9 +36,10 @@ export function closeMenu() { shut(true); }
 // is a switch (role menuitemcheckbox, a switch at the right); { checked } in a menu opened with pick is a choice of a
 // pick-one list (role menuitemradio, a check mark on the chosen one); { dialog: true } opens a dialog and never has an
 // arrow. A line that still passes only right or checked keeps its arrow or its check mark until its feature says what
-// kind it is.
+// kind it is. A title is shown where the pointer rests on the line (the id of a model, which its name leaves out).
 function lineOf(it, pick) {
   const b = el('button'); b.type = 'button';
+  if (it.title) b.title = it.title;
   const role = 'on' in it ? 'menuitemcheckbox' : pick && 'checked' in it ? 'menuitemradio' : 'menuitem';
   b.setAttribute('role', role);
   if (role !== 'menuitem') b.setAttribute('aria-checked', String(!!(role === 'menuitemcheckbox' ? it.on : it.checked)));
