@@ -54,18 +54,20 @@ async function replyIn(text, { away = false } = {}) {
 }
 // The switches of the page: name, and whether each is on and can be changed.
 const switches = () => page.locator('#setNotify input[role=switch]').evaluateAll(list => list.map(s => [s.labels[0].textContent, s.checked, !s.disabled]));
+const wordsSwitch = async () => (await switches()).find(s => s[0] === 'Show what was said');
 const flip = async (id, on) => { const s = page.locator('#' + id); if ((await s.isChecked()) !== on) await s.click(); await page.waitForFunction(([i, v]) => document.getElementById(i).checked === v, [id, on]); };
 
 test('Allow, then Send a test shows a notification', async () => {
   await openPage('notify');
   assert.equal(await page.locator('#sec-notify .set-intro').innerText(), 'Messages from Sleutel while it is open in another tab or window. Set per device.');
-  assert.deepEqual(await page.locator('#setNotify .set-section-title').allInnerTexts(), ['This browser', 'Notify me when']);
+  assert.deepEqual(await page.locator('#setNotify .set-section-title').allInnerTexts(), ['This browser', 'Notify me when', 'What they show']);
   // Not asked yet: Allow, and nothing to test.
   assert.equal(lines(await page.locator('#setNotify [data-row=notifyAllow]').innerText()), 'Notifications | Your browser asks once; change it later in its site settings. | Allow');
   assert.equal(await page.locator('#notifyTest').count(), 0);
-  assert.deepEqual(await switches(), [['A reply is done', true, true], ['Show what was said', false, true], ['The computer waits for my OK', true, true], ['A scheduled task has a result', true, true]]);
-  assert.equal(lines(await page.locator('#setNotify [data-row=notifyWords]').innerText()), 'Show what was said | Puts the start of the reply in the notification. Always off while encryption is on.');
-  assert.equal(await page.locator('#setNotify [data-row=notifyWords]').evaluate(r => r.classList.contains('is-sub')), true, 'under A reply is done');
+  assert.deepEqual(await switches(), [['A reply is done', true, true], ['The computer waits for my OK', true, true], ['A scheduled task has a result', true, true], ['Show what was said', false, true]]);
+  assert.equal(lines(await page.locator('#setNotify [data-row=notifyWords]').innerText()),
+    "Show what was said | Puts the chat's name, and the start of a reply or of a task's result, in the notification. Never for a private chat; always off while encryption is on.");
+  assert.equal(await page.locator('#setNotify [data-row=notifyWords]').evaluate(r => r.classList.contains('is-sub') || !r.closest('[aria-labelledby=ss-notifyWhat]')), false, 'a row of its own, for every kind');
   // Allow: the browser asks, and the row says what it answered; the focus goes to Send a test.
   await page.click('#notifyAllow');
   await status('Notifications are allowed in this browser.');
@@ -198,6 +200,26 @@ test('a result of a scheduled task that reaches this browser in the background n
   }
 });
 
+test('Show what was said is a switch of its own: with replies off, a task result shows its chat and its start', async () => {
+  await allowed();
+  await openPage('notify');
+  await flip('notifyReply', false);
+  assert.deepEqual(await wordsSwitch(), ['Show what was said', false, true], 'it can be changed while A reply is done is off');
+  await flip('notifyWords', true); await closeSettings();
+  try {
+    await page.evaluate(() => { window.__away = true; });
+    await runTask('words-task'); await pull();
+    await page.waitForFunction(() => window.__shown.length === 1);
+    const chat = await ui.sl(() => { const c = window.__sl.chats.find(x => x.taskId === 'words-task'); return { id: c.id, title: c.title }; });
+    assert.ok(chat.title);
+    assert.deepEqual(await shown(), [{ title: chat.title, body: 'The servers are fine.', tag: 'task-' + chat.id, data: { chat: chat.id } }]);
+  } finally {
+    await page.evaluate(() => { window.__away = false; });
+    await openPage('notify'); await flip('notifyWords', false); await flip('notifyReply', true); await closeSettings();
+    await api('PUT', '/tasks', { tasks: [] });
+  }
+});
+
 test('with encryption on, the notification never shows what was said', async () => {
   await allowed();
   await openPage('notify'); await flip('notifyWords', true); await closeSettings();
@@ -209,7 +231,7 @@ test('with encryption on, the notification never shows what was said', async () 
   try {
     // The switch is off, and cannot be turned on, while encryption is on; what it was set to stays for later.
     await closeSettings(); await openPage('notify');
-    assert.deepEqual((await switches())[1], ['Show what was said', false, false]);
+    assert.deepEqual(await wordsSwitch(), ['Show what was said', false, false]);
     await closeSettings();
     const id = await replyIn('The passphrase is in the drawer.', { away: true });
     await page.waitForFunction(() => window.__shown.length === 1);
@@ -223,15 +245,16 @@ test('with encryption on, the notification never shows what was said', async () 
   }
   // Off again: the switch is back as it was.
   await openPage('notify');
-  assert.deepEqual((await switches())[1], ['Show what was said', true, true]);
+  assert.deepEqual(await wordsSwitch(), ['Show what was said', true, true]);
   await flip('notifyWords', false); await closeSettings();
 });
 
+// What the service worker tells an open Sleutel when a notification is clicked (web/sw.js).
+const told = msg => page.evaluate(m => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: m })), msg);
 test('a click on a notification opens its chat', async () => {
   const first = await replyIn('First chat.'), second = await replyIn('Second chat.');
   assert.equal(await chatId(), second);
   // The service worker tells an open Sleutel which chat a clicked notification is about.
-  const told = msg => page.evaluate(m => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: m })), msg);
   await told({ type: 'open-chat', id: first });
   await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id === id, first);
   // Settings closes for it.
@@ -249,6 +272,67 @@ test('a click on a notification opens its chat', async () => {
   await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id === id, first);
   assert.equal(await page.evaluate(() => location.search), '');
   assert.match(await page.locator('#thread').innerText(), /First chat\./);
+});
+
+test('a chat of a notification that comes later opens when it comes, unless the person went on meanwhile', async () => {
+  const mine = await replyIn('My own chat.');
+  try {
+    // The chat of a task, which this browser does not have yet: it opens when the next pull brings it.
+    await page.click('#newChat');
+    await told({ type: 'open-chat', id: 'tasklater-one' });
+    await runTask('later-one'); await pull();
+    await page.waitForFunction(() => window.__sl.current() && window.__sl.current().id === 'tasklater-one');
+    // Another one, but the person opens a chat of their own before it comes: that chat stays open.
+    await page.click('#newChat');
+    await told({ type: 'open-chat', id: 'tasklater-two' });
+    await sleep(100);
+    await ui.sl(id => window.__sl.openChat(id), mine);
+    await runTask('later-two'); await pull();
+    await page.waitForFunction(() => window.__sl.chats.some(c => c.id === 'tasklater-two'));
+    await sleep(300);
+    assert.equal(await chatId(), mine);
+    // And a third, while the person types a message in a new chat: the message stays where it is written.
+    await page.click('#newChat');
+    await told({ type: 'open-chat', id: 'tasklater-three' });
+    await page.fill('#input', 'A message of my own');
+    await runTask('later-three'); await pull();
+    await page.waitForFunction(() => window.__sl.chats.some(c => c.id === 'tasklater-three'));
+    await sleep(300);
+    assert.equal(await ui.sl(() => window.__sl.current()), null);
+    assert.equal(await page.inputValue('#input'), 'A message of my own');
+    await page.fill('#input', '');
+  } finally { await api('PUT', '/tasks', { tasks: [] }); }
+});
+
+test('a chat named in the address of a locked Sleutel opens once it is unlocked', async () => {
+  const id = await replyIn('Behind the lock.');
+  await page.click('#newChat');
+  const PASS = 'correct horse battery staple';
+  await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
+  await page.click('#lockRow button:has-text("Encrypt with a passphrase")');
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+  await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
+  await sleep(800);      // the encrypted copy in this browser is written
+  try {
+    // The page opens locked: the chat is not there until the passphrase is given, however long that takes.
+    await page.goto(app.url + '?chat=' + encodeURIComponent(id));
+    await page.waitForSelector('#unlock[open]');
+    await sleep(500);
+    assert.equal(await page.evaluate(() => location.search), '');
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(i => window.__sl.current() && window.__sl.current().id === i, id, { timeout: 10000 });
+    assert.match(await page.locator('#thread').innerText(), /Behind the lock\./);
+    await ui.ready();
+  } finally {
+    if (await page.evaluate(() => document.getElementById('unlock').open)) {
+      await page.fill('#ulPass', PASS); await page.click('#ulGo');
+      await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
+    }
+    await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
+    await page.click('#lockRow button:has-text("Turn encryption off")'); await page.click('#cfYes');
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
+    await closeSettings();
+  }
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

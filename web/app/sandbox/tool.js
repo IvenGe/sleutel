@@ -148,21 +148,23 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
   }
-  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again. Under
-  // the privacy mask what it holds back from the service stays out of the sandbox too (features/python.js runFiles):
-  // the model is told which files, once for every change of that list, leaving out those already there before.
-  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat, maskOn(chat, prov) ? t => maskText(chat, t) : null), sig = f => f.name + ':' + f.bytes.length;
-  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0, held: '' };
+  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again. What
+  // does not go along is said to the model once for every change of what that is (fileNotes below).
+  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat, maskOn(chat, prov)), sig = f => f.name + ':' + (f.bytes ? f.bytes.length : f.size);
+  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0, told: '' };
   if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
-  const held = (all.held || []).filter(f => !known.sigs.has(sig(f))).map(f => f.name);
   const before = { gen: known.gen, up: known.up }, t0 = Date.now();
+  // inFlight: a request is on its way that can start the command. One sent while the extra packages are installed, with
+  // the files left out (gen 'none'), cannot: the server answers it before anything runs (runner/lib/run.js). Any other
+  // can, also one that waits there for the setup or for another command of the sandbox, as the command then starts
+  // within it: a Stop may come before that or while it runs.
   let r, inFlight = false;
   try {
     for (let again = 0, building = false; ; ) {
       // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
       // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
       let total = 0; const send = building ? [] : all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
-      inFlight = true;
+      inFlight = !(building && all.length);
       r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
         files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
       inFlight = false;
@@ -179,8 +181,9 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
       if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
     }
   } catch (err) {
-    // Stopped while the command was on its way to the sandbox or running there: it may have run in part, and its step
-    // says that it was stopped (ui/steps.js). Stopped before (a question, the setup of the environment): it never ran.
+    // Stopped while a request that can start the command was on its way: it may have run in part, and its step says so
+    // (ui/steps.js). Stopped before (a question, a pause between two requests, a request while the extra packages are
+    // installed): it never ran, as the server does not start a command whose request was given up.
     if (err.name === 'AbortError') { delete st.wait; if (inFlight) st.stopped = true; throw err; }
     delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; st.done = true; queue();
     return `The sandbox could not run the command: ${err.message}`;
@@ -228,15 +231,35 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
-  const heldNote = held.length && held.join('\n') !== known.held ? `Not in the sandbox because of the privacy mask: ${held.join(', ')}` : '';
-  if (heldNote) notes.push(`Note: ${held.join(', ')} ${held.length === 1 ? 'is not in /workspace/data. It is' : 'are not in /workspace/data. They are'} not in the sandbox because of the privacy mask, which cannot mask pictures, PDFs without readable text or files that are not text.`);
-  known.held = held.join('\n');
+  const about = fileNotes(all, known, sig);
+  about.forEach(([toModel]) => notes.push(toModel));
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, heldNote].filter(Boolean).join(' · ') });
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
+}
+// What did not go along with the commands of a chat (features/python.js runFiles), as [what the model is told, what the
+// step says], each said once for every change of it: files whose contents this browser does not have, and under the
+// privacy mask the files it keeps out, those that went to the sandbox before it was on, and the PDFs that are there as
+// their text only. known: what the page knows of the sandbox of the chat (its files by sig), and what it said last.
+function fileNotes(all, known, sig) {
+  const one = a => a.length === 1, list = a => a.join(', '), is = a => one(a) ? 'is' : 'are', it = a => one(a) ? 'it' : 'them';
+  const held = all.held || [], out = held.filter(f => !known.sigs.has(sig(f))).map(f => f.name), stays = held.filter(f => known.sigs.has(sig(f))).map(f => f.name);
+  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text]);
+  if (told === known.told) return [];
+  known.told = told;
+  return [
+    missing.length && [`Note: this browser no longer has the contents of ${list(missing)}, so ${one(missing) ? 'it' : 'they'} did not come along to /workspace/data. If you need ${it(missing)} and ${one(missing) ? 'it is' : 'they are'} not there from before, ask the user to attach ${it(missing)} again.`,
+      `Not sent along, as this browser no longer has ${one(missing) ? 'the file' : 'the files'}: ${list(missing)}`],
+    out.length && [`Note: ${list(out)} ${is(out)} kept out of /workspace/data because of the privacy mask, which cannot mask pictures, PDFs without readable text or files that are not text.`,
+      `Not in the sandbox because of the privacy mask: ${list(out)}`],
+    stays.length && [`Note: ${list(stays)} went to /workspace/data before the privacy mask was turned on, and ${is(stays)} still there. Leave ${it(stays)} alone while the mask is on: it cannot mask what is in ${it(stays)}.`,
+      `In the sandbox from before the privacy mask: ${list(stays)}`],
+    text.length && [`Note: because of the privacy mask, ${list(text)} ${is(text)} in /workspace/data only as the text read from ${it(text)}: ${list(text.map(n => n + '.txt'))}.`,
+      `Only as text, because of the privacy mask: ${list(text)}`],
+  ].filter(Boolean);
 }
 async function sandboxDownload(chat, m, f) {
   try {

@@ -139,12 +139,14 @@ self.addEventListener('fetch', e => {
 
 // A click on a notification of Sleutel (web/app/features/notify.js) opens the chat it is about: in a window of Sleutel
 // that is open, which comes to the front and is told which chat ({ type: 'open-chat', id }), or else in a new window
-// whose address names the chat (web/app/ui/install.js opens it).
+// whose address names the chat (web/app/ui/install.js opens it). Another page of this site in a window (a shared chat
+// under /share/, a file opened in a tab) is not Sleutel: nothing there would open the chat.
+const isApp = c => { try { const u = new URL(c.url); return u.origin === location.origin && (u.pathname === '/' || u.pathname === '/index.html'); } catch { return false; } };
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const id = String((e.notification.data || {}).chat || '');
   e.waitUntil((async () => {
-    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(c => new URL(c.url).origin === location.origin);
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(isApp);
     const win = open.find(c => c.focused) || open[0];
     if (!win) { await self.clients.openWindow(id ? '/?chat=' + encodeURIComponent(id) : '/'); return; }
     try { await win.focus(); } catch { /* the browser may refuse; the chat opens all the same */ }

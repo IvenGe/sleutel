@@ -24,8 +24,9 @@ const TASKS = flag('tasks', 'A scheduled task has a result', 'notifyTasks'), WOR
 // Whether this browser can show them, and what it said when asked: 'none', 'default', 'granted' or 'denied'.
 const can = () => 'Notification' in window && 'serviceWorker' in navigator;
 const permission = () => can() ? Notification.permission : 'none';
-// What was said in a chat goes into a notification only when the person asked for it, never while encryption is on
-// (a notification can be read on a locked screen), and never from a private chat.
+// What was said in a chat (its name, and the start of a reply or of a task's result) goes into a notification of any
+// kind only when the person asked for it, with a switch of its own, never while encryption is on (a notification can
+// be read on a locked screen), and never from a private chat.
 const words = chat => prefs().words && !S.lock && !!chat && !chat.private;
 const startOf = t => { const s = String(t || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[#*_>`|~[\]()]/g, ' ').replace(/\s+/g, ' ').trim(); return s.length > 140 ? s.slice(0, 139).replace(/\s+\S*$/, '') + '…' : s; };
 
@@ -113,15 +114,16 @@ function fillNotify(box) {
   here.appendChild(perm.row);
   if (state === 'granted') here.appendChild(row({ name: 'Send a test', desc: 'Shows a notification now.', control: { label: 'Send a test', id: 'notifyTest', run: test } }));
   const when = settingSection({ id: 'notifyWhen', title: 'Notify me when' });
-  const reply = switchEl({ id: 'notifyReply', checked: REPLY.get(), onChange: v => saveSetting(REPLY, v) });
   const locked = !!S.lock;
   when.append(
-    row({ name: 'A reply is done', desc: 'Only while Sleutel is in the background.', control: reply }),
-    row({ name: 'Show what was said', desc: 'Puts the start of the reply in the notification. Always off while encryption is on.', sub: reply,
-      control: switchEl({ id: 'notifyWords', checked: !locked && WORDS.get(), disabled: locked, onChange: v => saveSetting(WORDS, v) }) }),
+    row({ name: 'A reply is done', desc: 'Only while Sleutel is in the background.', control: switchEl({ id: 'notifyReply', checked: REPLY.get(), onChange: v => saveSetting(REPLY, v) }) }),
     row({ name: 'The computer waits for my OK', desc: 'A command waits for Run or Skip.', control: switchEl({ id: 'notifyWaiting', checked: WAITING.get(), onChange: v => saveSetting(WAITING, v) }) }),
     row({ name: 'A scheduled task has a result', desc: 'When the result reaches this browser.', control: switchEl({ id: 'notifyTasks', checked: TASKS.get(), onChange: v => saveSetting(TASKS, v) }) }));
-  box.append(here, when);
+  // For every kind above: a row of its own, not under one of them.
+  const what = settingSection({ id: 'notifyWhat', title: 'What they show' });
+  what.appendChild(row({ name: 'Show what was said', desc: "Puts the chat's name, and the start of a reply or of a task's result, in the notification. Never for a private chat; always off while encryption is on.",
+    control: switchEl({ id: 'notifyWords', checked: !locked && WORDS.get(), disabled: locked, onChange: v => saveSetting(WORDS, v) }) }));
+  box.append(here, when, what);
   if (told) { const t = told; afterPaint(() => { const line = $('notifyStatus'); if (line) setStatus(line, t[0], t[1]); }); }
 }
 // The browser asks the person once. The page is drawn anew with the answer; the focus goes to Send a test, or to the

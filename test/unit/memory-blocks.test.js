@@ -1,6 +1,7 @@
 'use strict';
 // The blocks a reply ends with to change what Sleutel remembers (endBlocks in web/app/files/fences.js, read by
-// features/memory.js), checked without a browser: only short blocks at the very end count, never one further up.
+// features/memory.js), checked without a browser: only blocks at the very end count, never one further up, and a long
+// one is marked so.
 //   node --test test/unit/*.test.js
 const test = require('node:test'), assert = require('node:assert');
 const path = require('path'), { pathToFileURL } = require('url');
@@ -38,13 +39,15 @@ test('a block further up is part of what the reply says, also when only text or 
   assert.deepStrictEqual(endBlocks('```memory\n- up\n```\nText.\n```memory\n- end\n```', KINDS), { text: '```memory\n- up\n```\nText.', blocks: [{ kind: 'memory', lines: ['- end'] }] });
 });
 
-test('a long block, a block of another kind and a block inside another block do not count', async () => {
+test('a long block counts, marked long; a block of another kind and a block inside another block do not count', async () => {
   const { endBlocks } = await load();
-  const long = 'Here.\n\n```memory\n' + [1, 2, 3, 4, 5, 6].map(n => `- fact ${n}`).join('\n') + '\n```';
-  assert.deepStrictEqual(endBlocks(long, KINDS), { text: long, blocks: [] }, 'six lines are more than five');
-  const five = 'Here.\n\n```memory\n' + [1, 2, 3, 4, 5].map(n => `- fact ${n}`).join('\n') + '\n```';
-  assert.equal(endBlocks(five, KINDS).blocks[0].lines.length, 5);
-  assert.equal(endBlocks(long, KINDS, 6).blocks[0].lines.length, 6, 'the most lines can be given');
+  const six = [1, 2, 3, 4, 5, 6].map(n => `- fact ${n}`), long = 'Here.\n\n```memory\n' + six.join('\n') + '\n```';
+  assert.deepStrictEqual(endBlocks(long, KINDS), { text: 'Here.', blocks: [{ kind: 'memory', lines: six, long: true }] }, 'six lines are more than five');
+  const five = 'Here.\n\n```memory\n' + six.slice(0, 5).join('\n') + '\n```';
+  assert.deepStrictEqual(endBlocks(five, KINDS), { text: 'Here.', blocks: [{ kind: 'memory', lines: six.slice(0, 5) }] });
+  assert.deepStrictEqual(endBlocks(long, KINDS, 6).blocks, [{ kind: 'memory', lines: six }], 'the most lines can be given');
+  assert.deepStrictEqual(endBlocks('Changed.\n\n```memory\n- new\n```\n\n```forget\n' + six.join('\n') + '\n```', KINDS).blocks,
+    [{ kind: 'memory', lines: ['- new'] }, { kind: 'forget', lines: six, long: true }], 'each block on its own');
   for (const text of ['Run it:\n\n```python\nprint(1)\n```', 'Plain:\n\n```\n- a fact\n```', 'Example:\n\n````markdown\n```memory\n- quoted\n```\n````', 'Memo:\n\n```memoryx\n- no\n```'])
     assert.deepStrictEqual(endBlocks(text, KINDS), { text, blocks: [] }, text);
 });

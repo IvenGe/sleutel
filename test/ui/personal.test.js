@@ -346,6 +346,49 @@ test('forget removes only the facts it names: a part of a word is no fact, and U
   assert.deepEqual(await memSteps(), [{ label: 'Memory change undone', sub: '' }]);
 });
 
+test('a long list to remember and a loose line to forget wait for a press of a button; a line that is most of one fact takes it', async () => {
+  const facts = ['The user is a manager at a bakery', 'The user speaks three languages', 'The user has a dog'];
+  await setMemory(facts);
+  await page.click('#newChat');
+  // Six facts at once: more than the five lines Sleutel takes without asking. The block leaves the reply all the same.
+  const six = ['The user lives in Ghent', 'The user works in Brussels', 'The user cycles to work', 'The user likes jazz', 'The user reads crime novels', 'The user plays chess'];
+  await ui.say('say: Noted.\n\n```memory\n' + six.map(f => '- ' + f).join('\n') + '\n```'); await ui.reply(/Noted\./);
+  assert.deepEqual(await memory(), facts);
+  assert.equal(await shown(), 'Noted.');
+  assert.deepEqual(await memSteps(), [{ label: 'Wants to remember 6 things', sub: 'the reply asks for a long list at once',
+    says: 'This reply asks to remember a long list at once: more than the five lines Sleutel changes without asking. Nothing changes until you press Remember.',
+    facts: six, buttons: ['Remember', 'Dismiss'] }]);
+  await reply().getByRole('button', { name: 'Remember', exact: true }).click();
+  await toast(/^Saved to memory$/);
+  assert.deepEqual(await memory(), [...facts, ...six]);
+  assert.deepEqual((await memSteps()).map(s => s.label), ['Remembered 6 things']);
+  // 'the user' is a part of every fact: nothing goes until Forget is pressed, and the list says what would go.
+  await setMemory(facts);
+  await ui.say('say: Done.\n\n```forget\n- the user\n```'); await ui.reply(/Done\./);
+  assert.deepEqual(await memory(), facts);
+  assert.equal(await shown(), 'Done.');
+  assert.deepEqual(await memSteps(), [{ label: 'Wants to forget 3 things', sub: 'the reply is not exact about what to forget',
+    says: 'What this reply asks to forget fits more than one thing Sleutel remembers, or only a small part of one, so nothing changes until you press Forget.',
+    facts: facts.map(f => 'Forget: ' + f), buttons: ['Forget', 'Dismiss'] }]);
+  await reply().getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await page.waitForFunction(() => { const m = [...document.querySelectorAll('.msg-assistant')].pop(); return !m.querySelector('.mem-step'); });
+  assert.deepEqual(await memory(), facts);
+  // 'a dog' is only a small part of the one fact it is in: asked too, and Forget takes it.
+  await ui.say('say: Fine.\n\n```forget\n- a dog\n```'); await ui.reply(/Fine\./);
+  assert.deepEqual(await memSteps(), [{ label: 'Wants to forget 1 thing', sub: 'the reply is not exact about what to forget',
+    says: 'What this reply asks to forget fits more than one thing Sleutel remembers, or only a small part of one, so nothing changes until you press Forget.',
+    facts: ['Forget: The user has a dog'], buttons: ['Forget', 'Dismiss'] }]);
+  await reply().getByRole('button', { name: 'Forget', exact: true }).click();
+  await toast(/^Removed from memory$/);
+  assert.deepEqual(await memory(), facts.slice(0, 2));
+  // Most of the words of one fact: that fact goes at once.
+  await setMemory(facts);
+  await ui.say('say: Gone.\n\n```forget\n- has a dog\n```'); await ui.reply(/Gone\./);
+  await toast(/^Removed from memory$/);
+  assert.deepEqual(await memory(), facts.slice(0, 2));
+  assert.deepEqual((await memSteps()).map(s => [s.label, s.sub]), [['Forgot 1 thing', 'The user has a dog']]);
+});
+
 /* ---------------- Voice and the microphone ---------------- */
 
 test('the voice selects have labels, and the voice is kept on this device', async () => {

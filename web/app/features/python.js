@@ -9,6 +9,7 @@ import { pbtn } from '../ui/panel.js';
 import { submit } from '../chat/send.js';
 import { openChat } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
+import { keptBytes } from '../ui/attachments.js';
 
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
 export const WANTS_PY = /python|\bcode\b|bereken|reken|analy|grafiek|plot|chart|csv|excel|xlsx|tabel|data|statist|gemiddeld|simul|calculat|average|sum\b/i;
@@ -40,30 +41,44 @@ self.onmessage = async e => {
 let pyWorker = null;
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map();
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
-const b64ToBytes = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+// Base64 to bytes, once for each attached file (by its source): runFiles is asked again for every command.
+const b64ToBytes = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+const DECODED = new WeakMap();
+const bytesOf = source => { let u = DECODED.get(source); if (!u) DECODED.set(source, u = b64ToBytes(source.data)); return u; };
+const b64Size = d => Math.floor(d.length * 3 / 4) - (d.endsWith('==') ? 2 : d.endsWith('=') ? 1 : 0);
 export const bytesToB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+// The line of text that stands in for a file the services cannot read (ui/attachments.js), also in a chat from before
+// its bytes were kept.
+const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;
 // The files attached in a chat, as the sandbox and Python get them: a text file as its text (the text taken from a
-// Word, Excel or PowerPoint file as "<name>.txt"), a picture, a PDF and a file the services cannot read with its own
-// bytes. With hold, a function that masks a text (the privacy mask is on), what the mask holds back from the service
-// stays out of reach of the model here too, as a command can print it back: pictures, files the services cannot read
-// and PDFs without text read on this device are left out and listed in held (as the files they would have been), and
-// a PDF whose text was read goes as "<name>.txt" with that text masked.
-export function runFiles(chat, hold) {
-  const map = new Map(), enc = new TextEncoder(), held = new Map();
+// Word, Excel or PowerPoint file as "<name>.txt"), a picture and a PDF with their own bytes, and a file the services
+// cannot read with the bytes this page keeps of it (ui/attachments.js keptBytes). A file whose contents this browser
+// does not have is listed in missing, never put there as the line of text that stands in for it: such a file attached
+// before this page was loaded, or on another device, and a picture or a PDF that a full storage could not keep.
+// masked: the privacy mask is on, and what it holds back from the service stays out of reach of the model here too, as
+// a command could print it back: pictures, files the services cannot read and PDFs without text read on this device
+// are listed in held ({ name, size }). A PDF whose text was read on this device goes as "<name>.txt", listed in asText:
+// its text as it is, as a text file goes. The mask read it for names before it went to the service, and what a command
+// prints is read and masked again (sandbox/tool.js), while the commands themselves come with the real values.
+export function runFiles(chat, masked = false) {
+  const map = new Map(), enc = new TextEncoder(), held = new Map(), missing = new Set(), asText = new Set();
   chat.messages.forEach(m => m.role === 'user' && (m.content || []).forEach(b => {
     if (!b.fileName || b.web) return;
-    const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file', data = b.source && typeof b.source.data === 'string' ? b.source.data : '';
-    if (hold && b.type === 'document') {
-      const t = typeof b.localText === 'string' ? b.localText : '';
-      if (t.replace(/--- page \d+ ---/g, '').trim()) map.set(name + '.txt', enc.encode(hold(t)));
-      else held.set(name, data ? b64ToBytes(data) : new Uint8Array(0));
-    } else if (hold && data && (b.type === 'image' || b.type === 'text')) held.set(name, b64ToBytes(data));
-    else if (b.type === 'text' && data) map.set(name, b64ToBytes(data));
-    else if (b.type === 'text') { const extracted = /^<file [^>]*note="text extracted/.test(b.text); map.set(extracted ? name + '.txt' : name, enc.encode(b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, ''))); }
-    else if (data) map.set(name, b64ToBytes(data));
+    const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
+    if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
+      const bytes = b.dropped ? null : keptBytes(b.fileRef);
+      if (!bytes) missing.add(name); else if (masked) held.set(name, bytes.length); else map.set(name, bytes);
+    } else if (b.type === 'text') {
+      const extracted = /^<file [^>]*note="text extracted/.test(b.text);
+      map.set(extracted ? name + '.txt' : name, enc.encode(b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '')));
+    } else if (!b.source || typeof b.source.data !== 'string') return;
+    else if (!masked) map.set(name, bytesOf(b.source));
+    else if (b.type === 'document' && typeof b.localText === 'string' && b.localText.replace(/--- page \d+ ---/g, '').trim()) { map.set(name + '.txt', enc.encode(b.localText)); asText.add(name); }
+    else held.set(name, b64Size(b.source.data));
   }));
   const files = [...map].map(([name, bytes]) => ({ name, bytes }));
-  if (hold) files.held = [...held].filter(([name]) => !map.has(name)).map(([name, bytes]) => ({ name, bytes }));
+  files.missing = [...missing].filter(n => !map.has(n) && !held.has(n));
+  if (masked) { files.held = [...held].filter(([n]) => !map.has(n)).map(([name, size]) => ({ name, size })); files.asText = [...asText]; }
   return files;
 }
 export function runUi(chat, m, code, tools, wrap) {
@@ -124,7 +139,10 @@ async function runPython(chat, m, key, code) {
     live.stop = () => stop('You stopped the code.');
     w.onmessage = e => { const { t, x } = e.data; if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else { clearTimeout(timer); resolve(t === 'done' ? x : { error: x }); } repaint(); };
     w.onerror = e => { clearTimeout(timer); pyWorker = null; resolve({ error: (e && e.message) || 'Python stopped working.' }); };
-    w.postMessage({ code, files: runFiles(chat), base: PYODIDE });
+    // A file whose contents this browser no longer has is not among them, and the output says so first.
+    const given = runFiles(chat), gone = given.missing, one = gone.length === 1;
+    if (gone.length) { live.out = `Not among the files of this run, as this browser no longer has ${one ? 'its' : 'their'} contents (attach ${one ? 'it' : 'them'} again): ${gone.join(', ')}\n`; repaint(); }
+    w.postMessage({ code, files: given, base: PYODIDE });
   });
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });

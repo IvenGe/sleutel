@@ -39,8 +39,8 @@ function drawTool(st, { isLive }) {
   return { label: `${st.done || !isLive ? 'Used' : 'Using'} ${st.server ? st.server + ': ' : ''}${st.name}`, sub: st.error ? 'returned an error' : '', body };
 }
 // A command that ended without an exit code did not run to its end: it never ran (the reply was stopped while Sleutel
-// asked, it ended with an error first, or the command was past the limit of rounds), or the reply was stopped while it
-// ran (sandbox/tool.js marks it stopped).
+// asked, it ended with an error first, or the command was past the limit of rounds), or the reply was stopped while a
+// request that could start it was on its way to the sandbox (sandbox/tool.js marks it stopped): it may have run in part.
 function drawCommand(st, { live, isLive, stopped, failed }) {
   const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live;
   const unfinished = !!st.done && !st.skipped && !st.error && st.exit == null;
@@ -54,7 +54,7 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
   if (st.done) {
     const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : ''));
     ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error
-      : unfinished ? (st.stopped ? 'Stopped while it ran: the reply was stopped' : stopped ? 'Not run: the reply was stopped first' : failed ? 'Not run: the reply ended with an error first' : 'Not run')
+      : unfinished ? (st.stopped ? 'Stopped: the reply was stopped before it ended, so it may have run in part' : stopped ? 'Not run: the reply was stopped first' : failed ? 'Not run: the reply ended with an error first' : 'Not run')
       : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`;
     body.appendChild(ex);
   }
