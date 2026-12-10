@@ -501,7 +501,10 @@ timer `sleutel-update.timer` runs `/usr/local/sbin/sleutel-update`, which `insta
 checkout it ran from has changes of its own in what it installs). A server that was installed from a copy without
 git has nothing written down there, and its first update installs the newest commit of `main`. The page gets two
 small files next to it: `version.json` (the version of its scripts and the commit) and `update.json` (the state of
-the updates).
+the updates). Sleutel shows them in Settings › General › This app: the version that runs, with a link to its commit
+on GitHub, and what the last look for updates found, in words. The page never starts an update. A page that is open
+while the server gets a newer one says so under the message box, with a Reload button; it never reloads by itself,
+and while a reply is being written its Reload waits until that reply is done.
 
 Three commands, as root:
 

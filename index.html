@@ -1239,6 +1239,19 @@ p.vm-key{line-height:1.45}
 /* What is left of a message that could not be drawn (ui/thread.js): its text as it was written. */
 .msg.is-raw .bubble,.msg.is-raw .prose{white-space:pre-wrap;overflow-wrap:anywhere}
 
+/* ==== version ==== */
+/* The notice that the server has a newer page (ui/version.js): a line under the message box, as the one that asks for a
+   key, with Reload and a close button. Empty it takes no room, but it stays in the page, so that its words are read out
+   when they come. On a phone the words take a line of their own when they need it. */
+.ver-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:2px 10px;color:var(--muted);font-size:13.5px}
+.ver-note.is-on{margin:10px 0 0}
+.ver-note .ver-text{min-width:0;text-align:center}
+.ver-note .ver-x{width:28px;height:28px;margin-left:-4px}
+.ver-note .ver-reload[aria-disabled=true]{opacity:.6;cursor:default}
+@media (pointer:coarse){ .ver-note .ver-reload{min-width:40px;min-height:40px;padding:0 6px} .ver-note .ver-x{width:40px;height:40px} }
+/* The link to the commit on GitHub, in the Version row of Settings › General › This app. */
+#setVersion .set-row-desc a{color:var(--accent);text-underline-offset:3px}
+
 </style>
 </head>
 <body>
@@ -1513,6 +1526,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/features/services.js">
 <link rel="modulepreload" href="/app/ui/appearance.js">
 <link rel="modulepreload" href="/app/ui/install.js">
+<link rel="modulepreload" href="/app/ui/version.js">
 <link rel="modulepreload" href="/app/ui/settings-pages.js">
 <link rel="modulepreload" href="/app/ui/editor.js">
 <link rel="modulepreload" href="/app/ui/plusmenu.js">
