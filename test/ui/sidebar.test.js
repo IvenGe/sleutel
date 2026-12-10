@@ -195,7 +195,7 @@ async function plain(u = ui) {
 
 /* ================= a new chat, and from one chat to another ================= */
 
-test('an account without chats says from the first moment that chats are kept on the other devices as well', { todo: 'the list is drawn before the page knows who is signed in, and not again when it does' }, async () => {
+test('an account without chats says from the first moment that chats are kept on the other devices as well', async () => {
   assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats yet. Conversations you start are kept here and on your other devices.');
 });
 

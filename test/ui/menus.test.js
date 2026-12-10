@@ -40,6 +40,9 @@ const slashList = async text => {
 // next command is typed, or it closes the list of that one.
 const run = async command => { await page.waitForTimeout(200); await page.fill('#input', command); await page.waitForSelector('#slash:not([hidden])'); await page.press('#input', 'Enter'); };
 const S = (fn, arg) => ui.sl(fn, arg);
+// The model names a new chat a moment after its first answer (chat/send.js), and that name would take the place of one
+// that a test gives the chat before then. question: the first question of the open chat, which is its name until then.
+const named = question => page.waitForFunction(first => { const sl = window.__sl, c = sl.current(); return !sl.S.autoTitle || (c.titled && c.title !== first); }, question.slice(0, 48));
 const stillWriting = () => page.evaluate(() => document.querySelector('#send').getAttribute('aria-label') === 'Stop reply');
 
 const KEYS = ['keys', 'localUrl', 'localKey', 'effort', 'effortOk', 'provider', 'name', 'theme', 'system', 'maxTokens', 'autoTitle', 'fileHint', 'model', 'models',
@@ -333,7 +336,7 @@ let roses = null;
 async function openRoses() {
   await closeAll();
   if (!roses) {
-    await page.click('#newChat'); await ui.say('say: Roses want sun.'); await ui.reply(/Roses want sun/);
+    await page.click('#newChat'); await ui.say('say: Roses want sun.'); await ui.reply(/Roses want sun/); await named('say: Roses want sun.');
     roses = await S(async () => {
       const sl = window.__sl, c = sl.current();
       if (!sl.projects.some(p => p.id === 'garden')) sl.projects.push({ id: 'garden', name: 'Garden', instructions: '' });
@@ -345,19 +348,25 @@ async function openRoses() {
   await S(id => window.__sl.openChat(id), roses);
 }
 
-// renderAll() runs the painters that main.js lists. Opening another chat shows that they ran.
+// renderAll() runs the painters that main.js lists. Opening another chat shows that they ran. The Canvas button above
+// the conversation shows while the open chat has a canvas that is not in view.
 test('opening another chat paints the list, the conversation, the pills and the canvas again', async () => {
   await openRoses();
   await run('/canvas'); await page.waitForSelector('#canvas:not([hidden])');
-  await page.click('#newChat'); await ui.say('say: Tulips want cold.'); await ui.reply(/Tulips want cold/);
+  await page.click('#newChat'); await ui.say('say: Tulips want cold.'); await ui.reply(/Tulips want cold/); await named('say: Tulips want cold.');
   const tulips = await S(() => { const sl = window.__sl, c = sl.current(); c.title = 'Tulips'; sl.saveChats(); return c.id; });
   const screen = () => page.evaluate(() => ({ active: (document.querySelector('#chatList .chat-item.is-active') || {}).textContent || '', thread: document.querySelector('#thread').innerText.includes('Tulips want cold'),
-    pills: [...document.querySelectorAll('#modes .pill-text')].map(p => p.textContent), canvas: !document.querySelector('#canvas').hidden }));
+    pills: [...document.querySelectorAll('#modes .pill-text')].map(p => p.textContent), canvas: !document.querySelector('#canvas').hidden, canvasBtn: !document.querySelector('#canvasBtn').hidden }));
   try {
     await S(id => window.__sl.openChat(id), roses);
-    assert.deepEqual(await screen(), { active: 'Roses', thread: false, pills: ['Garden'], canvas: true });
+    assert.deepEqual(await screen(), { active: 'Roses', thread: false, pills: ['Garden'], canvas: true, canvasBtn: false });
     await S(id => window.__sl.openChat(id), tulips);
-    assert.deepEqual(await screen(), { active: 'Tulips', thread: true, pills: [], canvas: false });
+    assert.deepEqual(await screen(), { active: 'Tulips', thread: true, pills: [], canvas: false, canvasBtn: false });
+    await S(id => { const c = window.__sl.app.chats.find(x => x.id === id); c.canvas.open = false; window.__sl.saveChats(); }, roses);
+    await S(id => window.__sl.openChat(id), roses);
+    assert.deepEqual(await screen(), { active: 'Roses', thread: false, pills: ['Garden'], canvas: false, canvasBtn: true });
+    await S(id => window.__sl.openChat(id), tulips);
+    assert.deepEqual(await screen(), { active: 'Tulips', thread: true, pills: [], canvas: false, canvasBtn: false });
   } finally { await S(id => { const c = window.__sl.chats.find(x => x.id === id); c.canvas.open = false; window.__sl.saveChats(); }, roses); }
 });
 
@@ -760,6 +769,76 @@ test('the start screen says how to open the / list and the shortcuts', async () 
     await touch.waitForFunction(() => document.getElementById('startHint').textContent !== '', null, { timeout: 30000 });
     assert.equal(await touch.textContent('#startHint'), 'Type / for your prompts and commands.');
   } finally { await ctx.close(); }
+});
+
+// The list at the side with the keyboard and the mouse (ui/sidebar.js): the arrow keys go from row to row, F2 renames
+// the chat, Delete is the Delete of the menu of the row, which asks first, and a right click opens that menu.
+const listFocus = () => page.evaluate(() => { const a = document.activeElement; return a && a.closest('#chatList') ? a.dataset.key || a.getAttribute('aria-label') : null; });
+const listKeys = () => page.evaluate(() => [...document.querySelectorAll('#chatList .chat-link')].map(l => l.dataset.key));
+async function listChat(name) {
+  await closeAll(); await page.click('#newChat');
+  const question = `say: ${name} grow on trees.`;
+  await ui.say(question); await ui.reply(new RegExp(`${name} grow on trees`)); await named(question);
+  return S(n => { const sl = window.__sl, c = sl.current(); c.title = n; sl.saveChats(); sl.renderAll(); return c.id; }, name);
+}
+const dialogTitle = () => page.textContent('#cfTitle');
+let apples, pears;
+test('the list with the keyboard: the arrow keys go from row to row, F2 renames a chat, Delete asks first', async () => {
+  apples = await listChat('Apples'); pears = await listChat('Pears');
+  const keys = await listKeys(), at = keys.indexOf('chat:' + pears);
+  assert.equal(keys[at + 1], 'chat:' + apples, 'the newer chat stands above the older one');
+  await page.focus(`#chatList [data-key="chat:${pears}"]`);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await listFocus(), 'chat:' + apples);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await listFocus(), 'chat:' + pears);
+  // From the ⋯ of a row as well; and the first row of the list stays where it is.
+  await page.focus(`#chatList [data-key="chat-more:${pears}"]`); await page.keyboard.press('ArrowDown');
+  assert.equal(await listFocus(), 'chat:' + apples);
+  await page.focus(`#chatList [data-key="${keys[0]}"]`); await page.keyboard.press('ArrowUp');
+  assert.equal(await listFocus(), keys[0]);
+  // F2: the box for the name, with the name in it; Enter keeps the new name and gives the focus back to the chat.
+  await page.focus(`#chatList [data-key="chat:${pears}"]`); await page.keyboard.press('F2');
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.getAttribute('aria-label'), document.activeElement.value]), ['Chat name', 'Pears']);
+  await page.keyboard.press('Control+a'); await page.keyboard.type('Pears and plums'); await page.keyboard.press('Enter');
+  assert.equal(await S(id => window.__sl.app.chats.find(c => c.id === id).title, pears), 'Pears and plums');
+  assert.equal(await listFocus(), 'chat:' + pears);
+  // Delete asks first, as Delete in the menu does: Cancel keeps the chat and gives the focus back.
+  await page.keyboard.press('Delete');
+  await page.waitForSelector('dialog[open]');
+  assert.equal(await dialogTitle(), 'Delete this chat?');
+  await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' });
+  assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), pears), true);
+  assert.equal(await listFocus(), 'chat:' + pears);
+  // On the row of a project, Delete asks about the project.
+  await page.focus('#chatList [data-key="project:garden"]'); await page.keyboard.press('Delete');
+  await page.waitForSelector('dialog[open]');
+  assert.equal(await dialogTitle(), 'Delete this project?');
+  await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' });
+  // With the answer yes, the chat is gone.
+  await page.focus(`#chatList [data-key="chat:${apples}"]`); await page.keyboard.press('Delete');
+  await page.waitForSelector('dialog[open]');
+  await page.getByRole('button', { name: 'Delete chat' }).click(); await page.waitForSelector('dialog[open]', { state: 'detached' });
+  assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), apples), false);
+});
+
+test('a right click on a row opens the menu of that row at its ⋯, not the menu of the browser', async () => {
+  await closeAll();
+  await page.click(`#chatList [data-key="chat-more:${pears}"]`); await page.waitForSelector('.menu');
+  const lines = await menuLines(); await closeAll();
+  await page.evaluate(() => { window.__browserMenu = null; window.addEventListener('contextmenu', e => { window.__browserMenu = !e.defaultPrevented; }, { once: true }); });
+  await page.click(`#chatList [data-key="chat:${pears}"]`, { button: 'right' }); await page.waitForSelector('.menu');
+  assert.deepEqual(await menuLines(), lines);
+  assert.equal(await page.evaluate(() => window.__browserMenu), false);
+  assert.equal(await page.getAttribute(`#chatList [data-key="chat-more:${pears}"]`, 'aria-expanded'), 'true');
+  assert.equal(await page.evaluate(() => document.querySelector('.menu')._anchor.dataset.key), 'chat-more:' + pears);
+  // Esc gives the focus to the name of the chat that was clicked.
+  await page.keyboard.press('Escape');
+  assert.equal(await listFocus(), 'chat:' + pears);
+  // On the row of a project: the menu of the project.
+  await page.click('#chatList [data-key="project:garden"]', { button: 'right' }); await page.waitForSelector('.menu');
+  assert.deepEqual((await menuLines()).map(l => l.replace(/^\{\w+\} /, '')), ['Edit name and instructions', 'Project files (1)', 'Delete project']);
+  await closeAll();
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

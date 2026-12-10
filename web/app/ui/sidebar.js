@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { on } from '../core/events.js';
 import { closeMenu, menuEl, openMenu } from './menu.js';
 import { setSide } from './theme.js';
 import { groupChats, labelsOf } from './find.js';
@@ -20,16 +21,30 @@ export function setListTop(list) { listTop = list; }
 // ({ label, icon, run, ... }), a list of entries, or nothing. Handed over by main.js; asked when the menu opens.
 let chatMenu = [];
 export function setChatMenu(list) { chatMenu = list; }
+const chatLines = c => chatMenu.flatMap(make => make(c) || []);
+// The menu of a chat at another button than its ⋯ in the list: the title above the conversation (ui/thread.js).
+export function openChatMenu(chat, anchor) { openMenu(anchor, chatLines(chat)); }
 
-let renamingId = null, drawing = false;
-// Turns the name of this chat in the list into a box to type a new one in.
-export function renameChat(c) { renamingId = c.id; renderList(); }
+let renamingId = null, drawing = false, reopened = null;
+// Turns the name of this chat in the list into a box to type a new one in. Rename from elsewhere (the title above the
+// conversation) shows the list first when it is closed, and the chat in it when the list shows other chats now; once
+// the name is done with Enter or Esc, the list closes again and the focus goes back to where the rename came from.
+export function renameChat(c) {
+  reopened = null;
+  if ($('app').classList.contains('side-closed')) { reopened = { from: document.activeElement }; setSide(false); }
+  renamingId = c.id; renderList();
+  if (renamingId === c.id) return;
+  $('search').value = ''; app.labelFilter = null; app.showArchived = app.showArchived || !!c.archived;
+  if (app.filterProject && app.filterProject !== c.projectId) app.filterProject = null;
+  renamingId = c.id; renderAll();
+}
 
 export function renderList() {
   // The list is drawn anew for every change, also while someone works in it with the keyboard: the control that had the
   // focus gets it back afterwards (refocus). The browser says blur when it takes out a rename box that has the focus;
   // that is no click elsewhere, so the box is drawn again with what was typed in it.
   const box = $('chatList'), had = box.contains(document.activeElement) ? document.activeElement : null;
+  drawnSynced = SYNC.on();
   const typed = had && had.matches('.chat-rename') ? { value: had.value, start: had.selectionStart, end: had.selectionEnd } : null;
   drawing = true; box.textContent = ''; drawing = false;
   if (app.filterProject && !projectById(app.filterProject)) app.filterProject = null;
@@ -85,6 +100,10 @@ function allChats(inProject) {
   });
   return b;
 }
+// The empty list says whether chats are kept on the other devices as well, which the page knows once it knows who is
+// signed in: after the list is drawn for the first time. So the list is drawn again when that changes.
+let drawnSynced = null;
+on('sync-state-changed', () => { if (drawnSynced !== null && SYNC.on() !== drawnSynced) renderList(); });
 function emptyNote(searching, inProject) {
   const p = el('p', 'list-empty');
   p.textContent = searching || app.labelFilter ? `No chats match “${$('search').value.trim() || '#' + app.labelFilter}”.` : inProject ? `No chats in ${inProject.name} yet. Choose New chat to start one.` : SYNC.on() ? 'No chats yet. Conversations you start are kept here and on your other devices.' : 'No chats yet. Conversations you start are kept here, in this browser.';
@@ -102,9 +121,14 @@ function renameBox(c, typed) {
   const inp = el('input', 'chat-rename'); inp.value = typed ? typed.value : c.title; inp.setAttribute('aria-label', 'Chat name');
   inp.dataset.key = 'chat:' + c.id;
   let finished = false;
-  const finish = save => { if (finished) return; finished = true; const v = inp.value.trim(); if (save && v) { c.title = v; c.titled = true; saveChats(); } renamingId = null; renderList(); paintTop(); };
+  const finish = (save, byKey) => {
+    if (finished) return; finished = true; const v = inp.value.trim(); if (save && v) { c.title = v; c.titled = true; saveChats(); }
+    renamingId = null; renderList(); paintTop();
+    const back = reopened; reopened = null;
+    if (back && byKey) { setSide(true); if (back.from && back.from.isConnected && back.from !== document.body) back.from.focus(); }
+  };
   // The key is used up here: the focus goes back to the name of the chat at once, and Enter must not press that too.
-  inp.addEventListener('keydown', e => { if (e.key !== 'Enter' && e.key !== 'Escape') return; e.preventDefault(); finish(e.key === 'Enter'); });
+  inp.addEventListener('keydown', e => { if (e.key !== 'Enter' && e.key !== 'Escape') return; e.preventDefault(); finish(e.key === 'Enter', true); });
   inp.addEventListener('blur', () => { if (!drawing) finish(true); });
   // Opened with the mouse, the focus is not in the list yet: the box takes it once it is drawn. When refocus gave it the
   // focus already, what may have been typed since stays as it is.
@@ -120,7 +144,8 @@ function chatItem(c, typed) {
   link.addEventListener('click', () => { openChat(c.id); if (isSmall()) setSide(true); });
   const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${c.title}`); more.dataset.key = 'chat-more:' + c.id;
   row.append(link, more);
-  menuOnRow(row, more, () => chatMenu.flatMap(make => make(c) || []));
+  menuOnRow(row, more, () => chatLines(c));
+  row.addEventListener('keydown', e => { if (e.key === 'F2' && !e.defaultPrevented && !mods(e)) { e.preventDefault(); renameChat(c); } });
   return row;
 }
 // A chat whose command waits for Run or Skip says so under its name, wherever it is in the list (app.waiting, kept by
@@ -134,8 +159,17 @@ function markWaiting(row, c) {
 }
 
 const isMenuKey = e => (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu';
+const mods = e => e.altKey || e.ctrlKey || e.metaKey || e.shiftKey;
+// The arrow keys go from a row of the list to the one above or below it (the name of a chat or a project).
+function stepRow(e) {
+  const links = [...$('chatList').querySelectorAll('.chat-link')], row = e.target.closest('.chat-item');
+  const at = links.findIndex(l => row && row.contains(l)), to = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
+  e.preventDefault();                                             // and so no scrolling of the list
+  if (at > -1 && to) to.focus();
+}
 // The ⋯ of a row in the list (a chat, a project) opens the menu of that row and says so (aria-haspopup, and
-// aria-expanded while it is open); Shift+F10 or the Menu key on the row opens the same menu. Esc gives the focus back to
+// aria-expanded while it is open); Shift+F10, the Menu key or a right click on the row opens the same menu, the arrow
+// keys go to the row above or below, and Delete is Delete of the menu (F2, Rename, is in chatItem). Esc gives the focus back to
 // where the menu was opened from, the name of the row or its ⋯, and so does a picked line, before it runs: what the
 // line does next (a dialog, the rename box) then comes back there too. Both are found again by their data-key, because
 // the list may have been drawn anew while the menu was open. items: a function that makes the lines when it opens, given
@@ -157,11 +191,17 @@ export function menuOnRow(row, more, items) {
     btn.addEventListener('click', () => openRowMenu(btn, btn));
   }
   btn._row = { row, items };
+  const open = e => { e.preventDefault(); if (!(menuEl && menuEl._anchor === btn)) openRowMenu(btn, e.target.closest('[data-key]') || btn); };
   row.addEventListener('keydown', e => {
-    if (!isMenuKey(e) || e.defaultPrevented) return;
-    e.preventDefault();                                             // and so no menu of the browser
-    if (!(menuEl && menuEl._anchor === btn)) openRowMenu(btn, e.target.closest('[data-key]') || btn);
+    if (e.defaultPrevented) return;
+    if (isMenuKey(e)) { open(e); return; }                          // preventDefault: and so no menu of the browser
+    if (mods(e)) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') stepRow(e);
+    // Delete does what Delete in the menu does, which asks first.
+    else if (e.key === 'Delete') { const del = btn._row.items(btn).find(l => l.danger); if (del) { e.preventDefault(); del.run(); } }
   });
+  // A right click (or a long press) on the row opens its menu, at its ⋯, instead of the menu of the browser.
+  row.addEventListener('contextmenu', open);
 }
 function openRowMenu(more, from) {
   const back = from.dataset.key, home = () => { const to = keyed(back); if (to) to.focus(); };
