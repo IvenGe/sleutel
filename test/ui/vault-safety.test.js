@@ -3,11 +3,12 @@
 // not undone when another sends the settings it had before it pulled, a device that missed encryption being turned on
 // does not send its settings over the lock, and no copy that can be read ever holds a saved password. Addresses changed
 // where the server can read them take no key elsewhere: the devices keep those sealed in the vault. Lock now in the
-// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once the
-// device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that was
-// typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model. An
-// editor open when another device locks this one closes with what was typed in it. Encryption turned off here deletes
-// the saved passwords everywhere and writes no private chat; a vault that cannot be written leaves encryption off, and a
+// middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once
+// the device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that
+// was typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
+// Nothing that Settings, a question or the editor showed stays readable in the page while it is locked, and an editor
+// open when another device locks this one closes with what was typed in it. Encryption turned off here deletes the
+// saved passwords everywhere and writes no private chat; a vault that cannot be written leaves encryption off, and a
 // device that lost its encrypted copy is not unlocked empty (which would delete its chats on the server), also not when
 // it opens while the server cannot be reached.
 //
@@ -790,6 +791,118 @@ test('a passphrase changed on another device closes the open Settings of this on
   assert.deepEqual({ fields: unlocked.fields, b: [unlocked.b.gemini, unlocked.b.openai], a: [unlocked.a.gemini, unlocked.a.openai] },
     { fields: [], b: [shared, onlyHere], a: [shared, onlyHere] },
     'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
+});
+
+test('what the pages of Settings showed, and how many there were, is in no element while Sleutel is locked, after Lock now and after a passphrase changed on another device, and shows again once unlocked', async () => {
+  // Made-up values of their own, not MARK: the chat stays, and is kept readable once encryption is off in a later test.
+  const other = 'another made-up passphrase', id = 'zq-boxes';
+  const W = { fact: id + '-remembered-fact', site: id + '-site', user: id + '-user', connector: 'zqboxesconnector', address: id + '-secret-path',
+    title: id + '-title-of-a-chat' };
+  const marks = Object.values(W);
+  // B remembers a fact, keeps a login and a connector, and has a chat: Personalization, Passwords & keys, Tools and Storage
+  // show them, and all of them are sealed while Sleutel is locked.
+  const memoryWas = await b.sl(() => window.__sl.S.memory.on);
+  await put(b, { kind: 'login', name: W.site, url: 'https://login.example.com', user: W.user, pass: MARK + '-pass-in-a-box' });
+  await b.sl(([w, id, chat]) => {
+    const sl = window.__sl, S = sl.S;
+    S.memory.on = true; S.memory.items.push({ id, text: w.fact, at: Date.now() });
+    S.connectors.push({ id, name: w.connector, url: 'https://mcp.example.com/' + w.address, token: '', on: false });
+    sl.saveSettings(); sl.app.chats.unshift(chat); sl.saveChats();
+  }, [W, id, chatOf(id, W.title, Date.now())]);
+  await inStep(b); await inStep(a);
+  // The pages are shown one after the other, then Settings is closed; what is on them stays in the closed dialog.
+  const show = async u => {
+    for (const t of ['personal', 'vault', 'tools', 'storage']) await u.sl(t => window.__sl.openSettingsTab(t), t);
+    await closeSettings(u);
+  };
+  // What of the made-up values stands anywhere in the page: in an element, its text or an attribute, also out of sight.
+  const inPage = u => u.sl(m => m.filter(x => document.documentElement.outerHTML.includes(x)), marks);
+  // The headings of the sections that say how many things are in them ('Memory (2)'), on every page, also out of sight.
+  const counted = u => u.sl(() => [...document.querySelectorAll('#settings .set-section-title')].filter(h => h.querySelector('.set-count'))
+    .map(h => h.textContent.replace(/\(\d+\)$/, '(n)')));
+  await show(b);
+  const shown = await inPage(b), countedShown = await counted(b);
+  await lockNow(b);
+  const afterLockNow = await inPage(b), countedAfterLockNow = await counted(b);
+  await unlock(b.page);
+  await show(b);
+  const unlocked = await inPage(b), countedUnlocked = await counted(b);
+  // A new passphrase on A locks B at its next pull.
+  await passphrase(other);
+  await pull(b);
+  await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+  const afterRelock = await inPage(b), countedAfterRelock = await counted(b);
+  await unlock(b.page, other);
+  await show(b);
+  const unlockedAgain = await inPage(b);
+  // The passphrase of the tests comes back, and what this test made goes again (the chat stays, as other chats do).
+  await passphrase(PASS);
+  await pull(b); await unlock(b.page);
+  await drop(b, W.site);
+  await b.sl(([id, on]) => {
+    const S = window.__sl.S;
+    S.memory.items = S.memory.items.filter(x => x.id !== id); S.connectors = S.connectors.filter(c => c.id !== id); S.memory.on = on;
+    window.__sl.saveSettings();
+  }, [id, memoryWas]);
+  await inStep(b); await inStep(a);
+  assert.deepEqual({ shown, unlocked, unlockedAgain }, { shown: marks, unlocked: marks, unlockedAgain: marks }, 'the pages show them while unlocked');
+  assert.deepEqual({ afterLockNow, afterRelock }, { afterLockNow: [], afterRelock: [] }, 'locked, nothing of them can be read in the page');
+  for (const heads of [countedShown, countedUnlocked]) assert.ok(['Memory (n)', 'Connectors (n)'].every(h => heads.includes(h)), 'unlocked, the headings count: ' + heads);
+  assert.deepEqual({ countedAfterLockNow, countedAfterRelock }, { countedAfterLockNow: [], countedAfterRelock: [] }, 'locked, no heading says how many');
+});
+
+// A question and an editor that were closed keep what they showed last, out of sight: the fact of Delete this memory?,
+// the name of Remove connector, the text of a memory and the name and address of a connector in their fields. While
+// Sleutel is locked none of it is in the page.
+test('a question and an editor that were cancelled leave nothing of a memory or a connector in the page while Sleutel is locked', async () => {
+  const id = 'zq-asked', W = { fact: id + '-remembered-fact', connector: 'zqaskedconnector', address: id + '-secret-path' }, marks = Object.values(W);
+  const memoryWas = await b.sl(() => window.__sl.S.memory.on);
+  await b.sl(([w, id]) => {
+    const S = window.__sl.S;
+    S.memory.on = true; S.memory.items.push({ id, text: w.fact, at: Date.now() });
+    S.connectors.push({ id, name: w.connector, url: 'https://mcp.example.com/' + w.address, token: '', on: false });
+    window.__sl.saveSettings();
+  }, [W, id]);
+  const p = b.page, cancelled = async (dialog, button) => { await p.waitForSelector(`#${dialog}[open]`); await p.click(button); await p.waitForFunction(d => !document.getElementById(d).open, dialog); };
+  const steps = {
+    // Settings › Personalization: Edit of the fact, then Cancel; Delete, then Cancel.
+    async memory() {
+      await b.sl(() => window.__sl.openSettingsTab('personal'));
+      const fact = p.locator('#setMemory .mem-row', { hasText: W.fact });
+      await fact.getByRole('button', { name: 'Edit ' + W.fact, exact: true }).click();
+      await cancelled('editor', '#edCancel');
+      await fact.getByRole('button', { name: 'Delete ' + W.fact, exact: true }).click();
+      await cancelled('confirm', '#cfNo');
+    },
+    // Settings › Tools: Edit of the connector, then Cancel; Remove, then Cancel.
+    async connector() {
+      await b.sl(() => window.__sl.openSettingsTab('tools'));
+      const options = () => p.getByRole('button', { name: 'Options for ' + W.connector, exact: true }).click();
+      await options(); await p.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+      await cancelled('editor', '#edCancel');
+      await options(); await p.getByRole('menuitem', { name: 'Remove', exact: true }).click();
+      await cancelled('confirm', '#cfNo');
+    },
+  };
+  // What of them stands anywhere in the page: in an element, its text or an attribute, or in the value of a field.
+  const inPage = () => b.sl(m => ({ elements: m.filter(x => document.documentElement.outerHTML.includes(x)),
+    fields: m.filter(x => [...document.querySelectorAll('input, textarea')].some(f => f.value.includes(x))) }), marks);
+  const closed = {}, locked = {};
+  for (const [what, step] of Object.entries(steps)) {
+    await step(); await closeSettings(b);
+    closed[what] = (await inPage()).fields;
+    await lockNow(b);
+    locked[what] = await inPage();
+    await unlock(b.page);
+  }
+  await b.sl(([id, on]) => {
+    const S = window.__sl.S;
+    S.memory.items = S.memory.items.filter(x => x.id !== id); S.connectors = S.connectors.filter(c => c.id !== id); S.memory.on = on;
+    window.__sl.saveSettings();
+  }, [id, memoryWas]);
+  await inStep(b); await inStep(a);
+  assert.deepEqual(closed, { memory: [W.fact], connector: [W.connector, W.address] }, 'the closed editor held them before the lock');
+  assert.deepEqual(locked, { memory: { elements: [], fields: [] }, connector: { elements: [], fields: [] } }, 'locked, nothing of them can be read in the page');
 });
 
 test('an editor of a saved password that is open when another device locks this one closes: what was typed in it is in no element, also not once unlocked', async () => {

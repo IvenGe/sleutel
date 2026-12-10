@@ -6,6 +6,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { openSettings, paintStaticFields } from './settings.js';
 import { dropUndo } from './settings-save.js';
+import { sectionHead } from './controls.js';
 
 // A page is { id, group, label, icon, desc, intro, index, when, sections }:
 //   group     the heading in the rail that the page stands under
@@ -122,17 +123,28 @@ export function refreshTab(skipFocused) {
   const runs = [], had = document.activeElement;
   page.sections.forEach(s => s.parts.forEach(p => {
     const box = p.fill && $(p.box), here = !!box && box.contains(had), news = here && skipFocused === 'news', back = news ? backOf(had) : '';
+    const home = back && had.closest('[data-home]') ? had.closest('[data-home]').dataset.home : '';
     if (news && !back) { fillWhenLeft(box); return; }
     if (!box || (here && skipFocused === true)) return;
     filling.set(box, (filling.get(box) || 0) + 1);
     const run = { page: page.id };
     run.done = new Promise(done => done(p.fill(box))).catch(e => { console.error(e); })      // a fill that fails leaves the others alone
       .finally(() => { const n = filling.get(box) - 1; if (n) filling.set(box, n); else filling.delete(box); running.delete(run); });
-    if (back) run.done.then(() => giveBack(box, back));
+    if (back) run.done.then(() => giveBack(box, back, home));
     running.add(run); runs.push(run.done);
   }));
   paintSections(page); paintIndex(page);
   return Promise.all(runs).then(() => { if (setTab === page.id) { paintSections(page); paintIndex(page); } });
+}
+// Locked (ui/lock.js showUnlock), the boxes of every page are emptied: Settings is closed then, but a box would keep
+// what it showed last (what is remembered, saved logins, connectors, the titles of chats) in the page, readable to
+// whoever is at the device, and the heading of its section how many there are. They are filled again when their page
+// is shown once Sleutel is unlocked.
+export function emptyBoxes() {
+  pages.forEach(p => p.sections.forEach(s => s.parts.forEach(part => {
+    const box = part.fill && $(part.box);
+    if (box) { box.textContent = ''; sectionHead(box, { count: null }); }
+  })));
 }
 // A field that is typed in: what is typed there stays until the focus leaves it.
 const NOT_TYPED = /^(checkbox|radio|button|submit|reset|range|color|file)$/i;
@@ -162,12 +174,17 @@ function fillWhenLeft(box) {
   box.addEventListener('focusout', moved);
 }
 // The focus that was in a box that news filled anew goes back to the control with the same id (or the chosen one of a
-// group of choices) unless it went elsewhere already; when that control is gone, to the first control of the box.
-function giveBack(box, id) {
+// group of choices) unless it went elsewhere already. When that control is gone (its row went: a reply forgot the fact,
+// another device deleted it), to the control its row names for that (data-home, as ui/dialog.js does after a dialog),
+// else to the first button or link of the box. Never to a switch, a choice or a field: the key that was pressed for the
+// control that went would change a setting there (Space turns a switch off).
+const CHANGES = '[role=switch], [role=radio], [role=menuitemradio], [role=slider], [aria-pressed]';
+const harmless = n => visible(n) && n.matches('button:not([disabled]), a[href]') && !n.matches(CHANGES);
+function giveBack(box, id, home) {
   const now = document.activeElement;
   if (now && now !== document.body && now.isConnected) return;
   const at = $(id), first = n => n && (n.matches(FOCUSABLE) ? n : n.querySelector('[tabindex="0"]') || [...n.querySelectorAll(FOCUSABLE)].find(visible));
-  const to = [at && box.contains(at) ? first(at) : null, first(box)].find(visible);
+  const to = [at && box.contains(at) ? first(at) : null].find(visible) || [home && $(home), ...box.querySelectorAll('button, a[href]')].find(n => n && harmless(n));
   if (to) to.focus({ preventScroll: true }); else focusPage();
 }
 // Resolves once no box of the page is being filled, also by a fill that started while it waited (the page filled again
@@ -360,8 +377,9 @@ function flash(n) {
   flashing.set(n, setTimeout(() => n.classList.remove('is-flash'), 1200));
 }
 // Fills the page again if Settings shows the page that holds this part: what a feature calls after a change that its
-// part shows (an environment saved, a task run).
-export function refreshPart(id) { return dlg().open && pageWith(id) === setTab ? refreshTab() : Promise.resolve(); }
+// part shows (an environment saved, a task run). how is refreshTab's skipFocused: 'news' for a change that came from
+// elsewhere while the page is shown (a reply that remembered something), so that the focus stays where it is.
+export function refreshPart(id, how) { return dlg().open && pageWith(id) === setTab ? refreshTab(how) : Promise.resolve(); }
 // Shows what the settings hold now on the page that is open: after Undo, after a change made elsewhere, and when another
 // device's settings arrived, which also ends the offer to undo. same: the settings came back from the server as they
 // were here (this device's own, on the pull after its push), and the offer to undo stays: the box with the focus is then

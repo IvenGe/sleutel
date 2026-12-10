@@ -19,7 +19,7 @@ import { autosize, renderChips } from './composer.js';
 import { toBottom } from './thread.js';
 import { openEditor } from './editor.js';
 import { emptyKeyFields, paintAcctHelp } from './settings.js';
-import { openSettingsAt, refreshPart } from './settings-pages.js';
+import { emptyBoxes, openSettingsAt, refreshPart } from './settings-pages.js';
 import { selectEl, settingRow } from './controls.js';
 import { saveSetting } from './settings-save.js';
 
@@ -42,7 +42,9 @@ export function setLockFiles(read, keep) { lockFiles = { read, keep }; }
 const ON = 'On: chats, projects, keys and passwords are encrypted with your passphrase.';
 const LOCKED = 'Locked: type your passphrase to unlock Sleutel.';
 const offText = () => `Off: chats, projects and keys are stored readable on this device${synced() ? ' and on your Sleutel server' : ''}.`;
-const turnOffText = () => `Stores chats, projects and keys readable again. Saved passwords are deleted${synced() ? ' on all your devices' : ''}.`;
+// Turned off, what encryption sealed is stored readable: the connectors with their tokens and the memory too (core/secrets.js).
+const turnOffText = () => 'Stores chats, projects, keys, connectors and memory readable again. '
+  + `Saved passwords are deleted${synced() ? ' on all your devices' : ''}.`;
 // Each button looks at the lock again when it is clicked: a row left over from before the lock changed (here or on
 // another device) does nothing but show the lock as it is. Lock now without a lock would empty this device, and its next
 // push would empty the server.
@@ -154,8 +156,8 @@ async function turnLockOff() {
   const lock = S.lock, n = itemCount(), server = synced(), all = server ? ' on all your devices' : '';
   const gone = !n ? '' : n === 1 ? `Your saved password is deleted${all}, because it is only kept encrypted. Export it first if you want a copy. `
     : `Your ${n} saved passwords are deleted${all}, because they are only kept encrypted. Export them first if you want a copy. `;
-  const text = gone + (server ? 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.'
-    : 'Your chats, projects and keys will be stored readable again on this device.');
+  const text = gone + (server ? 'Your chats, projects, keys, connectors and memory will be stored readable again, on this device and on your Sleutel server.'
+    : 'Your chats, projects, keys, connectors and memory will be stored readable again on this device.');
   const answer = await confirmDialog('Turn encryption off?', text, n ? 'Delete passwords and turn off' : 'Turn off',
     { danger: true, alt: n ? 'Export first' : undefined });
   if (answer === 'alt') { openSettingsAt('vaultExport'); return; }
@@ -213,15 +215,21 @@ export async function keyFor(typed, lock) {
   }
   return null;
 }
+// A question and the editor keep, closed, what they showed last, also after Cancel: the fact of Delete this memory?,
+// the name of Remove connector, the fields of the editor (the text of a memory, the name and address of a connector).
+// Both are made anew each time they open.
+function emptyAsked() { $('cfTitle').textContent = ''; $('cfText').textContent = ''; $('edBody').textContent = ''; }
 const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.';
 // The passphrase is asked: after Lock now, when the page opens locked, or when another device turned encryption on or
-// changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor empties its
-// fields when it closes, and a question that was open is answered with Cancel. No key is left in a field of Settings to
-// be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so). The dialog cannot be
-// closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens it again.
+// changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor is emptied,
+// and so is the question, which, when it was open, is answered with Cancel (emptyAsked). No key is left in a field of
+// Settings to be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor anything
+// a page of Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown. The dialog
+// cannot be closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens
+// it again.
 export function showUnlock() {
   document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); });
-  emptyKeyFields(); stopIdle();
+  emptyKeyFields(); emptyBoxes(); emptyAsked(); stopIdle();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'); inp.value = ''; err.textContent = '';
   d.setAttribute('closedby', 'none');
   let busy = false;
