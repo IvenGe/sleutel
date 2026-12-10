@@ -219,6 +219,18 @@ test('in a code canvas Tab indents, and the keyboard can always leave the text',
   await page.click('#canvas [aria-label="Close the canvas"]');
 });
 
+// A click (or a tap) back into the text after Esc takes the letting go back, as a key does: Tab indents where it was clicked.
+test('in a code canvas, Esc and then a click back into the text: Tab indents again', async () => {
+  await chat('say: A script.\n\n```python\nprint(1)\n```');
+  await lastReply().getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.focus('#cvText'); await page.keyboard.press('Escape');
+  await page.click('#cvText', { position: { x: 2, y: 10 } });                  // at the start of the first line
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Canvas text');
+  assert.equal(await page.inputValue('#cvText'), '  print(1)');
+  await page.click('#canvas [aria-label="Close the canvas"]');
+});
+
 test('Copy in the canvas shows a check mark', async () => {
   const id = await chat('say: Copy this canvas.');
   await trees(id);
@@ -341,6 +353,73 @@ test('looking at an earlier version while a change is made keeps the versions af
     assert.deepEqual(cv.texts, [...TREES, 'Trees are old.', 'Trees from the other device.', 'Trees are old and tall.']);
     assert.equal(cv.vi, 5);
   } finally { go(); app.model.script(null); await page.unroute(MODEL, held); }
+});
+
+// Typed in the pause before it is saved (0.7 s), while the change comes: the change and the typing are both kept, and the
+// canvas says no longer that Sleutel is rewriting it.
+test('typing in the canvas just before a change comes keeps both, and the canvas is no longer busy', async () => {
+  const id = await chat('say: The chat that types while it waits.');
+  await trees(id);
+  let go = () => {}; const gate = new Promise(r => { go = r; });
+  const held = async route => { if (/You edit a document/.test(route.request().postData() || '')) await gate; await route.fallback(); };
+  await page.route(MODEL, held);
+  app.model.script(r => /You edit a document/.test(JSON.stringify(r.body)) ? { text: 'Trees are tall.' } : null);
+  try {
+    await editMode();
+    await page.fill('#canvas [aria-label="Change request"]', 'Say it in three words');
+    await page.press('#canvas [aria-label="Change request"]', 'Enter');
+    await page.waitForSelector('#canvas .cv-busy');
+    // The busy line lies over the text; the keyboard goes back into it from the change request.
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Control+End'); await page.keyboard.type(' Typed meanwhile.');
+    go();
+    await page.waitForFunction(id => window.__sl.app.chats.find(c => c.id === id).canvas.versions.length === 5, id);
+    assert.equal(await page.locator('#canvas .cv-busy').count(), 0);
+    const cv = await canvasOf(id);
+    assert.deepEqual([...cv.texts].sort(), [...TREES, 'Trees are tall.', TREES[2] + ' Typed meanwhile.'].sort());
+    assert.equal(await count(), '5/5');
+    assert.equal(await page.inputValue('#cvText'), cv.texts[4]);
+  } finally { go(); app.model.script(null); await page.unroute(MODEL, held); }
+});
+
+// An edit typed on another device can come, as the last version, in the pause before what is typed here is saved: it is
+// kept, and the edit typed here comes after it.
+test("typing in the canvas while another device's edit comes keeps both edits", async () => {
+  const id = await chat('say: The chat typed in on two devices.');
+  await trees(id);
+  await editMode(); await page.keyboard.type(' Typed here.');
+  await S(id => {
+    const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id), x = JSON.parse(JSON.stringify(sl.app.chats[i]));
+    x.canvas.versions.push({ text: x.canvas.versions[2].text + ' Typed there.', at: Date.now(), note: 'Your edit' }); x.canvas.vi = 3;
+    sl.app.chats[i] = x; sl.renderAll();
+  }, id);
+  await sleep(900);                                                  // past the pause after which typing is saved
+  assert.deepEqual((await canvasOf(id)).texts, [...TREES, TREES[2] + ' Typed there.', TREES[2] + ' Typed here.']);
+  assert.equal(await count(), '5/5');
+  assert.equal(await page.inputValue('#cvText'), TREES[2] + ' Typed here.');
+  // Typing on goes into the edit typed here.
+  await page.keyboard.type(' More.');
+  await sleep(900);
+  assert.deepEqual((await canvasOf(id)).texts, [...TREES, TREES[2] + ' Typed there.', TREES[2] + ' Typed here. More.']);
+});
+
+// The canvas can be replaced on another device in the pause before what is typed here is saved: the canvas shows its new
+// title, and what was typed is kept, as the version shown, with the cursor where it was.
+test('a canvas replaced on another device while typing here shows its new title and keeps what was typed', async () => {
+  const id = await chat('say: The chat whose canvas is replaced elsewhere.');
+  await trees(id);
+  await editMode(); await page.keyboard.type(' Typed here.');
+  await S(id => {
+    const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id), x = JSON.parse(JSON.stringify(sl.app.chats[i]));
+    x.canvas = { title: 'Notes on rivers', kind: 'doc', lang: '', file: '', open: true, vi: 0,
+      versions: [{ text: 'Rivers run.', at: Date.now(), note: 'Start' }] };
+    sl.app.chats[i] = x; sl.renderAll();
+  }, id);
+  assert.equal(await page.textContent('#canvas .cv-title'), 'Notes on rivers');
+  assert.deepEqual((await canvasOf(id)).texts, ['Rivers run.', TREES[2] + ' Typed here.']);
+  assert.equal(await count(), '2/2');
+  const end = (TREES[2] + ' Typed here.').length;
+  const box = () => page.evaluate(() => { const t = document.getElementById('cvText'); return [t.value, document.activeElement === t, t.selectionStart]; });
+  assert.deepEqual(await box(), [TREES[2] + ' Typed here.', true, end]);
 });
 
 test('narrow code headers keep their labels on one line', async () => {

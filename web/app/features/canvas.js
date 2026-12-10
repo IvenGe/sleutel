@@ -108,27 +108,30 @@ function canvasSave(chat, text, note) {
   cv.versions = cv.versions.slice(0, cv.vi + 1); addVersion(chat, text, note);
 }
 // Typing in the canvas is saved when it pauses (0.7 s): as a version of its own ('Your edit'), or into the last version
-// while that is the edit still being typed. typing: the box typed in and not saved yet, the id of its chat (another chat
-// may be open by the time it is saved, and the chat may have come anew from the server), and the timer that saves it.
+// while that is the edit still being typed in this box. typing: the box typed in and not saved yet, the id of its chat
+// (another chat may be open by the time it is saved, and the chat may have come anew from the server), and the timer that
+// saves it. The box knows the version it edits by its time (ta._at), which a copy of the chat from the server keeps.
 let typing = null;
 // Saves now what was typed and not saved yet: before the canvas is drawn again, and before anything uses its text. The
-// canvas on screen then shows the new count of versions, and its box stays as it is, with the cursor in it.
+// canvas on screen then shows the new count of versions, and its box stays as it is, with the cursor in it. A last version
+// that is another edit (typed on another device, and come with the news of the server meanwhile) is kept: what was typed
+// here comes after it.
 function canvasFlush() {
   if (!typing) return;
   const { chatId, ta, timer } = typing, c = chatById(chatId); typing = null; clearTimeout(timer);
   if (!c || !c.canvas) return;
-  const cv = c.canvas, last = cv.vi === cv.versions.length - 1 && cv.versions[cv.vi].note === 'Your edit';
-  if (!last) canvasSave(c, ta.value, 'Your edit');
-  else if (cv.versions[cv.vi].text !== ta.value) { cv.versions[cv.vi] = { text: ta.value, at: Date.now(), note: 'Your edit' }; saveChats(); }
+  const cv = c.canvas, cur = cv.versions[cv.vi], same = cv.vi === cv.versions.length - 1 && cur.note === 'Your edit' && cur.at === ta._at;
+  if (!same) canvasSave(c, ta.value, 'Your edit');
+  else if (cur.text !== ta.value) { cv.versions[cv.vi] = { text: ta.value, at: Date.now(), note: 'Your edit' }; saveChats(); }
+  ta._at = cv.versions[cv.vi].at;
   if (ta.isConnected && ta._shown) ta._shown();
 }
 // What the canvas shows, as text: when it is the same, the canvas is not drawn again, so what is in its boxes, the
-// cursor, the focus and the scroll stay as they are (a reply in another chat, news from the server).
+// cursor, the focus and the scroll stay as they are (a reply in another chat, news from the server). Its look is all of
+// that but the version shown.
 let shown = '';
-const sigOf = (id, cv) => {
-  const v = cv.versions[cv.vi];
-  return [id, cv.kind, cv.title, cv.vi, cv.versions.length, v.note, v.text, canvasView, busy.has(id)].join('\u0001');
-};
+const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id)].join('\u0001');
+const sigOf = (id, cv) => { const v = cv.versions[cv.vi]; return [lookOf(id, cv), cv.vi, cv.versions.length, v.note, v.text].join('\u0001'); };
 // When the canvas is drawn again, what its boxes hold must not be lost: the cursor and the scroll in its text, the
 // change request being typed (for the same chat), and the control that had the focus.
 function keepOf(box, id) {
@@ -152,7 +155,7 @@ export function paintCanvas() {
   const box = $('canvas'), c = current(), cv = c && c.canvas;
   paintButton(cv);
   if (!cv || !cv.open) { box.hidden = true; box.textContent = ''; shown = ''; return; }
-  const id = c.id, sig = sigOf(id, cv);
+  const id = c.id, sig = sigOf(id, cv), look = lookOf(id, cv);
   if (!box.hidden && sig === shown) return;
   const keep = keepOf(box, id), now = () => { const x = chatById(id); return x && x.canvas ? x : null; };
   // What a button does is done to the canvas of this chat as it is when the button is used, after the typing is saved.
@@ -169,12 +172,14 @@ export function paintCanvas() {
   const ver = el('span', 'ver'), a = el('button', '', I.left), bb = el('button', '', I.right), n = el('span');
   a.type = bb.type = 'button'; a.dataset.key = 'prev'; bb.dataset.key = 'next';
   a.setAttribute('aria-label', 'Previous version'); bb.setAttribute('aria-label', 'Next version'); a.title = 'Previous version'; bb.title = 'Next version';
-  // The count of versions, also after typing was saved, which does not draw the canvas again.
+  // The count of versions, also after typing was saved, which does not draw the canvas again. Only the count: when the
+  // look changed meanwhile (Sleutel is no longer rewriting it, a copy from the server has another title), the canvas is
+  // drawn again the next time, with the cursor where it is.
   const count = () => {
     const x = now(); if (!x) return; const xv = x.canvas;
     n.textContent = `${xv.vi + 1}/${xv.versions.length}`; n.title = xv.versions[xv.vi].note || '';
     a.disabled = xv.vi === 0; bb.disabled = xv.vi === xv.versions.length - 1;
-    shown = sigOf(id, xv);
+    shown = lookOf(id, xv) === look ? sigOf(id, xv) : '';
   };
   const step = d => { const l = live(); if (!l) return; l.cv.vi = Math.max(0, Math.min(l.cv.versions.length - 1, l.cv.vi + d)); saveChats(); paintCanvas(); };
   a.addEventListener('click', () => step(-1)); bb.addEventListener('click', () => step(1));
@@ -206,18 +211,19 @@ export function paintCanvas() {
   if (cv.kind === 'doc' && canvasView === 'view') { const vw = el('div', 'cv-view prose'); renderProse(vw, v.text, true); body.appendChild(vw); }
   else {
     const ta = el('textarea', 'cv-text' + (cv.kind === 'code' ? ' is-code' : '')); ta.value = v.text; ta.spellcheck = cv.kind !== 'code'; ta.setAttribute('aria-label', 'Canvas text'); ta.id = 'cvText';
-    ta.dataset.chat = id; ta._shown = count;
+    ta.dataset.chat = id; ta._shown = count; ta._at = v.at;
     ta.addEventListener('input', () => {
       if (typing && typing.ta !== ta) canvasFlush();
       if (typing) clearTimeout(typing.timer);
       typing = { chatId: id, ta, timer: setTimeout(canvasFlush, 700) };
     });
     // In code Tab indents. The keyboard can leave the box all the same: Esc lets go of it, so that the next Tab moves on
-    // as everywhere else (a key in between, other than Shift, Ctrl, Alt or Meta alone, takes that back), and Shift+Tab
-    // never types. The note under the canvas says so, and a screen reader says it as the focus enters the box.
+    // as everywhere else (a key in between, other than Shift, Ctrl, Alt or Meta alone, or a click or a tap in the box takes
+    // that back), and Shift+Tab never types. The note under the canvas says so, and a screen reader says it as the focus
+    // enters the box.
     if (cv.kind === 'code') {
       let letGo = false;
-      ta.addEventListener('focus', () => { letGo = false; });
+      for (const back of ['focus', 'pointerdown']) ta.addEventListener(back, () => { letGo = false; });
       ta.addEventListener('keydown', e => {
         if (e.isComposing || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
         if (e.key === 'Escape') { letGo = true; return; }
