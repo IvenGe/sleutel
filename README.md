@@ -1,0 +1,84 @@
+# Sleutel: plannen, instructies en stand van het werk
+
+Deze tak (`claude/notes`) bevat geen code van Sleutel zelf, alleen de plannen, de regels voor de bouwers, de
+hulpscripts en de verslagen van elk pakket. De code staat op `main`. Deze tak staat apart, zodat `main` schoon blijft.
+
+Let op: de repository is openbaar. Alles op deze tak is dus voor iedereen te lezen, ook de lijsten met zwakke plekken
+die nog niet opgelost zijn (zie `plan/TRIAGE.md` en `plan/BACKLOG-PLAN.md`).
+
+## De server bijwerken
+
+Op de server, als root, in de map van de clone:
+
+```bash
+git pull origin main
+```
+
+```bash
+bash install.sh
+```
+
+De laatste regel moet `Done.` zijn. Bij `FAILED` blijft de vorige versie draaien en zeggen de regels erboven wat er
+misging. De README op `main` (onder Deploy) zegt hetzelfde, met wat te doen bij `dubious ownership`.
+
+Zodra het pakket auto-update af is (zie hieronder), werkt de server zichzelf bij vanaf GitHub. Dat vraagt dan één
+keer `git pull` en `bash install.sh` met de hand. Daarna kiest `bash install.sh --auto-update=hourly|daily|off` hoe
+vaak.
+
+## Wat er op `main` staat (getest)
+
+- Update 1 (ae05fb5): de GUI-golven, de kluis (wachtwoorden en sleutels, met verhuizen vanuit Bitwarden, 1Password,
+  KeePass en browsers), instellingen naar het voorbeeld van Claude en ChatGPT, het privacymasker, en de reeks
+  herstelrondes.
+- Update 2 (677bc55): het servergedeelte van de veilige synchronisatie, deel A. De regels zijn vastgelegd en getest,
+  en de map van iemand wordt rechtgezet na een crash. Ook opgelost: chats die verdwenen als twee apparaten tegelijk
+  opslaan (eerst 26 tot 29 van 60 chats kwijt bij de proef, nu geen enkele).
+- README (655f295): hoe je een draaiende server bijwerkt.
+
+Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, installatie 71, browser 985 van 987
+(de twee andere slagen apart telkens), sync-simulaties 81 en sync-v1 32 zonder fouten (de rest staat als todo).
+
+## Wat half af is (eigen takken, nog niet op `main`)
+
+| Tak | Wat | Stand |
+|---|---|---|
+| `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | `update.sh` en de installatie zijn klaar en getest (update.test.js 28, installer.test.js 50). De stap voor de pagina (versie in Instellingen › Algemeen › Deze app, Herladen-melding) is geschreven maar niet getest: commit 0e672d5. Daarna nog twee controles (updater-safety, page-and-flow). |
+| `claude/wip-security-render` | Antwoorden veilig tonen | Stap 1 (6b69662, getest: een antwoord kan Sleutels eigen velden niet vervangen, prenten wachten op een klik) en stap 2 (ed411e2, pagina-beleid; niet bevestigd dat alle tests liepen). Stappen 3 tot 5 en de controles moeten nog. |
+| `claude/old-fix-small`, `claude/old-solid-send`, `claude/old-fix-sync1` | Oude takken | Het bruikbare deel zit al in `main`; bewaard voor de volledigheid. |
+
+## Wat daarna komt
+
+In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
+
+1. Auto-update afmaken: de pagina-stap testen, de twee controles, samenvoegen, alle tests, naar `main`.
+2. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
+3. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).
+4. Updates 5 en 6: MASK-AFTER in twee delen (`tooling/pkg-args/mask-after.checked.json`).
+5. De rest van SYNC: server B en C samen met de sync-pagina. Die moeten samen uitgerold worden, omdat de server vanaf
+   stap s1e de huidige pagina anders antwoordt (zie `plan/SYNC-DESIGN.md`, deel 10).
+6. Meerdere computers per chat, het paginagedeelte (vraag #213).
+
+Elk stuk wordt apart gebouwd, eerst met tests die falen, dan getest, en pas dan naar `main` geduwd. Zo kan de server
+in kleine stappen bijgewerkt worden.
+
+## Wat waar staat
+
+| Map | Inhoud |
+|---|---|
+| `plan/STATE.md` | Het logboek van het hele werk: wat gedaan is, met welke testresultaten, en wat open staat. Onderaan het nieuwste. |
+| `plan/BACKLOG-PLAN.md` | Het plan met de 15 herstelpakketten in 4 fasen, met per pakket de bestanden, de tests en de volgorde. |
+| `plan/SYNC-DESIGN.md` | Het ontwerp van de veilige synchronisatie (server, pagina, versleuteling, upgrade, tests, bouwvolgorde). |
+| `plan/SOLID-DESIGN.md` | Het ontwerp van de opdeling van de code in modules. |
+| `plan/TRIAGE.md` | De bevindingen van de grote review, gesorteerd. |
+| `rules/` | De regels die elke bouwer volgt: `AGENT-NOTES.md`, `FIX-RULES.md` (eerst een falende test, dan het herstel), `GUI-RULES.md` (geen functie verliezen). |
+| `tooling/` | `check-all.sh` (alle tests), `make-pkg.js` en `wf-pkg.js` (een pakket in kleine stappen laten bouwen en controleren), `pkg-args/` (de uitgewerkte pakketten). De scripts verwijzen naar de werkmap van de vorige sessie; pas de paden aan. |
+| `reports/<pakket>/REPORT.md` | Per pakket: wat gebouwd is, met welke tests, wat de controles vonden en hoe dat hersteld is. |
+
+## Verder werken in een nieuwe sessie
+
+Geef een nieuwe sessie op deze repository dit mee:
+
+> Lees op de tak `claude/notes` README.md, `plan/STATE.md` (onderaan) en `rules/`. Ga verder met de eerste open stap
+> onder "Wat daarna komt". Bouw in kleine stukken: eerst een test die faalt, dan het herstel, dan alle tests
+> (`tooling/check-all.sh`), en pas dan naar `main`. Geen echte sleutels in tests, en nooit api.anthropic.com
+> aanroepen vanuit een test.
