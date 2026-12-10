@@ -11,6 +11,8 @@ const { isId } = require('./ids');
 const { repairPlan, renumbered } = require('./sync-rules');
 
 const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
+// The temporary file of a write, as files.js names it: <name>.<pid>.<ms>.tmp.
+const LEFTOVER = /\.(\d+)\.(\d+)\.tmp$/;
 // A name that stays inside its folder: no slash, no dot in front, no '..'.
 const safeName = s => typeof s === 'string' && s.length <= 200 && /^[A-Za-z0-9_-][A-Za-z0-9_@.-]*$/.test(s) && !s.includes('..');
 const refuse = what => { throw new TypeError(what); };
@@ -106,8 +108,9 @@ function createChange({ files, failed = () => {} }) {
 // dir: the folder that holds the folders of all users. mayEnter(email): could this address still sign in, as far
 // as the server can tell? awayDays: after so many days without a visit, the server does no more work for someone.
 // log(...): where a failure is written down that does not stop the request. retryMs: how long a repair the disk
-// refused waits before a read of that account tries it again.
-module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30, log = () => {}, retryMs = 60000 }) {
+// refused waits before a read of that account tries it again. pid, started: the process and the moment it started,
+// as the temporary files of its writes are named (files.js), so the repair can tell those another one left.
+module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter = () => true, awayDays = 30, log = () => {}, retryMs = 60000, pid = process.pid, started = now() }) {
   const userDir = email => path.join(usersDir, crypto.createHash('sha256').update(email).digest('hex').slice(0, 32));
   const metaFile = dir => path.join(dir, 'meta.json');
   const day = ms => new Date(ms).toISOString().slice(0, 10);      // the day of a moment, in UTC: 2026-03-27
@@ -152,14 +155,16 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
     if (last !== undefined && t >= last && t - last < retryMs) return;
     try { repair(dir); tried.delete(dir); } catch (e) { tried.set(dir, t); log('the repair of', path.basename(dir), 'at its first request failed:', e.message, '(tried again in', Math.round(retryMs / 1000), 's)'); }
   }
-  // What a crash left in the folder, put right by repairPlan, in one change: the chats it lists again take a revision
-  // above the floor, in the index and in their record; the moves to the trash; then the index with its revision lifted
-  // by the floor (above every revision on disk, and at least the clock of this request), so that no revision given
-  // out later falls below a cursor a page holds. Today's pages hold clock readings.
+  // What a crash left in the folder: first the temporary files of the writes it stopped (sweep); then what repairPlan
+  // puts right, in one change: the chats it lists again take a revision above the floor, in the index and in their
+  // record; the moves to the trash; then the index with its revision lifted by the floor (above every revision on
+  // disk, and at least the clock of this request), so that no revision given out later falls below a cursor a page
+  // holds. Today's pages hold clock readings.
   // A chat the index lists at the revision its file starts with, and has no delete of, is left as it is: of that file
   // only the first bytes and the last ones are read (revOf; a folder can hold GBs of chats). Every other one is read
   // whole (readHead), as what the plan does with it depends on all of it: one cut off is unreadable, and stays.
   function repair(dir) {
+    sweep(dir);
     const lines = step(dir, (idx, io) => {
       const disk = { chats: {} }, own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
       for (const name of io.names('chats')) {
@@ -183,6 +188,22 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
     });
     met.add(dir);
     for (const line of lines) log('repair of', path.basename(dir) + ':', line);
+  }
+  // The temporary file of a write (files.js names it <name>.<pid>.<ms>.tmp) that a process was stopped in (kill -9, a
+  // power cut) stays where it was, beside the record it did not replace. The writes of this process are synchronous,
+  // so at a repair none of them is under way: a temporary file of another process, or of this pid from before this
+  // process started (in a container every start is pid 1), is a leftover, and goes. Where the records are: the
+  // folder itself, chats/, trash/ and legacy/. A leftover that cannot be removed is logged and stays.
+  function sweep(dir) {
+    for (const sub of ['', 'chats', 'trash', 'legacy']) {
+      for (const name of files.names(path.join(dir, sub))) {
+        const m = LEFTOVER.exec(name);
+        if (!m || (Number(m[1]) === pid && Number(m[2]) >= started)) continue;
+        const rel = sub ? sub + '/' + name : name;
+        try { files.removeDurable(path.join(dir, sub, name)); log('repair of', path.basename(dir) + ':', 'removed a leftover', rel); }
+        catch (e) { log('repair of', path.basename(dir) + ':', 'a leftover', rel, 'could not be removed:', e.message); }
+      }
+    }
   }
   // change(dir, fn) of createChange, on an account that is repaired first when this is its first request in this
   // process (a scheduled task comes in through at() and change). A repair that fails fails the change: fn does not run.

@@ -571,10 +571,10 @@ test('a repair the disk refuses is tried again a minute later, not at every requ
   const logged = [], { accounts, files, clock } = setup({ log: (...a) => logged.push(a.join(' ')) }), write = { json: files.writeJsonDurable, text: files.writeTextDurable, remove: files.removeDurable };
   files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
   files.disk.set(ANN + '/chats/chat-2.json', { rev: 6, data: chatData('chat-2') });      // not listed: the repair has work
-  const tried = fullDurable(files), reads = { n: 0 }, names = files.names;
-  files.names = d => { reads.n++; return names(d); };
+  const tried = fullDurable(files), reads = { n: 0 }, revOf = files.revOf;
+  files.revOf = f => { if (f.includes('/chats/')) reads.n++; return revOf(f); };
   for (let i = 0; i < 3; i++) { assert.deepEqual(accounts.open('ann@example.com').idx, { chats: { 'chat-1': 5 }, deleted: {} }); clock.tick(1000); }
-  assert.equal(tried.n, 1, 'the repair ran once, at the first request'); assert.equal(reads.n, 2, 'the folder was read once (chats/ and trash/)');
+  assert.equal(tried.n, 1, 'the repair ran once, at the first request'); assert.equal(reads.n, 2, 'its two chats were read once');
   assert.equal(logged.filter(l => /repair/.test(l)).length, 1, 'and logged once');
   clock.tick(57000);      // a minute after the first try
   accounts.open('ann@example.com'); assert.equal(tried.n, 2, 'tried again a minute later'); assert.equal(logged.filter(l => /repair/.test(l)).length, 2);
@@ -584,4 +584,47 @@ test('a repair the disk refuses is tried again a minute later, not at every requ
   clock.tick(1000);
   assert.equal(accounts.change(ANN, idx => idx.chats['chat-2']), T0 + 61001, 'the disk takes writes again: the change repairs (chat-2 listed above the floor of its clock), then runs');
   assert.deepEqual(accounts.open('ann@example.com').idx.chats, { 'chat-1': 5, 'chat-2': T0 + 61001 });
+});
+
+test('the repair removes the temporary files a write left when the server was stopped in its middle: those of another process, and those from before this one started (in Docker every start is pid 1); never one of this process, nor a file of a folder it does not look in', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')), pid: 1, started: T0 });
+  files.disk.set(ANN + '/index.json', { rev: T0 - 10, chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  const left = ['index.json.4242.1699999999000.tmp', 'settings.json.4242.1699999990000.tmp', 'chats/chat-1.json.4242.1699999999000.tmp',
+    'trash/chat-0@3.json.1.1699999999999.tmp', 'legacy/p-0.json.77.1700000000000.tmp'];
+  const kept = ['chats/chat-1.json.1.1700000000000.tmp', 'kb/notes.md.4242.1699999999000.tmp', 'chats/chat-1.json.tmp', 'chats/x.4242.tmp', 'sandbox-log.jsonl'];
+  for (const f of [...left, ...kept]) files.disk.set(ANN + '/' + f, { half: true });
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} });
+  for (const f of left) assert.equal(files.disk.has(ANN + '/' + f), false, f + ' is removed');
+  for (const f of kept) assert.equal(files.disk.has(ANN + '/' + f), true, f + ' stays');
+  const removed = logged.filter(l => /removed a leftover/.test(l));
+  assert.equal(removed.length, left.length, removed.join('\n'));
+  assert.ok(removed.some(l => l.includes('removed a leftover chats/chat-1.json.4242.1699999999000.tmp')), removed.join('\n'));
+});
+
+test('a write the server was killed in (kill -9, between its temporary file and the rename) leaves the record as it was, and the next start takes the temporary file away; also when that start has the same pid', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-leftover-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, path.basename(ANN)), chat = path.join(dir, 'chats', 'chat-1.json');
+  const files = createFiles({ now: Date.now, pid: process.pid });
+  files.writeJsonDurable(chat, { rev: 5, data: chatData('chat-1') }); files.writeJsonDurable(path.join(dir, 'index.json'), { chats: { 'chat-1': 5 }, deleted: {} });
+  const killedIn = () => {
+    const r = require('child_process').spawnSync(process.execPath, ['-e', `
+      const fs = require('fs'), createFiles = require(process.argv[1]);
+      fs.renameSync = () => process.kill(process.pid, 'SIGKILL');      // killed after the temporary file is written and fsynced
+      createFiles({ now: Date.now, pid: process.pid }).writeJsonDurable(process.argv[2], { rev: 99, data: { id: 'chat-1', title: 'never saved' } });`,
+    require.resolve('../../lib/files'), chat], { encoding: 'utf8' });
+    assert.equal(r.signal, 'SIGKILL', r.stderr);
+    const tmps = fs.readdirSync(path.dirname(chat)).filter(n => n.endsWith('.tmp'));
+    assert.equal(tmps.length, 1); assert.match(tmps[0], new RegExp(`^chat-1\\.json\\.${r.pid}\\.\\d+\\.tmp$`));
+    return { pid: r.pid, tmp: tmps[0] };
+  };
+  const start = (pid, logged) => createAccounts({ dir: root, files: createFiles({ now: Date.now, pid }), now: Date.now, pid, log: (...a) => logged.push(a.join(' ')) }).open('ann@example.com');
+  let killed = killedIn(), logged = [];
+  start(process.pid, logged);
+  assert.deepEqual(fs.readdirSync(path.dirname(chat)), ['chat-1.json'], 'the temporary file is gone');
+  assert.equal(JSON.parse(fs.readFileSync(chat, 'utf8')).rev, 5, 'the record is the one before the write');
+  assert.match(logged.join('\n'), new RegExp('removed a leftover chats/' + killed.tmp.replace(/\./g, '\\.')));
+  // the start after the next kill has the pid of the one that was killed (as pid 1 in a container)
+  killed = killedIn(); logged = [];
+  start(killed.pid, logged);
+  assert.deepEqual(fs.readdirSync(path.dirname(chat)), ['chat-1.json']); assert.match(logged.join('\n'), /removed a leftover/);
 });
