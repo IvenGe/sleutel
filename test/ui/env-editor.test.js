@@ -325,6 +325,9 @@ test('More: limits, start script and variables is folded away until one of them 
   await edit('ARTEX');
   assert.equal((await fold()).open, true);
   await page.click('#edCancel'); await closed();
+  // The focus goes back to Options for ARTEX a moment after the editor closed: the next test opens Settings at a
+  // control of its own, and a return that came after it would take the focus from there.
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxOpts-artex');
 });
 
 // The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
