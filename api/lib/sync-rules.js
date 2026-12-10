@@ -1,11 +1,14 @@
 'use strict';
 // The rules of sync on the server (SYNC-DESIGN 3.2), as pure functions: what a request is, who wrote a version, which
 // lock a record is sealed under, what the head of a new version holds, and what a put, a delete or a save of the
-// settings or the projects comes to. They read no disk, no clock and no environment: the time (now), the sizes
-// (maxChat) and the lock (fp) come in as arguments. They write nothing either. The apply functions change the index
-// they are handed (in memory: the counter, the chat's revision, its tombstone) and return what is to be written, the
-// head of the new version or the move to the trash; accounts.change writes the record files first, then the trash
-// moves, then the index, and writes nothing when its function throws.
+// settings or the projects comes to. Then the rules for old pages and the lock (3.3, 3.5): the lock guards of an
+// unlabelled and a labelled request, how a request is served by the state of its account (oldRoute), what an old
+// page's upload comes to (proposal, addProposal), and the repair at an account's first request (repairPlan). They read
+// no disk, no clock and no environment: the time (now), the sizes (maxChat, the proposals' limit) and the lock (fp)
+// come in as arguments. They write nothing either. The apply functions change the index they are handed (in memory:
+// the counter, the chat's revision, its tombstone) and return what is to be written, the head of the new version or
+// the move to the trash; accounts.change writes the record files first, then the trash moves, then the index, and
+// writes nothing when its function throws.
 const crypto = require('crypto');
 
 const HIST = 32;            // earlier versions a head remembers as [rev, wid]
@@ -189,4 +192,176 @@ function pageOf(entries, max) {
   return { take, more, cursor: more ? take[take.length - 1].rev : null };
 }
 
-module.exports = { HIST, SHAS, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc, digestOf, pageOf };
+// ---- The lock guards (3.3) ---------------------------------------------------------------------------------------
+
+const OLD_PAGES_MS = 10 * 60 * 1000;      // an old page counts as about for 10 minutes after its last request
+const fpOf = fp => (typeof fp === 'string' ? fp : '');
+// The lock words of a labelled settings save, each with the change it names (cur → next).
+const LOCK_WORDS = {
+  on: (cur, next) => cur === '' && next !== '',
+  off: (cur, next) => cur !== '' && next === '',
+  change: (cur, next) => cur !== '' && next !== '' && next !== cur,
+};
+
+// An unlabelled settings save (today's page). curFp: the account's lock; nextFp: the lock of the settings it sends
+// (lockOf(data).fp); plain: secretsPlain(data). It may not change the lock (a page that missed a lock change would drop
+// it: lock-dropped-by-stale-device), nor send a secret readable under one. Either gets 401, which today's page shows
+// as "Your session ended. Reload the page": it keeps its work and sends nothing more.
+//   → {ok: true} | {status: 401, body: {error: 'lock' | 'plain'}}
+function lockGuardP0(curFp, nextFp, plain) {
+  const cur = fpOf(curFp);
+  if (fpOf(nextFp) !== cur) return { status: 401, body: { error: 'lock' } };
+  if (cur !== '' && plain) return { status: 401, body: { error: 'plain' } };
+  return { ok: true };
+}
+
+// A labelled settings save (P1), by the table of 3.3. curFp: the account's lock; nextFp: the lock of the settings it
+// sends; word: its lock word ('on', 'off', 'change', or none: undefined, null or ''); force: true when the person said
+// to go on although an old page is about; oldSeen: when the account last saw an unlabelled request (0: never); now;
+// proposals: how many proposals with content wait (contentProposals). In this order:
+//   the same lock and no word → {ok: true, change: false}
+//   any other pair, or a word that does not name the change → 409 {error: 'lock', lock: curFp}
+//   a lock change while an old page was about in the last 10 minutes (now - oldSeen < 10 min), without force
+//     → 409 {error: 'old-pages', oldSeen}
+//   a lock change while proposals with content wait (force or not) → 409 {error: 'proposals', n}: the page merges
+//     them first, so nothing plain stays on the server after turning on, and nothing sealed under a lock that goes
+//   else → {ok: true, change: true}: the route closes old pages out (idx.p0 = 'closed') in the same change
+// A missing or unreadable now counts the old page as about: the guard errs on the side of asking.
+function lockGuardP1(curFp, nextFp, { word, force, oldSeen, now, proposals } = {}) {
+  const cur = fpOf(curFp), next = fpOf(nextFp), none = word === undefined || word === null || word === '';
+  const named = !none && typeof word === 'string' && Object.prototype.hasOwnProperty.call(LOCK_WORDS, word) && LOCK_WORDS[word](cur, next);
+  if (none ? cur !== next : !named) return { status: 409, body: { error: 'lock', lock: cur } };
+  if (none) return { ok: true, change: false };
+  if (force !== true && oldSeen > 0 && !(now - oldSeen >= OLD_PAGES_MS)) return { status: 409, body: { error: 'old-pages', oldSeen } };
+  if (proposals > 0) return { status: 409, body: { error: 'proposals', n: proposals } };
+  return { ok: true, change: true };
+}
+
+// ---- Old pages (3.5) ----------------------------------------------------------------------------------------------
+
+// How a request is served, by its label (labelOf) and the state of its account. syncOld is the setting SYNC_OLD
+// ('auto' or 'closed'); 'closed' counts as idx.p0 'closed' in every account (and the route closes idx.p0 at the
+// account's next change). By the main session's decision, a labelled request is served under SYNC_OLD=closed as well:
+// Release 1 has no version 2 page to reload into, so there is no 409 sync2 for it unless idx.v2 is set.
+//   p0, open   → {serve: 'old', seen: true}: after lockGuardP0 (settings) or envelopeOk (batch), a pull gets "nothing
+//                new" ({now: since, chats: [], deleted: []}, no settings or projects), and every put and delete becomes
+//                a proposal answered as done ({revs: {}, now: idx.rev}; settings and projects {rev: cur.rev})
+//   p0, closed → {status: 401, body: {error: 'old-page'}, seen: true}
+//   p1         → {serve: 'p1'}: the rules of 3.3; or, once idx.v2 is set, {status: 409, body: {error: 'sync2'}}
+//   v2         → {serve: 'v2'}: 3.5 does not restrict version 2 (3.4 answers 404 outside SYNC_V2 by itself)
+// seen: the route sets oldSeen = now for this request, also when it answers 401 (every unlabelled request does).
+// The index is only read; one without p0 (written before Release 1) is open, one without v2 is not on version 2.
+function oldRoute(idx, label, syncOld = 'auto') {
+  const i = idx || {};
+  if (label === 'p0') return i.p0 === 'closed' || syncOld === 'closed' ? { status: 401, body: { error: 'old-page' }, seen: true } : { serve: 'old', seen: true };
+  if (label === 'p1') return i.v2 === true ? { status: 409, body: { error: 'sync2' } } : { serve: 'p1' };
+  if (label === 'v2') return { serve: 'v2' };
+  throw new TypeError('oldRoute: a label is p0, p1 or v2, not ' + label);
+}
+
+const KINDS = new Set(['chat', 'del', 'settings', 'projects']);
+const own = (obj, key) => (obj && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+
+// The file of a proposal (legacy/<pid>.json): {pid, kind, id, by, at, k, sha, size, data}, data the last key, so the
+// P1 pull can copy its text out unparsed. sha and size are of the data's JSON text (size in bytes). k: the lock the
+// data is sealed under: for a chat or the projects kOf(data, fp) (today's page seals without k), for the settings the
+// lock their vault is sealed under (lockOf). A del has no data: its sha is its id, its size 0, its k ''. The settings
+// and the projects take their kind as their id. pid comes from the route (pids sort oldest first by name).
+function proposal({ pid, kind, id, by, at, fp = '', data }) {
+  if (!KINDS.has(kind)) throw new TypeError('a proposal is of kind chat, del, settings or projects, not ' + kind);
+  const key = id === undefined && (kind === 'settings' || kind === 'projects') ? kind : id;
+  if (kind === 'del') return { pid, kind, id: key, by, at, k: '', sha: key, size: 0 };
+  const text = textOf(data);
+  return { pid, kind, id: key, by, at, k: kind === 'settings' ? lockOf(data).fp : kOf(data, fpOf(fp)), sha: shaOfText(text), size: Buffer.byteLength(text), data };
+}
+
+// What an old page's upload comes to, by the table of 3.5. item: built by proposal(). list: the account's waiting
+// proposals ({kind, id, sha, size}, oldest first); an added item is pushed onto it, so the next item of the same
+// request is weighed against it too. heads(kind, id): the head of the record (null when there is none); idx: the
+// account's index (a chat's shas count only while it is live). maxBytes: PROPOSALS_MAX_MB in bytes (none: no limit).
+//   the same kind, id and sha as a waiting proposal                               → 'known': nothing written
+//   a chat, settings or projects whose sha is in the record's shas (3.1; a head of
+//     today's format has none)                                                    → 'known': a version it had
+//   the waiting proposals and this one would pass maxBytes                        → 'full': the route answers 507
+//   else                                                                          → 'added'
+// A proposal is never replaced: a later upload of the same record with other content is one more. A del is keyed by
+// its id (its sha) and never meets the record's shas. Every answer to the old page is "done", except 507.
+function addProposal(idx, heads, list, item, maxBytes) {
+  if (!item || !KINDS.has(item.kind) || typeof item.sha !== 'string' || !Number.isFinite(item.size)) throw new TypeError('addProposal takes an item built by proposal(): {pid, kind, id, by, at, k, sha, size, data}');
+  if (list.some(p => p.kind === item.kind && p.id === item.id && p.sha === item.sha)) return 'known';
+  if (item.kind !== 'del' && typeof heads === 'function' && (item.kind !== 'chat' || own(idx && idx.chats, item.id) !== undefined)) {
+    const head = heads(item.kind, item.id);
+    if (head && Array.isArray(head.shas) && head.shas.includes(item.sha)) return 'known';
+  }
+  let total = item.size;
+  for (const p of list) total += Number(p.size) || 0;
+  if (total > (maxBytes ?? Infinity)) return 'full';
+  list.push(item);
+  return 'added';
+}
+
+// How many proposals carry data (every kind but del): a lock change waits for them (lockGuardP1).
+const contentProposals = list => (Array.isArray(list) ? list.filter(p => p && p.kind !== 'del').length : 0);
+
+// ---- The repair at an account's first request (3.2) ---------------------------------------------------------------
+
+const finite = x => typeof x === 'number' && Number.isFinite(x);
+
+// What a crash left in an account, put right at its first request after a start. idx: the index as read (one of
+// today's format, or none, is read as far as it goes); files: {chats: {id: rev of chats/<id>.json, or null when the
+// file cannot be read}, settings: rev, projects: rev}; trash: the names in trash/ (with or without .json); now.
+// → {idx: the repaired index (a new object; the one handed in is left as it was), moves, log}. By the table of 3.2,
+// for each id in the files or the index, in id order:
+//   a file, and the index lists it as deleted at d:
+//     file rev > d  → chats[id] = rev, the tombstone goes (a put after a delete whose index write did not happen)
+//     file rev <= d → the file moves to trash/<id>@<rev>.json, the tombstone stays (a delete whose move did not
+//                     happen); when the trash has that name already, the move says drop: the file goes, the entry
+//                     (and who deleted it) stays
+//   a file the index does not list → chats[id] = rev
+//   a file whose rev is not chats[id] → chats[id] = rev (an index write that did not happen)
+//   chats[id] and no file:
+//     a tombstone at least as new → the delete stands: chats[id] goes
+//     trash/<id>@<chats[id]>.json → the delete is finished: deleted[id] = nextRev, chats[id] goes
+//     nothing in the trash → chats[id] goes, no tombstone, log 'lost <id>' (devices that hold it upload it again at
+//                            their start check, 5.4)
+//   a file that cannot be read is left alone: neither listed, moved nor dropped from the list (log 'unreadable <id>')
+// The floor first: idx.rev = max(idx.rev, every revision the index or the files name, settings, projects, now), so a
+// tombstone the repair writes comes after all of them. moves: [{name, id, rev, at: now, by: 'repair', drop?}], the
+// shape of applyDelete's trash: the file chats/<id>.json goes to trash/<name>.json as {at, by, rec}. log: one line
+// per repair.
+function repairPlan(idx, files, trash, now) {
+  const src = idx || {}, chats = { ...(src.chats || {}) }, deleted = { ...(src.deleted || {}) };
+  const out = { ...src, chats, deleted }, moves = [], log = [];
+  const disk = (files && files.chats) || {};
+  const inTrash = new Set([...(trash || [])].map(name => String(name).replace(/\.json$/, '')));
+  let floor = 0;
+  for (const rev of [src.rev, ...Object.values(chats), ...Object.values(deleted), ...Object.values(disk), files && files.settings, files && files.projects, now]) if (finite(rev) && rev > floor) floor = rev;
+  out.rev = floor;
+  const ids = [...new Set([...Object.keys(disk), ...Object.keys(chats)])].sort();
+  for (const id of ids) {
+    const listed = own(chats, id), d = own(deleted, id);
+    if (Object.prototype.hasOwnProperty.call(disk, id)) {
+      const rev = disk[id];
+      if (!finite(rev)) { log.push('unreadable ' + id); continue; }
+      if (d !== undefined && rev > d) { chats[id] = rev; delete deleted[id]; log.push(`restored ${id} at ${rev}, after its delete at ${d}`); }
+      else if (d !== undefined) {
+        const name = `${id}@${rev}`, drop = inTrash.has(name);
+        delete chats[id];
+        moves.push({ name, id, rev, at: now, by: 'repair', ...(drop ? { drop: true } : {}) });
+        log.push(`trashed ${name}, deleted at ${d}${drop ? ' (the trash had it)' : ''}`);
+      } else if (listed === undefined) { chats[id] = rev; log.push(`listed ${id} at ${rev}`); }
+      else if (listed !== rev) { chats[id] = rev; log.push(`moved ${id} from ${listed} to ${rev}`); }
+    } else {
+      delete chats[id];
+      if (d !== undefined && d >= listed) log.push(`unlisted ${id}, deleted at ${d}`);
+      else if (inTrash.has(`${id}@${listed}`)) { deleted[id] = nextRev(out, now); log.push(`deleted ${id} at ${deleted[id]}, its file is in the trash as ${id}@${listed}`); }
+      else log.push('lost ' + id);
+    }
+  }
+  return { idx: out, moves, log };
+}
+
+module.exports = {
+  HIST, SHAS, OLD_PAGES_MS, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc,
+  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan,
+};

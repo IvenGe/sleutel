@@ -2,9 +2,12 @@
 // The server's rules of sync (api/lib/sync-rules.js, pure): SYNC-DESIGN 3.2, and its list of tests in 9.2. These are
 // the record rules the routes use: the revision counter of an account, the label of a request and the tag of its
 // writer, the lock a record is sealed under, the head of a version, the outcome of a put, a delete and a save of the
-// settings or the projects, the digest the page compares with, and the pages of a pull. The functions decide; they
-// write nothing (accounts.change writes what they decided). The last test ties the server to the page: both compute
-// digestOf, and both must give the digests of the shared fixture test/fixtures/digest.json.
+// settings or the projects, the digest the page compares with, and the pages of a pull. Then the rules for old pages
+// and the lock (3.3, 3.5): the lock guards of an unlabelled and a labelled request, how a request is served by the
+// state of its account (oldRoute), what an old page's upload comes to (addProposal), and the repair at an account's
+// first request after a start (repairPlan). The functions decide; they write nothing (accounts.change writes what
+// they decided). The digestOf test ties the server to the page: both compute digestOf, and both must give the digests
+// of the shared fixture test/fixtures/digest.json.
 //   node --test api/test/unit/sync-rules.test.js
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -402,4 +405,376 @@ test('pageOf: paging from each cursor brings every entry exactly once, and never
   const same = [{ id: 'a', rev: 5, size: 10 }, { id: 'b', rev: 6, size: 10 }, { id: 'c', rev: 6, size: 10 }, { id: 'd', rev: 7, size: 10 }];
   assert.deepEqual(R.pageOf(same, 15).take.map(x => x.id), ['a'], 'b and c share a revision: both wait for the next page');
   assert.deepEqual(R.pageOf(same.slice(1), 15), { take: [same[1], same[2]], more: true, cursor: 6 }, 'or come together, past max');
+});
+
+// ---- lockGuardP0, lockGuardP1 (3.3) -------------------------------------------------------------------------------
+
+const MIN = 60 * 1000;
+const OK = { ok: true };
+
+test('lockGuardP0: an unlabelled request may not change the lock, nor send a secret readable under one; both get 401, which today\'s page shows as "reload"', () => {
+  const change = { status: 401, body: { error: 'lock' } }, plain = { status: 401, body: { error: 'plain' } };
+  const rows = [
+    ['', '', false, OK, 'no lock, and none sent'],
+    ['', '', true, OK, 'no lock: readable secrets are as they are today'],
+    ['F', 'F', false, OK, 'the lock kept, the secrets sealed'],
+    ['F', 'F', true, plain, 'the lock kept, a secret readable'],
+    ['', 'F', false, change, 'turning it on from an old page'],
+    ['', 'F', true, change, 'turning it on, with secrets readable'],
+    ['F', '', false, change, 'dropping it: a page that missed the lock (lock-dropped-by-stale-device)'],
+    ['F', '', true, change, 'dropping it, with secrets readable'],
+    ['F', 'G', false, change, 'another passphrase'],
+    ['F', 'G', true, change, 'another passphrase, with secrets readable'],
+  ];
+  for (const [cur, next, p, want, what] of rows) assert.deepEqual(R.lockGuardP0(cur, next, p), want, what);
+  assert.deepEqual(R.lockGuardP0(undefined, '', true), OK, 'a fingerprint that is not there counts as no lock');
+  assert.deepEqual(R.lockGuardP0('', null, false), OK);
+});
+
+const guard1 = (cur, next, o = {}) => R.lockGuardP1(cur, next, { now: T, oldSeen: 0, proposals: 0, ...o });
+const SAME = { ok: true, change: false }, CHANGE = { ok: true, change: true };
+const lock409 = fp => ({ status: 409, body: { error: 'lock', lock: fp } });
+const oldPages = oldSeen => ({ status: 409, body: { error: 'old-pages', oldSeen } });
+const waiting = n => ({ status: 409, body: { error: 'proposals', n } });
+const CHANGES = [['', 'F', 'on'], ['F', '', 'off'], ['F', 'G', 'change']];
+
+test('lockGuardP1: every row of the table: a lock change needs the word that names it; any other pair or word is 409 lock with the account\'s fingerprint', () => {
+  const rows = [
+    ['F', 'F', undefined, SAME, 'the lock kept'],
+    ['', '', undefined, SAME, 'no lock, and none sent'],
+    ['F', 'F', null, SAME, 'null is no word'],
+    ['F', 'F', '', SAME, 'an empty word is no word'],
+    ['', 'F', 'on', CHANGE, 'turning it on'],
+    ['F', '', 'off', CHANGE, 'turning it off'],
+    ['F', 'G', 'change', CHANGE, 'another passphrase'],
+    ['', 'F', undefined, lock409(''), 'a lock without the word'],
+    ['F', '', undefined, lock409('F'), 'settings without the lock and without the word: a page that missed the lock'],
+    ['F', 'G', undefined, lock409('F'), 'another lock without the word: a page that missed a change'],
+    ['F', 'F', 'on', lock409('F'), 'a word with no change'],
+    ['', '', 'off', lock409(''), 'off with nothing to turn off'],
+    ['F', 'F', 'change', lock409('F'), 'change to the same lock'],
+    ['', 'F', 'off', lock409(''), 'a word that does not match the change'],
+    ['', 'F', 'change', lock409('')],
+    ['F', '', 'on', lock409('F')],
+    ['F', '', 'change', lock409('F')],
+    ['F', 'G', 'on', lock409('F')],
+    ['F', 'G', 'off', lock409('F')],
+    ['', 'F', 'ON', lock409(''), 'words are exact'],
+    ['', 'F', 'yes', lock409(''), 'an unknown word'],
+    ['', 'F', true, lock409(''), 'a word that is no string'],
+  ];
+  for (const [cur, next, word, want, what] of rows) assert.deepEqual(guard1(cur, next, { word }), want, what || `${cur} → ${next} with ${word}`);
+  assert.deepEqual(guard1('F', '', { word: 'on', oldSeen: T - 1, proposals: 3 }), lock409('F'), 'a wrong word is 409 lock before old pages and proposals are looked at');
+});
+
+test('lockGuardP1: a lock change while an old page was about in the last 10 minutes is 409 old-pages unless force; without a change it needs no force', () => {
+  for (const [cur, next, word] of CHANGES) {
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T - 1 }), oldPages(T - 1), word);
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T - 10 * MIN + 1 }), oldPages(T - 10 * MIN + 1), word + ': just within 10 minutes');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T - 10 * MIN }), CHANGE, word + ': 10 minutes ago is no longer about');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: 0 }), CHANGE, word + ': never seen');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: undefined }), CHANGE, word + ': never seen, in an index of today');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T + 5 * MIN }), oldPages(T + 5 * MIN), word + ': seen "later" (a clock that went back) counts as about');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T - 1, force: true }), CHANGE, word + ': force, the person said to go on');
+    assert.deepEqual(guard1(cur, next, { word, oldSeen: T - 1, force: 'yes' }), oldPages(T - 1), word + ': force is true and nothing else');
+  }
+  assert.deepEqual(guard1('', 'F', { word: 'on', oldSeen: T - 1, now: undefined }), oldPages(T - 1), 'no clock reading: the old page counts as about (the guard asks rather than lets through)');
+  assert.deepEqual(guard1('F', 'F', { oldSeen: T - 1 }), SAME, 'no lock change: an old page about is no reason to refuse a save');
+  assert.deepEqual(guard1('F', '', { oldSeen: T - 1 }), lock409('F'), 'no word: 409 lock, whatever old pages do');
+});
+
+test('lockGuardP1: a lock change while proposals with content wait is 409 proposals with their count, force or not; old-pages is asked first', () => {
+  for (const [cur, next, word] of CHANGES) {
+    assert.deepEqual(guard1(cur, next, { word, proposals: 1 }), waiting(1), word);
+    assert.deepEqual(guard1(cur, next, { word, proposals: 3, force: true }), waiting(3), word + ': force does not pass proposals');
+    assert.deepEqual(guard1(cur, next, { word, proposals: 2, oldSeen: T - 1 }), oldPages(T - 1), word + ': old pages first, then the merge');
+    assert.deepEqual(guard1(cur, next, { word, proposals: 0 }), CHANGE, word + ': none wait');
+    assert.deepEqual(guard1(cur, next, { word }), CHANGE, word + ': none counted');
+  }
+  assert.deepEqual(guard1('F', 'F', { proposals: 5 }), SAME, 'without a lock change proposals may wait');
+});
+
+// ---- oldRoute (3.5) -----------------------------------------------------------------------------------------------
+
+const OLD = { serve: 'old', seen: true }, CLOSED = { status: 401, body: { error: 'old-page' }, seen: true };
+const P1 = { serve: 'p1' }, SYNC2 = { status: 409, body: { error: 'sync2' } };
+
+test('oldRoute: every cell of 3.5\'s table: an open account serves an old page as proposals, a closed one answers it 401; a labelled page gets 3.3, or sync2 once the account is on version 2', () => {
+  const cells = [
+    [{ p0: 'open' }, 'p0', OLD, 'open, unlabelled: after the lock guard, pulls get nothing new and uploads become proposals'],
+    [{ p0: 'closed' }, 'p0', CLOSED, 'closed, unlabelled: 401 to every request'],
+    [{ p0: 'open', v2: true }, 'p0', OLD, 'version 2 does not change how an open account serves an old page'],
+    [{ p0: 'closed', v2: true }, 'p0', CLOSED],
+    [{ p0: 'open' }, 'p1', P1, 'open, labelled: the rules of 3.3'],
+    [{ p0: 'closed' }, 'p1', P1, 'closed, labelled: the rules of 3.3'],
+    [{ p0: 'open', v2: false }, 'p1', P1],
+    [{ p0: 'open', v2: true }, 'p1', SYNC2, 'open, labelled, on version 2: P1 stops and asks for a reload'],
+    [{ p0: 'closed', v2: true }, 'p1', SYNC2, 'closed, labelled, on version 2'],
+    [{ rev: 5, chats: {}, deleted: {} }, 'p0', OLD, 'an index without p0 (written before Release 1) is open'],
+    [{ rev: 5, chats: {}, deleted: {} }, 'p1', P1, 'an index without v2 is not on version 2'],
+    [{ p0: 'open', v2: 'true' }, 'p1', P1, 'v2 is true and nothing else: P1 never stops for good on a stray value'],
+    [{ p0: 'open' }, 'v2', { serve: 'v2' }, 'a version 2 route: 3.5 does not restrict it (3.4 has its own 404)'],
+  ];
+  for (const [idx, label, want, what] of cells) {
+    const before = copy(idx);
+    assert.deepEqual(R.oldRoute(idx, label), want, what || JSON.stringify(idx) + ' ' + label);
+    assert.deepEqual(idx, before, 'the index is only read');
+  }
+  assert.deepEqual(R.oldRoute(null, 'p0'), OLD, 'an account with no index yet is open');
+  assert.throws(() => R.oldRoute({}, 'p2'), { name: 'TypeError', message: /label/ }, 'a label labelOf never gives is a programming error');
+});
+
+test('oldRoute: SYNC_OLD=closed answers every unlabelled request 401 in any account; a labelled one is still served (no 409 sync2 in Release 1)', () => {
+  assert.deepEqual(R.oldRoute({ p0: 'open' }, 'p0', 'closed'), CLOSED);
+  assert.deepEqual(R.oldRoute({}, 'p0', 'closed'), CLOSED);
+  assert.deepEqual(R.oldRoute({ p0: 'open' }, 'p1', 'closed'), P1);
+  assert.deepEqual(R.oldRoute({ p0: 'open', v2: true }, 'p1', 'closed'), SYNC2);
+  assert.deepEqual(R.oldRoute({ p0: 'open' }, 'p0', 'auto'), OLD, 'auto: the state of the account decides');
+  assert.deepEqual(R.oldRoute({ p0: 'closed' }, 'p0', 'auto'), CLOSED);
+});
+
+// ---- proposal, addProposal, contentProposals (3.5) ----------------------------------------------------------------
+
+const MB = 1024 * 1024;
+const OLD_PAGE = 'p0:0123456789ab';
+const prop = (kind, id, data, o = {}) => R.proposal({ pid: o.pid || `pid-${kind}-${id}`, kind, id, by: o.by || OLD_PAGE, at: o.at || T, fp: o.fp || '', data });
+const delOf = (id, o = {}) => R.proposal({ pid: o.pid || 'pid-del-' + id, kind: 'del', id, by: o.by || OLD_PAGE, at: o.at || T, fp: o.fp || '' });
+// heads(kind, id): the head of the record a proposal is for, as the route reads it (null when there is none).
+const headsOf = map => (kind, id) => (kind === 'chat' ? (map.chats || {})[id] : map[kind]) || null;
+const size = data => Buffer.byteLength(JSON.stringify(data));
+
+test('proposal: the file of a proposal, {pid, kind, id, by, at, k, sha, size, data}, with data the last key; sha and size are of the data\'s JSON text, in bytes', () => {
+  const c = chat('chat-1', 'Grüße aus Köln');
+  const p = R.proposal({ pid: 'pid-1', kind: 'chat', id: 'chat-1', by: OLD_PAGE, at: T, fp: '', data: c });
+  assert.deepEqual(p, { pid: 'pid-1', kind: 'chat', id: 'chat-1', by: OLD_PAGE, at: T, k: '', sha: sha(c), size: size(c), data: c });
+  assert.deepEqual(Object.keys(p), ['pid', 'kind', 'id', 'by', 'at', 'k', 'sha', 'size', 'data'], 'data last, so its text can be copied out of the file');
+  assert.notEqual(p.size, JSON.stringify(c).length, 'bytes, not characters');
+  assert.equal(prop('chat', 'chat-1', sealed('chat-1'), { fp: 'F' }).k, 'F', 'sealed by today\'s page without k: the lock it came under');
+  assert.equal(prop('chat', 'chat-1', sealed('chat-1', 'G'), { fp: 'F' }).k, 'G', 'its own k');
+  assert.equal(prop('projects', 'projects', { enc: 'x' }, { fp: 'F' }).k, 'F', 'sealed projects');
+  assert.equal(prop('settings', 'settings', { theme: 'dark', lock: { salt: 'F', check: 'c' }, vault: 'x', keys: {} }, { fp: 'F' }).k, 'F', 'settings: the lock their vault is sealed under');
+  assert.equal(prop('settings', 'settings', { theme: 'dark' }).k, '', 'settings without a lock');
+  assert.equal(R.proposal({ pid: 'pid-s', kind: 'settings', by: OLD_PAGE, at: T, fp: '', data: { theme: 'dark' } }).id, 'settings', 'the settings and the projects take their kind as their id');
+  assert.equal(R.proposal({ pid: 'pid-p', kind: 'projects', by: OLD_PAGE, at: T, fp: '', data: [] }).id, 'projects');
+});
+
+test('proposal: a del has no data and is keyed by its id: sha is the id, size 0', () => {
+  const d = delOf('chat-1', { fp: 'F' });
+  assert.deepEqual(d, { pid: 'pid-del-chat-1', kind: 'del', id: 'chat-1', by: OLD_PAGE, at: T, k: '', sha: 'chat-1', size: 0 });
+  assert.throws(() => R.proposal({ pid: 'x', kind: 'blob', id: 'x', data: 1 }), { name: 'TypeError', message: /chat, del, settings or projects/ }, 'only the four kinds');
+});
+
+test('addProposal: a new upload is added, to the list it is handed, so a batch that sends one chat twice keeps it once', () => {
+  const idx = index({ chats: { 'chat-1': T - 10 } }), heads = headsOf({ chats: { 'chat-1': headOn(T - 10, chat('chat-1')) } }), list = [];
+  const p = prop('chat', 'chat-1', chat('chat-1', 'new'));
+  assert.equal(R.addProposal(idx, heads, list, p, 256 * MB), 'added');
+  assert.deepEqual(list, [p]);
+  assert.equal(R.addProposal(idx, heads, list, prop('chat', 'chat-1', chat('chat-1', 'new'), { pid: 'pid-again' }), 256 * MB), 'known');
+  assert.deepEqual(list, [p]);
+  assert.equal(R.addProposal(idx, heads, list, prop('chat', 'chat-new', chat('chat-new'))), 'added', 'without a limit');
+  assert.equal(R.addProposal(index(), null, [], prop('chat', 'chat-2', chat('chat-2')), MB), 'added', 'without heads: no record known');
+  assert.deepEqual(idx, index({ chats: { 'chat-1': T - 10 } }), 'the index is only read');
+});
+
+test('addProposal: the same kind, id and sha as a waiting proposal is known, whoever sent it and when: nothing written', () => {
+  const c = chat('chat-1', 'from an old page'), list = [prop('chat', 'chat-1', c)], before = copy(list);
+  assert.equal(R.addProposal(index(), null, list, prop('chat', 'chat-1', c, { pid: 'pid-2', by: 'p0:ffffffffffff', at: T + 9 }), MB), 'known');
+  assert.deepEqual(list, before);
+  assert.equal(R.addProposal(index(), null, list, prop('chat', 'chat-2', { ...c, id: 'chat-2' }), MB), 'added', 'another id');
+  const s = { theme: 'dark' }, docs = [prop('settings', 'settings', s)];
+  assert.equal(R.addProposal(index(), null, docs, prop('settings', 'settings', s, { pid: 'pid-s2' }), MB), 'known', 'the settings again');
+  assert.equal(R.addProposal(index(), null, docs, prop('projects', 'projects', s), MB), 'added', 'another kind');
+});
+
+test('addProposal: content whose sha is in the record\'s shas is known: the old page sent back a version the record had', () => {
+  const v1 = chat('chat-1', 'q'), v2 = chat('chat-1', 'q a'), v3 = chat('chat-1', 'q a more'), v4 = chat('chat-1', 'q a more new');
+  const idx = index({ chats: { 'chat-1': T - 10 } }), heads = headsOf({ chats: { 'chat-1': headOn(T - 10, v3, { shas: [sha(v3), sha(v2), sha(v1)] }) } }), list = [];
+  for (const v of [v1, v2, v3]) assert.equal(R.addProposal(idx, heads, list, prop('chat', 'chat-1', v), MB), 'known', JSON.stringify(v.messages));
+  assert.deepEqual(list, []);
+  assert.equal(R.addProposal(idx, heads, list, prop('chat', 'chat-1', v4), MB), 'added');
+  const s1 = { theme: 'dark' }, p1 = [{ id: 'proj-1', name: 'Garden' }];
+  const docs = headsOf({ settings: headOn(T - 20, s1), projects: headOn(T - 30, p1) });
+  assert.equal(R.addProposal(idx, docs, [], prop('settings', 'settings', s1), MB), 'known', 'the settings the record has');
+  assert.equal(R.addProposal(idx, docs, [], prop('projects', 'projects', p1), MB), 'known', 'the projects the record has');
+  assert.equal(R.addProposal(idx, docs, [], prop('settings', 'settings', { theme: 'light' }), MB), 'added');
+  assert.equal(R.addProposal(idx, docs, [], prop('settings', 'settings', p1), MB), 'added', 'the shas of the settings, not of the projects');
+});
+
+test('addProposal: only a live chat\'s shas count; a head of today\'s format has none (3.1)', () => {
+  const v = chat('chat-1'), heads = headsOf({ chats: { 'chat-1': headOn(T - 10, v) } });
+  assert.equal(R.addProposal(index({ deleted: { 'chat-1': T - 5 } }), heads, [], prop('chat', 'chat-1', v), MB), 'added', 'a chat that was deleted: the page that merges decides');
+  assert.equal(R.addProposal(index(), heads, [], prop('chat', 'chat-1', v), MB), 'added', 'a chat the index does not list');
+  const today = headsOf({ chats: { 'chat-1': { rev: T - 10, size: 10, data: v } } });
+  assert.equal(R.addProposal(index({ chats: { 'chat-1': T - 10 } }), today, [], prop('chat', 'chat-1', v), MB), 'added', 'today\'s format: shas []');
+});
+
+test('addProposal: past the limit is full (the route answers 507): nothing is added; known is decided before full', () => {
+  const a = prop('chat', 'chat-a', chat('chat-a', 'x'.repeat(100))), b = prop('chat', 'chat-b', chat('chat-b', 'y'.repeat(50)));
+  const total = a.size + b.size;
+  let list = [a];
+  assert.equal(R.addProposal(index(), null, list, b, total), 'added', 'up to the limit itself');
+  list = [a]; const before = copy(list);
+  assert.equal(R.addProposal(index(), null, list, b, total - 1), 'full', 'one byte over');
+  assert.deepEqual(list, before);
+  assert.equal(R.addProposal(index(), null, list, prop('chat', 'chat-a', a.data, { pid: 'pid-x' }), 0), 'known', 'the same proposal again is known, also at a full list');
+  const v = chat('chat-1'), heads = headsOf({ chats: { 'chat-1': headOn(T - 10, v) } });
+  assert.equal(R.addProposal(index({ chats: { 'chat-1': T - 10 } }), heads, list, prop('chat', 'chat-1', v), 0), 'known', 'a version the record had is known, also at a full list');
+  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size), 'added', 'a del adds no bytes: at the limit it still fits');
+  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size - 1), 'full', 'past the limit (it was lowered) even a del is full');
+});
+
+test('addProposal: a later upload never replaces an earlier one: an older copy sent after a newer one is a proposal of its own', () => {
+  const v2 = chat('chat-1', 'q a'), v4 = chat('chat-1', 'q a more new'), first = prop('chat', 'chat-1', v4);
+  const list = [first], kept = copy(first);
+  assert.equal(R.addProposal(index({ chats: { 'chat-1': T - 10 } }), headsOf({ chats: { 'chat-1': headOn(T - 10, chat('chat-1', 'q')) } }), list, prop('chat', 'chat-1', v2, { pid: 'pid-later' }), MB), 'added');
+  assert.deepEqual(list.map(p => p.pid), [first.pid, 'pid-later'], 'both wait, the earlier first');
+  assert.deepEqual(list[0], kept, 'the earlier one is untouched');
+});
+
+test('addProposal: a del is keyed by its id: the same delete twice is known, two ids are two proposals, and the record\'s shas are not looked at', () => {
+  // heads answers for chat-1 whatever kind is asked, and its shas hold the id: a del must not look there.
+  const list = [], heads = (kind, id) => (id === 'chat-1' ? headOn(T - 10, chat('chat-1'), { shas: ['chat-1'] }) : null), idx = index({ chats: { 'chat-1': T - 10 } });
+  assert.equal(R.addProposal(idx, heads, list, delOf('chat-1'), MB), 'added');
+  assert.equal(R.addProposal(idx, heads, list, delOf('chat-1', { pid: 'pid-again', by: 'p0:ffffffffffff' }), MB), 'known');
+  assert.equal(R.addProposal(idx, heads, list, delOf('chat-2'), MB), 'added');
+  assert.equal(R.addProposal(idx, heads, list, prop('chat', 'chat-1', chat('chat-1', 'new')), MB), 'added', 'a put and a del of one chat are two proposals');
+  assert.deepEqual(list.map(p => [p.kind, p.id]), [['del', 'chat-1'], ['del', 'chat-2'], ['chat', 'chat-1']]);
+});
+
+test('addProposal: an item without its sha or size, or of another kind, is a programming error (build it with proposal())', () => {
+  const c = chat('chat-1');
+  const built = { name: 'TypeError', message: /built by proposal\(\)/ };
+  assert.throws(() => R.addProposal(index(), null, [], { pid: 'x', kind: 'chat', id: 'chat-1', data: c }, MB), built, 'no sha');
+  assert.throws(() => R.addProposal(index(), null, [], { pid: 'x', kind: 'chat', id: 'chat-1', sha: sha(c), data: c }, MB), built, 'no size');
+  assert.throws(() => R.addProposal(index(), null, [], { ...prop('chat', 'chat-1', c), kind: 'blob' }, MB), built, 'another kind');
+});
+
+test('contentProposals: the proposals that carry data, which a lock change waits for: every kind but del', () => {
+  assert.equal(R.contentProposals([]), 0);
+  assert.equal(R.contentProposals(undefined), 0);
+  assert.equal(R.contentProposals([delOf('chat-1'), delOf('chat-2')]), 0, 'deletes hold nothing plain or sealed');
+  assert.equal(R.contentProposals([prop('chat', 'chat-1', chat('chat-1')), delOf('chat-1'), prop('settings', 'settings', {}), prop('projects', 'projects', [])]), 3);
+});
+
+// ---- repairPlan (3.2) ---------------------------------------------------------------------------------------------
+
+// What the first request of an account finds on disk: the revision of each chat file (null when it cannot be read),
+// and of the settings and the projects (0 when there are none); trash: the names in trash/.
+const onDisk = (chats, o = {}) => ({ chats, settings: 0, projects: 0, ...o });
+const moved = (id, rev, o = {}) => ({ name: `${id}@${rev}`, id, rev, at: T, by: 'repair', ...o });
+
+test('repairPlan: an index that matches the files needs nothing: the same index, no moves, no log, only the floor; the index handed in is left as it was', () => {
+  const idx = index({ rev: T - 5, chats: { 'chat-a': T - 10, 'chat-b': T - 5 }, deleted: { 'chat-c': T - 20 }, p0: 'open', oldSeen: T - 99 }), before = copy(idx);
+  const r = R.repairPlan(idx, onDisk({ 'chat-a': T - 10, 'chat-b': T - 5 }), ['chat-c@' + (T - 30)], T);
+  assert.deepEqual(r, { idx: { ...before, rev: T }, moves: [], log: [] });
+  assert.deepEqual(idx, before);
+});
+
+test('repairPlan row 1: a chat file whose id the index does not list is listed with its revision', () => {
+  const r = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 10, 'chat-b': T - 7 }), [], T);
+  assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T - 7 }); assert.deepEqual(r.idx.deleted, {});
+  assert.deepEqual(r.moves, []); assert.deepEqual(r.log, [`listed chat-b at ${T - 7}`]);
+});
+
+test('repairPlan row 2: a file newer than its tombstone is live again and the tombstone goes (a put after a delete whose index write did not happen)', () => {
+  const r = R.repairPlan(index({ rev: T - 20, deleted: { 'chat-a': T - 20 } }), onDisk({ 'chat-a': T - 10 }), [], T);
+  assert.deepEqual([r.idx.chats, r.idx.deleted, r.moves], [{ 'chat-a': T - 10 }, {}, []]);
+  assert.deepEqual(r.log, [`restored chat-a at ${T - 10}, after its delete at ${T - 20}`]);
+  const both = R.repairPlan(index({ rev: T - 20, chats: { 'chat-a': T - 30 }, deleted: { 'chat-a': T - 20 } }), onDisk({ 'chat-a': T - 10 }), [], T);
+  assert.deepEqual([both.idx.chats, both.idx.deleted], [{ 'chat-a': T - 10 }, {}], 'also when the index lists it as well');
+});
+
+test('repairPlan row 3: a file not newer than its tombstone goes to the trash as <id>@<its rev>; the tombstone stays (a delete whose move did not happen)', () => {
+  for (const file of [T - 20, T - 10]) {
+    const r = R.repairPlan(index({ rev: T - 10, deleted: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': file }), [], T);
+    assert.deepEqual(r.moves, [moved('chat-a', file)], String(file));
+    assert.deepEqual([r.idx.chats, r.idx.deleted], [{}, { 'chat-a': T - 10 }]);
+    assert.deepEqual(r.log, [`trashed chat-a@${file}, deleted at ${T - 10}`]);
+  }
+  const listed = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 20 }, deleted: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 20 }), [], T);
+  assert.deepEqual([listed.idx.chats, listed.idx.deleted, listed.moves], [{}, { 'chat-a': T - 10 }, [moved('chat-a', T - 20)]], 'also when the index lists it as well');
+  const had = R.repairPlan(index({ rev: T - 10, deleted: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 20 }), [`chat-a@${T - 20}.json`], T);
+  assert.deepEqual(had.moves, [moved('chat-a', T - 20, { drop: true })], 'the trash has that version already: the file goes, the entry (and who deleted it) stays');
+  assert.deepEqual(had.log, [`trashed chat-a@${T - 20}, deleted at ${T - 10} (the trash had it)`]);
+});
+
+test('repairPlan row 4: a listed chat whose file has another revision is listed with the file\'s revision (an index write that did not happen)', () => {
+  const r = R.repairPlan(index({ rev: T - 30, chats: { 'chat-a': T - 30, 'chat-b': T - 5 } }), onDisk({ 'chat-a': T - 10, 'chat-b': T - 8 }), [], T);
+  assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T - 8 }, 'newer or older: the file says what is there');
+  assert.deepEqual(r.moves, []);
+  assert.deepEqual(r.log, [`moved chat-a from ${T - 30} to ${T - 10}`, `moved chat-b from ${T - 5} to ${T - 8}`]);
+});
+
+test('repairPlan row 5: a listed chat without its file, found in the trash as <id>@<listed rev>, is deleted with a tombstone of the next revision above the floor', () => {
+  const r = R.repairPlan(index({ rev: T - 5, chats: { 'chat-a': T - 10, 'chat-b': T - 5 } }), onDisk({ 'chat-b': T - 5 }), [`chat-a@${T - 10}`], T);
+  assert.deepEqual([r.idx.chats, r.idx.deleted, r.idx.rev], [{ 'chat-b': T - 5 }, { 'chat-a': T + 1 }, T + 1], 'the floor is the clock (T); the tombstone comes after it');
+  assert.deepEqual(r.moves, []);
+  assert.deepEqual(r.log, [`deleted chat-a at ${T + 1}, its file is in the trash as chat-a@${T - 10}`]);
+  const json = R.repairPlan(index({ chats: { 'chat-a': T - 10 } }), onDisk({}), [`chat-a@${T - 10}.json`], T);
+  assert.deepEqual(json.idx.deleted, { 'chat-a': T + 1 }, 'a trash name with its .json');
+  const other = R.repairPlan(index({ chats: { 'chat-a': T - 10 } }), onDisk({}), [`chat-a@${T - 30}`], T);
+  assert.deepEqual([other.idx.chats, other.idx.deleted, other.log], [{}, {}, ['lost chat-a']], 'another version in the trash is not this one');
+});
+
+test('repairPlan row 6: a listed chat with no file and nothing in the trash leaves the list with no tombstone, logged as lost <id>', () => {
+  const r = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10, 'chat-b': T - 20 } }), onDisk({ 'chat-b': T - 20 }), [], T);
+  assert.deepEqual([r.idx.chats, r.idx.deleted, r.moves, r.log], [{ 'chat-b': T - 20 }, {}, [], ['lost chat-a']]);
+  const older = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10 }, deleted: { 'chat-a': T - 40 } }), onDisk({}), [], T);
+  assert.deepEqual([older.idx.chats, older.idx.deleted, older.log], [{}, { 'chat-a': T - 40 }, ['lost chat-a']], 'a tombstone older than the listing stays as it was: none is written');
+  const newer = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 40 }, deleted: { 'chat-a': T - 10 } }), onDisk({}), [], T);
+  assert.deepEqual([newer.idx.chats, newer.idx.deleted, newer.log], [{}, { 'chat-a': T - 10 }, [`unlisted chat-a, deleted at ${T - 10}`]], 'listed and deleted later: the delete stands and nothing is lost');
+});
+
+test('repairPlan: the floor: idx.rev ends at least every revision in chats, deleted, settings and projects, and now; the revisions of a lost chat count too', () => {
+  const cases = [
+    ['the clock', index({ rev: T - 100, chats: { 'chat-a': T - 50 } }), onDisk({ 'chat-a': T - 50 }), T],
+    ['a chat', index({ rev: T - 100, chats: { 'chat-a': T + 3 } }), onDisk({ 'chat-a': T + 3 }), T + 3],
+    ['a chat only on disk', index({ rev: T - 100 }), onDisk({ 'chat-a': T + 4 }), T + 4],
+    ['a tombstone', index({ rev: T - 100, deleted: { 'chat-a': T + 5 } }), onDisk({}), T + 5],
+    ['the settings', index({ rev: T - 100 }), onDisk({}, { settings: T + 6 }), T + 6],
+    ['the projects', index({ rev: T - 100 }), onDisk({}, { projects: T + 7 }), T + 7],
+    ['the index\'s own counter', index({ rev: T + 8 }), onDisk({}), T + 8],
+    ['a lost chat: a page may hold its revision as a cursor', index({ rev: T - 100, chats: { 'chat-a': T + 9 } }), onDisk({}), T + 9],
+    ['an index of today, without rev', { chats: { 'chat-a': T - 50 }, deleted: { 'chat-b': T + 2 } }, onDisk({ 'chat-a': T - 50 }), T + 2],
+  ];
+  for (const [what, idx, files, want] of cases) assert.equal(R.repairPlan(idx, files, [], T).idx.rev, want, what);
+  const r = R.repairPlan(index({ rev: T - 100, chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-b': T + 7 }), [`chat-a@${T - 10}`], T);
+  assert.deepEqual([r.idx.deleted, r.idx.rev], [{ 'chat-a': T + 8 }, T + 8], 'a tombstone it writes comes after every revision on disk');
+  const two = R.repairPlan(index({ rev: T - 100, chats: { 'chat-a': T - 10, 'chat-b': T - 20 } }), onDisk({}), [`chat-a@${T - 10}`, `chat-b@${T - 20}`], T);
+  assert.deepEqual(two.idx.deleted, { 'chat-a': T + 1, 'chat-b': T + 2 }, 'each its own revision');
+});
+
+test('repairPlan: what a crash left, all at once: never a tombstone for a missing file (the 9.3 folder)', () => {
+  // The folder of sync-v1's repair test: index writes that did not happen, a delete half done, a file that is gone.
+  const idx = { chats: { 'chat-ok': 100, 'chat-after-delete': 300, 'chat-deleted-late': 150, 'chat-moved': 130, 'chat-lost': 160, 'chat-trashed': 170 }, deleted: { 'chat-after-delete': 200, 'chat-deleted-late': 250 } };
+  const files = onDisk({ 'chat-ok': 100, 'chat-after-delete': 300, 'chat-deleted-late': 150, 'chat-unlisted': 120, 'chat-moved': 140 });
+  const before = copy(idx), r = R.repairPlan(idx, files, ['chat-trashed@170.json'], T);
+  assert.deepEqual(idx, before, 'the index handed in is left as it was');
+  assert.deepEqual(r.idx, { rev: T + 1, chats: { 'chat-after-delete': 300, 'chat-moved': 140, 'chat-ok': 100, 'chat-unlisted': 120 }, deleted: { 'chat-deleted-late': 250, 'chat-trashed': T + 1 } });
+  assert.deepEqual(r.moves, [{ name: 'chat-deleted-late@150', id: 'chat-deleted-late', rev: 150, at: T, by: 'repair' }]);
+  assert.deepEqual(r.log, [
+    'restored chat-after-delete at 300, after its delete at 200',
+    'trashed chat-deleted-late@150, deleted at 250',
+    'lost chat-lost',
+    'moved chat-moved from 130 to 140',
+    `deleted chat-trashed at ${T + 1}, its file is in the trash as chat-trashed@170`,
+    'listed chat-unlisted at 120',
+  ], 'one line per repair, by id');
+  assert.ok(!('chat-lost' in r.idx.deleted), 'a missing file is no delete');
+});
+
+test('repairPlan: a file whose revision cannot be read is left alone: not listed, not moved, not dropped from the list', () => {
+  const r = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10 }, deleted: { 'chat-c': T - 5 } }), onDisk({ 'chat-a': null, 'chat-b': NaN, 'chat-c': undefined }), [], T);
+  assert.deepEqual([r.idx.chats, r.idx.deleted, r.moves], [{ 'chat-a': T - 10 }, { 'chat-c': T - 5 }, []]);
+  assert.deepEqual(r.log, ['unreadable chat-a', 'unreadable chat-b', 'unreadable chat-c']);
+});
+
+test('repairPlan: an index of today, or none, is read as far as it goes; the fields it does not repair stay', () => {
+  const none = R.repairPlan(null, onDisk({ 'chat-a': T - 10 }), [], T);
+  assert.deepEqual(none.idx, { rev: T, chats: { 'chat-a': T - 10 }, deleted: {} }, 'no index: every file is listed');
+  const today = R.repairPlan({ chats: { 'chat-a': T - 10 } }, onDisk({ 'chat-a': T - 10 }), [], T);
+  assert.deepEqual(today.idx, { rev: T, chats: { 'chat-a': T - 10 }, deleted: {} });
+  const kept = R.repairPlan(index({ rev: T - 10, p0: 'closed', oldSeen: T - 3, v2: false }), onDisk({}), [], T);
+  assert.deepEqual(kept.idx, index({ rev: T, p0: 'closed', oldSeen: T - 3, v2: false }));
+  assert.deepEqual(R.repairPlan(index(), { chats: { 'chat-a': T - 10 } }, undefined, T).idx.chats, { 'chat-a': T - 10 }, 'settings, projects and trash may be left out');
 });
