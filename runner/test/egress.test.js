@@ -11,6 +11,18 @@ const { spawn } = require('child_process');
 const { parseRule, matcher, privateIp, publicLookup, createProxy, target, REGISTRIES } = require('../egress');
 
 const listen = server => new Promise(r => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+// After the test: stops the proxy it started, waits until it has ended, and only then removes its folder. A proxy that
+// still runs writes into the folder while it is removed (ENOTEMPTY under load), and one left running keeps this file from
+// ending.
+function cleanUp(t, p, dir) {
+  t.after(async () => {
+    if (p.exitCode === null && p.signalCode === null) {
+      const ended = new Promise(r => p.once('exit', r));
+      p.kill(); await Promise.race([ended, new Promise(r => setTimeout(r, 5000))]);
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+}
 // Sends raw bytes to the proxy and returns everything that comes back until the other side closes (or `until` matches).
 function raw(port, text, until) {
   return new Promise((resolve, reject) => {
@@ -133,13 +145,12 @@ test('a host that answers with a status Node cannot pass on gets the sandbox a 5
 // The runner waits for this after it changed the list of a sandbox, so that the next command already gets the new list.
 test('the proxy says which list of hosts it has taken over, when it opens up for a sandbox and when the list changes', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-egress-')), box = path.join(dir, 'sbx-0123456789abcdef');
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const policy = text => { fs.writeFileSync(path.join(box, 'policy.tmp'), text); fs.renameSync(path.join(box, 'policy.tmp'), path.join(box, 'policy.json')); };
   const read = () => { try { return fs.readFileSync(path.join(box, 'applied'), 'utf8'); } catch { return null; } };
   const applied = async want => { for (let i = 0; i < 60 && read() !== want; i++) await new Promise(r => setTimeout(r, 50)); return read(); };
   fs.mkdirSync(box); policy('{"hosts":["example.com"]}');
   const p = spawn(process.execPath, [path.join(__dirname, '..', 'egress.js')], { env: { PATH: process.env.PATH, EGRESS_DIR: dir } });
-  t.after(() => p.kill());
+  cleanUp(t, p, dir);
   assert.strictEqual(await applied('{"hosts":["example.com"]}'), '{"hosts":["example.com"]}');
   assert.ok(fs.existsSync(path.join(box, 'proxy.sock')), 'its socket is open by then');
   policy('{"hosts":["example.com","example.org"]}');
@@ -148,12 +159,11 @@ test('the proxy says which list of hosts it has taken over, when it opens up for
 
 test('an error that nothing caught does not end the proxy process', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-egress-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   // Loaded before egress.js: once it runs, something throws where nobody catches it.
   fs.writeFileSync(path.join(dir, 'throw.js'), "setTimeout(() => { throw new Error('a stray error'); }, 300);");
   const p = spawn(process.execPath, ['-r', path.join(dir, 'throw.js'), path.join(__dirname, '..', 'egress.js')], { env: { PATH: process.env.PATH, EGRESS_DIR: dir } });
+  cleanUp(t, p, dir);
   let err = ''; p.stderr.on('data', d => { err += d; });
-  t.after(() => p.kill());
   const ended = await new Promise(resolve => { p.on('exit', code => resolve(`it ended with ${code}`)); setTimeout(() => resolve('still running'), 1500); });
   assert.strictEqual(ended, 'still running');
   assert.match(err, /error: Error: a stray error/);
