@@ -6,7 +6,7 @@ import { S } from '../core/settings.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { endBlocks } from '../files/fences.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { openSettingsAt } from '../ui/settings-pages.js';
+import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { afterPaint } from '../ui/settings.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { sectionHead, setStatus, settingList, settingRow, switchEl } from '../ui/controls.js';
@@ -120,6 +120,7 @@ export function memoryAfter(chat, msg) {
   const { added, dropped, undo } = change(add, drop, chat.id), st = { t: 'route', label: '', reason: '', done: true };
   describe(st, added, dropped); msg.steps.push(st); UNDO.set(st, undo);
   saveSettings(); toast(added.length ? 'Saved to memory' : 'Removed from memory');
+  refreshPart(memorySettings.box, 'news');           // Settings › Personalization, when it is open, shows the list as it is now
 }
 
 /* ---- under the reply: Remember, Dismiss and Undo ---- */
@@ -199,7 +200,7 @@ setRoutePart(st => st.offer ? { body: offerBody(st), asks: true } : UNDO.has(st)
 export function openMemoryMenu() { openSettingsAt(memorySettings.box); }
 export const memoryCommand = { name: 'memory', note: 'what Sleutel remembers about you', run: () => openMemoryMenu() };
 // What this feature has in Settings: a box filled by fillMemory, under the heading Memory. + Add stands in that head.
-export const memorySettings = { box: 'setMemory', holds: ['memOn', 'memAdd', 'memForget', 'memStatus'], fill: fillMemory };
+export const memorySettings = { box: 'setMemory', holds: ['memOn', 'memAdd', 'memForget', 'memStatus', /^mem(Edit|Delete)-/], fill: fillMemory };
 const MEMORY_ON = { label: 'Remember things about me', el: { id: 'memOn' }, get: () => !!S.memory.on, set: v => { S.memory.on = v; } };
 const EMPTY = 'Nothing remembered yet. Tell Sleutel something about yourself, say “remember that…” in a chat, or add it here.';
 const count = n => n === 1 ? '1 memory' : `${n} memories`;
@@ -209,6 +210,11 @@ let said = null, watching = false;
 const tell = (kind, text) => { said = { kind, text }; };
 const paintSaid = () => { const line = $('memStatus'); if (line && said) setStatus(line, said.kind, said.text); };
 const byId = id => S.memory.items.find(x => x.id === id) || null;
+// A fact can go while the list still shows it (a reply forgot it, another device deleted it, and the focus was in the
+// search, which the list waits for): its buttons then say that it is gone, not where it went.
+const GONE = 'This memory was deleted meanwhile.';
+// A fact as the buttons of its row name it: cut short when it is long.
+const shortFact = t => t.length > 60 ? t.slice(0, 59).trimEnd() + '…' : t;
 
 export function fillMemory(box) {
   if (!watching && $('settings')) { watching = true; $('settings').addEventListener('close', () => { said = null; }); }
@@ -221,8 +227,14 @@ export function fillMemory(box) {
   if (!$('memAdd')) sectionHead(box, { action: { label: '+ Add', ariaLabel: 'Add a memory', id: 'memAdd', run: () => editMemory(null) } });
   box.appendChild(settingRow({ name: 'Remember things about me and use them in my chats', desc: 'Not in private chats. Turning it off keeps what is remembered; delete it below.',
     control: switchEl({ id: 'memOn', checked: S.memory.on, onChange: v => saveSetting(MEMORY_ON, v) }) }).row);
-  const rows = items.slice().reverse().map(x => ({ key: x.id, name: x.text, detail: dayOf(x.at), data: { home: 'memAdd' },
-    actions: [{ label: 'Edit', run: () => editMemory(x.id) }, { label: 'Delete', run: () => deleteOne(x.id, box) }] }));
+  // The buttons of a row say which fact they act on, for a screen reader and for voice control, as the other lists of
+  // Settings do. Their ids, by the id of the fact, let the editor give the focus back to Edit once its fact has changed.
+  const rows = items.slice().reverse().map(x => {
+    const what = shortFact(x.text);
+    return { key: x.id, name: x.text, detail: dayOf(x.at), data: { home: 'memAdd' },
+      actions: [{ label: 'Edit', ariaLabel: `Edit ${what}`, id: 'memEdit-' + x.id, run: () => editMemory(x.id) },
+        { label: 'Delete', ariaLabel: `Delete ${what}`, id: 'memDelete-' + x.id, run: () => deleteOne(x.id, box) }] };
+  });
   const list = settingList({ id: 'setMemory', columns: ['Remembered'], rows, empty: EMPTY, search: 'Search memory' });
   list.querySelectorAll('.pn-row').forEach(r => r.classList.add('mem-row'));
   const line = el('p', 'key-status mem-status'); line.id = 'memStatus'; line.setAttribute('role', 'status');
@@ -233,7 +245,7 @@ export function fillMemory(box) {
 }
 function editMemory(id) {
   const x = id ? byId(id) : null;
-  if (id && !x) { tell('warn', 'That memory was deleted on another device.'); if (memBox()) drawAgain(memBox(), fillMemory, null, () => $('memAdd')); return; }
+  if (id && !x) { tell('warn', GONE); if (memBox()) drawAgain(memBox(), fillMemory, null, () => $('memAdd')); return; }
   openEditor({ title: x ? 'Edit memory' : 'Add to memory', saveLabel: 'Save', values: x ? { text: x.text } : {},
     fields: [{ id: 'text', label: 'What Sleutel should remember', type: 'textarea', placeholder: 'For example: Iven runs servers with Pterodactyl and Cloudflare.' }],
     onDelete: x ? async () => {
@@ -263,7 +275,7 @@ async function deleteOne(id, box) {
   const x = byId(id);
   if (x && !await confirmDialog('Delete this memory?', x.text, 'Delete', { danger: true })) return;
   const at = placeIn(box, id);
-  if (x) { drop(id); toast('Forgotten'); tell('ok', 'Forgotten'); } else tell('warn', 'That memory was deleted on another device.');
+  if (x) { drop(id); toast('Forgotten'); tell('ok', 'Forgotten'); } else tell('warn', GONE);
   await drawAgain(box, fillMemory, at, () => $('memAdd'));
 }
 async function forgetAll(box) {

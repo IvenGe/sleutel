@@ -671,11 +671,11 @@ test('news from another device leaves the focus on the control that has it, also
     await page.focus('#setSave');
     await page.waitForFunction(() => [...document.querySelectorAll('#setVoice select')].some(s => s.value === '1.3'), null, { timeout: 3000 }).catch(() => {});
     assert.equal(await speed.inputValue(), '1.3');
-    // Personalization: the focus on Delete of a memory
+    // Personalization: the focus on Delete of a memory, which says the fact it is for
     await openPage('personal');
     await page.locator('#setMemory .mem-row', { hasText: 'Lives in Ghent' }).getByRole('button', { name: 'Delete' }).focus();
     await news();
-    assert.equal(await onto(), 'Delete · Lives in Ghent');
+    assert.equal(await onto(), 'Delete Lives in Ghent · Lives in Ghent');
     // Modes › Multi-agent: the focus on + Add agent, while B removes the third agent and adds another. The list shows it
     // once the focus is on the model of the first agent, which keeps it.
     await openPage('modes');

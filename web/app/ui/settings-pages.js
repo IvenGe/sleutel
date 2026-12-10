@@ -366,8 +366,9 @@ function flash(n) {
   flashing.set(n, setTimeout(() => n.classList.remove('is-flash'), 1200));
 }
 // Fills the page again if Settings shows the page that holds this part: what a feature calls after a change that its
-// part shows (an environment saved, a task run).
-export function refreshPart(id) { return dlg().open && pageWith(id) === setTab ? refreshTab() : Promise.resolve(); }
+// part shows (an environment saved, a task run). how is refreshTab's skipFocused: 'news' for a change that came from
+// elsewhere while the page is shown (a reply that remembered something), so that the focus stays where it is.
+export function refreshPart(id, how) { return dlg().open && pageWith(id) === setTab ? refreshTab(how) : Promise.resolve(); }
 // Shows what the settings hold now on the page that is open: after Undo, after a change made elsewhere, and when another
 // device's settings arrived, which also ends the offer to undo. same: the settings came back from the server as they
 // were here (this device's own, on the pull after its push), and the offer to undo stays: the box with the focus is then

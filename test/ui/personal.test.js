@@ -254,6 +254,61 @@ test('Forget everything says how many and asks', async () => {
   assert.equal(await status(), '');
 });
 
+// A screen reader that goes through the list with Tab, and voice control ("click Edit"), need more than a row of buttons
+// all called Edit and Delete: each says the fact it is for (a long one cut short), as the other lists of Settings do.
+test('the buttons of a memory say which fact they are for, also after Delete and Edit', async () => {
+  const long = 'The user is writing a long book about the history of the bicycle in the Netherlands.';
+  await setMemory(['The user keeps bees.', 'The user grows tulips.', long]);
+  await openPage('personal');
+  const names = () => page.evaluate(() => [...document.querySelectorAll('#setMemory .mem-row')]
+    .map(r => [...r.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent)));
+  const said = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.textContent);
+  assert.deepEqual(await names(), [
+    ['Edit The user is writing a long book about the history of the bi…', 'Delete The user is writing a long book about the history of the bi…'],
+    ['Edit The user grows tulips.', 'Delete The user grows tulips.'],
+    ['Edit The user keeps bees.', 'Delete The user keeps bees.']]);
+  // The buttons still show the words Edit and Delete.
+  assert.deepEqual(await memRow('tulips').locator('button').allInnerTexts(), ['Edit', 'Delete']);
+  // Delete with the keyboard: the focus goes to the row that takes its place, whose buttons name their own fact.
+  await memRow('tulips').getByRole('button', { name: 'Delete The user grows tulips.', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await question();
+  await page.click('#cfYes');
+  await toast(/^Forgotten$/);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.closest('#setMemory .mem-row'));
+  assert.equal(await said(), 'Edit The user keeps bees.');
+  // Edit: once the fact has changed, the focus is back on its Edit, which says the new fact.
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#editor[open]');
+  await page.fill('#editor textarea', 'The user keeps bees and wasps.');
+  await page.click('#edSave');
+  await page.waitForFunction(() => !document.getElementById('editor').open);
+  await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Edit The user keeps bees and wasps.', null, { timeout: 5000 });
+  assert.equal(await said(), 'Edit The user keeps bees and wasps.');
+});
+
+// The list on the screen can be behind what is remembered: a reply or another device took a fact away while the focus
+// was in the search, which the list waits for. Its Edit and Delete then say that the fact is gone, not where it went.
+test('Edit and Delete of a fact that went meanwhile say so, and the list is drawn anew', async () => {
+  await setMemory(['The user keeps bees.', 'The user grows tulips.']);
+  await openPage('personal');
+  // The fact goes in the moment its button is pressed, before the list could be drawn anew.
+  const goneThenPress = (text, verb) => ui.sl(([text, verb]) => {
+    const S = window.__sl.S, row = [...document.querySelectorAll('#setMemory .mem-row')].find(r => r.textContent.includes(text));
+    S.memory.items = S.memory.items.filter(x => x.text !== text); window.__sl.saveSettings();
+    [...row.querySelectorAll('button')].find(b => b.textContent === verb).click();
+  }, [text, verb]);
+  await goneThenPress('The user grows tulips.', 'Edit');
+  await statusSays('This memory was deleted meanwhile.');
+  assert.equal(await page.evaluate(() => document.getElementById('editor').open), false, 'no editor opens');
+  assert.deepEqual((await memRows()).map(r => r[0]), ['The user keeps bees.']);
+  await goneThenPress('The user keeps bees.', 'Delete');
+  await statusSays('This memory was deleted meanwhile.');
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+  await page.locator('#setMemory .list-empty').waitFor();
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'memAdd');
+});
+
 /* ---------------- what a reply remembers ---------------- */
 
 // The steps under the last reply that are about memory: the name of the row and the line after it, and, when it has
@@ -389,6 +444,35 @@ test('a long list to remember and a loose line to forget wait for a press of a b
   await toast(/^Removed from memory$/);
   assert.deepEqual(await memory(), facts.slice(0, 2));
   assert.deepEqual((await memSteps()).map(s => [s.label, s.sub]), [['Forgot 1 thing', 'The user has a dog']]);
+});
+
+// A reply that ends while Settings › Personalization is open (it was opened while the reply came) changes the Memory part
+// at once, as a change made on the page does: not only after the next sync, which a browser without an account never
+// has. The focus stays on the control that had it.
+test('what a reply remembers or forgets while Settings is open shows in its Memory part at once', async () => {
+  await setMemory(['The user lives in Ghent']);
+  await page.click('#newChat');
+  await ui.say('slow: Noted, one two three four five six seven eight nine ten.\n\n```memory\n- The user likes green tea\n```');
+  await openPage('personal');
+  await page.focus('#memOn');
+  assert.deepEqual(await memory(), ['The user lives in Ghent'], 'the reply is still coming');
+  await page.waitForFunction(() => window.__sl.S.memory.items.length === 2, null, { timeout: 20000 });
+  await page.waitForFunction(() => document.getElementById('ss-setMemory').textContent === 'Memory (2)', null, { timeout: 2000 });
+  assert.deepEqual((await memRows()).map(r => r[0]), ['The user likes green tea', 'The user lives in Ghent']);
+  assert.equal(lines(await page.locator('#setMemory [data-row=memForget]').innerText()), 'Forget everything | Deletes all 2 memories, on every device. | Forget everything');
+  assert.equal(await focused(), 'memOn');
+  await ui.reply(/ten\./);
+  await closeSettings();
+  // A forget block the same way: the row of the fact goes.
+  await ui.say('slow: Alright, one two three four five six seven eight nine ten.\n\n```forget\n- The user lives in Ghent\n```');
+  await openPage('personal');
+  await page.focus('#memOn');
+  assert.equal((await memory()).length, 2, 'the reply is still coming');
+  await page.waitForFunction(() => window.__sl.S.memory.items.length === 1, null, { timeout: 20000 });
+  await page.waitForFunction(() => document.getElementById('ss-setMemory').textContent === 'Memory (1)', null, { timeout: 2000 });
+  assert.deepEqual((await memRows()).map(r => r[0]), ['The user likes green tea']);
+  assert.equal(await focused(), 'memOn');
+  await ui.reply(/ten\./);
 });
 
 /* ---------------- Voice and the microphone ---------------- */
