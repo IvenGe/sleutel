@@ -573,4 +573,22 @@ test('on a touch screen the links of the index of a page are 40px high, as the o
   } finally { await phone.close(); }
 });
 
+test('on a touch screen the folds of every page are 40px high, as the other touch targets of Settings', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    // Each page in turn, as the list of pages names them; a fold that is out of sight (in a part that is closed) is left out.
+    await phone.sl(() => window.__sl.openSettingsTab('general'));
+    const tabs = await p.$$eval('#setTabs .set-tab', l => l.map(b => b.id.replace(/^tab-/, '')));
+    const folds = [];
+    for (const tab of tabs) {
+      await phone.sl(t => window.__sl.openSettingsTab(t), tab);
+      folds.push(...await p.$$eval('#settings .set-more > summary', (l, t) => l.filter(s => s.getClientRects().length > 0).map(s => [t, s.textContent, Math.round(s.getBoundingClientRect().height)]), tab));
+    }
+    // Voice, Models & keys, Security and Account have one at least (the Computer has its own test: computer-page.test.js).
+    assert.deepEqual(['voice', 'models', 'security', 'account'].filter(t => !folds.some(([at]) => at === t)), []);
+    assert.deepEqual(folds.filter(([, , h]) => h < 40), []);
+    await closeSettings(p);
+  } finally { await phone.close(); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

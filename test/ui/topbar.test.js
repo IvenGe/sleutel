@@ -184,6 +184,20 @@ test('Archive and Delete from the title give the focus to the message box', asyn
   assert.notEqual(await focused(p), 'input');
 });
 
+test('on a touch screen the title and the Canvas button are as large as the button of the sidebar, 40px', async () => {
+  const touch = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await touch.sl(() => window.__sl.newChat());
+    await touch.say('say: A script.\n\n```python\nprint(1)\n```'); await touch.reply(/A script/);
+    // the canvas, opened from the code and closed again, leaves its button in the top bar
+    await p.locator('.msg-assistant').last().locator('.code-head button', { hasText: 'Canvas' }).tap();
+    await p.locator('#canvas [data-key=close]').tap();
+    const size = () => p.$$eval('#openSide, #topTitleBtn, #canvasBtn', l => l.map(b => { const r = b.getBoundingClientRect(); return [b.id, r.width >= 40, Math.round(r.height)]; }));
+    assert.deepEqual(await size(), [['openSide', true, 40], ['topTitleBtn', true, 40], ['canvasBtn', true, 40]]);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
