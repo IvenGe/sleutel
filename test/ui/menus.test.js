@@ -527,8 +527,10 @@ test('a pill opens the menu of its + menu line, and its cross turns it off', asy
     assert.deepEqual(await state(), { expanded: ['attach'], focus: 'Work plan' });
     await closeAll();
 
+    // Save tokens is on with no local model to answer first: its menu keeps the switch, to switch it off.
     await text('Save tokens').click(); await page.waitForSelector('.menu');
-    assert.deepEqual((await menuLines()).slice(0, 3), ['! Connect a local model in Settings to use this', '{back} Back', '{key} Connect a local model first']);
+    assert.deepEqual((await menuLines()).slice(0, 4), ['! Connect a local model in Settings to use this', '{back} Back',
+      '{leaf} Save tokens · On, but waiting for a local model (on)', '{key} Connect a local model first']);
     await closeAll();
     assert.deepEqual(await text('Research').evaluate(t => [t.tagName, t.hasAttribute('aria-haspopup')]), ['SPAN', false]);
 

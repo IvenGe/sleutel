@@ -103,6 +103,51 @@ test('Esc and Cancel close the box, and another chat does not show it', async ()
   assert.equal(await page.locator('#thread > .msg-user').count(), 1);
 });
 
+// When the box goes, the keyboard keeps its place: Esc and Cancel give the focus back to Edit message of the question,
+// and Send gives it to the message box, where it stays while the reply is written.
+test('Esc and Cancel give the focus back to Edit message, and Send to the message box', async () => {
+  await page.click('#newChat');
+  await ui.say('say: Daisies are white.'); await ui.reply(/Daisies are white/);
+  await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  const focused = () => page.evaluate(() => {
+    const a = document.activeElement;
+    if (!a || a === document.body) return 'BODY';
+    return a.id === 'input' ? '#input' : (a.closest('.msg-user') ? 'question: ' : '') + (a.getAttribute('aria-label') || a.textContent.trim());
+  });
+  const open = async () => { await page.keyboard.press('Enter'); await page.waitForSelector('#thread > .edit-box textarea'); };
+  await page.locator('#thread .msg-user').first().getByRole('button', { name: 'Edit message' }).focus();
+  await open(); await page.keyboard.press('Escape');
+  assert.equal(await editBox(), null);
+  assert.equal(await focused(), 'question: Edit message');
+  await open(); await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'Cancel');
+  await page.keyboard.press('Enter');
+  assert.equal(await editBox(), null);
+  assert.equal(await focused(), 'question: Edit message');
+  await open(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type('say: Daisies are yellow.'); await page.keyboard.press('Enter');
+  assert.equal(await focused(), '#input');
+  await ui.reply(/Daisies are yellow/);
+  assert.equal(await focused(), '#input');
+});
+
+// Ctrl+Shift+E, Edit your last message, goes to the box of that question when it is open, with what was typed in it:
+// from the box itself and from the message box.
+test('Ctrl+Shift+E keeps what was typed in the open box of the last question', async () => {
+  await page.click('#newChat');
+  await ui.say('say: Maples turn red.'); await ui.reply(/Maples turn red/);
+  await page.focus('#input'); await page.keyboard.press('Control+Shift+E');
+  await page.waitForSelector('#thread > .edit-box textarea');
+  await page.fill('#thread > .edit-box textarea', 'say: Maples turn orange.');
+  await page.keyboard.press('Control+Shift+E');
+  assert.deepEqual(await editBox(), { text: 'say: Maples turn orange.', focused: true, cursor: [24, 24], at: 0 });
+  await page.focus('#input'); await page.keyboard.press('Control+Shift+E');
+  const box = await editBox();
+  assert.deepEqual([box.text, box.focused, box.at], ['say: Maples turn orange.', true, 0]);
+  assert.equal(await page.locator('#thread > .edit-box').count(), 1);
+  await page.press('#thread > .edit-box textarea', 'Escape');
+  assert.equal(await editBox(), null);
+});
+
 // The requests to a pretend model, and holding one back until a test lets it go (b: the body of the request).
 const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
 async function holdBack(pick, p = page) {

@@ -29,10 +29,14 @@ function savedLine() {
 }
 const noLocal = () => !ready('local') || !modelList('local').length;
 // Its menu: the switches, the models the router may choose from (a menu of its own), and the local model that reads
-// each question first (a pick-one list). Without a local model only the way to connect one.
+// each question first (a pick-one list). Without a local model the way to connect one, and, while it is on all the same
+// (switched on before the local model went, here or on another device), its switch, to switch it off.
 export function openSaveMenu() {
   if (noLocal()) {
-    subMenu([{ label: 'Connect a local model first', icon: I.key(16, 1.8), dialog: true, run: () => openKeyFor('local') }],
+    subMenu([
+      ...S.saveTokens ? [{ label: 'Save tokens', sub: 'On, but waiting for a local model', icon: I.leaf, on: true,
+        run: () => { S.saveTokens = false; S.saveExtreme = false; saveSettings(); renderModes(); openSaveMenu(); } }] : [],
+      { label: 'Connect a local model first', icon: I.key(16, 1.8), dialog: true, run: () => openKeyFor('local') }],
       { note: 'Save tokens needs a model on your own computer, for example through LM Studio or Ollama. It reads each question first and only passes on what it cannot handle.' });
     return;
   }
@@ -79,12 +83,16 @@ const ROUTER = { label: 'Local model that reads each question first', el: { id: 
 const ALLOWED = { label: 'Models the router may choose from', el: { id: 'saveAllowed' }, get: () => (Array.isArray(S.allowed) ? S.allowed.slice() : S.allowed),
   set: v => { S.allowed = v; paintSave(); } };
 const WEB = { label: 'Search the web when needed', el: { id: 'saveWeb' }, get: () => !!S.saveWeb, set: v => { S.saveWeb = !!v; } };
-// Extreme saving and the line of models show what is set now, after a change in another row. (Undo draws the whole
-// part again.)
+// The line of the switch while no local model can answer.
+const waitingLine = () => S.saveTokens ? 'On, but no local model can answer now: every question goes to the model next to the send button.'
+  : 'Off. It works once a local model is connected.';
+// Extreme saving and the line of models show what is set now, after a change in another row; without a local model, the
+// line of the switch says whether it is on. (Undo draws the whole part again.)
 function paintSave() {
-  const ex = document.getElementById('saveExtreme'), d = document.getElementById('saveAllowed-d');
+  const ex = document.getElementById('saveExtreme'), d = document.getElementById('saveAllowed-d'), w = document.getElementById('saveOn-d');
   if (ex) ex.checked = !!S.saveExtreme;
   if (d) d.textContent = allowedNames();
+  if (w && noLocal()) w.textContent = waitingLine();
 }
 // The models the router may choose from, as switches in a menu at the Choose button, which stays open while they are
 // switched. Each switch is saved as a change of Settings.
@@ -94,6 +102,9 @@ function chooseAllowed(btn) {
 function fillSave(box) {
   box.textContent = '';
   if (noLocal()) {
+    // Switched on before the local model went (here or on another device): its switch stays, to switch it off.
+    if (S.saveTokens) box.appendChild(settingRow({ name: 'Save tokens', desc: waitingLine(),
+      control: switchEl({ id: 'saveOn', checked: true, onChange: v => saveSetting(SAVE, { on: v, extreme: v && !!S.saveExtreme }) }) }).row);
     box.appendChild(settingRow({ name: 'Needs a local model', desc: 'It reads each question first and passes on only what it cannot handle.',
       control: { label: 'Connect', id: 'saveConnect', run: () => openKeyFor('local') } }).row);
   } else {
