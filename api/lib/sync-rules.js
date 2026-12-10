@@ -310,28 +310,34 @@ const finite = x => typeof x === 'number' && Number.isFinite(x);
 // What a crash left in an account, put right at its first request after a start. idx: the index as read (one of
 // today's format, or none, is read as far as it goes); files: {chats: {id: rev of chats/<id>.json, or null when the
 // file cannot be read}, settings: rev, projects: rev}; trash: the names in trash/ (with or without .json); now.
-// → {idx: the repaired index (a new object; the one handed in is left as it was), moves, log}. By the table of 3.2,
-// for each id in the files or the index, in id order:
+// → {idx: the repaired index (a new object; the one handed in is left as it was), moves, renumbers, log}. By the
+// table of 3.2, for each id in the files or the index, in id order:
 //   a file, and the index lists it as deleted at d:
-//     file rev > d  → chats[id] = rev, the tombstone goes (a put after a delete whose index write did not happen)
+//     file rev > d  → listed again, the tombstone goes (a put after a delete whose index write did not happen)
 //     file rev <= d → the file moves to trash/<id>@<rev>.json, the tombstone stays (a delete whose move did not
 //                     happen); when the trash has that name already, the move says drop: the file goes, the entry
 //                     (and who deleted it) stays
-//   a file the index does not list → chats[id] = rev
-//   a file whose rev is not chats[id] → chats[id] = rev (an index write that did not happen)
+//   a file the index does not list → listed (a put whose index write did not happen, or that POST /batch's race of
+//                     the versions before left out)
+//   a file whose rev is not chats[id] → listed again (an index write that did not happen)
 //   chats[id] and no file:
 //     a tombstone at least as new → the delete stands: chats[id] goes
 //     trash/<id>@<chats[id]>.json → the delete is finished: deleted[id] = nextRev, chats[id] goes
 //     nothing in the trash → chats[id] goes, no tombstone, log 'lost <id>' (devices that hold it upload it again at
 //                            their start check, 5.4)
 //   a file that cannot be read is left alone: neither listed, moved nor dropped from the list (log 'unreadable <id>')
+// A chat listed (again) takes the next revision above the floor, not its file's: a device that synced after the
+// file was written holds a cursor above the file's revision, and would never get it. Its record takes that revision
+// too (renumbers: [{id, from: the file's rev, rev}], written with renumbered), so the index and the record agree and
+// the next start finds nothing to do.
 // The floor first: idx.rev = max(idx.rev, every revision the index or the files name, settings, projects, now), so a
 // tombstone the repair writes comes after all of them. moves: [{name, id, rev, at: now, by: 'repair', drop?}], the
 // shape of applyDelete's trash: the file chats/<id>.json goes to trash/<name>.json as {at, by, rec}. log: one line
 // per repair.
 function repairPlan(idx, files, trash, now) {
   const src = idx || {}, chats = { ...(src.chats || {}) }, deleted = { ...(src.deleted || {}) };
-  const out = { ...src, chats, deleted }, moves = [], log = [];
+  const out = { ...src, chats, deleted }, moves = [], renumbers = [], log = [];
+  const relist = (id, from) => { const rev = nextRev(out, now); chats[id] = rev; renumbers.push({ id, from, rev }); return rev; };
   const disk = (files && files.chats) || {};
   const inTrash = new Set([...(trash || [])].map(name => String(name).replace(/\.json$/, '')));
   let floor = 0;
@@ -343,14 +349,14 @@ function repairPlan(idx, files, trash, now) {
     if (Object.prototype.hasOwnProperty.call(disk, id)) {
       const rev = disk[id];
       if (!finite(rev)) { log.push('unreadable ' + id); continue; }
-      if (d !== undefined && rev > d) { chats[id] = rev; delete deleted[id]; log.push(`restored ${id} at ${rev}, after its delete at ${d}`); }
+      if (d !== undefined && rev > d) { delete deleted[id]; log.push(`restored ${id} at ${relist(id, rev)}, its file at ${rev}, after its delete at ${d}`); }
       else if (d !== undefined) {
         const name = `${id}@${rev}`, drop = inTrash.has(name);
         delete chats[id];
         moves.push({ name, id, rev, at: now, by: 'repair', ...(drop ? { drop: true } : {}) });
         log.push(`trashed ${name}, deleted at ${d}${drop ? ' (the trash had it)' : ''}`);
-      } else if (listed === undefined) { chats[id] = rev; log.push(`listed ${id} at ${rev}`); }
-      else if (listed !== rev) { chats[id] = rev; log.push(`moved ${id} from ${listed} to ${rev}`); }
+      } else if (listed === undefined) log.push(`listed ${id} at ${relist(id, rev)}, its file at ${rev}`);
+      else if (listed !== rev) log.push(`moved ${id} from ${listed} to ${relist(id, rev)}, its file at ${rev}`);
     } else {
       delete chats[id];
       if (d !== undefined && d >= listed) log.push(`unlisted ${id}, deleted at ${d}`);
@@ -358,10 +364,19 @@ function repairPlan(idx, files, trash, now) {
       else log.push('lost ' + id);
     }
   }
-  return { idx: out, moves, log };
+  return { idx: out, moves, renumbers, log };
+}
+
+// The head of a record that keeps its data and takes revision rev (the repair's renumbers): what the head held stays
+// (who wrote the data, when, under which lock, its shas: the data did not change), and hist starts with the revision
+// it had and its wid, as headOf's does, so a device that holds that revision sees the record grew from it (5.4).
+// head is the head as stored, without data; a head of today's format ({rev} or {rev, size}) gets hist and nothing else.
+function renumbered(head, rev) {
+  const hist = Array.isArray(head.hist) ? head.hist : [];
+  return { ...head, rev, hist: [[head.rev, typeof head.wid === 'string' ? head.wid : ''], ...hist].slice(0, HIST) };
 }
 
 module.exports = {
   HIST, SHAS, OLD_PAGES_MS, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc,
-  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan,
+  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan, renumbered,
 };

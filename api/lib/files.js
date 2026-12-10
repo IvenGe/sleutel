@@ -79,8 +79,20 @@ module.exports = function createFiles({ now, pid }) {
   const size = f => { try { return fs.statSync(f).size; } catch { return 0; } };
   // The head of the record in file f, with its data as text (see headOfText); null when it is not there or is no record.
   const readHead = f => headOfText(readText(f));
+  // Writes the record in file f again, durably, with the head fn(head) gives for the head it holds (every key but
+  // data, as stored: nothing filled in), and its data as the text it is, data last; the data is never parsed. False,
+  // and nothing written, when f is not there or holds no record.
+  function rewriteHead(f, fn) {
+    const text = readText(f), parts = partsOfText(text);
+    if (!parts) return false;
+    const head = { ...fn(parts.head) };
+    delete head.data;
+    const keys = JSON.stringify(head);
+    writeTextDurable(f, (keys === '{}' ? '{' : keys.slice(0, -1) + ',') + '"data":' + text.slice(parts.data.start, parts.data.end) + '}');
+    return true;
+  }
 
-  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead };
+  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, rewriteHead };
 };
 
 // ---- the head of a record, read from its text ----
@@ -163,7 +175,9 @@ function kOfText(t, start) {
   if (k && t[k.start] === '"') data.k = JSON.parse(t.slice(k.start, k.end));
   return kOf(data, '');
 }
-function headOfText(text) {
+// The parts of a record's text: {head: every key but data, parsed, as stored; data: {start, end} of its value}; null
+// for what is no record (no object, no data key, a value that does not end, text after the object).
+function partsOfText(text) {
   if (typeof text !== 'string') return null;
   const i = skipSpace(text, 0);
   if (text.charCodeAt(i) !== 123) return null;
@@ -175,10 +189,16 @@ function headOfText(text) {
   try {
     for (const m of top.list) {
       if (m.key === 'data') data = m;
-      else if (m.key !== 'text' && m.key !== '__proto__') head[m.key] = JSON.parse(text.slice(m.start, m.end));
+      else if (m.key !== '__proto__') head[m.key] = JSON.parse(text.slice(m.start, m.end));
     }
   } catch { return null; }
-  if (!data) return null;
+  return data ? { head, data } : null;
+}
+function headOfText(text) {
+  const parts = partsOfText(text);
+  if (!parts) return null;
+  const { head, data } = parts;
+  delete head.text;      // text is where the data goes
   let k = head.k;
   if (typeof k !== 'string') { try { k = kOfText(text, data.start); } catch { return null; } }
   return {

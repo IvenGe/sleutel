@@ -857,6 +857,27 @@ test('Release 1: a delete moves the record to the trash, and the tombstone is ke
   assert.deepEqual((await ok(tab.pull(0))).deleted, [['chat-1', d]]);
 });
 
+test('a chat file the index lacked (POST /batch\'s race) is listed at the first request after a start above every cursor today\'s pages hold: a device that synced before gets it, and the next start lists nothing again (relist)', async t => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  folder.today(dir, { chats: [{ rev: 1764000000100, data: chat('chat-listed') }], files: { 'chats/chat-unlisted.json': JSON.stringify({ rev: 1764000000120, data: chat('chat-unlisted') }) } });
+  const cursor = 1764000000200;      // a device synced after both files were written: its cursor is the clock then
+  const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))), start = clock.set('2030-01-01T00:00:00Z');
+  const api = await apiFor(t, { dir, clock });
+  assert.deepEqual((await ok(p0(api).pull(cursor))).chats.map(c => c.data.id), ['chat-unlisted'], 'the device that synced before gets it');
+  assert.deepEqual((await ok(p0(api).pull(0))).chats.map(c => c.data.id).sort(), ['chat-listed', 'chat-unlisted'], 'a new device gets both');
+  const d = disk(api), rev = d.index.chats['chat-unlisted'];
+  assert.ok(rev > start, 'above the floor: ' + rev);
+  assert.equal(d.chats['chat-unlisted'].rev, rev, 'the record has the revision the index lists'); assert.deepEqual(d.chats['chat-unlisted'].data, chat('chat-unlisted'));
+  assert.equal(d.index.chats['chat-listed'], 1764000000100);
+  assert.match(api.log.join(''), new RegExp(`listed chat-unlisted at ${rev}, its file at 1764000000120`));
+  clock.set(start + 60000);
+  const later = await ok(p0(api).pull(0));
+  await api.restart();
+  assert.deepEqual((await ok(p0(api).pull(later.now))).chats, [], 'nothing is listed again after the next start');
+  assert.deepEqual(disk(api).index.chats, d.index.chats);
+  assert.equal(api.log.join('').match(/listed chat-unlisted/g).length, 1);
+});
+
 test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', { todo: STEP1 }, async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const user = folder.today(dir, {
@@ -870,7 +891,9 @@ test('Release 1: the first request of an account after a start repairs what a cr
   fs.writeFileSync(path.join(user, 'index.json'), JSON.stringify(idx));
   const t0 = Date.now(), api = await apiFor(t, { dir });
   const list = (await ok(p1(api).pull(0, '&list=1'))).list, live = Object.fromEntries(list.chats), gone = Object.fromEntries(list.deleted);
-  assert.deepEqual(live, { 'chat-ok': 100, 'chat-after-delete': 300, 'chat-unlisted': 120, 'chat-moved': 140 });
+  // a chat the repair lists again takes a revision above the floor, and its record takes it too (relist)
+  assert.deepEqual(Object.keys(live).sort(), ['chat-after-delete', 'chat-moved', 'chat-ok', 'chat-unlisted']); assert.equal(live['chat-ok'], 100);
+  for (const id of ['chat-after-delete', 'chat-unlisted', 'chat-moved']) { assert.ok(live[id] >= t0, id + ' ' + live[id]); assert.equal(disk(api).chats[id].rev, live[id], id); }
   assert.ok(gone['chat-deleted-late'] === 250 && gone['chat-trashed'] > 170, JSON.stringify(gone));
   assert.equal(gone['chat-lost'], undefined, 'a missing file is no delete'); assert.equal(live['chat-lost'], undefined);
   assert.ok(disk(api).trash.some(f => f.startsWith('chat-deleted-late@')), 'a file older than its tombstone goes to the trash');

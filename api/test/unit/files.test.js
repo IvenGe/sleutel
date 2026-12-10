@@ -237,3 +237,28 @@ test('readHead gives null for a file that is not there or is no record', t => {
   }
   assert.equal(files.readHead(dir), null);
 });
+
+test('rewriteHead writes a record again with the head it is given for the head it holds, and its data as the text it was, data last; false and nothing written for what is no record', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'chats', 'chat-1.json');
+  // today's format: the head as stored is {rev}, nothing filled in; the data text stays byte for byte (spaces, escapes, emoji)
+  const dataText = '{ "id" : "chat-1", "t": "a \\"quoted\\" {brace} \\u00e9 😀", "n": [1, 2.50] }';
+  fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '{"rev":120,"data":' + dataText + '}');
+  const seen = [];
+  assert.equal(files.rewriteHead(f, head => { seen.push(head); return { ...head, rev: 1700000000300, hist: [[head.rev, '']] }; }), true);
+  assert.deepEqual(seen, [{ rev: 120 }]);
+  assert.equal(fs.readFileSync(f, 'utf8'), '{"rev":1700000000300,"hist":[[120,""]],"data":' + dataText + '}');
+  assert.equal(files.readHead(f).text, dataText);
+  assert.deepEqual(fs.readdirSync(path.dirname(f)), ['chat-1.json'], 'written durably: no temporary file stays');
+  // a head of Release 1 keeps what it holds; a stored key that is no head key stays too, and data is never in the head handed over
+  const head = { rev: 5, by: 'p1:tab-"data":', wid: 'w,"data":{', k: '', hist: [[1, 'w0']], shas: ['0123456789abcdef'], at: 5, data: TRICKY };
+  files.writeJsonDurable(f, head);
+  files.rewriteHead(f, h => { assert.equal('data' in h, false); return { ...h, rev: 6, data: 'not this' }; });
+  assert.deepEqual(files.readJson(f), { ...head, rev: 6 });
+  // what is no record is left as it is
+  for (const text of ['', '{"rev":5}', '{"rev":5,"data":{"a":"b}', 'null']) {
+    fs.writeFileSync(f, text);
+    assert.equal(files.rewriteHead(f, () => assert.fail('no head to rewrite')), false, text); assert.equal(fs.readFileSync(f, 'utf8'), text);
+  }
+  assert.equal(files.rewriteHead(path.join(dir, 'none.json'), () => ({})), false);
+  assert.equal(fs.existsSync(path.join(dir, 'none.json')), false);
+});

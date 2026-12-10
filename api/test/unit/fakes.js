@@ -33,6 +33,15 @@ function fakeFiles(disk = new Map()) {
     writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
     readText: text,
     readHead: f => headOfText(text(f)),
+    // the head as stored (every key but data) goes through fn; the data stays as it was, the last key
+    rewriteHead: (f, fn) => {
+      const v = disk.get(f);
+      if (!v || typeof v !== 'object' || Array.isArray(v) || !Object.hasOwn(v, 'data')) return false;
+      const { data, ...head } = copy(v), next = { ...fn(head) };
+      delete next.data;
+      log.push(['write', f]); disk.set(f, { ...next, data });
+      return true;
+    },
     removeDurable: f => { if (disk.has(f)) log.push(['remove', f]); disk.delete(f); },
     rename: (from, to) => {
       if (!disk.has(from)) throw Object.assign(new Error(`ENOENT: no such file or directory, rename '${from}' -> '${to}'`), { code: 'ENOENT' });
