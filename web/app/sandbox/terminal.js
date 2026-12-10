@@ -5,8 +5,8 @@ import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
-import { envById, envGone, envName, envOfChat, envSpec } from './envs.js';
-import { sbxCall, sbxHas, sbxInfo, sbxLoad } from './api.js';
+import { allSecrets, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
+import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { sandboxFilesEl, sbxPause } from './tool.js';
 
 /* ---- a terminal of your own ---- */
@@ -46,19 +46,26 @@ export function openTerminal(e, chat) {
     sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
     state.setAttribute('role', 'status');
     form.append(sign, inp, go); b.append(note, out, form, state, files);
-    const print = t => { out.textContent = (out.textContent + t).slice(-200000); out.scrollTop = out.scrollHeight; };
+    // What a command printed shows every sandbox secret as [secret NAME], as it does for the model (sandbox/tool.js).
+    let secrets = [];
+    const print = t => { out.textContent = (out.textContent + hideSecrets(t, secrets)).slice(-200000); out.scrollTop = out.scrollHeight; };
     const line = t => print(`[${t}]\n`);
     async function runIt(command) {
       const env = now();
       if (e && !env) { print(`$ ${command}\n`); line(`“${envName(e)}” was deleted meanwhile, so the command was not run`); return; }
       const ctl = busy = new AbortController(), t0 = Date.now();
-      go.textContent = 'Stop'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = ''; print(`$ ${command}\n`);
+      // While it runs the button stops it, and Enter in the field does not: it says to wait (the submit below).
+      go.textContent = 'Stop'; go.type = 'button'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = ''; secrets = allSecrets(); print(`$ ${command}\n`);
       try {
+        // The environment as the server gets it, with the sandbox secrets given to it (sandbox/envs.js runEnv).
+        if (!env && secretNames(null, true).length && !sbxNew()) await sbxLoad(true);
+        const spec = runEnv(env, sbxNew());
+        if (spec.error) throw new Error(spec.error.replace(/\.$/, '') + '; the command was not run');
         let r;
         for (;;) {
-          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...(env ? { env: envSpec(env) } : {}), files: [] }, ctl.signal);
+          r = await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [] }, ctl.signal);
           if (r.setup !== 'running' && r.setup !== 'ready') break;
-          state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
+          state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${hideSecrets(String(r.log || '').trim().slice(-700), secrets) || '(nothing yet)'}`;
           if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
           if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, ctl.signal);
         }
@@ -81,11 +88,13 @@ export function openTerminal(e, chat) {
         line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up') : err.message || 'the server could not be reached');
       }
       state.textContent = '';
-      if (busy === ctl) { busy = null; go.textContent = 'Run'; go.classList.add('btn-primary'); if (inp.isConnected) inp.focus(); }
+      if (busy === ctl) { busy = null; go.textContent = 'Run'; go.type = 'submit'; go.classList.add('btn-primary'); if (inp.isConnected) inp.focus(); }
     }
     go.type = 'submit';
     form.addEventListener('submit', ev => {
-      ev.preventDefault(); const command = inp.value.trim(); if (busy || !command) return;
+      ev.preventDefault(); const command = inp.value.trim();
+      if (busy) { state.textContent = 'Wait for the command to end, or press Stop.'; return; }
+      if (!command) return;
       if (termHistory[termHistory.length - 1] !== command) termHistory.push(command); if (termHistory.length > 100) termHistory.shift();
       at = termHistory.length; draft = ''; inp.value = ''; runIt(command);
     });

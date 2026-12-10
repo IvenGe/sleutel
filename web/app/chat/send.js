@@ -7,7 +7,8 @@ import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { writeChatsLocal } from '../core/local.js';
-import { toast } from '../ui/toast.js';
+import { secretIn } from '../core/passwords.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
 import { modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
@@ -41,14 +42,40 @@ const noModelText = p => PROVIDERS[p] && !PROVIDERS[p].onDevice
   : 'No model found on your local server. Load one there, then check the connection in Settings › Models & keys.';
 // What there is of a reply is kept in this browser while it is written, so that a page that is closed or loaded again
 // halfway still has the question, the files that went with it and the reply so far, which then says it was
-// interrupted. Under the privacy mask the reply holds placeholders until it ends: then only the question is kept.
-const keepSoFar = chat => { if (!chat.maskMap && app.chats.includes(chat)) writeChatsLocal(); };
+// interrupted. Under the privacy mask the reply holds placeholders until it ends: what is kept of it is keptAs.
+const keepSoFar = chat => { if (app.chats.includes(chat)) writeChatsLocal(); };
+// A reply as it is stored while it is written, by keepSoFar or by any other save meanwhile. Under the privacy mask its
+// texts get the real values in the places of the placeholders, as its end gives them (runAssistant), and lose the start
+// of a placeholder that is still coming.
+function keptAs(chat, m) {
+  if (!chat.maskMap) return { ...m };
+  const real = t => unmaskText(chat, t).replace(/⟦[A-Z]*-?\d*$/, '');
+  return { ...m, content: m.content.map(b => b.text ? { ...b, text: real(b.text) } : b), ...(m.reasoning ? { reasoning: real(m.reasoning) } : {}),
+    ...(m.steps ? { steps: m.steps.map(st => st.text ? { ...st, text: real(st.text) } : st) } : {}) };
+}
+// Before a message that holds a saved password or a key Sleutel uses goes out, Sleutel asks (Settings › Passwords &
+// keys, while 'Warn before sending a password in a message' is on, which it is unless it was turned off). It never
+// says which one, nor shows it. Cancel leaves the message in the box.
+const holdsSecret = text => !!text && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
+function sendAnyway(what) {
+  const p = PROVIDERS[S.provider] || {}, to = p.onDevice ? `${p.name || 'your local model'}, the model server you set up` : `${p.name || 'the AI service'}, an AI service`;
+  return confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
+    `This message holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${to}.`, 'Send anyway', { danger: true });
+}
+// May this text go out as a message? True at once when it holds no saved password or key; else after the question.
+// The message box (submit) and the box that edits a sent question (ui/versions.js) both ask it.
+export async function mayGoOut(text) { const what = holdsSecret(text); return !what || await sendAnyway(what); }
 export async function submit() {
   if (app.streaming) { app.streaming.controller.abort(); return; }
   const input = $('input'), text = input.value.trim();
   if (!text && !app.pendingFiles.length) return;
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast(noModelText(S.provider)); return; }
+  // The question waits for an answer: the message is sent as it stands then, unless a reply started meanwhile.
+  if (holdsSecret(text)) {
+    if (!await mayGoOut(text)) { input.focus(); return; }
+    if (app.streaming || input.value.trim() !== text) return;
+  }
   let chat = current();
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
   const content = app.pendingFiles.map(f => f.block);
@@ -84,6 +111,7 @@ export async function runAssistant(chat, opts = {}) {
   let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3;
   const history = chat.messages.slice();
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, unfinished: true, steps: [], sources: [] };
+  Object.defineProperty(msg, 'toJSON', { configurable: true, value: () => keptAs(chat, msg) });     // until the end below
   chat.messages.push(msg); chat.updatedAt = Date.now(); keepSoFar(chat);
   const controller = new AbortController();
   app.streaming = { controller, chatId: chat.id };
@@ -160,12 +188,14 @@ export async function runAssistant(chat, opts = {}) {
       // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
       // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
       // conversation was shortened; your own instructions, what is remembered, those of the project and of the agents
-      // (mine); the work plan and the canvas; and the files. A PDF is read on this device first, so that it can be read
+      // (mine); the work plan, the canvas and what the model is told of the Computer (the name and the notes of its
+      // environment are the user's own words); and the files. A PDF is read on this device first, so that it can be read
       // for names.
       const msgs = [...new Set([...chat.messages, ...sendChat.messages])];
       sendChat = await maskFiles(chat, sendChat, say);
       const mine = [...ownTexts(chat), ...(S.council.on && !opts.noCouncil ? agentTexts() : [])];
-      const texts = [opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : [])];
+      const texts = [opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : []),
+        sandboxReady(chat, prov) && !opts.noTools ? sandboxHint(chat) : ''];
       const note = await readForNames(chat, controller.signal, { msgs, mine, texts, files: true, say });
       // The reply comes back with placeholders for the names the mask knows, so it is not read for names; unless the
       // local model left something unread, so that the service may have seen a name and written it back (and see below).
@@ -271,7 +301,7 @@ export async function runAssistant(chat, opts = {}) {
     if (raf) cancelAnimationFrame(raf);
     $('thread').setAttribute('aria-busy', 'false');
     if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }
-    delete msg.pending; delete msg.unfinished; app.streaming = null; chat.updatedAt = Date.now();
+    delete msg.toJSON; delete msg.pending; delete msg.unfinished; app.streaming = null; chat.updatedAt = Date.now();
     // What else went out on the way (passages of project files, what a command printed, what an agent said) may have
     // been left unread too: then the reply is read for names after all.
     if (msg.masked && !readAll(controller.signal)) msg.masked = false;

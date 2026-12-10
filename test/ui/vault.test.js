@@ -92,7 +92,7 @@ const kept = (u = ui) => u.sl(() => Object.keys(localStorage).map(k => localStor
 
 test('without encryption the page asks for it and keeps no password', async () => {
   await openVault();
-  assert.deepEqual(await page.$$eval('#sec-vault .set-index a', a => a.map(x => x.textContent)), ['Keys Sleutel uses', 'Saved passwords', 'Safety',
+  assert.deepEqual(await page.$$eval('#sec-vault .set-index a', a => a.map(x => x.textContent)), ['Keys Sleutel uses', 'Sandbox secrets', 'Saved passwords', 'Safety',
     'Move to and from other password managers'], 'On this page');
   assert.deepEqual(await page.$$eval('[aria-labelledby="ss-vaultItems"] .set-row', r => r.map(x => [x.querySelector('.set-row-name').textContent, x.querySelector('.set-row-desc').textContent])),
     [['Passwords need encryption', 'Saved passwords are only kept encrypted with your passphrase.']]);
@@ -462,16 +462,18 @@ test('search finds keys and passwords', async () => {
   await openVault();
   const seen = () => page.$$eval('#settings .pn-row[id^="vault-"]', r => r.filter(x => x.getClientRects().length).map(x => x.querySelector('.pn-main b').textContent));
   const empties = () => page.$$eval('#sec-vault .list-empty', l => l.filter(x => x.getClientRects().length).map(x => x.textContent));
+  // The list of sandbox secrets is empty here, and an empty list keeps its own line while the page is searched.
+  const NONE = 'No sandbox secrets. Add a key that commands in a sandbox need, such as GITHUB_TOKEN: it stays out of what the model sees.';
   assert.deepEqual(await seen(), ['OpenAI', 'Local model', 'github connector', 'shop.example.com']);
   assert.equal(await page.getAttribute('#vaultSearch', 'placeholder'), 'Search keys and passwords');
   await page.fill('#vaultSearch', 'pictures');                  // where a key is used
-  assert.deepEqual([await seen(), await empties()], [['OpenAI'], ['No match for “pictures”']]);
+  assert.deepEqual([await seen(), await empties()], [['OpenAI'], [NONE, 'No match for “pictures”']]);
   await page.fill('#vaultSearch', 'alex@');                     // the username of a password
-  assert.deepEqual([await seen(), await empties()], [['shop.example.com'], ['No match for “alex@”']]);
+  assert.deepEqual([await seen(), await empties()], [['shop.example.com'], ['No match for “alex@”', NONE]]);
   await page.fill('#vaultSearch', 'CONNECTOR');
   assert.deepEqual(await seen(), ['github connector']);
   await page.fill('#vaultSearch', 'zq-made-up');                // never a password or a key itself
-  assert.deepEqual([await seen(), await empties()], [[], ['No match for “zq-made-up”', 'No match for “zq-made-up”']]);
+  assert.deepEqual([await seen(), await empties()], [[], ['No match for “zq-made-up”', NONE, 'No match for “zq-made-up”']]);
   // What is found stays found when the page is drawn anew; Esc empties the search and leaves Settings open.
   await page.fill('#vaultSearch', 'shop');
   await S(() => window.__sl.refreshPart('setVault'));

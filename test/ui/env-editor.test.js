@@ -157,7 +157,8 @@ test('Import of Copy as JSON round-trips', { skip }, async () => {
   await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edSave').textContent === 'Create environment');
   assert.equal(await page.inputValue('#ed-name'), 'Quarry 2');
   assert.equal(await page.textContent('#edTitle'), 'Imported environment');
-  assert.deepEqual(await filledIn(), FILLED_IN);
+  // The note also says when it asks before a command: always, as the file says, which is stricter than the default.
+  assert.deepEqual(await filledIn(), { ...FILLED_IN, text: FILLED_IN.text.replace(' Show setup script', ' It asks you before every command. Show setup script') });
   await page.click('#edSave'); await closed();
   const { id, name, ...copy } = await envNamed('Quarry 2'), { id: was, name: before, ...orig } = QUARRY;
   assert.notEqual(id, was); assert.equal(name, 'Quarry 2'); assert.equal(before, 'Quarry');
@@ -312,7 +313,7 @@ test('More: limits, start script and variables is folded away until one of them 
   });
   assert.deepEqual(await fold(), { summary: 'More: limits, start script and variables', open: false, last: true,
     fields: ['Memory, in MB', 'Processors', 'Processes at the same time', 'Minutes without use before it stops', 'Start script', 'Variables'] });
-  assert.equal(await page.textContent('#edf-vars .help'), 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit.');
+  assert.equal(await page.textContent('#edf-vars .help'), 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit. For a key, use a sandbox secret instead: Settings › Passwords & keys.');
   // The main fields keep their order, under these headings.
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#edForm input[id^="ed-"], #edForm select[id^="ed-"], #edForm textarea[id^="ed-"]')].filter(n => !n.closest('details')).map(n => n.id.slice(3))),
     ['name', 'image', 'apt', 'pip', 'npm', 'workdir', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'setup', 'approve', 'notes']);
