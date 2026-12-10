@@ -69,12 +69,16 @@ export function toast(msg) {
   if (!t) return;
   place();
   clearTimeout(toastT);
-  if (!t.contains(document.activeElement)) focusBefore = document.activeElement;
+  // The close button of the toast before goes with it: when it had the focus, the new close button takes it, or the
+  // focus would fall to the top of the page.
+  const had = t.contains(document.activeElement);
+  if (!had) focusBefore = document.activeElement;
   if (stay) {
     const words = el('span', 'toast-text'), x = el('button', 'icon-btn toast-x', I.x);
     words.textContent = text; x.type = 'button'; x.setAttribute('aria-label', 'Close message'); x.title = 'Close message';
     x.addEventListener('click', closeToast);
     t.replaceChildren(words, x);
+    if (had) x.focus({ preventScroll: true });
   } else t.textContent = text;
   t.classList.toggle('is-stay', stay);
   position(t);

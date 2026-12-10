@@ -239,9 +239,10 @@ export function showHome() {
 }
 // The focus on the page that is shown: its button in the rail on a computer, the way back to the list on a phone.
 function focusPage() { const b = isSmall() ? $('setBack') : $('tab-' + setTab); if (visible(b)) b.focus(); }
-// Opens Settings on a page, or shows that page when Settings is open. Says when the page is filled.
+// Opens Settings on a page, or shows that page when Settings is open. Either way the focus goes to the page, as the rail
+// puts it: a button on the page that is left (At a glance) would keep it out of sight. Says when the page is filled.
 export function openSettingsTab(t) {
-  if (dlg().open) return showTab(t);
+  if (dlg().open) { const done = showTab(t); focusPage(); return done; }
   app.setTabNext = t;
   const done = openSettings();
   focusPage();
@@ -349,7 +350,7 @@ export async function openSettingsAt(target) {
   (tall && at.closest('.set-section') || at).scrollIntoView({ block: tall ? 'start' : 'center' });
   const ctl = at.matches(FOCUSABLE) ? at : [...at.querySelectorAll(FOCUSABLE)].find(visible);
   if (ctl) { ctl.focus({ preventScroll: true }); ctl.scrollIntoView({ block: 'nearest' }); }
-  flash(at.closest('.set-row, .key-block, .svc-card, .svc-own-row, .svc-form, [data-part], .set-section') || at);
+  flash(at.closest('.pn-row, .set-row, .key-block, .svc-card, .svc-own-row, .svc-form, [data-part], .set-section') || at);
 }
 // A part marked again while its mark still shows keeps the new mark its full time: the timer of the first one goes.
 const flashing = new WeakMap();

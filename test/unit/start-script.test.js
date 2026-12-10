@@ -216,3 +216,18 @@ test('More contrast: the edges of fields reach 3:1 on --bg, --side, --surface an
     assert.ok(on('--line-soft', '--bg') > ratio(colour(T[theme], '--line-soft'), colour(T[theme], '--bg')), `${theme}: --line-soft is stronger than without More contrast`);
   }
 });
+
+// Comments in code often carry the explanation, so they are text like any other: in the muted colour, they reach 4.5:1
+// on the ground of code in both themes, and grow with More contrast as the other small texts do.
+test('the comments in code reach 4.5:1 on the ground of code in both themes, also with More contrast', () => {
+  const T = tokens(), M = moreContrast();
+  const more = { dark: { ...T.dark, ...M.dark }, light: { ...T.light, ...M.dark, ...M.light } };
+  for (const theme of ['dark', 'light']) {
+    for (const [C, how] of [[T[theme], theme], [more[theme], theme + ' with More contrast']]) {
+      const r = ratio(colour(C, '--tok-com'), colour(C, '--code-bg'));
+      assert.ok(r >= 4.5, `${how}: --tok-com ${colour(C, '--tok-com')} on --code-bg ${colour(C, '--code-bg')} is ${r.toFixed(2)}:1`);
+    }
+    assert.ok(ratio(colour(more[theme], '--tok-com'), colour(more[theme], '--code-bg')) > ratio(colour(T[theme], '--tok-com'), colour(T[theme], '--code-bg')),
+      `${theme}: More contrast makes the comments stronger`);
+  }
+});
