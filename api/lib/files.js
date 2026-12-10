@@ -106,7 +106,7 @@ module.exports = function createFiles({ now, pid }) {
       if (readAt(fd, start, 0) < start.length) return null;
       let end = start.subarray(Math.max(0, start.length - TAIL));
       if (cut) { end = Buffer.alloc(TAIL); if (readAt(fd, end, st.size - TAIL) < TAIL) return null; }
-      return endsRecord(end.toString('latin1')) ? revOfStart(start.toString('utf8'), cut) : null;
+      return endsRecord(end.toString('latin1')) ? revOfStart(start.toString('utf8')) : null;
     } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
   }
 
@@ -241,9 +241,9 @@ function readAt(fd, buf, at) {
 const endsRecord = end => /\}\s*\}\s*$/.test(end);
 // The revision of the record whose text starts with t: the number its key rev holds before its key data, with every
 // value before data whole in t; null when t does not show that (no object, data before rev, rev no number, a value
-// that goes on past t when cut says t is only the start of the file). A record written by hand with rev after data
-// reads null here, and whole by readHead.
-function revOfStart(t, cut) {
+// before data that goes on past t: after it no comma comes). A record written by hand with rev after data reads
+// null here, and whole by readHead.
+function revOfStart(t) {
   try {
     let j = skipSpace(t, 0), rev = null;
     if (t.charCodeAt(j) !== 123) return null;
@@ -256,9 +256,9 @@ function revOfStart(t, cut) {
       j = skipSpace(t, keyEnd);
       if (t.charCodeAt(j) !== 58) return null;
       const start = skipSpace(t, j + 1);
-      if (key === 'data') return start < t.length && Number.isFinite(rev) ? rev : null;
+      if (key === 'data') return Number.isFinite(rev) ? rev : null;
       const end = valueEnd(t, start);
-      if (end < 0 || (cut && end >= t.length)) return null;
+      if (end < 0) return null;
       if (key === 'rev') rev = JSON.parse(t.slice(start, end));
       j = skipSpace(t, end);
       if (t.charCodeAt(j) !== 44) return null;      // the object ends, or something else comes, before data
@@ -267,7 +267,7 @@ function revOfStart(t, cut) {
   } catch { return null; }
 }
 // revOf on a record's whole text (the fakes of the unit tests read their records so).
-const revOfText = text => (typeof text === 'string' && endsRecord(text.slice(-TAIL)) ? revOfStart(text, false) : null);
+const revOfText = text => (typeof text === 'string' && endsRecord(text.slice(-TAIL)) ? revOfStart(text) : null);
 
 module.exports.headOfText = headOfText;
 module.exports.revOfText = revOfText;

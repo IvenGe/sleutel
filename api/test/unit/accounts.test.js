@@ -628,3 +628,45 @@ test('a write the server was killed in (kill -9, between its temporary file and 
   start(killed.pid, logged);
   assert.deepEqual(fs.readdirSync(path.dirname(chat)), ['chat-1.json']); assert.match(logged.join('\n'), /removed a leftover/);
 });
+
+test('a leftover the disk does not let go of is logged and stays; the repair goes on', () => {
+  const logged = [], { accounts, files } = setup({ log: (...a) => logged.push(a.join(' ')), pid: 1, started: T0 }), remove = files.removeDurable;
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  const stuck = ANN + '/chats/chat-1.json.4242.1699999999000.tmp', gone = ANN + '/legacy/p-0.json.4242.1699999999000.tmp';
+  files.disk.set(stuck, { half: true }); files.disk.set(gone, { half: true });
+  files.removeDurable = f => { if (f === stuck) throw Object.assign(new Error('EACCES: permission denied, unlink'), { code: 'EACCES' }); return remove(f); };
+  assert.deepEqual(accounts.open('ann@example.com').idx, { rev: T0, chats: { 'chat-1': 5 }, deleted: {} }, 'repaired all the same');
+  assert.equal(files.disk.has(stuck), true); assert.equal(files.disk.has(gone), false);
+  assert.match(logged.join('\n'), /a leftover chats\/chat-1\.json\.4242\.1699999999000\.tmp could not be removed: EACCES/);
+});
+
+test('a chat whose first and last bytes look right but whose middle is broken is read whole by the repair: unlisted, it stays unlisted; listed and deleted, it is not moved to the trash', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-broken-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const clock = fakeClock(T0), files = createFiles({ now: clock.now, pid: 4242 }), logged = [];
+  const dir = path.join(root, path.basename(ANN)), chats = path.join(dir, 'chats');
+  fs.mkdirSync(chats, { recursive: true });
+  // one closing brace is missing in the middle: it begins with its rev and ends in '}}', and is no record
+  const broken = rev => `{"rev":${rev},"data":{"id":"x","messages":[{"role":"user","content":"${'z'.repeat(200000)}"}],"meta":{"a":1}}`;
+  fs.writeFileSync(path.join(chats, 'chat-new.json'), broken(T0 - 30));
+  fs.writeFileSync(path.join(chats, 'chat-gone.json'), broken(T0 - 20));
+  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({ chats: { 'chat-gone': T0 - 20 }, deleted: { 'chat-gone': T0 - 10 } }));
+  assert.equal(files.revOf(path.join(chats, 'chat-new.json')), T0 - 30, 'its first and last bytes tell a revision');
+  assert.equal(files.readHead(path.join(chats, 'chat-new.json')), null, 'read whole, it is no record');
+  const a = createAccounts({ dir: root, files, now: clock.now, log: (...l) => logged.push(l.join(' ')) }).open('ann@example.com');
+  assert.match(logged.join('\n'), /unreadable chat-gone/); assert.match(logged.join('\n'), /unreadable chat-new/);
+  assert.equal(a.idx.chats['chat-new'], undefined, 'not listed');
+  assert.deepEqual(fs.readdirSync(chats).sort(), ['chat-gone.json', 'chat-new.json'], 'nothing moved');
+  assert.equal(fs.existsSync(path.join(dir, 'trash')), false, 'no trash entry with a broken record in it');
+  assert.equal(fs.readFileSync(path.join(chats, 'chat-new.json'), 'utf8'), broken(T0 - 30), 'and nothing rewritten');
+});
+
+test('an account read before another request changed its index takes the new one with reload(), and saveIdx writes the index it holds then', () => {
+  const { accounts, files } = setup();
+  files.disk.set(ANN + '/index.json', { rev: T0, chats: { 'chat-1': 5 }, deleted: {} }); files.disk.set(ANN + '/chats/chat-1.json', { rev: 5, data: chatData('chat-1') });
+  const a = accounts.open('ann@example.com'), b = accounts.open('ann@example.com');      // as two requests that came in together
+  b.idx.chats['chat-2'] = 6; b.saveIdx();
+  assert.equal(a.idx.chats['chat-2'], undefined, 'a holds the index as it read it');
+  assert.deepEqual(a.reload(), indexOf(files)); assert.equal(a.idx.chats['chat-2'], 6);
+  a.idx.chats['chat-3'] = 7; a.saveIdx();
+  assert.deepEqual(indexOf(files).chats, { 'chat-1': 5, 'chat-2': 6, 'chat-3': 7 });
+});
