@@ -261,7 +261,7 @@ test('a field that a door marks again while its mark still shows keeps the new m
   await closeSettings();
 });
 
-test('while no service is ready, + › Settings and the gear open the Anthropic key field, on a computer and on a phone', async () => {
+test('while no service is ready, + › Settings, the gear and Ctrl+, open the Anthropic key field, on a computer and on a phone', async () => {
   // A Sleutel of its own whose site includes no Claude: no key of the site and no hand-made road (see claude.test.js).
   const bare = await stack({ env: { SITE_ANTHROPIC_KEY: '' } });
   bare.model.handMade(false);
@@ -276,6 +276,10 @@ test('while no service is ready, + › Settings and the gear open the Anthropic 
         await focusOn('key-anthropic', p);
         assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': + › Settings');
         assert.equal(await p.evaluate(() => document.getElementById('settings').classList.contains('is-index')), false, size + ': a page, not the list of pages');
+        await closeSettings(p);
+        await p.focus('#input'); await p.keyboard.press('Control+Comma');
+        await focusOn('key-anthropic', p);
+        assert.deepEqual(await where(p), OPEN_AT('key-anthropic'), size + ': Ctrl+,');
         await closeSettings(p);
         // The gear is at the foot of the sidebar, which a phone keeps closed until it is shown.
         if (viewport.width < 800) { await p.click('#openSide'); await p.waitForFunction(() => document.getElementById('side').getBoundingClientRect().left >= -0.5); }

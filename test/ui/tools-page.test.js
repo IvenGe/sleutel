@@ -497,20 +497,22 @@ test('Use and Run after Settings asked about a key typed and not saved: the focu
 });
 
 // The shortcuts of the panel are the rows of Settings › Prompts & commands › Keyboard shortcuts, Ctrl+, among them, and
-// Ctrl+, opens Settings: General on a computer, the list of pages on a phone. Behind an open dialog it does nothing.
+// Ctrl+, opens Settings: General on a computer, the list of pages on a phone (here a service is ready: settings-doors.test.js
+// has Ctrl+, on a first visit, which opens the key field). Behind an open dialog it does nothing.
 test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
   const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats', 'Ctrl+K'], ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
     ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Jump to the latest message', 'Ctrl+End'],
     ['Stop the reply that is being written', 'Esc (in the message box)'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands', '/ at the start of the message box'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
-    ['Open the menu of a chat or project', 'Shift+F10 or the Menu key']];
+    ['Open the menu of a chat or project', 'Shift+F10 or the Menu key'], ['Go to the chat or project above or below', '↑ or ↓ in the list of chats'],
+    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project (asks first)', 'Delete in the list of chats']];
   const NOTE = 'The buttons under a message copy, edit, branch into a new chat, save as a / prompt, read aloud and download. Point at a message to see them.';
   const shown = () => page.evaluate(() => ({ open: document.getElementById('settings').open, list: document.getElementById('settings').classList.contains('is-index'),
     page: (document.querySelector('#setTabs .set-tab[aria-current="page"]') || {}).id || null }));
   try {
     await settingsPage('prompts', '#setKeys .set-row');
     assert.deepEqual(await page.$$eval('#setKeys .set-row', rs => rs.map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-ctl').textContent])), ROWS);
-    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(11, 16)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu']);
+    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(11)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu', '↑', '↓', 'F2', 'Delete']);
     assert.equal(await page.textContent('#setKeys .kbd-note'), NOTE);
     await closeSettings();
 
@@ -569,7 +571,7 @@ test('Ctrl+, over an open menu closes that menu, and one Esc closes Settings', a
 // On a Mac the keys are written as a Mac writes them, in its order (⌥ before ⇧ before ⌘): in the panel, in Settings and
 // in the hint of the start screen. ⌘, opens Settings.
 test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,', async () => {
-  const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu'];
+  const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
     await ctx.addInitScript(() => {
