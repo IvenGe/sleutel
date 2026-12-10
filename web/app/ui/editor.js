@@ -48,18 +48,18 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', del
   if (acts && actionsAt === 'top') body.append(acts, err, form); else body.append(form, ...(acts ? [acts] : []), err);
 
   const ed = cur = { list, onSave, onDelete, err, form, back, opener, busy: false, last: null };
-  ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f)]));
+  ed.values = () => Object.fromEntries(list.map(f => [f.id, valueOf(f, form)]));
   const start = JSON.stringify(ed.values());
   ed.changed = () => JSON.stringify(ed.values()) !== start;
   const close = () => { if (cur === ed && d.open) d.close(); };
   if (acts) actions.forEach(([label, fn]) => acts.appendChild(pbtn(label, () => fn(close, { changed: ed.changed, say: text => say(ed, text) }))));
 
-  const fit = () => { const v = ed.values(); every.forEach(f => { if (f.show) $('edf-' + f.id).hidden = !f.show(v); }); };
+  const fit = () => { const v = ed.values(); every.forEach(f => { if (f.show) fieldOf(form, f.id, 'edf-').hidden = !f.show(v); }); };
   if (every.some(f => f.show)) form.addEventListener('change', fit);
   fit();
   // Lines that follow what the fields say: after every key and every pick.
   const live = every.filter(f => f.type === 'note' && typeof f.label === 'function');
-  const tell = () => { const v = ed.values(); live.forEach(f => { const n = $('edf-' + f.id), text = f.label(v); if (n.textContent !== text) n.textContent = text; }); };
+  const tell = () => { const v = ed.values(); live.forEach(f => { const n = fieldOf(form, f.id, 'edf-'), text = f.label(v); if (n.textContent !== text) n.textContent = text; }); };
   if (live.length) { form.addEventListener('input', tell); form.addEventListener('change', tell); tell(); }
   form.addEventListener('submit', e => { e.preventDefault(); submit(ed); });
   form.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); form.requestSubmit(save); } });
@@ -69,8 +69,8 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', del
   save.type = 'submit'; save.setAttribute('form', form.id);
   showModal(d, opener);
   wire(d);
-  const first = list.find(f => !$('edf-' + f.id).closest('[hidden], details:not([open])'));
-  if (first) target(first.id).focus();
+  const first = list.find(f => !fieldOf(form, f.id, 'edf-').closest('[hidden], details:not([open])'));
+  if (first) target(first.id, form).focus();
 }
 
 // The buttons and keys of the dialog, wired once; each acts on the editor that is open.
@@ -159,15 +159,15 @@ async function remove() {
 // there right now, in the line.
 function show(ed, problem) {
   const [id, text] = Array.isArray(problem) ? problem : [null, problem];
-  const w = id != null && ed.list.some(f => f.id === id) ? $('edf-' + id) : null;
+  const w = id != null && ed.list.some(f => f.id === id) ? fieldOf(ed.form, id, 'edf-') : null;
   if (!w || w.closest('[hidden]')) { say(ed, text); return; }
   const fold = w.closest('details');
   if (fold) fold.open = true;
-  const n = $('ed-' + id), p = el('p', 'ed-err'); p.id = `ed-${id}-err`; p.textContent = text;
+  const n = fieldOf(ed.form, id, 'ed-'), p = el('p', 'ed-err'); p.id = `ed-${id}-err`; p.textContent = text;
   (n.closest('.checkline, .ed-pass') || n).after(p);
   n.setAttribute('aria-invalid', 'true'); n.setAttribute('aria-describedby', p.id);
   w.scrollIntoView({ block: 'nearest' });
-  target(id).focus({ preventScroll: true });
+  target(id, ed.form).focus({ preventScroll: true });
 }
 function say(ed, text) { ed.err.textContent = text; if (text) ed.err.scrollIntoView({ block: 'nearest' }); }
 function clear(ed) { ed.err.textContent = ''; $('edBody').querySelectorAll('.ed-err').forEach(unmark); }
@@ -177,8 +177,11 @@ function unmark(n) {
   p.remove();
   w.querySelectorAll('[aria-invalid]').forEach(x => { x.removeAttribute('aria-invalid'); x.removeAttribute('aria-describedby'); });
 }
+// A field of the editor, or the box around it (prefix 'edf-'), looked up in the editor's own form: an element elsewhere
+// on the page with the same id (a reply could once have one) never stands in for it.
+const fieldOf = (form, id, prefix) => form.querySelector('#' + CSS.escape(prefix + id));
 // What gets the focus for a field: the field itself, or the first day of a row of days.
-const target = id => { const n = $('ed-' + id); return n.matches('.ed-days') ? n.querySelector('input') : n; };
+const target = (id, form) => { const n = fieldOf(form, id, 'ed-'); return n.matches('.ed-days') ? n.querySelector('input') : n; };
 
 function addFields(box, fields, values) {
   let pair = null;
@@ -202,14 +205,14 @@ function textNode(f) {
   return t;
 }
 // A link in a note shows its field: the fold around it opens, and on a computer the field gets the focus (on a phone
-// that would bring up the keyboard over it).
+// that would bring up the keyboard over it). The link is clicked while its editor is open: the field is in that form.
 function reveal(id) {
-  const w = $('edf-' + id);
+  const form = cur && cur.form, w = form && fieldOf(form, id, 'edf-');
   if (!w) return;
   const fold = w.closest('details');
   if (fold) fold.open = true;
   w.scrollIntoView({ block: 'start' });
-  if (!isSmall()) target(id).focus({ preventScroll: true });
+  if (!isSmall()) target(id, form).focus({ preventScroll: true });
 }
 function foldNode(f, values) {
   const d = el('details', 'ed-fold'), s = el('summary'); d.id = 'edf-' + f.id; s.textContent = f.label; d.appendChild(s);
@@ -264,8 +267,8 @@ function hidden(inp, id) {
   box.append(inp, eye);
   return box;
 }
-function valueOf(f) {
-  const n = $('ed-' + f.id);
+function valueOf(f, form) {
+  const n = fieldOf(form, f.id, 'ed-');
   if (f.type === 'checkbox' || f.type === 'switch') return n.checked;
   if (f.type === 'days') return [...n.querySelectorAll('input:checked')].map(c => Number(c.value));
   return f.raw ? n.value : n.value.trim();

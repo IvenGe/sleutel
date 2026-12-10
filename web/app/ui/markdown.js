@@ -23,11 +23,45 @@ let blockDrawers = [], blockKinds = [];
 export function setBlockDrawers(list) { blockDrawers = list; }
 export function setBlockKinds(list) { blockKinds = list; }
 
-if (window.DOMPurify) DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); } });
-if (window.marked) marked.use({ renderer: { code(code, infostring) { const { lang, file } = parseInfo(infostring); return `<pre><code class="language-${esc(lang)}"${file ? ` data-file="${esc(file)}"` : ''}>${esc(code)}</code></pre>\n`; } } });
-export function mdToHtml(text) {
-  if (window.marked && window.DOMPurify) {
-    try { return DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false, mangle: false, headerIds: false })); } catch {}
+// What the HTML of a reply may keep. The page finds its own parts by id (the editor's fields, the message box) and
+// draws them with classes and styles: a reply that had those, or a form or a control, could stand in for them, cover
+// the page or be typed into. Pictures and sound would be fetched at once, and their address can carry what the chat
+// holds to another site: the pass below makes a picture wait for a click, the rest goes. Classes stay only as the
+// language of a block of code, data-file as its file name (blockOf reads both).
+export const SANITIZE = Object.freeze({
+  USE_PROFILES: Object.freeze({ html: true }), ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+  FORBID_TAGS: Object.freeze(['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'label', 'dialog', 'video', 'audio', 'picture', 'source', 'track']),
+  FORBID_ATTR: Object.freeze(['style', 'id', 'name', 'for', 'srcset', 'background', 'poster', 'role', 'tabindex']),
+});
+let keepPictures = false;      // for the one sanitize of mdToHtml(text, { pictures: true })
+if (window.DOMPurify) {
+  DOMPurify.addHook('uponSanitizeAttribute', (n, d) => {
+    if (d.attrName === 'class') d.keepAttr = n.tagName === 'CODE' && /^language-[\w+#.-]*$/.test(d.attrValue);
+    else if (d.attrName === 'data-file' && n.tagName === 'CODE') d.forceKeepAttr = true;
+  });
+  DOMPurify.addHook('afterSanitizeAttributes', n => {
+    if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); return; }
+    if (n.tagName !== 'IMG' || keepPictures) return;
+    const src = (n.getAttribute('src') || '').trim();
+    if (/^(data|blob):/i.test(src)) return;
+    n.removeAttribute('src');
+    // An address of the web, or one of this site: anything else (mailto:, ftp:) shows no picture.
+    if (src && (/^https?:/i.test(src) || !/^[a-z][a-z\d+.-]*:/i.test(src))) n.setAttribute('data-remote', src);
+  });
+}
+// A DOMPurify that cannot work in this browser gives back what it was given: then the text is shown as text.
+const purifies = () => !!(window.DOMPurify && DOMPurify.isSupported);
+if (window.marked) marked.use({ renderer: {
+  code(code, infostring) { const { lang, file } = parseInfo(infostring); return `<pre><code class="language-${esc(lang)}"${file ? ` data-file="${esc(file)}"` : ''}>${esc(code)}</code></pre>\n`; },
+  // A task list is read, not filled in: its boxes are characters, so that no control of a reply stands in the thread.
+  checkbox(checked) { return checked ? '☑ ' : '☐ '; },
+} });
+// pictures: keep the address of a picture from elsewhere, for a file of the person's own (files/save.js mdToPage);
+// on the page such a picture waits for a click (renderProse).
+export function mdToHtml(text, { pictures = false } = {}) {
+  if (window.marked && purifies()) {
+    keepPictures = pictures;
+    try { return DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE); } catch {} finally { keepPictures = false; }
   }
   // Offline fallback: code fences, inline code, bold, paragraphs.
   return esc(text).split(/```/).map((part, i) => {
@@ -93,5 +127,66 @@ export function renderProse(target, text, final, ctx = null) {
     used.add(b.file); files.push({ name: b.file, text: b.raw + '\n', kind: b.doc, lang: b.lang });
     if (b.doc) pre.replaceWith(docCard(b, kinds)); else codeFrame(pre, code, b, kinds);
   });
+  askForPictures(target);
   return files;
+}
+
+// A picture from elsewhere is fetched only when the person asks: its address tells that site when the chat is read,
+// and can carry what the chat holds. Until then a button stands in its place, made here rather than in the HTML of the
+// reply, which stays the same however often it is drawn. A picture that was loaded is kept for the session (the oldest
+// goes after 50), so that a redraw shows it without a click.
+const shownPictures = new Map();           // address -> blob: URL
+const MAX_PICTURE = 10 * 1024 * 1024;
+// Only pictures that cannot run anything: a blob: address takes the origin of this page, and an SVG or other XML
+// picture opened in a tab of its own would run its scripts as Sleutel.
+const PICTURE_TYPES = /^image\/(png|jpe?g|pjpeg|gif|webp|avif|bmp|apng|x-icon|vnd\.microsoft\.icon)$/;
+function keepPicture(url, src) {
+  shownPictures.delete(url); shownPictures.set(url, src);
+  while (shownPictures.size > 50) { const [old, blob] = shownPictures.entries().next().value; shownPictures.delete(old); URL.revokeObjectURL(blob); }
+}
+// Gives a blob: URL of the picture, or null when the site does not let this page read it (no CORS), or what it gives is
+// no picture or is too big. No cookie goes with the request, and no address of Sleutel.
+async function fetchPicture(url) {
+  try {
+    const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!res.ok || !PICTURE_TYPES.test(type) || !res.body) return null;
+    const reader = res.body.getReader(), parts = [];
+    for (let size = 0; ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_PICTURE) { reader.cancel().catch(() => {}); return null; }
+      parts.push(value);
+    }
+    return URL.createObjectURL(new Blob(parts, { type }));
+  } catch { return null; }
+}
+function askForPictures(root) {
+  root.querySelectorAll('img[data-remote]').forEach(img => {
+    let url;
+    try { url = new URL(img.dataset.remote, location.href); } catch { url = null; }
+    if (!url || !/^https?:$/.test(url.protocol)) { img.remove(); return; }
+    img.removeAttribute('data-remote');
+    const known = shownPictures.get(url.href);
+    if (known) { keepPicture(url.href, known); img.src = known; return; }
+    const b = el('button', 'pic-load', I.image), words = el('span'); b.type = 'button';
+    words.textContent = `Load picture from ${url.host}`; b.appendChild(words);
+    if (img.alt) b.title = img.alt;
+    let busy = false;
+    // A picture can stand in a link: the click is the button's, not the link's.
+    b.addEventListener('click', async e => {
+      e.preventDefault();
+      if (busy) return;
+      busy = true; b.setAttribute('aria-busy', 'true');
+      const src = shownPictures.get(url.href) || await fetchPicture(url.href);
+      // What takes the place of the button takes its focus too, so that a keyboard goes on from there.
+      const had = document.activeElement === b;
+      if (src) { keepPicture(url.href, src); img.src = src; b.replaceWith(img); if (had) { img.tabIndex = -1; img.focus(); } return; }
+      const a = el('a'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open picture';
+      b.replaceWith(a); if (had) a.focus();
+      toast('That site does not let Sleutel show the picture here. Open picture shows it in a new tab.');
+    });
+    img.replaceWith(b);
+  });
 }
