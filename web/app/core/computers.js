@@ -49,9 +49,11 @@ export function offerOf(list, available, limit = 3) {
 }
 
 // The first command of a chat that follows the default pins what this reply was offered (never the default of later).
-// A chat that has a list, also an empty one, is never pinned: its switches say where it runs.
+// A chat that has a list, also an empty one, is never pinned: its switches say where it runs. Nor is a chat with an
+// envId (an older page pinned or moved it): it follows no default, and without a list a later move by an older page
+// still moves it instead of adding a computer.
 export function pinOf(chat, keys) {
-  const computers = !chat || Array.isArray(chat.computers) || !Array.isArray(keys) ? [] : clean(keys);
+  const computers = !chat || Array.isArray(chat.computers) || typeof chat.envId === 'string' || !Array.isArray(keys) ? [] : clean(keys);
   return computers.length ? { computers, envId: computers[computers.length - 1] } : null;
 }
 

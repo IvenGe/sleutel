@@ -199,8 +199,15 @@ test('the pin writes what was offered and never touches a chat that has a list',
   Object.assign(fresh, pin);
   assert.deepStrictEqual(computersOf(fresh, 'artex'), ['equiet']);
   assert.deepStrictEqual(pinOf({ id: 'd' }, ['', 'equiet']), { computers: ['', 'equiet'], envId: 'equiet' });
-  // A chat of an older page has an envId and no list: the pin writes the list it was offered.
-  assert.deepStrictEqual(pinOf(copy(OLD), ['equiet']), { computers: ['equiet'], envId: 'equiet' });
+  // A chat of an older page has an envId and no list: it follows no default, so it is not pinned (also not one an
+  // older page pinned to Default, envId '').
+  assert.strictEqual(pinOf(copy(OLD), ['equiet']), null);
+  assert.strictEqual(pinOf({ id: 'k3', envId: '' }, ['']), null);
+  // So when an older page moves it later (it writes envId only), the chat moves: the computer it left is not kept on.
+  const moved = { id: 'k4', envId: 'eopen', messages: [] }, p = pinOf(moved, offerOf(computersOf(moved, ''), () => true));
+  if (p) Object.assign(moved, p);
+  moved.envId = 'equiet';
+  assert.deepStrictEqual(computersOf(moved, ''), ['equiet']);
   // A chat that has a list, also an empty one, is never pinned again.
   assert.strictEqual(pinOf(copy(NEW), ['artex']), null);
   assert.strictEqual(pinOf({ computers: [], envId: 'equiet' }, ['equiet']), null);
