@@ -122,6 +122,45 @@ test('Settings › Modes: a section for each mode, with the switches and choices
   await closeAll();
 });
 
+// Save tokens switched on, and then the model on this computer gone (its address removed here or on another device): the
+// pill is greyed out and says why, and Modes and the + menu still show its switch, to switch it off. Off, Extreme saving
+// is off too, and the pill and the switch in the menu are gone.
+const WAITING = 'On, but no local model can answer now: every question goes to the model next to the send button.';
+test('Save tokens that is on while no local model can answer can be switched off on Modes and in the + menu', async () => {
+  const on = () => S(() => [window.__sl.S.saveTokens, window.__sl.S.saveExtreme]);
+  await fresh({ set: { saveTokens: true, saveExtreme: true } });
+  assert.deepEqual(await pills(), ['(off) Extreme saving — Connect a local model in Settings to use this']);
+  await settingsAt('setSaveTokens');
+  assert.deepEqual(await rows('setSaveTokens'), [
+    `Save tokens | ${WAITING} | switch on`,
+    'Needs a local model | It reads each question first and passes on only what it cannot handle. | button Connect']);
+  await page.focus('#saveOn'); await page.keyboard.press('Space');
+  assert.equal(await foot(), 'Saved: Save tokens');
+  assert.deepEqual(await on(), [false, false]);
+  // the switch keeps the focus, and its line says what it is now
+  assert.deepEqual(await rows('setSaveTokens'), [
+    'Save tokens | Off. It works once a local model is connected. | switch off',
+    'Needs a local model | It reads each question first and passes on only what it cannot handle. | button Connect']);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'saveOn');
+  // Undo puts it back as it was
+  await page.click('#setUndo');
+  assert.deepEqual(await on(), [true, true]);
+  assert.equal((await rows('setSaveTokens'))[0], `Save tokens | ${WAITING} | switch on`);
+  await page.uncheck('#saveOn');
+  await closeAll();
+  assert.deepEqual(await pills(), []);
+  // the same in the + menu: the switch above the way to connect a local model, gone once it is off
+  await fresh({ set: { saveTokens: true, saveExtreme: true } });
+  await plus('Save tokens');
+  assert.deepEqual((await menuLines()).slice(0, 3), ['{back} Back', '{leaf} Save tokens (on)', '{key} Connect a local model first']);
+  assert.equal(await lineOf('Save tokens').locator('.menu-sub').innerText(), 'On, but waiting for a local model');
+  await lineOf('Save tokens').click();
+  assert.deepEqual(await on(), [false, false]);
+  assert.deepEqual((await menuLines()).slice(0, 2), ['{back} Back', '{key} Connect a local model first']);
+  await closeAll();
+  assert.deepEqual(await pills(), []);
+});
+
 // For each switch: where it is in Settings, and the way to its line in the + menu.
 const SWITCHES = [['planOn', 'Work plan', ['Work plan', 'Work plan']], ['planReview', 'Let me check the plan first', ['Work plan', 'Let me check the plan first']],
   ['cmpOn', 'Compare models', ['Compare models', 'Compare models']],
