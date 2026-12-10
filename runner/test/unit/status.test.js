@@ -27,7 +27,7 @@ function setup({ MEM = 768, MAX_BUILT = 12, MAX_DISK = 10240, ALLOW_OPEN = true,
 const workspace = (r, name, owner, labels) => { for (const s of ['ws', 'home']) r.docker.volume(`${name}-${s}`, { 'sleutel.owner': owner, ...labels }); };
 
 test('what a server offers, its limits and its defaults', async () => {
-  assert.deepEqual(await setup().status({ owner: ANN }), {
+  assert.deepEqual(await setup().status({ owner: ANN, chats: true }), {
     ok: true,
     images: [{ key: 'base', print: 'p-base', title: 'Base', about: 'Python and Node.', hint: '' }, { key: 'dev', print: 'p-dev', title: 'Development', about: 'Compilers.', hint: 'Use make.' }],
     nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], sandboxes: [],
@@ -52,15 +52,24 @@ test('only the kinds of network and storage that the server can give right now a
 });
 
 test('extra packages are only a feature when the server keeps images for them', async () => {
-  assert.deepEqual((await setup({ MAX_BUILT: 0 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop', 'stop-chat']);
-  assert.deepEqual((await setup({ MAX_BUILT: 1 }).status({ owner: ANN })).features, ['workdir', 'usage', 'stop', 'stop-chat', 'packages']);
+  assert.deepEqual((await setup({ MAX_BUILT: 0 }).status({ owner: ANN, chats: true })).features, ['workdir', 'usage', 'stop', 'stop-chat']);
+  assert.deepEqual((await setup({ MAX_BUILT: 1 }).status({ owner: ANN, chats: true })).features, ['workdir', 'usage', 'stop', 'stop-chat', 'packages']);
 });
 
-test('the status offers stop by chat', async () => {
+test('the status offers stop by chat to an API that passes the chat of a stop on', async () => {
   for (const MAX_BUILT of [0, 12]) {
-    const f = (await setup({ MAX_BUILT }).status({ owner: ANN })).features;
+    const f = (await setup({ MAX_BUILT }).status({ owner: ANN, chats: true })).features;
     assert.ok(f.includes('stop-chat'), 'a page may ask to stop the sandboxes of one chat: ' + f);
     assert.equal(f.indexOf('stop-chat'), f.indexOf('stop') + 1, 'right after stop');
+  }
+});
+
+test('an older API, which drops the chat of a stop, is not told about stop by chat', async () => {
+  // An older API asks { owner, detail } and passes a stop by chat on as { owner, wipe }, which removes every sandbox and
+  // workspace of the person. Told 'stop-chat', the page would send such a stop through it.
+  for (const MAX_BUILT of [0, 12]) for (const chats of [undefined, false, 'yes', 1, {}]) {
+    const f = (await setup({ MAX_BUILT }).status({ owner: ANN, detail: true, chats })).features;
+    assert.deepEqual(f, ['workdir', 'usage', 'stop', ...(MAX_BUILT ? ['packages'] : [])], `chats ${JSON.stringify(chats)}`);
   }
 });
 

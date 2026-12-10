@@ -40,7 +40,9 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
       refuse: (b, { session }) => (b.session != null && !session ? [400, 'This is not the id of a chat.'] : null),
       forward: (b, { owner, box, session }) => ({ owner, box, env: typeof b.env === 'string' ? b.env.slice(0, 64) : undefined, ...(session ? { session } : {}), wipe: !!b.wipe }),
     },
-    status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail }) },
+    // chats: this API passes the chat of a stop on, so the runner may offer stop by chat. An older API does not say so,
+    // and the runner then does not offer it: such an API would pass a stop by chat on as a stop of everything.
+    status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail, chats: true }) },
   };
 
   const routes = [

@@ -109,15 +109,16 @@ test('file, log, stop and status: what each passes on', async () => {
   await post('stop', { box: 5, env: { id: 'x' } });
   await post('stop', { session: 'chat-1', env: 'alpha', wipe: true, box: 7 });
   await post('status', { detail: 'yes', box: 'box-1' });
-  await post('status', {});
+  await post('status', { chats: false });
   assert.deepEqual(sent.map(x => [x.url.split('/').pop(), x.body]), [
     ['file', { owner: '0123abcd', box: 'box-1', session: 'chat-1', path: '/work/out.csv' }],
     ['log', { owner: '0123abcd', box: 'b'.repeat(64) }],
     ['stop', { owner: '0123abcd', box: 'box-1', env: 'e'.repeat(64), wipe: true }],
     ['stop', { owner: '0123abcd', wipe: false }],
     ['stop', { owner: '0123abcd', env: 'alpha', session: 'chat-1', wipe: true }],
-    ['status', { owner: '0123abcd', detail: true }],
-    ['status', { owner: '0123abcd', detail: false }]]);
+    // chats: this API passes the chat of a stop on, whatever the browser says; the runner offers stop by chat only then.
+    ['status', { owner: '0123abcd', detail: true, chats: true }],
+    ['status', { owner: '0123abcd', detail: false, chats: true }]]);
 });
 
 test('a stop with a session that is not a chat id is refused and reaches no runner', async () => {
