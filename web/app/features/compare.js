@@ -129,11 +129,11 @@ function pickCompare(chat0, m0, k) {
   m.content = [{ type: 'text', text: c.text }]; m.provider = c.prov; m.model = c.model; if (marks) m.masked = !!c.masked; else delete m.masked;
   delete m.usage; delete m.stopReason; delete m.error; delete m.stopped; delete m.reasoning; delete m.effort;
   m.compare[k] = old; chat.updatedAt = Date.now(); saveChats(); renderThread(); toast(`Continuing with ${modelName(c.prov, c.model)}`);
-  // The button is gone with the card it was in: the keyboard goes on from the card drawn in its place, on its first button
-  // (the reply before, to choose again), or else from the buttons of the reply; without those, from the message box (on a
-  // phone nowhere, so that its keyboard stays down).
+  // The button is gone with the card it was in: the keyboard goes on from the card drawn in its place, on its Use this
+  // answer (the reply before, to choose again; not a button of a code block in it), or else from the buttons of the reply;
+  // without those, from the message box (on a phone nowhere, so that its keyboard stays down).
   const th = $('thread'), msg = th.dataset.chat === chat.id ? th.children[at] : null, card = msg && msg.querySelectorAll('.cmp-card')[k];
-  const to = (card && card.querySelector('button')) || (msg && msg.querySelector('.msg-actions button'));
+  const to = (card && card.querySelector('.cmp-actions button')) || (msg && msg.querySelector('.msg-actions button'));
   if (to) to.focus({ preventScroll: true }); else if (!isSmall()) $('input').focus({ preventScroll: true });
 }
 // The line of the + menu that opens the menu of Compare models.

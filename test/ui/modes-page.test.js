@@ -396,6 +396,23 @@ test('Use this answer gives the focus to the card drawn in its place, which can 
   assert.equal(await focusName(), 'Claude Haiku 5.5 › Use this answer');
 });
 
+// The reply before can hold code, whose block has buttons of its own (Copy, Download): the keyboard goes on from Use this
+// answer all the same, not from a button in the code.
+test('Use this answer gives the focus to Use this answer of the card in its place, also when that answer holds code', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Haiku says B.' } : { text: 'Sonnet says A.\n\n```js\nconsole.log("A");\n```' }) : null);
+  await ui.say('Which is better, A or B?');
+  await ui.reply(/Haiku says B\./);
+  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  await page.getByRole('group', { name: 'Claude Haiku 5.5' }).getByRole('button', { name: 'Use this answer' }).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Haiku 5.5');
+  assert.equal(await focusName(), 'Claude Sonnet 5 › Use this answer');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Sonnet 5');
+  assert.match(await answer().locator('.prose').first().innerText(), /^Sonnet says A\.\n/);
+});
+
 /* ================= the work plan ================= */
 test('the work plan button reads Work plan 3/5 and is named Show the work plan', async () => {
   await fresh({ set: { planMode: true } });
@@ -463,6 +480,39 @@ test('the keyboard keeps its place in the work plan while the panel is drawn aga
     assert.equal(await page.locator('#planPanel').isHidden(), true);
     assert.equal(await focusName(), '#input');
   } finally { Object.values(gate).forEach(go => go()); await page.unroute(MODEL, hold); }
+});
+
+// Another device can hide the panel, show it again or take the plan away, while the focus is in the panel or on the button
+// that brings it back: the focus goes to what takes their place, as it does when that is done here.
+test('a work plan hidden, shown or taken away on another device hands the focus on', async () => {
+  await fresh({ set: { planMode: true, planReview: true } });
+  app.model.script(planner());
+  await ui.say('Write a book in five chapters.');
+  await page.waitForFunction(() => /not started$/.test((document.querySelector('#planPanel .plan-sub') || {}).textContent || ''), null, { timeout: 30000 });
+  // The news of another device: a new copy of the chat, with this plan (none: taken away), takes the place of the one here.
+  const plan = await S(() => window.__sl.current().plan);
+  const elsewhere = p => S(p => {
+    const sl = window.__sl, i = sl.app.chats.indexOf(sl.current()), x = JSON.parse(JSON.stringify(sl.app.chats[i]));
+    if (p) x.plan = p; else delete x.plan;
+    sl.app.chats[i] = x; sl.renderAll();
+  }, p);
+  const editSteps = page.locator('#planPanel').getByRole('button', { name: 'Edit steps' });
+  await editSteps.focus();
+  await elsewhere({ ...plan, hidden: true });
+  assert.equal(await focusName(), 'Show the work plan');
+  await elsewhere({ ...plan, hidden: false });
+  assert.equal(await page.locator('#planPanel').isVisible(), true);
+  assert.equal(await focusName(), 'Hide the work plan');
+  await editSteps.focus();
+  await elsewhere(null);
+  assert.equal(await page.locator('#planPanel').isHidden(), true);
+  assert.equal(await focusName(), '#input');
+  // the plan comes back put away, and is taken away while its button has the focus
+  await elsewhere({ ...plan, hidden: true });
+  await page.locator('#planBtn').focus();
+  await elsewhere(null);
+  assert.equal(await page.locator('#planBtn').isHidden(), true);
+  assert.equal(await focusName(), '#input');
 });
 
 // The phone: a page of its own with a touch screen, opened by the first test that needs it.

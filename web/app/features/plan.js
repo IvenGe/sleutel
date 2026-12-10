@@ -179,6 +179,9 @@ let unfolded = null;
 const stateWords = (p, mine) => p.state === 'paused' ? (mine ? ' · pausing after this step' : ' · paused') : p.state === 'draft' ? ' · not started' : '';
 export function paintPlan() {
   const box = $('planPanel'), btn = $('planBtn'), c = current(), p = c && c.plan, mine = !!c && planRunning === c.id;
+  // The control that has the focus, read before the panel or its button is hidden (here, or by the news of another device):
+  // found again by its key (data-key) once the panel is drawn anew. The button stands for Hide, which takes its place.
+  const had = document.activeElement, back = box.contains(had) ? had.dataset.key || '-' : had === btn ? 'hide' : '';
   if (p && !mine) {                                                           // after a reload or on another device
     if (p.state === 'running') p.state = 'paused';
     p.steps.forEach(s => { if (s.status === 'running') s.status = 'todo'; });
@@ -189,11 +192,16 @@ export function paintPlan() {
     const d = p.steps.filter(s => s.status === 'done').length;
     btn.innerHTML = I.list + `<span id="planBtnCount">Work plan ${d}/${p.steps.length}</span>`;
   }
-  if (!show) return;
+  // A panel that goes, or a button that goes with its plan, hands the focus to the button that brings the panel back, or
+  // else to the message box (on a phone to nothing, so that its keyboard stays down).
+  if (!show) {
+    if (!back || (had === btn && !btn.hidden)) return;
+    if (!btn.hidden) btn.focus({ preventScroll: true }); else if (!isSmall()) $('input').focus({ preventScroll: true });
+    return;
+  }
   // The panel is drawn anew for every change: a step that starts or ends, a button that is used. The button that had the
-  // focus gets it back, found by its key (data-key), or else the button that takes its place: the first one of the panel
-  // that shows. So the keyboard and a screen reader keep their place.
-  const had = document.activeElement, back = box.contains(had) ? had.dataset.key || '-' : '';
+  // focus gets it back, or else the button that takes its place: the first one of the panel that shows. So the keyboard
+  // and a screen reader keep their place.
   box.textContent = '';
   // The plan as it is when a button is used: a sync may have put a new copy of the chat in place meanwhile.
   const now = () => (planChat(c.id) || c).plan || p, again = fn => () => { const q = now(); fn(q); saveChats(); paintPlan(); };
