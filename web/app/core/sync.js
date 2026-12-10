@@ -98,7 +98,9 @@ async function takeSettings(theirs, mix) {
   }
   if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
   if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
-  if (!S.lock && app.vaultKey) { leaveVault(); schedule(); }          // encryption turned off elsewhere
+  // Encryption turned off elsewhere. The key goes, and is told along to what this browser keeps sealed with it apart from
+  // the vault: the text of the project files (features/kb.js), which is kept readable again.
+  if (!S.lock && app.vaultKey) { const key = app.vaultKey; leaveVault(); schedule(); emit('encryption-off-elsewhere', key); }
   writeSettingsLocal();
   return sendBack;
 }
@@ -308,7 +310,8 @@ function tellTooBig(c) {
 }
 // A push in ms (one that waits is replaced by it). merged: a pull has just taken the news in, so the push does not.
 function schedule(ms = 1500, merged = false) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(() => push(merged), ms); }
-function resume() { if (on) pull(); }
+// Sleutel was unlocked (ui/lock.js): sync goes on, and what else this browser keeps sealed hears it (features/kb.js).
+function resume() { if (on) pull(); emit('unlocked'); }
 async function signOut() {
   if (on) { try { await push(); } catch {} }
   forgetDevice();
