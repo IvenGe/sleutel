@@ -8,6 +8,7 @@ import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { badge, meterEl, setStatus, settingList, settingRow, settingSection } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
+import { closeTo } from '../ui/dialog.js';
 import { openChat } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
 import { kbHeld } from './kb.js';
@@ -146,19 +147,29 @@ function largestPart(per, box) {
   const what = x => x.gone ? ['not kept in this browser'] : [sizeOf(x.size), files(x), x.dropped && `${many(x.dropped, 'file')} not kept`];
   const rows = per.slice().sort((a, b) => b.size - a.size).slice(0, 5).map(x => ({ key: x.c.id, name: x.c.title || 'Chat',
     detail: [...what(x), x.c.archived ? 'archived' : ''].filter(Boolean).join(' · '),
-    actions: [{ label: 'Open', run: () => { $('settings').close(); openChat(x.c.id); } }],
-    menu: [{ label: 'Download as Markdown', run: () => download(x.c.id) }, { label: 'Delete', danger: true, run: () => remove(x.c.id, box) }] }));
+    // Open says which chat it opens, as the ⋯ next to it does.
+    actions: [{ label: 'Open', ariaLabel: `Open ${x.c.title || 'Chat'}`, run: () => open(x.c.id, box) }],
+    menu: [{ label: 'Download as Markdown', run: () => download(x.c.id, box) }, { label: 'Delete', danger: true, run: () => remove(x.c.id, box) }] }));
   sec.appendChild(settingList({ id: 'storLargest', columns: ['Chat'], rows, search: false }));
   return sec;
 }
-function download(id) { const c = byId(id); if (!c) return; saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); }
+// The page is counted again without a chat that left it, and the focus goes to the row that took its place, or else to
+// the heading of what takes the space.
+const again = (box, at) => drawAgain(box, fillStorage, at, () => $('ss-storParts'));
+// The page does not follow the chats while it is open, so a chat can have gone (on another device, say) while its row is
+// still here. Nothing is then done with it: the page says so, and is counted again without it.
+async function gone(id, box) { await again(box, placeIn(box, id)); toast('This chat was deleted.'); }
+// The chat takes the screen; the focus goes to its message box once Settings has closed.
+function open(id, box) { if (!byId(id)) return gone(id, box); openChat(id); closeTo($('settings'), $('input')); }
+function download(id, box) { const c = byId(id); if (!c) return gone(id, box); saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); }
 // The question is the one of the chat's own menu (ui/chat-menu.js), with what the delete does to the chat's shared
-// links. Once the chat is gone the page is counted again, and the focus goes to the row that took its place, or else
-// to the heading of what takes the space.
+// links. Once the chat is gone the page is counted again.
 async function remove(id, box) {
-  const at = placeIn(box, id), c = byId(id);
-  if (c) await deleteEntry(c, linksNote(id)).run();
+  const c = byId(id);
+  if (!c) return gone(id, box);
+  const at = placeIn(box, id);
+  await deleteEntry(c, linksNote(id)).run();
   if (byId(id)) return;
   chatsDeleted([id]);
-  await drawAgain(box, fillStorage, at, () => $('ss-storParts'));
+  await again(box, at);
 }

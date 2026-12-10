@@ -202,8 +202,16 @@ test('the editor checks the name, what it should do, the time and the days, and 
   const said = () => page.evaluate(() => ({ under: [...document.querySelectorAll('#edBody .ed-err')].map(p => [p.id, p.textContent]), focus: document.activeElement.id }));
   await page.click('#edSave');
   assert.deepEqual(await said(), { under: [['ed-title-err', 'Give the task a name.']], focus: 'ed-title' });
+  // The server keeps 80 characters of a name: the field takes no more, so that a name is never cut off unseen.
+  await page.fill('#ed-title', 'Every morning: a summary of the news about renewable energy in Belgium and the Netherlands, in five points');
+  assert.equal(await page.inputValue('#ed-title'), 'Every morning: a summary of the news about renewable energy in Belgium and the N');
   await page.fill('#ed-title', 'Checks'); await page.click('#edSave');
   assert.deepEqual(await said(), { under: [['ed-prompt-err', 'Write what Sleutel should do.']], focus: 'ed-prompt' });
+  // So does what it should do, of which the server keeps 20000 characters.
+  const long = 'say: ' + 'Summarise the news of the day in five points, with links. '.repeat(400);
+  await page.fill('#ed-prompt', long);
+  const typed = await page.inputValue('#ed-prompt');
+  assert.deepEqual([typed.length, long.startsWith(typed)], [20000, true]);
   await page.fill('#ed-prompt', 'say: checked'); await page.fill('#ed-time', '');
   assert.equal(await summary(), 'Pick the time it runs at.');
   await page.click('#edSave');
@@ -321,17 +329,21 @@ test('the Delete of the question is red', async () => {
 test('Run now says Running… and then how it went; Open chat, Pause and Resume', async () => {
   await list([task('task-quick', 'Quick check', { prompt: 'say: All is well.', web: false }), task('task-broken', 'Broken check', { prompt: 'fail: 500 The model is out for a moment.', web: false })]);
   let r = await rows();
-  assert.deepEqual(r.map(x => [x.name, x.lines, x.buttons]), [['Quick check', ['Every day at 08:00 · Claude Haiku 5.5'], ['Run now', 'Options for Quick check']],
-    ['Broken check', ['Every day at 08:00 · Claude Haiku 5.5'], ['Run now', 'Options for Broken check']]]);
+  // Run now names its task, as Options does, so that a screen reader and voice control tell the rows apart.
+  assert.deepEqual(r.map(x => [x.name, x.lines, x.buttons]), [['Quick check', ['Every day at 08:00 · Claude Haiku 5.5'], ['Run now Quick check', 'Options for Quick check']],
+    ['Broken check', ['Every day at 08:00 · Claude Haiku 5.5'], ['Run now Broken check', 'Options for Broken check']]]);
   assert.ok(r.every(x => /^(Today|Tomorrow) 08:00$/.test(x.next)), r.map(x => x.next).join(', '));
   // Before its first run, Open chat says where the result will be, and Settings stays.
   await menu('task-quick', 'Open chat'); await toast(/^The chat appears after the first run\.$/);
   assert.equal(await page.evaluate(() => document.getElementById('settings').open), true);
 
+  // While it runs, Run now says Running… and takes no press (aria-disabled, so that it keeps the focus).
   await page.click('#taskRun-task-quick');
-  await seen('Running…', () => { const b = document.getElementById('taskRun-task-quick'); return !!b && b.disabled && b.textContent === 'Running…'; }, null, 5000);
+  await seen('Running…', () => { const b = document.getElementById('taskRun-task-quick'); return !!b && b.getAttribute('aria-disabled') === 'true' && b.textContent === 'Running…'; }, null, 5000);
+  assert.equal(await page.getAttribute('#taskRun-task-quick', 'aria-label'), 'Running… Quick check');
   await toast(/^Done\. The result is in the chat of the task\.$/);
-  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-quick'); return !!b && !b.disabled && b.textContent === 'Run now'; });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-quick'); return !!b && !b.hasAttribute('aria-disabled') && b.textContent === 'Run now'; });
+  assert.equal(await page.getAttribute('#taskRun-task-quick', 'aria-label'), 'Run now Quick check');
   r = await rows();
   assert.match(r[0].lines[1], /^Last run: done, today at \d\d:\d\d$/); assert.deepEqual(r[0].bad, []);
   // A run that fails: the toast says why, and the line of the last run is red.
@@ -341,10 +353,15 @@ test('Run now says Running… and then how it went; Open chat, Pause and Resume'
   r = await rows();
   assert.match(r[1].bad[0] || '', /^Last run failed, today at \d\d:\d\d: .*The model is out for a moment\./);
 
-  // Open chat: Settings closes, and the chat of the task shows its result.
+  // Open chat: Settings closes, and the chat of the task shows its result, with the focus in its message box, also
+  // when Settings was opened with the account button.
+  await page.evaluate(() => document.getElementById('settings').close());
+  await page.click('#openSettings'); await page.click('#tab-tasks'); await page.waitForSelector('#taskOpts-task-quick');
   await menu('task-quick', 'Open chat');
   await page.waitForFunction(() => !document.getElementById('settings').open);
   await seen('the chat of the task', () => [...document.querySelectorAll('.msg-assistant')].some(m => /All is well\./.test(m.textContent)));
+  await sleep(100);                                   // the browser says a moment later that Settings closed
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'input');
 
   // Pause and Resume, in Options.
   await list();
@@ -356,6 +373,38 @@ test('Run now says Running… and then how it went; Open chat, Pause and Resume'
   assert.equal((await tasks()).find(t => t.id === 'task-quick').enabled, true);
   await seen('the next run again', () => /(Today|Tomorrow) 08:00$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
   await focusOn('taskOpts-task-quick');
+});
+
+// Run now is pressed with the keyboard: while the task runs, the button says Running… and takes no press, and the focus
+// stays on it (a disabled button would drop the focus to the page for as long as the run takes); once the run has
+// ended it says Run now again, with the focus still there. A run the server says is going on, when the list is drawn
+// anew, takes no press either.
+test('Run now keeps the focus while the task runs, and a second press does not run it again', async () => {
+  await list([task('task-keys', 'Keyboard check', { prompt: 'say: Ran from the keyboard.', web: false })]);
+  const runs = () => app.model.requests.filter(r => /Ran from the keyboard\./.test(r.said || '')).length;
+  const at = () => page.evaluate(() => { const a = document.activeElement; return { id: a.id, text: a.textContent, busy: a.getAttribute('aria-disabled'), disabled: !!a.disabled }; });
+  await page.focus('#taskRun-task-keys'); await page.keyboard.press('Enter');
+  await seen('Running…', () => { const b = document.getElementById('taskRun-task-keys'); return !!b && b.textContent === 'Running…'; }, null, 5000);
+  await sleep(600);
+  assert.deepEqual(await at(), { id: 'taskRun-task-keys', text: 'Running…', busy: 'true', disabled: false });
+  await page.keyboard.press('Enter');
+  await toast(/^Done\. The result is in the chat of the task\.$/);
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-keys'); return !!b && b.textContent === 'Run now' && !b.hasAttribute('aria-disabled'); });
+  await focusOn('taskRun-task-keys');
+  assert.equal(runs(), 1, 'the second press ran nothing');
+  // Drawn anew while the server says it runs: Running…, and a press does not start it.
+  await page.route(TASKS, r => r.request().method() === 'GET'
+    ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tasks: [task('task-keys', 'Keyboard check', { lastResult: 'running' })] }) }) : r.fallback());
+  await page.evaluate(() => window.__sl.refreshPart('setTasks'));
+  await seen('Running… from the server', () => { const b = document.getElementById('taskRun-task-keys'); return !!b && b.textContent === 'Running…' && b.getAttribute('aria-disabled') === 'true'; });
+  assert.equal(await page.getAttribute('#taskRun-task-keys', 'aria-label'), 'Running… Keyboard check');
+  const posts = [], post = q => { if (q.method() === 'POST' && /\/api\/tasks\/task-keys\/run$/.test(q.url())) posts.push(q.url()); };
+  page.on('request', post);
+  try {
+    await page.focus('#taskRun-task-keys'); await page.keyboard.press('Enter'); await sleep(300);
+    assert.deepEqual(posts, []);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'taskRun-task-keys');
+  } finally { page.off('request', post); await page.unroute(TASKS); }
 });
 
 test('the states: no tasks yet, a server that does not answer, and no server', async () => {
@@ -651,7 +700,7 @@ test('Run now that loads the list again behind an open editor: a Save keeps the 
     await menu('task-run', 'Edit'); await page.waitForSelector('#editor[open]');
     await go();
     await toast(/^Done\. The result is in the chat of the task\.$/);
-    await seen('the list loaded again after the run', () => { const b = document.getElementById('taskRun-task-run'); return !!b && !b.disabled && /Last run: done/.test(document.getElementById('setTasks').textContent); });
+    await seen('the list loaded again after the run', () => { const b = document.getElementById('taskRun-task-run'); return !!b && !b.hasAttribute('aria-disabled') && /Last run: done/.test(document.getElementById('setTasks').textContent); });
   };
   await editDuringRun();
   await page.fill('#ed-prompt', 'say: the changed prompt');
@@ -746,11 +795,11 @@ test('a schedule that only another version of the server knows reads Custom, and
   let t = (await tasks())[0];
   assert.deepEqual([t.title, t.repeat, t.days, t.time, t.nextRun], ['Moon report, renamed', 'monthly', [], '06:45', before.nextRun]);
   // A run writes down how it went, and leaves the schedule as it is.
-  await seen('Run now', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.disabled; });
+  await seen('Run now', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.hasAttribute('aria-disabled'); });
   await page.click('#taskRun-task-moon'); await toast(/^Done\. The result is in the chat of the task\.$/);
   t = (await tasks())[0];
   assert.deepEqual([t.repeat, t.lastResult], ['monthly', 'ok']);
-  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.disabled; });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-moon'); return !!b && !b.hasAttribute('aria-disabled'); });
   await menu('task-moon', 'Edit'); await page.waitForSelector('#editor[open]');
   assert.deepEqual(await repeat(), ['custom', 'Custom: every day']);
   await page.click('#edCancel'); await closed();

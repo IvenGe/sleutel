@@ -24,8 +24,9 @@ export async function loadShares() { if (!SYNC.on()) return; try { keep(((await 
 setTimeout(loadShares, 4000);
 // A deleted chat takes its links along (the server takes them back), so the question of a delete says so.
 export const linksNote = id => { const n = sharesOf(id).length; return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : ''; };
-// Chats were deleted here (from a list in Settings, or all at once): the server takes their links back once the delete
-// reaches it, and the list of links follows at once, also where it shows in Settings (unless the focus is in it).
+// Chats were deleted here (from a list in Settings, from the menu of a chat, or all at once), or on another device and
+// its news has come: the server takes their links back once the delete reaches it, and the list of links follows at
+// once, also where it shows in Settings (unless the focus is in it).
 export function chatsDeleted(ids) {
   for (const id of ids) deletedChats.add(id);
   if (!shares.some(x => deletedChats.has(x.chatId))) return;
@@ -33,7 +34,8 @@ export function chatsDeleted(ids) {
   const box = document.getElementById(sharesSettings.box);
   if (box && !box.contains(document.activeElement)) drawShares(box);
 }
-on('chats-deleted', chatsDeleted);                    // Delete all chats (ui/events.js)
+// Delete all chats (ui/events.js), Delete of a chat (ui/chat-menu.js), and the deletes a pull brings (core/sync.js).
+on('chats-deleted', chatsDeleted);
 const shareUrl = x => location.origin + '/share/' + x.id;
 export async function shareChat(c) {
   if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
@@ -110,9 +112,10 @@ function drawShares(box) {
   sectionHead(box, { count: SYNC.on() && shares.length ? shares.length : null });
   if (!SYNC.on()) { box.appendChild(settingList({ id: 'setShares', empty: 'Sharing needs the Sleutel server: open Sleutel through its own web address.' })); return; }
   if (shares.length) { const p = el('p', 'data-note'); p.textContent = 'Anyone with one of these links can read that chat.'; box.appendChild(p); }
+  // The buttons of a row say which chat they act on: after Stop sharing the focus lands on those of the next row.
   const rows = shares.slice().reverse().map(x => ({ key: x.id, name: x.title || 'Chat', detail: detailOf(x), actions: [
-    { label: 'Copy link', run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
-    { label: 'Stop sharing', danger: true, run: () => stopFromList(x, box) },
+    { label: 'Copy link', ariaLabel: `Copy link to ${x.title || 'Chat'}`, run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
+    { label: 'Stop sharing', ariaLabel: `Stop sharing ${x.title || 'Chat'}`, danger: true, run: () => stopFromList(x, box) },
   ] }));
   box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
     empty: 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' }));

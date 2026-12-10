@@ -31,6 +31,12 @@ export function showModal(dialog, opener = openerNow()) {
   if (!openers.has(dialog) || !(opener && dialog.contains(opener))) openers.set(dialog, { opener, place: placeOf(opener) });
   dialog.showModal();
 }
+// Closes a dialog through a door that leads elsewhere (a chat opened from Settings): once it has closed, the focus goes
+// there (to), not back to what opened the dialog.
+export function closeTo(dialog, to) {
+  if (openers.has(dialog)) openers.set(dialog, { opener: to, place: placeOf(to) });
+  dialog.close();
+}
 // The page under the dialog can draw its controls anew while the dialog is open (Settings does, after a sync, and after
 // a change on its page), and then its opener is gone. So where the opener stands is noted when the dialog opens: its
 // id, which the control drawn in its place has as well; else the row it is in (data-key) in the box with an id around

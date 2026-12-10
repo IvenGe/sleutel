@@ -102,7 +102,8 @@ test('Archived chats: open one, move it out, delete one after a question', async
   await seen('the list without the chat', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
   assert.deepEqual(await rows('setArchived'), [['Old notes', 'last used on 2 March']]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
-  assert.equal(await focused(), 'Open');
+  // The Open that has the focus now says which chat it opens.
+  assert.equal(await focused(), 'Open Old notes');
   assert.deepEqual(await kept(), [{ title: 'Trip plan', archived: false, pinned: false }, { title: 'Old notes', archived: true, pinned: false }, { title: 'Kept going', archived: false, pinned: false }]);
   assert.equal(await page.locator('#chatList .chat-more[aria-label="Options for Trip plan"]').count(), 1);
 
@@ -191,6 +192,171 @@ test('A chat archived from its menu says when it was archived', async () => {
   await toast(/^Chat archived/);
   await settings('data');
   assert.deepEqual(await rows('setArchived'), [['From the menu', `archived on ${await today()}`]]);
+  await page.keyboard.press('Escape'); await closed();
+});
+
+// Asks the server for news until the page has what fn looks for.
+async function pullUntil(u, fn, what) {
+  for (let i = 0; i < 60; i++) { await u.sl(() => window.__sl.sync.pull()).catch(() => {}); if (await u.page.evaluate(fn)) return; await new Promise(ok => setTimeout(ok, 250)); }
+  throw new Error(`waited 15 s for ${what}`);
+}
+test('Archived chats follows the chats while its page is open: Delete all, Import, and what another device archived or deleted', async () => {
+  await chats([chat('c-fol-a', 'Archived one', { archived: true, archivedAt: MARCH_3 }), chat('c-fol-b', 'Archived two', { archived: true, archivedAt: MARCH_3 - 864e5 }), chat('c-fol-c', 'In the list')]);
+  await settings('data');
+  assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
+  // Delete all, on the same page: the deleted chats leave the list.
+  await page.click('#wipeBtn'); await question(); await answer(true); await toast(/^All chats deleted$/);
+  await seen('the list without the deleted chats', () => !document.querySelector('#setArchived .pn-row'));
+  assert.equal(await heading('ss-setArchived'), 'Archived chats');
+  assert.equal(await page.textContent('#setArchived .list-empty'), 'No archived chats. Archive one from its menu in the sidebar (⋯ › Archive).');
+  // Import, on the same page: the archived chat of the file comes in the list.
+  const picker = page.waitForEvent('filechooser');
+  await page.click('#importBtn');
+  const file = { chats: [chat('c-fol-d', 'Imported archived', { archived: true, archivedAt: MARCH_3 }), chat('c-fol-e', 'Imported plain')] };
+  await (await picker).setFiles({ name: 'chats.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await toast(/^2 chats imported$/);
+  await seen('the imported chat in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
+  assert.deepEqual(await rows('setArchived'), [['Imported archived', 'archived on 3 March']]);
+  assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
+  // Another device archives the other chat and deletes the archived one: once their news is here, the list shows it.
+  await ui.sl(() => window.__sl.sync.push());
+  const other = await open(app, { context: { locale: 'en-GB' } });
+  try {
+    await pullUntil(other, () => window.__sl.app.chats.length === 2, 'the imported chats on the other device');
+    await other.sl(async () => {
+      const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'c-fol-e'); c.archived = true; c.archivedAt = c.updatedAt = Date.now();
+      sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-fol-d'), 1); sl.saveChats(); sl.renderAll();
+      for (let i = 0; i < 40; i++) {
+        await sl.sync.push();
+        const r = await sl.sync.api('GET', '/sync?since=0'), there = r.chats.map(x => x.data.id);
+        if (!there.includes('c-fol-d') && r.chats.some(x => x.data.id === 'c-fol-e' && x.data.archived)) return;
+        await new Promise(ok => setTimeout(ok, 250));
+      }
+      throw new Error('the server did not take the news');
+    });
+  } finally { await other.close(); }
+  await pullUntil(ui, () => window.__sl.app.chats.length === 1 && !!window.__sl.app.chats[0].archived, 'the news of the other device');
+  await seen('the list as the other device left it', () => [...document.querySelectorAll('#setArchived .pn-row b')].map(b => b.textContent).join() === 'Imported plain');
+  assert.deepEqual(await rows('setArchived'), [['Imported plain', `archived on ${await today()}`]]);
+  assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
+  await page.keyboard.press('Escape'); await closed();
+});
+
+// While the person works in the list (the focus in it, a menu or a question open), it is not drawn anew under them: a
+// row then acts on the chat as it is now, and the list catches up once the focus has gone elsewhere.
+test('Archived chats waits while it is in use: a chat that went meanwhile is not opened, and the list catches up once the focus leaves it', async () => {
+  await chats([chat('c-use-a', 'Fern notes', { archived: true, archivedAt: MARCH_3 }), chat('c-use-b', 'Moss notes', { archived: true, archivedAt: MARCH_3 - 864e5 }), chat('c-use-c', 'Ivy notes')]);
+  await settings('data');
+  // A chat goes while the focus is on its Open: the list stays as it is.
+  await page.focus('#setArchived .pn-row[data-key="c-use-a"] .btn');
+  await ui.sl(async () => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === 'c-use-a'), 1); sl.saveChats(); sl.renderAll(); await new Promise(ok => setTimeout(ok, 200)); });
+  assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Fern notes', 'Moss notes']);
+  assert.deepEqual(await focusIn('setArchived'), ['Fern notes', 'Open']);
+  // Its Open opens nothing that is gone: it says so, Settings stays, and the list is drawn anew without it, with the
+  // focus on the row in its place.
+  await page.keyboard.press('Enter');
+  await toast(/^This chat was deleted\.$/);
+  await seen('the list without the chat that went', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
+  assert.deepEqual(await rows('setArchived'), [['Moss notes', 'archived on 2 March']]);
+  assert.deepEqual([await page.evaluate(() => document.getElementById('settings').open), await ui.sl(() => window.__sl.app.currentId)], [true, null]);
+  assert.deepEqual(await focusIn('setArchived'), ['Moss notes', 'Open']);
+  // A chat archived while the focus is still in the list comes in it once the focus has gone to another part of the page.
+  await ui.sl(async () => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'c-use-c'); c.archived = true; c.archivedAt = Date.now(); sl.saveChats(); sl.renderAll(); await new Promise(ok => setTimeout(ok, 200)); });
+  assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Moss notes']);
+  await page.focus('#wipeBtn');
+  await seen('the chat archived meanwhile in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 2);
+  assert.deepEqual(await rows('setArchived'), [['Ivy notes', `archived on ${await today()}`], ['Moss notes', 'archived on 2 March']]);
+  assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
+  assert.equal(await focused(), 'wipeBtn');
+  await page.keyboard.press('Escape'); await closed();
+});
+
+// A chat that goes while a list of Settings shows it, without a word to that list, as when the news of another device
+// takes it out (core/sync.js). Storage does not follow the chats, and Archived chats waits while it is in use.
+const goes = id => ui.sl(async id => {
+  const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1); sl.saveChats(); sl.renderAll();
+  await new Promise(ok => setTimeout(ok, 200));
+}, id);
+// What an action of a row did to a chat that went, as the person sees it: the message, whether Settings stayed open with
+// no chat opened, whether a question came, the rows left in the list, its count (count()) and where the focus is. It
+// waits until the row has left the list and the message came, or Settings closed; or 3 seconds when neither happens.
+// Then Settings is closed for the next round.
+async function didOn(box, key, count) {
+  await page.waitForFunction(([box, key]) => !document.getElementById('settings').open
+    || (!document.querySelector(`#${box} .pn-row[data-key="${key}"]`) && document.getElementById('toast').classList.contains('is-on')), [box, key], { timeout: 3000 }).catch(() => {});
+  await page.evaluate(() => new Promise(ok => setTimeout(ok, 150)));          // the browser says a moment later that Settings closed
+  const did = { said: await page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; }),
+    open: await page.evaluate(() => document.getElementById('settings').open), chat: await ui.sl(() => window.__sl.app.currentId),
+    asked: await page.evaluate(() => document.getElementById('confirm').open), rows: (await rows(box)).map(([name]) => name), count: await count(), focus: await focused() };
+  if (did.asked) await answer(false);
+  await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); }); await closed();
+  return did;
+}
+// The message of an earlier step is gone, so that only what the next step says is read.
+const hush = () => page.evaluate(() => document.getElementById('toast').classList.remove('is-on'));
+
+// Each action of a row acts on the chat as it is now: one that went while the list was in use is not opened, moved out
+// or deleted. The page says so, and the list is drawn anew without it, with the focus on the row in its place.
+test('Archived chats: Move out of archive and Delete of a chat that went while the list was in use say so, as its Open does', async () => {
+  const did = [];
+  for (const act of ['Open', 'Move out of archive', 'Delete']) {
+    await chats([chat('c-went-rose', 'Rose', { archived: true, archivedAt: MARCH_3 }), chat('c-went-tulip', 'Tulip', { archived: true, archivedAt: MARCH_3 - 864e5 }), chat('c-went-daisy', 'Daisy')]);
+    await settings('data');
+    // The list is in use (the focus on a button of the row) when the chat goes, so it stays as it is.
+    await page.focus(`#setArchived [aria-label="${act === 'Open' ? 'Open' : 'Options for'} Rose"]`);
+    await goes('c-went-rose');
+    assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Rose', 'Tulip'], act);
+    await hush();
+    if (act === 'Open') await page.keyboard.press('Enter'); else await options('setArchived', 'Rose', act);
+    did.push([act, await didOn('setArchived', 'c-went-rose', () => heading('ss-setArchived'))]);
+  }
+  const went = { said: 'This chat was deleted.', open: true, chat: null, asked: false, rows: ['Tulip'], count: 'Archived chats (1)', focus: 'Open Tulip' };
+  assert.deepEqual(did, [['Open', went], ['Move out of archive', went], ['Delete', went]]);
+  assert.deepEqual(await kept(), [{ title: 'Tulip', archived: true, pinned: false }, { title: 'Daisy', archived: false, pinned: false }]);
+});
+
+// Open takes the person to the chat: the focus goes to its message box, as when a chat is opened from the sidebar, and
+// not back to the button that opened Settings (the account button, or + on a phone).
+test('Open in Archived chats or Storage puts the focus in the message box of that chat, also on a phone', async () => {
+  await chats([chat('c-door-a', 'Door archived', { archived: true, archivedAt: MARCH_3 }), chat('c-door-b', 'Door plain')]);
+  for (const [tab, box, name] of [['data', 'setArchived', 'Door archived'], ['storage', 'setStorage', 'Door plain']]) {
+    await page.click('#openSettings'); await page.waitForSelector('#settings[open]');
+    await page.click('#tab-' + tab);
+    await row(box, name).locator('button', { hasText: /^Open$/ }).click();
+    await closed();
+    assert.equal(await page.textContent('#topTitle'), name);
+    await page.evaluate(() => new Promise(ok => setTimeout(ok, 100)));     // the browser says a moment later that Settings closed
+    assert.equal(await focused(), 'input', `${tab} › Open`);
+  }
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { locale: 'en-GB', hasTouch: true, isMobile: true } });
+  try {
+    const p = phone.page;
+    await p.click('#attach'); await p.waitForSelector('.menu');
+    await p.locator('.menu [role^=menuitem]', { hasText: /^Settings/ }).first().click();
+    await p.waitForSelector('#settings[open]'); await p.click('#tab-data');
+    await p.locator('#setArchived .pn-row', { hasText: 'Door archived' }).locator('button', { hasText: /^Open$/ }).click();
+    await p.waitForFunction(() => !document.getElementById('settings').open);
+    assert.equal(await p.textContent('#topTitle'), 'Door archived');
+    await p.evaluate(() => new Promise(ok => setTimeout(ok, 100)));
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'input', 'on a phone');
+  } finally { await phone.close(); }
+});
+
+// A screen reader and voice control tell the rows apart by their buttons, as by their ⋯ (Options for <name>): after a
+// row leaves, the focus lands on the first button of the row in its place, which then says which chat Enter opens. The
+// name starts with the words the button shows.
+test('the buttons of a row name its chat: Open in Archived chats and Storage, Copy link and Stop sharing in Shared links', async () => {
+  await chats([chat('c-name-fern', 'Fern care', { archived: true, archivedAt: MARCH_3 }), chat('c-name-moss', 'Moss')]);
+  await share('c-name-moss', 'Moss');
+  const names = (box, name) => row(box, name).locator('.pn-acts > button').evaluateAll(l => l.map(b => b.getAttribute('aria-label') || b.textContent));
+  await settings('data');
+  await seen('the shared link', () => !!document.querySelector('#setShares .pn-row'));
+  assert.deepEqual(await names('setArchived', 'Fern care'), ['Open Fern care', 'Options for Fern care']);
+  assert.deepEqual(await names('setShares', 'Moss'), ['Copy link to Moss', 'Stop sharing Moss']);
+  await settings('storage');
+  await row('setStorage', 'Fern care').waitFor(); await row('setStorage', 'Moss').waitFor();
+  assert.deepEqual(await names('setStorage', 'Fern care'), ['Open Fern care', 'Options for Fern care']);
+  assert.deepEqual(await names('setStorage', 'Moss'), ['Open Moss', 'Options for Moss']);
   await page.keyboard.press('Escape'); await closed();
 });
 
@@ -309,6 +475,54 @@ test('The question of a delete from the menu of a chat in the sidebar says that 
   await options('chatList', 'Shared in the sidebar', 'Delete');
   const asked = await question(); await answer(false);
   assert.equal(asked.text, '“Shared in the sidebar” will be removed from all your devices. Its shared link stops working too. This can\'t be undone.');
+});
+test('A shared chat deleted from its menu in the sidebar leaves the list of links at once, as the question said', async () => {
+  await chats([chat('c-side-del', 'Deleted in the sidebar'), chat('c-side-keep', 'Kept in the sidebar')]);
+  const link = await share('c-side-del', 'Deleted in the sidebar');
+  await settings('data'); assert.equal(await heading('ss-setShares'), 'Shared links (1)');
+  await page.keyboard.press('Escape'); await closed();
+  // The push of the delete waits: the server still lists the link when Data controls asks for the list of links.
+  const pushes = []; await page.route(/\/api\/batch$/, r => { pushes.push(r); });
+  try {
+    await page.locator('#chatList .chat-item').filter({ has: page.locator('[aria-label="Options for Deleted in the sidebar"]') }).hover();
+    await options('chatList', 'Deleted in the sidebar', 'Delete'); await question(); await answer(true);
+    await toast(/^Chat deleted$/);
+    await settings('data');
+    assert.equal(await opens(link), true, 'the server has not heard of the delete yet');
+    assert.equal(await heading('ss-setShares'), 'Shared links');
+    assert.deepEqual(await rows('setShares'), []);
+  } finally { await page.unroute(/\/api\/batch$/); for (const r of pushes) await r.continue().catch(() => {}); }
+  await gone(link);
+  await page.keyboard.press('Escape'); await closed();
+});
+// The server takes back the links of a chat that another device deleted. Once the news of that delete is here, the list
+// of links on the open page lets them go as well, and the focus stays where it was.
+test('A shared chat that another device deleted leaves the list of links once its news is here', async () => {
+  await chats([chat('c-far-del', 'Deleted elsewhere'), chat('c-far-keep', 'Kept everywhere')]);
+  const link = await share('c-far-del', 'Deleted elsewhere');
+  const other = await open(app, { context: { locale: 'en-GB' } });
+  try {
+    await pullUntil(other, () => window.__sl.app.chats.length === 2, 'the chats on the other device');
+    await settings('data');
+    assert.equal(await heading('ss-setShares'), 'Shared links (1)');
+    await page.focus('#wipeBtn');
+    await other.sl(async () => {
+      const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1); sl.saveChats(); sl.renderAll();
+      for (let i = 0; i < 40; i++) {
+        await sl.sync.push();
+        if (!(await sl.sync.api('GET', '/sync?since=0')).chats.some(x => x.data.id === 'c-far-del')) return;
+        await new Promise(ok => setTimeout(ok, 250));
+      }
+      throw new Error('the server did not take the delete');
+    });
+  } finally { await other.close(); }
+  await gone(link);
+  await pullUntil(ui, () => !window.__sl.app.chats.some(c => c.id === 'c-far-del'), 'the news of the delete');
+  await seen('the link to leave the list', () => !document.querySelector('#setShares .pn-row'));
+  assert.equal(await heading('ss-setShares'), 'Shared links');
+  assert.equal(await page.textContent('#setShares .list-empty'), 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).');
+  assert.equal(await focused(), 'wipeBtn');
+  await page.keyboard.press('Escape'); await closed();
 });
 
 test('Export, Import, Sync now and Sign out still work from their new rows', async () => {
@@ -496,6 +710,31 @@ test('Storage says what this browser could not keep when its storage was full', 
   assert.match((await rows('setStorage'))[0][1], /^1\.0 MB · 1 picture$/);
   await page.keyboard.press('Escape'); await closed();
   await chats([chat('c-full-small', 'Small one')]);
+});
+
+// Storage does not follow the chats while its page is open: a chat can go (on another device, say) while its row is
+// still there. Open, Download as Markdown and Delete then act on nothing that is gone: the page says so, and it is
+// counted again without the chat, with the focus on the row in its place.
+test('Storage: a chat that went since the page was drawn is not opened, downloaded or deleted: the page says so, and counts again without it', async () => {
+  const downloads = [], caught = d => downloads.push(d.suggestedFilename());
+  page.on('download', caught);
+  const did = [];
+  try {
+    for (const act of ['Open', 'Download as Markdown', 'Delete']) {
+      const big = chat('c-went-big', 'Big chat'); big.messages[1].content[0].text = 'x'.repeat(5000);
+      await chats([big, chat('c-went-small', 'Small chat')]);
+      await settings('storage'); await row('setStorage', 'Small chat').waitFor();
+      await goes('c-went-big');
+      assert.deepEqual((await rows('setStorage')).map(([name]) => name), ['Big chat', 'Small chat'], act);
+      await hush();
+      if (act === 'Open') await row('setStorage', 'Big chat').locator('button', { hasText: /^Open$/ }).click();
+      else await options('setStorage', 'Big chat', act);
+      did.push([act, await didOn('setStorage', 'c-went-big', async () => (await setRows('section:has(> .set-section-head #ss-storParts)'))[0][1].replace(/^[\d.]+ [KMG]B · /, ''))]);
+    }
+  } finally { page.off('download', caught); }
+  const went = { said: 'This chat was deleted.', open: true, chat: null, asked: false, rows: ['Small chat'], count: '1 chat', focus: 'Open Small chat' };
+  assert.deepEqual(did, [['Open', went], ['Download as Markdown', went], ['Delete', went]]);
+  assert.deepEqual(downloads, []);
 });
 
 /* ================= account ================= */
