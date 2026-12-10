@@ -517,6 +517,32 @@ test('Lock now while a pull opens the vault of settings another device changed l
     'nothing of the vault is put into the locked app, and the keys sealed at the click come back: none is sent up empty');
 });
 
+// Unlocking asks every service with a key for its models again, which changes the settings here when a list changed.
+// That is no change made here: were it taken for one before the pull that unlocking starts has taken the news, the
+// settings here, from before another device changed one of them, would go up whole over that change.
+test('unlocking, while a list of models changed, keeps a setting another device changed while this one was locked', async () => {
+  await a.sl(k => { window.__sl.S.keys.gemini = k; window.__sl.saveSettings(); }, 'AIza-test-unlock-models');
+  await inStep(a); await inStep(b);
+  await lockNow(b);
+  const hint = await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); return sl.S.fileHint; });
+  await inStep(a);
+  // Gemini now has a model it did not have, and B's pull is held for a while (a slow network).
+  const MODELS = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/models/, SYNCED = /\/api\/sync\?/;
+  let asked = 0, release; const gate = new Promise(r => { release = r; });
+  await b.page.route(MODELS, r => { asked++; return r.fulfill({ json: { object: 'list', data: [{ id: 'gemini-3.8-flash' }, { id: 'gemini-9-test-unlock' }] } }); });
+  await b.page.route(SYNCED, async r => { await gate; await r.fallback(); });
+  try {
+    await unlock(b.page);
+    await sleep(1500);
+  } finally { release(); await b.page.unroute(SYNCED); }
+  await inStep(b); await inStep(a);
+  const seen = { asked: asked > 0, b: await b.sl(() => window.__sl.S.fileHint), server: (await serverRecord()).data.fileHint, a: await a.sl(() => window.__sl.S.fileHint),
+    models: await b.sl(() => (window.__sl.S.models.gemini || []).map(m => m.id).sort()) };
+  await b.page.unroute(MODELS);
+  await a.sl(() => { delete window.__sl.S.keys.gemini; delete window.__sl.S.models.gemini; window.__sl.saveSettings(); }); await inStep(a); await inStep(b);
+  assert.deepEqual(seen, { asked: true, b: hint, server: hint, a: hint, models: ['gemini-3.8-flash', 'gemini-9-test-unlock'] });
+});
+
 test('Lock now keeps the models taken from the list of OpenRouter, and the chat model chosen among them: here, on the server and on the other device', async () => {
   // OpenRouter with its key, and a model of its list taken next to the one it comes with, as Models & keys does it.
   await a.sl(() => window.__sl.openSettingsTab('models'));

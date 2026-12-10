@@ -223,7 +223,10 @@ export function showUnlock() {
         placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
         app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
         // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
-        d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); refreshModels(); $('input').focus(); armIdle(true); SYNC.resume();
+        // The services are asked for their models once the pull that unlocking starts has taken the news: a list that
+        // changed would count as a change made here, and the settings here, from before another device changed one of
+        // them, would then go up whole over that change (core/sync.js settingsVerdict).
+        d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); $('input').focus(); armIdle(true); SYNC.resume().finally(refreshModels);
       }
     } catch { err.textContent = 'That passphrase does not unlock the vault.'; }
     btn.disabled = false; busy = false;
