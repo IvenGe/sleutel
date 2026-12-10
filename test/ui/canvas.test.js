@@ -23,9 +23,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const closeAll = async (p = page) => {
   for (let i = 0; i < 4 && await p.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await p.keyboard.press('Escape');
 };
-// The lines of the menu that is open: '# heading', and 'label · sub' with ' (danger)' for a red one.
+// The lines of the menu that is open: '# text' for the text above the lines that describes the menu, which a screen reader
+// says as the focus enters it; '(heading) text' for a heading it does not say; and 'label · sub' with ' (danger)' for a
+// red one.
 const menuLines = () => page.evaluate(() => [...document.querySelector('.menu').children].map(n => {
-  if (n.classList.contains('menu-head')) return '# ' + n.textContent;
+  if (n.classList.contains('menu-head')) return '(heading) ' + n.textContent;
+  if (n.classList.contains('menu-intro')) return (n.id === document.querySelector('.menu').getAttribute('aria-describedby') ? '# ' : '(text) ') + n.textContent;
   const label = n.querySelector('span'), sub = label.querySelector('.menu-sub');
   return label.childNodes[0].textContent + (sub ? ' · ' + sub.textContent : '') + (n.classList.contains('is-danger') ? ' (danger)' : '');
 }));
@@ -74,7 +77,8 @@ const iconOf = (name, p = page) => p.evaluate(async n => {
 test('opening something else in a canvas with work asks first, and Add as a new version keeps the old versions', async () => {
   const id = await chat('say: Trees give shade in summer.');
   await trees(id);
-  // Open in canvas under the reply: a menu at that button asks what to do.
+  // Open in canvas under the reply: a menu at that button asks what to do. What the canvas holds stands above its lines,
+  // and a screen reader says it as the menu opens.
   const openIt = lastReply().getByRole('button', { name: 'Open in canvas' });
   await openIt.click(); await page.waitForSelector('.menu');
   assert.deepEqual(await menuLines(), ['# The canvas holds “Notes on trees” (3 versions)', 'Add as a new version', 'Show the canvas',
@@ -173,6 +177,48 @@ test('the Canvas button brings the canvas back', async () => {
   await page.click('#canvas [aria-label="Close the canvas"]');
 });
 
+// The Canvas button puts the focus in the text of the canvas. In code Tab indents there, but the keyboard is never caught
+// in it: Esc and then Tab move on, Shift+Tab goes back without typing, and the text says how.
+test('in a code canvas Tab indents, and the keyboard can always leave the text', async () => {
+  const id = await chat('say: A script.\n\n```python\nprint(1)\n```');
+  await lastReply().getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  await page.focus('#canvasBtn'); await page.keyboard.press('Enter');
+  const at = () => page.evaluate(() => document.activeElement.getAttribute('aria-label'));
+  const text = () => page.inputValue('#cvText');
+  assert.equal(await at(), 'Canvas text');
+  await page.keyboard.press('Control+End'); await page.keyboard.press('Tab');
+  assert.equal(await text(), 'print(1)  ');
+  assert.equal(await at(), 'Canvas text');
+  // Esc lets go of the text, so that Tab moves on; Shift pressed on its own in between does not take that back.
+  await page.keyboard.press('Escape'); await page.keyboard.press('Shift'); await page.keyboard.press('Tab');
+  assert.equal(await at(), 'Change request');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await at(), 'Canvas text');
+  // Back in the text, Tab indents again; Shift+Tab leaves it for the buttons above it and types nothing.
+  await page.keyboard.press('Control+End'); await page.keyboard.press('Tab');
+  assert.equal(await text(), 'print(1)    ');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await at(), 'Close the canvas');
+  assert.equal(await text(), 'print(1)    ');
+  await page.keyboard.press('Tab');
+  assert.equal(await at(), 'Canvas text');
+  // Esc and then any other key than Tab: the next Tab indents again.
+  await page.keyboard.press('Escape'); await page.keyboard.press('End'); await page.keyboard.press('Tab');
+  assert.equal(await text(), 'print(1)      ');
+  assert.equal(await at(), 'Canvas text');
+  await page.waitForFunction(() => document.querySelector('#canvas .ver span').textContent === '2/2');
+  assert.deepEqual((await canvasOf(id)).texts, ['print(1)', 'print(1)      ']);
+  // A screen reader says how to leave the text when the focus enters it; a document says nothing of the kind.
+  assert.match(await page.evaluate(() => (document.getElementById(document.getElementById('cvText').getAttribute('aria-describedby')) || {}).textContent),
+    /Tab indents; press Esc, then Tab, to move on\.$/);
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  await chat('say: Some words.'); await lastReply().getByRole('button', { name: 'Open in canvas' }).click(); await editMode();
+  assert.equal(await page.getAttribute('#cvText', 'aria-describedby'), null);
+  assert.equal(await page.textContent('#canvas .cv-note'), 'Changes are saved as versions. The chat knows what is in the canvas.');
+  await page.click('#canvas [aria-label="Close the canvas"]');
+});
+
 test('Copy in the canvas shows a check mark', async () => {
   const id = await chat('say: Copy this canvas.');
   await trees(id);
@@ -249,6 +295,51 @@ test('a change asked in one chat lands in that chat when another chat is open by
     assert.equal((await canvasOf(a)).notes.at(-1), 'Say it in three words');
     assert.deepEqual((await canvasOf(b)).texts, TREES);
     assert.equal(await count(), '3/3', 'the canvas on screen is the one of the chat that is open');
+  } finally { go(); app.model.script(null); await page.unroute(MODEL, held); }
+});
+
+// A change takes the place of the versions after the one it was asked on, as typing does, while that version is still
+// shown when the change comes. When an earlier one is looked at meanwhile, or a version came from another device, none
+// is lost: the change comes last.
+test('looking at an earlier version while a change is made keeps the versions after it', async () => {
+  const id = await chat('say: The chat that looks back.');
+  await trees(id);
+  const asks = r => /You edit a document/.test(JSON.stringify(r.body));
+  // A change asked after hold() waits until go().
+  let gate = Promise.resolve(), go = () => {};
+  const hold = () => { gate = new Promise(r => { go = r; }); };
+  const held = async route => { if (/You edit a document/.test(route.request().postData() || '')) await gate; await route.fallback(); };
+  const ask = async (what, answer) => {
+    app.model.script(r => asks(r) ? { text: answer } : null);
+    await page.fill('#canvas [aria-label="Change request"]', what); await page.press('#canvas [aria-label="Change request"]', 'Enter');
+    await page.waitForSelector('#canvas .cv-busy');
+  };
+  const ready = () => page.waitForFunction(() => !document.querySelector('#canvas .cv-busy'));
+  await page.route(MODEL, held);
+  try {
+    // The change is asked on the last version; the first one is looked at before it comes.
+    hold(); await ask('Say it in three words', 'Trees are tall.');
+    await page.click('#canvas [aria-label="Previous version"]'); await page.click('#canvas [aria-label="Previous version"]');
+    assert.equal(await count(), '1/3');
+    go(); await ready();
+    assert.deepEqual(await canvasOf(id), { title: 'Notes on trees', kind: 'doc', vi: 3, texts: [...TREES, 'Trees are tall.'],
+      notes: [...NOTES, 'Say it in three words'], open: true });
+    assert.equal(await count(), '4/4', 'the new version is the one shown');
+    // A change asked on an earlier version that is still shown when it comes takes the place of the versions after it.
+    await page.click('#canvas [aria-label="Previous version"]');
+    hold(); await ask('Say how old they get', 'Trees are old.'); go(); await ready();
+    assert.deepEqual((await canvasOf(id)).texts, [...TREES, 'Trees are old.']);
+    assert.equal(await count(), '4/4');
+    // Meanwhile the canvas comes anew from the server, with a version another device added after the one shown here.
+    hold(); await ask('Say they are tall too', 'Trees are old and tall.');
+    await S(id => {
+      const sl = window.__sl, c = sl.app.chats.find(x => x.id === id), cv = JSON.parse(JSON.stringify(c.canvas));
+      cv.versions.push({ text: 'Trees from the other device.', at: Date.now(), note: 'Your edit' }); c.canvas = cv; sl.saveChats();
+    }, id);
+    go(); await ready();
+    const cv = await canvasOf(id);
+    assert.deepEqual(cv.texts, [...TREES, 'Trees are old.', 'Trees from the other device.', 'Trees are old and tall.']);
+    assert.equal(cv.vi, 5);
   } finally { go(); app.model.script(null); await page.unroute(MODEL, held); }
 });
 

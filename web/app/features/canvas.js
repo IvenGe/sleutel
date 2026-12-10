@@ -42,12 +42,12 @@ export function openCanvas(chat, what, at) {
   const n = cv.versions.length, kind = what.kind === 'code' ? 'code' : 'doc', same = cv.kind === kind && (kind === 'doc' || codeKind(cv) === codeKind(what));
   // The chat as it is when a line is picked.
   const then = fn => () => { const x = chatById(c.id); if (x && x.canvas) fn(x); };
+  // What the canvas holds stands above the lines as the text of the menu, which a screen reader says as the menu opens.
   openMenu(at, [
-    { heading: `The canvas holds “${cv.title}” (${versions(n)})` },
     ...same ? [{ label: 'Add as a new version', icon: I.plus, run: then(x => { addVersion(x, text, 'From the reply'); showCanvas(x); }) }] : [],
     { label: 'Show the canvas', icon: I.canvasIco, run: then(showCanvas) },
     { label: 'Replace the canvas', sub: `Its ${versions(n)} are removed`, icon: I.retry, danger: true, run: then(x => newCanvas(x, what)) },
-  ]);
+  ], { intro: `The canvas holds “${cv.title}” (${versions(n)})` });
 }
 function newCanvas(chat, { title, kind, lang, text, file }) {
   chat.canvas = { title: title || 'Untitled', kind: kind === 'code' ? 'code' : 'doc', lang: lang || '', file: file || '', open: true, vi: 0, versions: [{ text: text || '', at: Date.now(), note: 'Start' }] };
@@ -212,7 +212,21 @@ export function paintCanvas() {
       if (typing) clearTimeout(typing.timer);
       typing = { chatId: id, ta, timer: setTimeout(canvasFlush, 700) };
     });
-    ta.addEventListener('keydown', e => { if (e.key === 'Tab' && cv.kind === 'code') { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText('  ', s, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } });
+    // In code Tab indents. The keyboard can leave the box all the same: Esc lets go of it, so that the next Tab moves on
+    // as everywhere else (a key in between, other than Shift, Ctrl, Alt or Meta alone, takes that back), and Shift+Tab
+    // never types. The note under the canvas says so, and a screen reader says it as the focus enters the box.
+    if (cv.kind === 'code') {
+      let letGo = false;
+      ta.addEventListener('focus', () => { letGo = false; });
+      ta.addEventListener('keydown', e => {
+        if (e.isComposing || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+        if (e.key === 'Escape') { letGo = true; return; }
+        if (e.key !== 'Tab') { letGo = false; return; }
+        if (letGo || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input'));
+      });
+      ta.setAttribute('aria-describedby', 'cvNote');
+    }
     body.appendChild(ta);
   }
   if (busy.has(id)) { const bz = el('div', 'cv-busy'); bz.innerHTML = '<span class="live-dot"></span>&nbsp; Sleutel is rewriting…'; body.appendChild(bz); }
@@ -221,7 +235,8 @@ export function paintCanvas() {
   const send = () => { const q = ask.value.trim(); if (q) canvasAsk(q, ask); };
   ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
   go.addEventListener('click', send); foot.append(ask, go);
-  const note = el('div', 'cv-note'); note.textContent = 'Changes are saved as versions. The chat knows what is in the canvas.';
+  const note = el('div', 'cv-note'); note.id = 'cvNote';
+  note.textContent = 'Changes are saved as versions. The chat knows what is in the canvas.' + (cv.kind === 'code' ? ' Tab indents; press Esc, then Tab, to move on.' : '');
   box.append(head, body, foot, note);
   keep();
 }
@@ -232,7 +247,7 @@ async function canvasAsk(q, ask) {
   canvasFlush();
   const c = current(); if (!c || !c.canvas || busy.has(c.id)) return;
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
-  const id = c.id, cv = c.canvas, ta = $('cvText'), full = cv.versions[cv.vi].text;
+  const id = c.id, cv = c.canvas, at = cv.vi, count = cv.versions.length, ta = $('cvText'), full = cv.versions[at].text;
   const sel = ta && ta.dataset.chat === id && ta.selectionEnd > ta.selectionStart ? [ta.selectionStart, ta.selectionEnd] : null;
   const part = sel ? full.slice(sel[0], sel[1]) : '';
   if (ask) ask.value = '';
@@ -249,7 +264,13 @@ async function canvasAsk(q, ask) {
     // What the service wrote under the mask, while all that went out was read, holds no name the mask does not know: the
     // new version is not read for names again (features/mask.js markSeen). Not when no local model read at all.
     if (masked && readAll(reading)) markSeen(to, [to.canvas.title, next]);
-    canvasSave(to, next, q.slice(0, 80)); toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
+    // The versions after the one the change was asked on give way to the new one, as they do for typing, while that version
+    // is still the one shown and no version came meanwhile. When another version was looked at, or the canvas came anew
+    // from the server with other versions, none is removed: the new version goes after the last one.
+    const now = to.canvas, why = q.slice(0, 80);
+    if (now.vi === at && now.versions.length === count && now.versions[at].text === full) canvasSave(to, next, why);
+    else if (now.versions[now.versions.length - 1].text !== next) addVersion(to, next, why);
+    toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
   } catch (e) { toast(e.message ? explain(e, S.provider) : 'The change did not work'); }
   finally { busy.delete(id); paintCanvas(); }
 }
