@@ -18,26 +18,37 @@ export const MASK_HINT = 'Privacy: some values in this conversation are replaced
 /* ---- what is found without a model: these lines need no page (test/unit/mask-phone.test.js runs them on their own) ---- */
 // A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
 const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
-// A phone number has at least 8 digits, in groups split by spaces, dots, dashes or slashes, and stands after anything but
-// a letter or a digit ("tel:0475…"). It starts with + or 0 (+32 475…, 0032 475…, 0475…, (02) …), or has the form of the
-// United States (555-123-4567). Other long numbers stay: amounts (12.500.000), times (1733241600), and a date, which
-// is passed over whole, so that a phone number right after it is still found.
-const isPhone = n => n.replace(/\D/g, '').length >= 8 && (/^(?:\+|\(?0)/.test(n) || /^(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(n));
-// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. keep, when
-// there is one, says whether a match is that kind of value after all.
+// A long number: digits in groups split by a space, dot, dash or slash (on one line: a number per line is a list), maybe
+// with a + and a first group in brackets in front. It stands after anything but a letter or a digit ("tel:0475…"), and
+// not inside another number (978-3-16-…, the 5 of 0,5). A date is passed over whole, so that a number right after it is
+// still found.
+const GAP = String.raw`[\p{Zs}./-]`;
+const NUM = String.raw`(?:\+\d{1,3}${GAP}?)?(?:\(?0?\d{1,4}\)?${GAP}?)\d{2,4}(?:${GAP}?\d{2,4}){1,5}`;
+const LONG = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<!\p{N}[.,/-])(?:(${DATE})(?!\p{N})|${NUM}(?![\p{L}\p{N}]))`, 'gu');
+// What a long number is. A phone number has at least 8 digits and starts with + or 0 (+32 475…, 0032 475…, 0475…,
+// (02) …), or has the form of the United States (555-123-4567, 1-800-555-1234). Any other number of 9 digits or more is
+// hidden as well: a card, account or national number (4111 1111 1111 1111, 123-45-6789, 85.07.30-033.28). A date, a
+// decimal (3.14159265), an amount in thousands (12.500.000) and a time in seconds or milliseconds (1733241600) are none.
+function numberKind(m, date) {
+  const n = m.replace(/\D/g, '').length;
+  if (date || /^(?:0|[1-9]\d*)\.\d+$/.test(m)) return '';
+  if (n >= 8 && (/^(?:\+|\(?0)/.test(m) || /^(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(m))) return 'PHONE';
+  return n >= 9 && !/^\d{1,3}(?:\.\d{3})+$/.test(m) && !/^1\d{9}(?:\d{3})?$/.test(m) ? 'NUMBER' : '';
+}
+// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. A line
+// with a function gets the kind of each match from it, and leaves a match for which it gives ''.
 const MASK_RE = [
   ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
   ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
   ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
-  ['EMAIL', /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],
+  ['EMAIL', /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],                                 // tried at the start of a word only: a long token stays fast
   ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
   ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
-  ['PHONE', new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(${DATE})(?!\p{N})|(?:\+\d{1,3}[\s./-]?)?(?:\(?0?\d{1,4}\)?[\s./-]?)\d{2,4}(?:[\s./-]?\d{2,4}){1,3}(?![\p{L}\p{N}]))`, 'gu'),
-    (m, date) => !date && isPhone(m)],
+  ['PHONE', LONG, numberKind],                                                            // or NUMBER
 ];
 // The text with each value found replaced by what put(kind, value) gives for it.
 function valuesIn(text, put) {
-  for (const [kind, re, keep] of MASK_RE) text = text.replace(re, (m, ...g) => (keep && !keep(m, ...g) ? m : put(kind, m)));
+  for (const [kind, re, kindOf] of MASK_RE) text = text.replace(re, (m, ...g) => { const k = kindOf ? kindOf(m, ...g) : kind; return k ? put(k, m) : m; });
   return text;
 }
 /* ---- (end of what is found without a model) ---- */
