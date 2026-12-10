@@ -21,6 +21,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const get = (port, route) => new Promise(resolve => { http.get({ host: '127.0.0.1', port, path: route }, r => { r.resume(); resolve(r.statusCode); }).on('error', () => resolve(0)); });
+const whoAt = port => new Promise(resolve => { http.get({ host: '127.0.0.1', port, path: '/api/me' }, r => { let b = ''; r.on('data', d => { b += d; }); r.on('end', () => { try { resolve(String(JSON.parse(b).email || '').toLowerCase()); } catch { resolve(''); } }); }).on('error', () => resolve('')); });
 const post = (port, route, body) => new Promise(resolve => { const r = http.request({ host: '127.0.0.1', port, path: route, method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' } }, x => { x.resume(); x.on('end', () => resolve(x.statusCode)); }); r.on('error', () => resolve(0)); r.end(JSON.stringify(body)); });
 
 // Two free ports: the kernel can give the one just closed again, and another test file can take one in between, which
@@ -45,6 +46,9 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
   api.stdout.on('data', d => log.push(String(d))); api.stderr.on('data', d => log.push(String(d)));
   for (let i = 0; i < 100 && await get(apiPort, '/api/health') !== 200; i++) await sleep(100);
   if (await get(apiPort, '/api/health') !== 200) { api.kill(); throw new Error('the Sleutel API did not start:\n' + log.join('')); }
+  // Another test file can have taken the same port a moment before: its API answers then, and this one cannot listen
+  // and stops. Only the API that knows the account of this file is its own; otherwise stack() tries again with new ports.
+  if (await whoAt(apiPort) !== email) { api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true }); throw Object.assign(new Error(`port ${apiPort} has the API of another test file`), { code: 'EADDRINUSE' }); }
   let model;
   try { model = await mock.start({ repo, apiPort, port: webPort }); }
   catch (e) { api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true }); throw e; }   // no API left running to hold the test file open

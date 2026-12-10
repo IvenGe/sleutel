@@ -4,11 +4,16 @@
 
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
-// Commands the person chose not to run are counted apart, so that a reply never says it ran a command it did not.
+// Commands the person chose not to run are counted apart, and so are those that did not run to their end: stopped
+// while they ran, or never run because the reply was stopped or ended first (they have no exit code, ui/steps.js).
+// A reply never says it ran a command it did not.
 function commands(mine) {
-  const skipped = mine.filter(x => x.skipped).length, ran = mine.length - skipped;
-  if (!ran) return `Skipped ${plural(skipped, 'command')}`;
-  return `Ran ${plural(ran, 'command')}${skipped ? `, skipped ${skipped}` : ''}`;
+  const skipped = mine.filter(x => x.skipped).length, cut = mine.filter(x => !x.skipped && !x.error && x.exit == null);
+  const stopped = cut.filter(x => x.stopped).length, notRun = cut.length - stopped, ran = mine.length - skipped - cut.length;
+  const first = ran ? `Ran ${plural(ran, 'command')}` : stopped ? `Stopped ${plural(stopped, 'command')}`
+    : notRun ? `Did not run ${plural(notRun, 'command')}` : `Skipped ${plural(skipped, 'command')}`;
+  const rest = [ran && stopped ? `stopped ${stopped}` : '', (ran || stopped) && notRun ? `did not run ${notRun}` : '', (ran || stopped || notRun) && skipped ? `skipped ${skipped}` : ''];
+  return [first, ...rest].filter(Boolean).join(', ');
 }
 const nothing = () => '';
 const unlessDone = text => st => st.done ? '' : text;

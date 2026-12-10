@@ -21,3 +21,38 @@ export function openFence(text) {
 
 // The text, with the code block it ends inside of closed.
 export const closeFence = text => { const f = openFence(text); return f ? String(text).replace(/\n*$/, '\n') + f : text; };
+
+// The blocks of the given kinds a text ends with, and the text without them: a reply ends with ```memory and ```forget
+// to change what Sleutel remembers (features/memory.js). Only blocks at the very end count, one after the other with
+// nothing but empty lines between them, and each of at most max lines with text: a block further up is part of what
+// the text says (a reply may quote it from a page it read), and so is a long one. A last block that is not closed
+// counts too, as the reply was cut off while it wrote it. kinds are the words after the fence ('memory', 'forget');
+// lines are the lines of a block with text, as they are. Without such blocks the text comes back as it was.
+//   endBlocks('Noted.\n\n```memory\n- Lives in Ghent\n```', ['memory'])
+//     -> { text: 'Noted.', blocks: [{ kind: 'memory', lines: ['- Lives in Ghent'] }] }
+export function endBlocks(text, kinds, max = 5) {
+  const src = String(text ?? ''), lines = src.split('\n').map(l => l.replace(/\r$/, ''));
+  // Every code block, with the line it opens on and the one it closes on (lines.length for one that is not closed).
+  const all = []; let open = null;
+  lines.forEach((line, i) => {
+    const m = FENCE.exec(line); if (!m) return;
+    const [, , marks, rest] = m;
+    if (open) { if (marks[0] === open.marks[0] && marks.length >= open.marks.length && !rest.trim()) { all.push({ ...open, to: i }); open = null; } }
+    else if (marks[0] === '~' || !rest.includes('`')) open = { from: i, marks, kind: (/^[a-z]+/i.exec(rest.trim()) || [''])[0].toLowerCase() };
+  });
+  if (open) all.push({ ...open, to: lines.length });
+  const blank = i => !lines[i].trim();
+  let end = lines.length;
+  while (end > 0 && blank(end - 1)) end--;
+  const blocks = [];
+  for (let k = all.length - 1; k >= 0; k--) {
+    const b = all[k], closed = b.to < lines.length;
+    if (closed ? b.to !== end - 1 : b.from >= end) break;            // something other than this block comes after it
+    const body = lines.slice(b.from + 1, closed ? b.to : end).filter(l => l.trim());
+    if (!kinds.includes(b.kind) || body.length > max) break;
+    blocks.unshift({ kind: b.kind, lines: body });
+    end = b.from;
+    while (end > 0 && blank(end - 1)) end--;
+  }
+  return blocks.length ? { text: lines.slice(0, end).join('\n').trimEnd(), blocks } : { text: src, blocks };
+}

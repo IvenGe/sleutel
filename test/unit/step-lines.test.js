@@ -9,7 +9,7 @@ const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 
 const think = (done = true) => ({ t: 'think', text: 'Hm.', done });
 const search = (done = true) => ({ t: 'search', query: 'trees', done });
 const tool = (done = true) => ({ t: 'tool', name: 'lookup', done });
-const cmd = (more = {}) => ({ t: 'cmd', command: 'ls', done: true, ...more });
+const cmd = (more = {}) => ({ t: 'cmd', command: 'ls', done: true, exit: 0, ...more });
 const agent = (who, round) => ({ t: 'agent', who, label: who, round, done: true });
 // An agent step of today: its place among the agents and the number of rounds; done with an answer unless more says otherwise.
 const PANEL = ['Analyst', 'Critic', 'Pragmatist'];
@@ -42,6 +42,16 @@ test('summary: a reply whose only command was skipped does not say that it ran o
   assert.strictEqual(summary([cmd({ skipped: true })]), 'Skipped 1 command');
   assert.strictEqual(summary([cmd({ skipped: true }), cmd({ skipped: true })]), 'Skipped 2 commands');
   assert.strictEqual(summary([search(), cmd({ skipped: true })]), 'Searched the web, skipped 1 command', 'not the first part: no capital');
+});
+
+test('summary: a command that was stopped, or never run because the reply ended first, is not counted as run', async () => {
+  const { summary } = await load();
+  const stopped = cmd({ exit: undefined, stopped: true }), never = cmd({ exit: undefined });
+  assert.strictEqual(summary([stopped]), 'Stopped 1 command');
+  assert.strictEqual(summary([never, never]), 'Did not run 2 commands');
+  assert.strictEqual(summary([stopped, never]), 'Stopped 1 command, did not run 1');
+  assert.strictEqual(summary([cmd(), stopped, never, cmd({ skipped: true })]), 'Ran 1 command, stopped 1, did not run 1, skipped 1');
+  assert.strictEqual(summary([search(), never, cmd({ skipped: true })]), 'Searched the web, did not run 1 command, skipped 1', 'not the first part: no capital');
 });
 
 test('summary: the parts come in a fixed order, whatever the order of the steps, and only the first has a capital', async () => {

@@ -42,15 +42,29 @@ const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map();
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
 const b64ToBytes = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
 export const bytesToB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
-export function runFiles(chat) {
-  const map = new Map(), enc = new TextEncoder();
+// The files attached in a chat, as the sandbox and Python get them: a text file as its text (the text taken from a
+// Word, Excel or PowerPoint file as "<name>.txt"), a picture, a PDF and a file the services cannot read with its own
+// bytes. With hold, a function that masks a text (the privacy mask is on), what the mask holds back from the service
+// stays out of reach of the model here too, as a command can print it back: pictures, files the services cannot read
+// and PDFs without text read on this device are left out and listed in held (as the files they would have been), and
+// a PDF whose text was read goes as "<name>.txt" with that text masked.
+export function runFiles(chat, hold) {
+  const map = new Map(), enc = new TextEncoder(), held = new Map();
   chat.messages.forEach(m => m.role === 'user' && (m.content || []).forEach(b => {
     if (!b.fileName || b.web) return;
-    const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
-    if (b.type === 'text') { const extracted = /^<file [^>]*note="text extracted/.test(b.text); map.set(extracted ? name + '.txt' : name, enc.encode(b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, ''))); }
-    else if (b.source && b.source.data) map.set(name, b64ToBytes(b.source.data));
+    const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file', data = b.source && typeof b.source.data === 'string' ? b.source.data : '';
+    if (hold && b.type === 'document') {
+      const t = typeof b.localText === 'string' ? b.localText : '';
+      if (t.replace(/--- page \d+ ---/g, '').trim()) map.set(name + '.txt', enc.encode(hold(t)));
+      else held.set(name, data ? b64ToBytes(data) : new Uint8Array(0));
+    } else if (hold && data && (b.type === 'image' || b.type === 'text')) held.set(name, b64ToBytes(data));
+    else if (b.type === 'text' && data) map.set(name, b64ToBytes(data));
+    else if (b.type === 'text') { const extracted = /^<file [^>]*note="text extracted/.test(b.text); map.set(extracted ? name + '.txt' : name, enc.encode(b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, ''))); }
+    else if (data) map.set(name, b64ToBytes(data));
   }));
-  return [...map].map(([name, bytes]) => ({ name, bytes }));
+  const files = [...map].map(([name, bytes]) => ({ name, bytes }));
+  if (hold) files.held = [...held].filter(([name]) => !map.has(name)).map(([name, bytes]) => ({ name, bytes }));
+  return files;
 }
 export function runUi(chat, m, code, tools, wrap) {
   const key = codeHash(code), id = chat.id + ':' + key;

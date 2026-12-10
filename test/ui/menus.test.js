@@ -177,11 +177,11 @@ test('Settings: the pages in their groups and what stands on each', async () => 
   assert.deepEqual(pages, [
     ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## At a glance: #setGlance',
       '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## This app: #setInstall', foot],
-    ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .field #fName, .field #fSystem', '## Memory: #setMemory', foot],
+    ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .set-row is-stacked #fName-n #fName-d, .set-row is-stacked #fSystem-n #fSystem-d', '## Memory: #setMemory', foot],
     ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook',
       '## Accessibility: #setAccess', foot],
     ['App › {speaker} Voice', 'Voice: Reading replies aloud, and speaking instead of typing.', '#setVoice', foot],
-    ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', foot],
+    ['App › {bell} Notifications', 'Notifications: Messages from Sleutel while it is open in another tab or window. Set per device.', '#setNotify', foot],
     ['App › {slashIco} Prompts & commands', 'Prompts & commands: Your own / prompts, the built-in commands, and the keyboard shortcuts.', foot],
     ['AI › {key} Models & keys', 'Models & keys: The AI services you use and the model on your own computer. A service is saved as soon as it is added.',
       '## Your AI services: #setMine', '## Add a service: .set-rows #keyBlocks #key-anthropic-n, #setServices',

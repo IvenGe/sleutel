@@ -13,6 +13,11 @@ export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, 
 // over by main.js, so that this module need not know the sandbox.
 let commandAsk = null;
 export function setCommandAsk(fn) { commandAsk = fn; }
+// A step of the route can have more under it: what was remembered, with Undo, or what a reply that read other content
+// wants remembered, with Remember (features/memory.js). What draws that (st => { body, asks } or null) is handed over
+// by that module, so that this one need not know memory.
+let routePart = null;
+export function setRoutePart(fn) { routePart = fn; }
 
 /* ---- the kinds of step ---- */
 const textBody = text => { const b = el('div', 'step-body'); b.textContent = text; return b; };
@@ -33,15 +38,26 @@ function drawTool(st, { isLive }) {
   if (st.input || st.output) { body = el('div', 'step-body'); if (st.input) { body.insertAdjacentHTML('beforeend', '<h5>Sent</h5>'); body.appendChild(pre(st.input)); } if (st.output) { body.insertAdjacentHTML('beforeend', '<h5>Received</h5>'); body.appendChild(pre(st.output)); } }
   return { label: `${st.done || !isLive ? 'Used' : 'Using'} ${st.server ? st.server + ': ' : ''}${st.name}`, sub: st.error ? 'returned an error' : '', body };
 }
-function drawCommand(st, { live, isLive }) {
+// A command that ended without an exit code did not run to its end: it never ran (the reply was stopped while Sleutel
+// asked, it ended with an error first, or the command was past the limit of rounds), or the reply was stopped while it
+// ran (sandbox/tool.js marks it stopped).
+function drawCommand(st, { live, isLive, stopped, failed }) {
   const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live;
-  const label = asking ? 'Wants to run a command' : waiting ? 'Setting up the environment' : st.skipped || (st.ask && !st.done) ? 'Command not run' : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') : 'Running a command';
+  const unfinished = !!st.done && !st.skipped && !st.error && st.exit == null;
+  const label = asking ? 'Wants to run a command' : waiting ? 'Setting up the environment' : st.skipped || (st.ask && !st.done) || (unfinished && !st.stopped) ? 'Command not run'
+    : unfinished ? 'Command stopped' : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') : 'Running a command';
   const body = el('div', 'step-body cmd-body');
   body.appendChild(pre('$ ' + (st.command || ''), 'cmd-in'));
   if (asking && commandAsk) body.appendChild(commandAsk(st));
   if (waiting) body.appendChild(pre(st.wait));
   if (st.output) body.appendChild(pre(st.output));
-  if (st.done) { const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : '')); ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`; body.appendChild(ex); }
+  if (st.done) {
+    const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : ''));
+    ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error
+      : unfinished ? (st.stopped ? 'Stopped while it ran: the reply was stopped' : stopped ? 'Not run: the reply was stopped first' : failed ? 'Not run: the reply ended with an error first' : 'Not run')
+      : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`;
+    body.appendChild(ex);
+  }
   if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
   return { label, sub: (st.command || '').split('\n')[0].slice(0, 90), body, asks: asking };
 }
@@ -66,14 +82,15 @@ function drawFinal(st, { isLive, stopped, steps }) {
 //                   text after it, what is folded under it, true when it waits for an answer of the user, the colour
 //                   of its agent (1 to 5), its state ('answering', 'failed', …) and the words for it, and a heading
 //                   above its row. What a kind leaves out is nothing to show: '', null and false. how is { live,
-//                   isLive, steps, stopped }: the reply is in the making, this step is at work, all the steps of the
-//                   reply, and the reply was stopped.
+//                   isLive, steps, stopped, failed }: the reply is in the making, this step is at work, all the steps
+//                   of the reply, the reply was stopped, and it ended with an error.
 //   parallel        its steps work at the same time: each one that is not done is at work, not only the last step
 //   stop            while one of its steps is at work, the line above the steps has a Stop link
 const KINDS = [
   { t: 'agent', parallel: true, stop: true, draw: drawAgent },
   { t: 'agent-final', parallel: true, stop: true, draw: drawFinal },
-  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '', state: st.stopped ? 'stopped' : '', says: st.stopped ? rowWords('route').stopped : '' }) },     // a step that was at work when the reply was stopped says so
+  { t: 'route', draw: st => ({ label: st.label, sub: st.reason || '', state: st.stopped ? 'stopped' : '', says: st.stopped ? rowWords('route').stopped : '',     // a step that was at work when the reply was stopped says so
+    ...(routePart && routePart(st)) }) },
   { t: 'search', draw: drawSearch },
   { t: 'tool', draw: drawTool },
   { t: 'cmd', draw: drawCommand },
@@ -167,7 +184,7 @@ export function stepsEl(m, live) {
   box.appendChild(headEl(steps, live, ui));
   steps.forEach((st, i) => {
     const isLive = live && !st.done && (!!kindOf(st).parallel || i === steps.length - 1);
-    const shown = shownOf(st, { live, isLive, steps, stopped: !!m.stopped });
+    const shown = shownOf(st, { live, isLive, steps, stopped: !!m.stopped, failed: !!m.error });
     if (shown.asks) box.open = true;
     if (shown.head) { const h = el('div', 'step-round'); h.textContent = shown.head; box.appendChild(h); }
     box.appendChild(stepEl(st, shown, isLive));

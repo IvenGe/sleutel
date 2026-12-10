@@ -376,7 +376,7 @@ test('Stop while a command runs ends the reply at once', { skip }, async () => {
   assert.match(await ended(), /You stopped this reply\./);
 });
 
-test('a command that was stopped is not shown as one that ran to its end', { skip, todo: 'the step reads "Ran a command" with "exit code undefined"' }, async () => {
+test('a command that was stopped is not shown as one that ran to its end', { skip }, async () => {
   const [s] = await steps();
   assert.doesNotMatch(s.exit, /undefined/);
   assert.notEqual(s.label, 'Ran a command');
@@ -399,7 +399,7 @@ test('a model that keeps asking for commands is cut short after thirty rounds', 
   assert.deepEqual(mine[31].results, ['Not run: the limit of 30 command rounds for one reply was reached. Give your answer now with what you have.']);
 });
 
-test('the commands past the limit are not shown as commands that ran', { skip, todo: 'both steps read "Ran a command" with "exit code undefined"' }, async () => {
+test('the commands past the limit are not shown as commands that ran', { skip }, async () => {
   const past = (await steps()).slice(30);
   assert.equal(past.length, 2);
   for (const s of past) { assert.doesNotMatch(s.exit, /undefined/); assert.notEqual(s.label, 'Ran a command'); }
@@ -509,7 +509,7 @@ test('a file attached later joins the ones that are already in the sandbox', { s
   assert.deepEqual(results(), [ok('added later\n5\n')]);
 });
 
-test('a file the model cannot read is in the sandbox with its own bytes', { skip, todo: 'the sandbox gets the line of text that stands in for the file, not the file' }, async () => {
+test('a file the model cannot read is in the sandbox with its own bytes', { skip }, async () => {
   await ask('run: wc -c < /workspace/data/blob.bin');
   assert.deepEqual(results(), [ok('10\n')]);
 });
@@ -672,7 +672,7 @@ test('Stop while Sleutel waits for an answer ends the reply without running the 
   assert.equal(await question().count(), 0);
 });
 
-test('a command that was never run because the reply was stopped is not shown as run', { skip, todo: 'the step reads "Ran a command" with "exit code undefined"' }, async () => {
+test('a command that was never run because the reply was stopped is not shown as run', { skip }, async () => {
   const [s] = await steps();
   assert.doesNotMatch(s.exit, /undefined/);
   assert.notEqual(s.label, 'Ran a command');
@@ -1161,9 +1161,12 @@ const TROUBLE = [
   ['a workspace that is over its limit', bare(0, { disk: { quotaMb: 512, usedMb: 520 } }), 'exit code 0', '', 'Note: the workspace holds 520 MB, more than its limit of 512 MB. Remove files first: anything that makes it grow further is stopped.\n' + plain(0)],
   ['extra packages that could not be installed', { setup: 'failed', step: 'image', log: 'E: Unable to locate package nope\n' }, 'The extra packages of this environment could not be installed', '',
     'The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\nE: Unable to locate package nope\n\nNo command can run in this environment until that is solved, so do not try again. '
-    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer. The server tries again by itself after a few minutes.'],
+    + 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer, and a corrected list is installed with the next command. The server tries the same list again only after an hour.'],
+  ['extra packages the server had no room for', { setup: 'failed', step: 'image', log: '== The server keeps at most 8 images with extra software, and all of them are in use by sandboxes. Remove sandboxes that are not needed any more.' }, 'The extra packages of this environment could not be installed', '',
+    'The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n== The server keeps at most 8 images with extra software, and all of them are in use by sandboxes. Remove sandboxes that are not needed any more.\nNo command can run in this environment until that is solved, so do not try again. '
+    + 'Tell the user what the log says: the server had no room for them, so the list itself may be fine. The server tries again with the first command that comes two minutes or more after this one.'],
   ['a sandbox as it was', bare(0, { gen: 'g1', up: 'u1' }), 'exit code 0', '', plain(0)],
-  ['a sandbox that was started again since', bare(0, { gen: 'g1', up: 'u2' }), 'exit code 0', '', 'Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone.\n' + plain(0)],
+  ['a sandbox that was started again since', bare(0, { gen: 'g1', up: 'u2' }), 'exit code 0', '', 'Note: the sandbox had stopped since your last command, and was started again: a restart of the server stops it, and so does a command that stops every process in it. Its files are kept, but programs and jobs that were running are gone.\n' + plain(0)],
 ];
 test('what the server says of a sandbox in trouble reaches the model, and in short the step', { skip }, async () => {
   let answer;

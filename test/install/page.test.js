@@ -378,4 +378,46 @@ test('what a worker of before kept as the page (an icon, a sign-in page) goes wh
   } finally { online(); fs.writeFileSync(file, text); await fresh.close(); }
 });
 
+/* ---------------- a click on a notification (web/sw.js) ---------------- */
+
+// A notification of Sleutel (web/app/features/notify.js) names its chat. A click on it brings the window of Sleutel
+// that is open to the front and has it open that chat; with no window of Sleutel open, a new one opens at
+// /?chat=<id>, and the app opens that chat when it starts (web/app/ui/install.js). The click is played inside the
+// worker, as the browser hands it over. Without a real click the browser lets a worker neither bring a window to the
+// front nor open one, so the test notes what the worker asked for.
+test('a notification click focuses Sleutel and opens the chat', async () => {
+  const fresh = await newContext(), tab = watch(await fresh.newPage()), id = 'from-a-notification';
+  try {
+    await tab.goto(web.url + '/'); await started(tab);
+    await tab.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready));
+    await tab.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+    await tab.evaluate(id => {                // two chats, of which the other one is open
+      const sl = window.__sl, at = Date.now();
+      for (const [c, title] of [[id, 'The chat of the notification'], ['open-now', 'Another chat']]) sl.chats.push({ id: c, title, pinned: false, createdAt: at, updatedAt: at, titled: true, messages: [] });
+      sl.saveChats(); sl.renderAll(); sl.openChat('open-now');
+    }, id);
+    const worker = fresh.serviceWorkers().find(x => x.url().endsWith('/sw.js')) || await fresh.waitForEvent('serviceworker', { timeout: 15000 });
+    // A click on the notification of chat id; alone: as if no window of Sleutel were open. Gives what the worker asked for.
+    const click = alone => worker.evaluate(async ([id, alone]) => {
+      const asked = [], focus = WindowClient.prototype.focus, { matchAll, openWindow } = Clients.prototype;
+      WindowClient.prototype.focus = function () { asked.push('focus'); return focus.call(this).catch(() => this); };
+      Clients.prototype.openWindow = async url => { asked.push('open ' + url); return null; };
+      if (alone) Clients.prototype.matchAll = async () => [];
+      let work = null;
+      try {
+        self.dispatchEvent(Object.assign(new Event('notificationclick'), { notification: { data: { chat: id }, close() {} }, waitUntil: p => { work = p; } }));
+        await work;
+      } finally { Object.assign(Clients.prototype, { matchAll, openWindow }); WindowClient.prototype.focus = focus; }
+      return asked;
+    }, [id, alone]);
+    assert.deepEqual(await click(false), ['focus']);
+    await tab.waitForFunction(id => !!window.__sl.current() && window.__sl.current().id === id, id, { timeout: 5000 });
+    assert.equal(fresh.pages().length, 1, 'no other window was opened');
+    assert.deepEqual(await click(true), ['open /?chat=' + id]);
+    await tab.evaluate(() => window.__sl.openChat('open-now'));
+    await tab.goto(web.url + '/?chat=' + id); await started(tab);
+    await tab.waitForFunction(id => !!window.__sl.current() && window.__sl.current().id === id && location.search === '', id, { timeout: 5000 });
+  } finally { await fresh.close(); }
+});
+
 test('the page logged no errors during all of this', () => { assert.deepEqual(errors.filter(e => !/toast\.js|Failed to fetch dynamically imported module|503/.test(e)), []); });
