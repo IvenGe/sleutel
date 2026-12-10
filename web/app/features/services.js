@@ -111,6 +111,10 @@ const count = n => `${n} model${n === 1 ? '' : 's'}`;
 // action]. A fill draws the row anew and says it again; it is forgotten when Settings closes.
 const notes = new Map();
 const runs = new Map();                       // the last check of each service: an earlier one that ends later says nothing
+// A service that goes, here or on another device, while it is checked: that check says nothing when it ends, also when
+// the service is added again (with the same key) before that, and the note of the service goes with it.
+const endCheck = p => { runs.set(p, (runs.get(p) || 0) + 1); notes.delete(p); };
+on('settings-replaced', () => { for (const p of [...runs.keys()]) if (!ready(p)) endCheck(p); });
 let seen = null;                              // the services Your AI services showed: one that comes after is new
 function note(p, kind, text, action) {
   notes.set(p, [kind, text, action]);
@@ -210,13 +214,13 @@ export async function removeService(p) {
       : 'Its key is removed from Sleutel. Your chats stay as they are.';
   if (!await confirmDialog(own ? 'Remove your Anthropic key?' : `Remove ${P.name}?`, text, 'Remove')) return;
   const then = nextRow(p);
-  notes.delete(p); if (!own) seen && seen.delete(p);
+  endCheck(p); if (!own) seen && seen.delete(p);
   forgetKey(p, then);
   toast(own ? 'Anthropic key removed' : `${P.name} removed`);         // its row is gone: the toast says where it went
 }
 function turnOff() {
   const then = nextRow('local');
-  notes.delete('local'); seen && seen.delete('local');
+  endCheck('local'); seen && seen.delete('local');
   turnOffLocal(); toast('Local model turned off.');
   repaintModels(then);
 }
@@ -414,7 +418,7 @@ async function removeOwn(id) {
   const then = nextRow(id);
   if (editing && editing.p === id) endEditing();
   S.services = (S.services || []).filter(s => s.id !== id); delete S.keys[id]; delete S.models[id];
-  notes.delete(id);
+  endCheck(id);
   placeServices(); saveSettings(); ensureModel();
   toast(`${P.name} removed`);
   repaintModels(then);
