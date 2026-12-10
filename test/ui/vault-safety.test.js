@@ -8,7 +8,8 @@
 // typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model. An
 // editor open when another device locks this one closes with what was typed in it. Encryption turned off here deletes
 // the saved passwords everywhere and writes no private chat; a vault that cannot be written leaves encryption off, and a
-// device that lost its encrypted copy is not unlocked empty (which would delete its chats on the server).
+// device that lost its encrypted copy is not unlocked empty (which would delete its chats on the server), also not when
+// it opens while the server cannot be reached.
 //
 // The tests build on each other in this order: encryption is turned off by another device, then on and off here, and
 // at last on again on A alone. Encryption is turned on as in server-work.test.js, on device A; device B is unlocked
@@ -960,9 +961,26 @@ test('a device that lost its encrypted copy is not unlocked empty: it says so, a
   // With the copy back, the passphrase opens it as before.
   if (seen.asked) { await a.sl(([k, v]) => localStorage.setItem(k, v), copy); await unlock(a.page); }
   await inStep(a);
-  assert.deepEqual(seen, { asked: true, err: 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.', server: was });
+  const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.';
+  assert.deepEqual(seen, { asked: true, err: NO_COPY, server: was });
   const here = await titles(a);
   assert.deepEqual({ missing: was.titles.filter(t => !here.includes(t)), server: await chatsOnServer() }, { missing: [], server: was });
+  // The same when the page opens while the server cannot be reached (sync has not started, and starts by itself once
+  // the server answers): the notes of the last sync say that this device synced before.
+  await a.ctx.route(/\/api\//, r => r.abort());
+  try {
+    await a.page.reload();
+    await a.page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 30000 });
+    const away = await a.sl(() => { const k = Object.keys(localStorage).find(n => /\.vault\.v1$/.test(n)), v = localStorage.getItem(k); localStorage.removeItem(k); return [k, v]; });
+    await a.page.fill('#ulPass', PASS); await a.page.click('#ulGo');
+    await a.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
+    const offline = { asked: await a.sl(() => document.getElementById('unlock').open), err: await a.page.textContent('#ulErr'), sync: await a.sl(() => window.__sl.sync.on()) };
+    if (offline.asked) await a.sl(([k, v]) => localStorage.setItem(k, v), away);
+    assert.deepEqual(offline, { asked: true, err: NO_COPY, sync: false });
+  } finally { await a.ctx.unroute(/\/api\//); }
+  // The server can be reached again, and the copy is back: no chat is deleted on the server.
+  await a.page.reload(); await unlock(a.page); await inStep(a);
+  assert.deepEqual(await chatsOnServer(), was);
 });
 
 test('the pages logged no errors', () => {

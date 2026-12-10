@@ -2,6 +2,7 @@
 // the same time, and each step of the reply says who answers, with which model and where that runs. Its menu (+ ›
 // Multi-agent) and its part of Settings (Modes › Multi-agent) are here too.
 import { I } from '../core/icons.js';
+import { app } from '../core/app.js';
 import { el, uid } from '../core/dom.js';
 import { ALL, keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
@@ -95,8 +96,13 @@ const free = p => PROVIDERS[p] && PROVIDERS[p].onDevice ? ', free' : '';
 // An agent's colour. An svg, like the icon of any other menu line, so that the first span of a line stays its label.
 const dotOf = i => `<svg class="agent-dot" data-i="${i + 1}" aria-hidden="true"></svg>`;
 // One question to a model, for an agent (and for compare, canvas and plan). tally: the count of a discussion, which the line
-// under its reply shows (runCouncil).
-export async function askOnce(chat, sendChat, prov, model, system, signal, maxTokens = 3000, tally = null) {
+// under its reply shows (runCouncil). While the answer is on its way app.asking counts it: Lock when idle (ui/lock.js)
+// waits for it, as a lock would drop an answer that is paid for.
+export async function askOnce(...args) {
+  app.asking++;
+  try { return await askModel(...args); } finally { app.asking--; }
+}
+async function askModel(chat, sendChat, prov, model, system, signal, maxTokens = 3000, tally = null) {
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
   const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;

@@ -5,11 +5,11 @@
 import { $, el } from '../core/dom.js';
 import { PROVIDERS, PIDS } from '../core/providers.js';
 import { S } from '../core/settings.js';
-import { deriveKey, unseal } from '../core/vault.js';
 import { canKeep, listItems, putItems } from '../core/passwords.js';
 import { loadScript } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
 import { badge, settingRow } from '../ui/controls.js';
+import { keyFor } from '../ui/lock.js';
 import { openEditor } from '../ui/editor.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { afterPaint, checkKey } from '../ui/settings.js';
@@ -451,11 +451,9 @@ function whatGoes(v) {
   if (keys) parts.push(count(keys, 'key', 'keys'));
   return parts.length ? `It holds ${listed(parts)}.` : 'There is nothing to export yet.';
 }
-// The passphrase is checked as the unlock of ui/lock.js checks it: the key it makes opens the lock's check.
-async function opens(pass) {
-  if (!S.lock || !pass) return false;
-  try { await unseal(S.lock.check, await deriveKey(pass, S.lock.salt)); return true; } catch { return false; }
-}
+// The passphrase is checked as the unlock checks it (ui/lock.js keyFor): as typed, and else without the spaces at its
+// ends, as an earlier version kept it. What unlocks Sleutel also exports.
+async function opens(pass) { return !!S.lock && !!pass && !!(await keyFor(pass, S.lock)); }
 
 export function openExport() {
   if (!S.lock) {

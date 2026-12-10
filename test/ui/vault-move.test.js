@@ -349,10 +349,10 @@ test('export asks for the passphrase and a red confirm, and leaves keys and secr
   assert.equal(await page.textContent('#edf-what'), 'It holds 3 passwords, 1 note, 1 sandbox secret and 3 keys.');
   await page.uncheck('#ed-keys'); await page.uncheck('#ed-secrets');
 
-  // The passphrase, as typed: none, a wrong one, and the right one with a space after it, are each refused.
+  // The passphrase: none and a wrong one are each refused. It is checked as the unlock checks it (ui/lock.js keyFor).
   await page.click('#edSave');
   assert.equal(await page.textContent('#ed-pass-err'), 'Type your passphrase to export.');
-  for (const wrong of ['wrong horse', PASS + ' ']) {
+  for (const wrong of ['wrong horse']) {
     await page.fill('#ed-pass', wrong);
     await page.click('#edSave');
     await page.waitForSelector('#ed-pass-err');

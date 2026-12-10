@@ -172,6 +172,8 @@ function whereNow(chat, m, key) {
 }
 async function makeImage(chat, m, key, prompt, size) {
   if (imgBusy.has(key)) return; imgBusy.add(key);
+  // Lock when idle (ui/lock.js) waits for the picture: a lock would drop a picture that is paid for.
+  app.asking++;
   let out;
   try {
     if (!ready('openai')) throw Object.assign(new Error(NEED_KEY), { needKey: true });
@@ -195,7 +197,7 @@ async function makeImage(chat, m, key, prompt, size) {
     // block would start a second request.
     const at = whereNow(chat, m, key);
     at.m.images = { ...(at.m.images || {}), [key]: out };
-    imgBusy.delete(key); saveChats();
+    imgBusy.delete(key); app.asking--; saveChats();
     if (app.currentId === at.chat.id && !app.streaming) { const s = $('scroll'), top = s.scrollTop; renderThread(); s.scrollTop = top; }
   }
 }

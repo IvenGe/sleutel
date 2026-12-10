@@ -5,7 +5,7 @@ import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, LSK, read } from '../core/storage.js'
 import { forgetFiles } from '../core/account.js';
 import { app } from '../core/app.js';
 import { placeServices, S } from '../core/settings.js';
-import { b64, deriveKey, forgetKey, LS_VAULT, seal, unseal } from '../core/vault.js';
+import { b64, deriveKey, forgetKey, lockVault, LS_VAULT, seal, unseal, vaultOpened } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
 import { leaveVault } from '../core/local.js';
@@ -15,6 +15,8 @@ import { confirmDialog, toast } from './toast.js';
 import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
 import { renderAll } from './navigation.js';
+import { autosize, renderChips } from './composer.js';
+import { toBottom } from './thread.js';
 import { openEditor } from './editor.js';
 import { emptyKeyFields, paintAcctHelp } from './settings.js';
 import { openSettingsAt, refreshPart } from './settings-pages.js';
@@ -138,6 +140,7 @@ async function enableLock(pass) {
     if (before) S.lock = before; else delete S.lock;
     saveSettings(); failed({ name: 'QuotaExceededError' }); return;
   }
+  vaultOpened(vault);
   localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ);
   paintLock(); toast('Encryption is on');
   armIdle(true);
@@ -169,16 +172,33 @@ async function turnLockOff() {
   lockFiles.keep(files);
 }
 // The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
-// write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, then put away
-// (showUnlock empties the fields of Settings). The lists of models stay: they are no secret (the settings that can be
-// read hold them), and the models taken from the list of OpenRouter are not asked for again once the app is unlocked.
+// write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, unless another tab
+// of this browser saved since (core/vault.js lockVault), then put away (showUnlock empties the fields of Settings), and
+// reading aloud stops. The lists of models stay: they are no secret (the settings that can be read hold them), and the
+// models taken from the list of OpenRouter are not asked for again once the app is unlocked.
 async function lockNow() {
-  const key = app.vaultKey, vault = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
-  forgetKey(); stopIdle();
-  try { localStorage.setItem(LS_VAULT, JSON.stringify(await seal(vault, key))); }
-  catch { toast('Browser storage is full. Export and delete old chats to keep saving.'); }
+  stopIdle(); putAway();
+  if (reading()) speechSynthesis.cancel();
+  await lockVault();
   app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
   app.currentId = null; renderAll(); paintUser(); showUnlock();
+}
+// What was open when Sleutel locked: the chat, and what was being written in the box. The words and files leave the box
+// while it is locked, and come back with the chat once it is unlocked, so that they are sent where they were written. A
+// private chat is not kept (core/vault.js): it ends with the lock, and what was being written in it goes with it.
+let left = null;
+function putAway() {
+  const open = app.chats.find(c => c.id === app.currentId), box = $('input');
+  left = open && open.private ? null : { id: open ? open.id : null, text: box.value, files: app.pendingFiles };
+  box.value = ''; app.pendingFiles = []; renderChips(); autosize();
+}
+// Once unlocked: the chat is open again when the vault holds it, with what was in the box. Says whether a chat opened.
+function takeBack() {
+  const was = left;
+  left = null;
+  if (!was || (was.id && !app.chats.some(c => c.id === was.id))) return false;
+  app.currentId = was.id; $('input').value = was.text; app.pendingFiles = was.files; autosize();
+  return !!was.id;
 }
 
 /* ---------------- the unlock dialog ---------------- */
@@ -210,23 +230,29 @@ export function showUnlock() {
     busy = true; err.textContent = ''; btn.disabled = true;
     try {
       const lock = S.lock, key = lock ? await keyFor(inp.value, lock) : null;
-      const v = JSON.parse(localStorage.getItem(LS_VAULT) || 'null');
+      const raw = localStorage.getItem(LS_VAULT), v = JSON.parse(raw || 'null');
       // A lock that another device replaced while this one was tried is not opened with it.
       if (!key || S.lock !== lock) err.textContent = 'That passphrase does not unlock the vault.';
       // Synced before, and the encrypted copy gone (its storage cleaned, a lock an earlier version left half on): opened
-      // empty, this device would send the deletion of every chat it synced. After a passphrase set elsewhere the copy is
-      // gone too, but this device then starts its sync anew (core/sync.js relock) and takes everything from the server.
-      else if (!v && SYNC.on() && read(LS_SYNC, {}).since > 0) err.textContent = NO_COPY;
+      // empty, this device would send the deletion of every chat it synced. That holds before sync started too (the page
+      // opened while the server could not be reached, and sync starts by itself once it answers): the account and the
+      // notes of the last sync say so. After a passphrase set elsewhere the copy is gone too, but this device then starts
+      // its sync anew (core/sync.js relock) and takes everything from the server.
+      else if (!v && synced() && read(LS_SYNC, {}).since > 0) err.textContent = NO_COPY;
       else if (!app.vaultKey) {
         const data = v ? await unseal(v, key) : {};
-        app.vaultKey = key; app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : []; Object.assign(S, secretsFrom(data));
+        app.vaultKey = key; vaultOpened(raw);
+        app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : [];
+        Object.assign(S, secretsFrom(data));
         placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
         app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
+        const back = takeBack();
         // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
         // The services are asked for their models once the pull that unlocking starts has taken the news: a list that
         // changed would count as a change made here, and the settings here, from before another device changed one of
         // them, would then go up whole over that change (core/sync.js settingsVerdict).
-        d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); $('input').focus(); armIdle(true); SYNC.resume().finally(refreshModels);
+        d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); if (back) toBottom();
+        $('input').focus(); armIdle(true); SYNC.resume().finally(refreshModels);
       }
     } catch { err.textContent = 'That passphrase does not unlock the vault.'; }
     btn.disabled = false; busy = false;
@@ -267,17 +293,20 @@ function fillIdle(box) {
   box.textContent = '';
   if (lockState() !== 'on') return;
   const sel = selectEl({ id: 'idleLock', value: idleMinutes(), options: IDLE, onChange: v => saveSetting(IDLE_SETTING, v) });
-  const desc = 'Locks after this long without use, never while a reply is written or a command waits for your OK.';
+  const desc = 'Locks after this long without use, never while a reply is written or read aloud or a command waits for your OK. '
+    + 'A private chat that is open ends.';
   box.appendChild(settingRow({ name: 'Lock when idle', desc, control: sel }).row);
 }
 export const idleSettings = { box: 'setIdle', holds: ['idleLock'], fill: fillIdle };
 
 // The time of the last use (a pointer, a key, the page shown or hidden), and the timer that looks at it once the time
-// chosen could be up. A reply being written or a command that waits for its OK counts as use for as long as it lasts:
-// the timer then looks again every little while, and the time starts once it has ended.
+// chosen could be up. Work that a lock would cut off counts as use for as long as it lasts: a reply being written, an
+// answer asked for outside a reply (app.asking: Compare, a canvas edit), a command that waits for its OK, and reading
+// aloud. The timer then looks again every little while, and the time starts once the work has ended.
 let idleTimer = 0, lastUse = Date.now();
 const BUSY_LOOK = 15000;
-const busy = () => !!app.streaming || app.waiting.size > 0;
+const reading = () => 'speechSynthesis' in window && speechSynthesis.speaking;
+const busy = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0 || reading();
 const idleUp = () => { const m = idleMinutes(); return !!m && lockState() === 'on' && !busy() && Date.now() - lastUse >= m * 60000; };
 function stopIdle() { clearTimeout(idleTimer); idleTimer = 0; }
 // fresh: this is use too (the app was just unlocked, encryption turned on, the time chosen).
@@ -304,4 +333,12 @@ function used() {
 export function wireIdleLock() {
   for (const t of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(t, used, { capture: true, passive: true });
   document.addEventListener('visibilitychange', used);
+  // The time is kept for this browser, and its other tabs choose it too: a choice made there counts here at once (from
+  // the last use here), and the Settings open here shows it.
+  addEventListener('storage', e => {
+    if (e.key !== LS_IDLE && e.key !== null) return;
+    armIdle();
+    const pick = $('idleLock');
+    if (pick) pick.value = String(idleMinutes());
+  });
 }

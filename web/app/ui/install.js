@@ -33,13 +33,16 @@ export function openWhenThere(id) {
   const go = () => { if (!(app.chats || []).some(c => c.id === id)) return false; openChat(id); return true; };
   if (go()) return;
   const lock = document.getElementById('unlock'), box = document.getElementById('input');
-  const was = { chat: app.currentId, text: box ? box.value : '', files: (app.pendingFiles || []).length };
+  const now = () => ({ chat: app.currentId, text: box ? box.value : '', files: (app.pendingFiles || []).length });
+  let was = now();
   const moved = () => app.currentId !== was.chat || (box ? box.value : '') !== was.text || (app.pendingFiles || []).length !== was.files;
   let late = 0, over = false;
   const stop = () => { over = true; off(); clearTimeout(late); if (lock) lock.removeEventListener('close', unlocked); };
   const again = () => { if (!over && (moved() || go())) stop(); };
   const count = () => { clearTimeout(late); late = setTimeout(stop, 30000); };
-  const unlocked = () => { again(); if (!over) count(); };
+  // At the unlock the chat opens if it is here, in place of the chat that the unlock brings back (ui/lock.js): that is
+  // not the person going on. Else the person is where the unlock left them, and it opens when it comes.
+  const unlocked = () => { if (!over && go()) { stop(); return; } was = now(); if (!over) count(); };
   const off = on('data-changed', again);
   if (lock) lock.addEventListener('close', unlocked);
   if (!(lock && lock.open)) count();
