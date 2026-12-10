@@ -10,6 +10,7 @@ import { badge, moreFold, sectionHead, selectEl, settingList, settingRow, settin
 import { bindField, saveSetting } from '../ui/settings-save.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { openChat } from '../ui/navigation.js';
+import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envOfChat, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
 import { envSummary, sbxCall, sbxHas, sbxLoad, sbxNew } from './api.js';
@@ -211,7 +212,7 @@ function runningRow(s, mine, body) {
     s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
     s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
   const actions = [], menu = [];
-  if (chat) actions.push({ label: 'Open chat', run: () => { $('settings').close(); openChat(chat.id); } });
+  if (chat) actions.push({ label: 'Open chat', run: () => { openChat(chat.id); closeTo($('settings'), $('input')); } });     // the focus goes to its message box
   if (shared && s.state !== 'stored') actions.push({ label: 'Stop', run: async () => {
     if (await confirmDialog('Stop this workspace?', 'What runs in it stops. Its files are kept; the next command starts it again.', 'Stop workspace'))
       act(body, { box: s.box }, 'Stopped. Its files are kept; the next command starts it again.');

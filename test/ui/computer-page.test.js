@@ -330,11 +330,14 @@ test('Running now names each sandbox after its chat, the terminal or its workspa
     await page.click('#cfYes');
     await toast(/^All your sandboxes were stopped\. Shared workspaces keep their files\.$/);
     assert.deepEqual(stops, [{ box: 'sbx-chat', wipe: true }, { box: 'sbx-quiet' }, {}]);
-    // Open chat closes Settings and opens that chat.
-    await computer();
+    // Open chat closes Settings and opens that chat, with the focus in its message box, not on the account button that
+    // opened Settings.
+    await closeSettings(); await page.click('#openSettings'); await computer();
     await button('Open chat', running()).click();
     await page.waitForFunction(() => !document.getElementById('settings').open);
     assert.equal(await S(() => window.__sl.current().id), chat.id);
+    await sleep(100);                                 // the browser says a moment later that Settings closed
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input');
   } finally {
     await page.unroute('**/api/sandbox/stop');
     await playStatus({ ...OFFERS, sandboxes: [] });

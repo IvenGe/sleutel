@@ -11,6 +11,7 @@ import { openChat } from '../ui/navigation.js';
 import { bestModel } from './council.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
+import { closeTo } from '../ui/dialog.js';
 import { sectionHead, setStatus, settingList } from '../ui/controls.js';
 
 let taskList = [];
@@ -89,9 +90,13 @@ async function sendChange(change, signal) {
 // The same for one task: change(task) changes it in place. Gives false when the task is gone.
 const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
 const GONE = 'This task was deleted in the meantime, so the change was not saved.';
-// Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew.
+// Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew, as it
+// does for a run the server says is going on. It takes no click then, and says so with aria-disabled, which leaves the
+// focus on it: a disabled button would drop the focus to the page for as long as the run takes. Like Options for
+// <task>, it names its task, so that a screen reader and voice control can tell the rows apart.
 const running = new Set();
 const isRunning = t => running.has(t.id) || t.lastResult === 'running';
+const markRunning = (b, t) => { b.setAttribute('aria-disabled', 'true'); b.textContent = 'Running…'; b.setAttribute('aria-label', `Running… ${t.title}`); };
 
 /* ---- the list ---- */
 const optsId = id => 'taskOpts-' + id;
@@ -161,7 +166,11 @@ function draw(box, state) {
   if (listed) {
     const locked = state === 'locked', list = settingList({ id: 'setTasks', columns: ['Task', 'Next run'], rows: taskList.map(t => rowOf(t, locked)),
       empty: 'No scheduled tasks yet.', search: 'Search tasks' });
-    list.querySelectorAll('.pn-row').forEach((r, i) => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(taskList[i].id); });
+    list.querySelectorAll('.pn-row').forEach((r, i) => {
+      const t = taskList[i], m = r.querySelector('.row-menu'), run = [...r.querySelectorAll('button')].find(b => b.id === runId(t.id));
+      if (m) m.id = optsId(t.id);
+      if (run && isRunning(t)) markRunning(run, t);
+    });
     box.appendChild(list);
     const search = list.querySelector('.list-search input');
     if (search && query) { search.value = query; search.dispatchEvent(new Event('input')); }
@@ -179,9 +188,8 @@ function rowOf(t, locked) {
   const last = lastRun(t);
   if (last) add(last, /^Last run failed/.test(last) ? 'task-bad' : '');
   const col = el('span'), name = el('span', 'task-col-name'); name.textContent = 'Next run: '; col.append(name, nextRun(t, locked));
-  const busy = isRunning(t);
   return { key: t.id, name: t.title, detail, col,
-    actions: locked ? [] : [{ label: busy ? 'Running…' : 'Run now', id: runId(t.id), disabled: busy, run: b => runNow(t, b) }],
+    actions: locked ? [] : [{ label: 'Run now', ariaLabel: `Run now ${t.title}`, id: runId(t.id), run: b => runNow(t, b) }],
     menu: [
       { label: 'Open chat', run: () => openTaskChat(t) },
       { label: t.enabled ? 'Pause' : 'Resume', run: () => pauseTask(t) },
@@ -206,7 +214,7 @@ function lastRun(t) {
 const openTaskChat = t => {
   const c = app.chats.find(x => x.id === t.chatId);
   if (!c) { toast('The chat appears after the first run.'); return; }
-  $('settings').close(); openChat(c.id);
+  openChat(c.id); closeTo($('settings'), $('input'));            // the focus goes to its message box
 };
 // Pause and Resume do what the row said, whatever another device did with the task since the row was drawn.
 async function pauseTask(t) {
@@ -229,9 +237,9 @@ async function deleteTask(t) {
 }
 // The server runs it in the background; its row says Running… until the run has ended, and a toast says how it went.
 async function runNow(t, b) {
-  if (running.has(t.id)) return;
+  if (isRunning(t)) return;
   running.add(t.id);
-  if (b) { b.disabled = true; b.textContent = 'Running…'; }
+  if (b) markRunning(b, t);
   try {
     const r = await SYNC.api('POST', `/tasks/${t.id}/run`, {});
     if (r && r.started === false) toast('The task did not run: encryption is on.');
@@ -277,7 +285,8 @@ function editTask(t) {
   const shown = t ? { title: String(t.title || '').trim(), prompt: String(t.prompt || '').trim(), time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
     : { time: '07:30', repeat: 'weekdays', days: [], web: true };
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task', values: { ...shown },
-    fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news' },
+    // The server keeps 80 characters of a name (api/lib/tasks.js): the field takes no more, so no name is cut short.
+    fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news', attrs: { maxlength: 80 } },
       { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.', help: unmasked },
       { id: 'time', label: 'Time', type: 'time', half: true },
       { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [...REPEAT, ...(custom ? [['custom', 'Custom: ' + repeatWords(custom)]] : [])] },

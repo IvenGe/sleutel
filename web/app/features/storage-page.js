@@ -8,6 +8,7 @@ import { SYNC } from '../core/sync.js';
 import { toast } from '../ui/toast.js';
 import { badge, meterEl, setStatus, settingList, settingRow, settingSection } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
+import { closeTo } from '../ui/dialog.js';
 import { openChat } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
 import { kbHeld } from './kb.js';
@@ -146,7 +147,8 @@ function largestPart(per, box) {
   const what = x => x.gone ? ['not kept in this browser'] : [sizeOf(x.size), files(x), x.dropped && `${many(x.dropped, 'file')} not kept`];
   const rows = per.slice().sort((a, b) => b.size - a.size).slice(0, 5).map(x => ({ key: x.c.id, name: x.c.title || 'Chat',
     detail: [...what(x), x.c.archived ? 'archived' : ''].filter(Boolean).join(' · '),
-    actions: [{ label: 'Open', run: () => { $('settings').close(); openChat(x.c.id); } }],
+    // Open says which chat it opens, as the ⋯ next to it does; the focus goes to the chat's message box.
+    actions: [{ label: 'Open', ariaLabel: `Open ${x.c.title || 'Chat'}`, run: () => { openChat(x.c.id); closeTo($('settings'), $('input')); } }],
     menu: [{ label: 'Download as Markdown', run: () => download(x.c.id) }, { label: 'Delete', danger: true, run: () => remove(x.c.id, box) }] }));
   sec.appendChild(settingList({ id: 'storLargest', columns: ['Chat'], rows, search: false }));
   return sec;

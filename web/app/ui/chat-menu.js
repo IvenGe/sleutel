@@ -2,6 +2,7 @@
 // main.js puts these in the list of ui/sidebar.js, between what the features add. Each is a function of the chat.
 import { I } from '../core/icons.js';
 import { app } from '../core/app.js';
+import { emit } from '../core/events.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
@@ -34,4 +35,5 @@ async function deleteChat(c, note) {
   app.chats = app.chats.filter(x => x.id !== c.id);
   if (app.currentId === c.id) app.currentId = null;
   saveChats(); renderAll(); toast('Chat deleted');
+  emit('chats-deleted', [c.id]);            // its shared links go with it at once, as the question said (features/shares.js)
 }
