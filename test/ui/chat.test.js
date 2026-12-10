@@ -180,4 +180,62 @@ test('a local model that cannot be reached says so within about two seconds', as
   } finally { await ui.use('anthropic', 'claude-haiku-5-5'); }
 });
 
+// The name of a chat comes in a request of its own, after the first reply. Another chat can be open by the time it
+// comes, a private one as well: the tab of a private chat says just that, and never what was said in it.
+test('the tab of a private chat stays private when the name of another chat comes in meanwhile', async () => {
+  app.model.script(q => q.stream ? undefined : /^User message:\nsay: An ordinary question/.test(q.said) ? { text: 'Ordinary things' }
+    : /^User message:\nsay: My secret plan/.test(q.said) ? { text: 'Secret plans' } : undefined);
+  // Only the request that names the ordinary chat waits, until the private chat has its name as well.
+  let go; const wait = new Promise(r => { go = r; });
+  const held = async route => {
+    const b = route.request().postData() || '';
+    if (!/"stream":true/.test(b) && /An ordinary question/.test(b)) await wait;
+    await route.continue().catch(() => {});
+  };
+  await ui.page.route('**/anthropic/v1/messages', held);
+  try {
+    await ui.page.click('#newChat');
+    await ui.say('say: An ordinary question'); await ui.reply(/An ordinary question/);
+    await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+    await ui.say('say: My secret plan for Tuesday'); await ui.reply(/My secret plan for Tuesday/);
+    await ui.page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Secret plans', null, { timeout: 15000 });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel');
+    go();
+    await ui.page.locator('#chatList .chat-item', { hasText: 'Ordinary things' }).waitFor();
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'the tab does not show what was said in the private chat');
+    assert.equal(await ui.page.textContent('#topTitle'), 'Secret plans', 'the bar above the conversation still shows the private chat');
+  } finally {
+    go(); app.model.script(null); await ui.page.unroute('**/anthropic/v1/messages', held).catch(() => {});
+    await ui.page.click('#newChat');
+  }
+});
+
+// Whatever draws the conversation or the list again draws the title above it (paintTop of ui/thread.js), which is
+// also what the tab shows. Here the edit box of a question in a private chat is closed with Esc, and another chat is
+// renamed in the list while the private chat is open.
+test('the tab of a private chat stays private when its conversation or the list is drawn again', {
+  todo: 'paintTop of ui/thread.js (topbar-canvas) writes the name of the open chat into the tab, also of a private chat: see Lines for the merge',
+}, async () => {
+  app.model.script(q => !q.stream && /^User message:\nsay: Whisper this/.test(q.said) ? { text: 'Whispers' } : undefined);
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+  try {
+    await ui.say('say: Whisper this'); await ui.reply(/Whisper this/);
+    await ui.page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Whispers', null, { timeout: 15000 });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel');
+    const q = ui.page.locator('.msg-user').last();
+    await q.hover(); await q.getByRole('button', { name: 'Edit message' }).click();
+    await ui.page.locator('.edit-box textarea').waitFor();
+    await ui.page.keyboard.press('Escape');
+    await ui.page.locator('.edit-box').waitFor({ state: 'detached' });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'after Esc in the edit box of its question');
+    const row = ui.page.locator('#chatList .chat-item').first();
+    await row.hover(); await row.locator('.chat-more').click(); await ui.page.waitForSelector('.menu');
+    await ui.page.locator('.menu button', { hasText: /^Rename/ }).click();
+    await ui.page.fill('.chat-rename', 'Renamed while private'); await ui.page.press('.chat-rename', 'Enter');
+    await ui.page.locator('#chatList .chat-item', { hasText: 'Renamed while private' }).waitFor();
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'after another chat was renamed in the list');
+    assert.equal(await ui.page.textContent('#topTitle'), 'Whispers');
+  } finally { app.model.script(null); await ui.page.click('#newChat'); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)), []); });

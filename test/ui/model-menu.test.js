@@ -208,14 +208,44 @@ test('an error note\'s button opens the field it names', async () => {
     await ui.reload(); await ui.sl(i => window.__sl.openChat(i), id);
     await note().getByRole('button', { name: 'Check the key' }).waitFor();
 
-    // A model the key cannot use: Choose a model opens the model menu, on the model that answers now.
+    // A model the key cannot use: Choose a model opens the model menu, on the model that answers now. The menu stands at
+    // the model button, where a model is chosen; the button in the reply says that it opens a menu, and gets the focus
+    // back when the menu closes, also from Effort.
     await ui.say('fail: 404 no such model'); await ui.reply();
     assert.equal(await note().locator('.msg-error').innerText(), 'This model is not available for your key. Pick another model below the message box.');
-    await note().getByRole('button', { name: 'Choose a model' }).click();
+    const choose = note().getByRole('button', { name: 'Choose a model' });
+    const state = () => choose.evaluate(b => [b.getAttribute('aria-haspopup'), b.getAttribute('aria-expanded')]);
+    // The menu is closed, and the focus is on the button in the reply.
+    const onChoose = () => page.waitForFunction(() => { const a = document.activeElement;
+      return !document.querySelector('.menu') && a.textContent === 'Choose a model' && !!a.closest('.msg-error-box'); });
+    assert.deepEqual(await state(), ['menu', 'false']);
+    await choose.focus(); await page.keyboard.press('Enter');
     await page.waitForSelector('.menu');
     assert.equal(await page.getAttribute('#modelBtn', 'aria-expanded'), 'true');
+    assert.deepEqual(await state(), ['menu', 'true']);
     assert.equal((await menu()).focus, 'Claude Haiku 5.5');
     await page.keyboard.press('Escape');
+    await onChoose();
+    assert.deepEqual(await state(), ['menu', 'false']);
+    await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+    await line('Effort').click();
+    await page.waitForFunction(() => document.querySelector('.menu button').textContent === 'Back');
+    await page.keyboard.press('Escape');
+    await onChoose();
+    await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+    await line('Effort').click(); await line('Back').click();
+    await page.waitForFunction(() => /^Effort/.test(document.activeElement.textContent));
+    await page.keyboard.press('Escape');
+    await onChoose();
+    assert.deepEqual(await state(), ['menu', 'false']);
+    // A line of that menu that opens Settings gives the focus back to it as well. Settings can draw the conversation
+    // anew while it is open (after a sync), and then the model button takes the focus, as after Esc.
+    await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+    await line('Add an OpenAI key').click();
+    await focusOn('key-openai');
+    await ui.sl(() => window.__sl.renderAll());
+    await closeSettings();
+    await focusOn('modelBtn');
 
     // An error that Retry answers has no other button, and its note is drawn as before.
     await ui.say('fail: 529 Overloaded'); await ui.reply();

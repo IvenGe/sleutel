@@ -311,8 +311,9 @@ async function nameChat(chat) {
     // A name given by hand while the model was thinking of one is kept.
     if (t && app.chats.includes(chat) && chat.title === was) {
       chat.title = unmaskText(chat, t); saveChats(); renderList();
-      // The tab of a private chat goes on saying just that (features/private.js); the bar above the chat shows its name.
-      const tab = document.title; paintTop(); if (chat.private) document.title = tab;
+      // The bar above the conversation shows the name when this chat is the one on screen; another chat may be open by
+      // now, a private one too. The tab of a private chat goes on saying just that (features/private.js).
+      if (app.currentId === chat.id) { const tab = document.title; paintTop(); if (chat.private) document.title = tab; }
     }
   } catch {} finally { saveChats(); }
 }

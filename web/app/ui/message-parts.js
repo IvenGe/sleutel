@@ -79,10 +79,11 @@ export function sourcesPart({ m }) {
 const note = (cls, text) => { const n = el('div', cls); n.textContent = text; return n; };
 // The step an error asks for, on a button next to it: the key of the service that answered, another model, or the
 // address of the local model. What the error is, is read from its text when the note is drawn, so a reply saved
-// before gets the button as well. The text itself stays as it was.
+// before gets the button as well. The text itself stays as it was. The model menu stands at the model button, where a
+// model is chosen, and gives the focus back to this button when it closes.
 const ERROR_STEPS = {
   key: { label: 'Check the key', run: m => openKeyFor(m.provider || 'anthropic') },
-  model: { label: 'Choose a model', run: () => openModelMenu() },
+  model: { label: 'Choose a model', menu: true, run: (m, b) => openModelMenu({ returnTo: b }) },
   local: { label: 'Check the local model', run: () => openKeyFor('local') },
 };
 export function errorNote({ m }) {
@@ -90,7 +91,11 @@ export function errorNote({ m }) {
   const text = note('msg-error', m.error), step = ERROR_STEPS[errorKindOf(m.error)];
   if (!step) return text;
   const box = el('div', 'msg-error-box'), b = el('button', 'btn btn-small'); b.type = 'button';
-  b.textContent = step.label; b.addEventListener('click', () => step.run(m));
+  b.textContent = step.label; b.addEventListener('click', () => step.run(m, b));
+  // A button that opens a menu says so, and whether its menu is open (ui/modelmenu.js keeps that up to date). A dialog
+  // that a line of its menu opens gives the focus back to it, or to the model button when the conversation was drawn
+  // anew while the dialog was open (data-home, ui/dialog.js).
+  if (step.menu) { b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); b.dataset.home = 'modelBtn'; }
   box.append(text, b);
   return box;
 }
