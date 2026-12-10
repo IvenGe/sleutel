@@ -1,6 +1,7 @@
 // The account: which e-mail address is signed in at the server, and the copy of its data that this browser keeps.
 // Which address this browser holds the data of is ACCT in storage.js; it only changes with a reload of the page.
 import { ACCT, kbBase } from './storage.js';
+import { emit } from './events.js';
 
 // The address in the server's answer to /api/me, in lower case; '' when the answer names nobody.
 export const addressIn = me => String(me && me.email || '').toLowerCase();
@@ -15,9 +16,12 @@ export function forgetFiles(email = ACCT) {
   });
 }
 // Drops everything this browser keeps for one address: the text of its project files, then its storage. The callers
-// leave the page right after, so that nothing is written back in between.
+// leave the page right after, which takes as long as the answer of the next address: what is still at work in the page
+// (a chat that reads a project file) is told first, so that it writes nothing back ('leaving': features/kb.js). The files
+// kept here without an account go too: once an account signed in here they were its own.
 async function forget(email) {
-  await forgetFiles(email);
+  emit('leaving');
+  await Promise.all([forgetFiles(email), forgetFiles('')]);
   try { Object.keys(localStorage).filter(k => k.startsWith(`sleutel.u.${email}.`)).forEach(k => localStorage.removeItem(k)); } catch {}
 }
 

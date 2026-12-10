@@ -1,11 +1,12 @@
 // Project files: the knowledge base of a project, searched for what fits the question.
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
-import { kbBase } from '../core/storage.js';
+import { ACCT, kbBase } from '../core/storage.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { on } from '../core/events.js';
 import { unseal } from '../core/seal.js';
+import { forgetFiles } from '../core/account.js';
 import { plainText, projectById } from '../core/chats.js';
 import { saveProjects } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -20,19 +21,61 @@ import { openPlusMenu } from '../ui/plusmenu.js';
 // The text of each file is kept in this browser (IndexedDB) and on the server; the project only lists the files. Both
 // follow encryption: while it is on, the text is kept sealed with the passphrase key, here as well, and while Sleutel is
 // locked a file can only be held in memory. For every question the best matching passages are found here and sent along.
+// A file whose copy on the server is not as this browser keeps it is marked unsynced. On a sealed copy that mark stands
+// next to the seal, so that it can be seen, and taken off, without the key.
 const KBDB = (() => {
-  const mem = new Map(); let dbp = null;
+  const mem = new Map(); let dbp = null, left = false;
+  // The account is being forgotten here (core/account.js): the page is about to be left, and no file is written again.
+  on('leaving', () => { left = true; });
+  const openDb = name => new Promise((res, rej) => { try { const r = indexedDB.open(name, 1); r.onupgradeneeded = () => r.result.createObjectStore('docs'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+  const named = async name => { try { return (await indexedDB.databases()).some(x => x.name === name); } catch { return false; } };
+  // Files added in this browser before its first sign-in (kept without an account) become the account's, as its chats did
+  // (core/account.js): they join its files marked to go up, unless it has a file of that id, and the database kept without
+  // an account is deleted. When that cannot be done it stays, to be tried again the next time the page opens.
+  async function adopt() {
+    if (!ACCT || !(await named(kbBase('')))) return;
+    let from, to;
+    try {
+      from = await openDb(kbBase('')); to = await openDb(kbBase());
+      const all = await new Promise((res, rej) => {
+        const t = from.transaction('docs'), out = [];
+        t.objectStore('docs').openCursor().onsuccess = e => { const c = e.target.result; if (c) { out.push([c.key, c.value]); c.continue(); } };
+        t.oncomplete = () => res(out); t.onerror = () => rej(t.error);
+      });
+      await new Promise((res, rej) => {
+        const t = to.transaction('docs', 'readwrite'), s = t.objectStore('docs');
+        for (const [id, v] of all) s.add({ ...v, unsynced: true }, id).onerror = e => { e.preventDefault(); e.stopPropagation(); };   // the account's own stays
+        t.oncomplete = res; t.onerror = () => rej(t.error);
+      });
+    } catch { return; } finally { if (from) from.close(); if (to) to.close(); }   // open, they would hold up a delete
+    await forgetFiles('');
+  }
   // The database of this account. It is let go of at once when it is to be deleted (core/account.js).
-  const db = () => dbp || (dbp = new Promise((res, rej) => { try { const r = indexedDB.open(kbBase(), 1); r.onupgradeneeded = () => r.result.createObjectStore('docs'); r.onsuccess = () => { const d = r.result; d.onversionchange = () => { d.close(); dbp = null; }; res(d); }; r.onerror = () => rej(r.error); } catch (e) { rej(e); } }));
+  const db = () => left ? Promise.reject(new Error('This account is being forgotten in this browser.'))
+    : dbp || (dbp = adopt().then(() => openDb(kbBase())).then(d => { d.onversionchange = () => { d.close(); dbp = null; }; return d; }, e => { dbp = null; throw e; }));
   const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('docs', mode), r = fn(t.objectStore('docs')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
-  const put = async (id, v) => { try { const kept = await SYNC.wrap(v); await tx('readwrite', s => s.put(kept, id)); mem.delete(id); } catch { mem.set(id, v); } };
-  // Whether the database is there, asked without making it (opening it would); taken to be there when the browser cannot say.
-  const there = async () => { if (dbp) return true; try { return (await indexedDB.databases()).some(x => x.name === kbBase()); } catch { return true; } };
+  const put = async (id, v) => {
+    try {
+      const { unsynced, ...doc } = v, sealed = S.lock ? await SYNC.wrap(doc) : null;
+      await tx('readwrite', s => s.put(!sealed ? v : unsynced ? { ...sealed, unsynced } : sealed, id)); mem.delete(id);
+    } catch { mem.set(id, v); }
+  };
+  // Whether the database is there, asked without making it (opening it would); taken to be there when the browser cannot
+  // say. The files kept here before the first sign-in count as this account's.
+  const there = async () => { if (left) return false; if (dbp) return true; try { return (await indexedDB.databases()).some(x => x.name === kbBase() || (!!ACCT && x.name === kbBase(''))); } catch { return true; } };
   return {
     mem: id => mem.get(id),                                                                     // held in memory only
+    inMemory: () => [...mem.keys()],
+    hold: (id, v) => { mem.set(id, v); },
     kept: async id => { try { return await tx('readonly', s => s.get(id)); } catch { return undefined; } },   // sealed or not
     put,                                                                                         // sealed while encryption is on
-    flush: async () => { for (const [id, v] of [...mem]) await put(id, v); },
+    // The mark of a file that went up comes off, also off a sealed copy while the key is not at hand.
+    unmark: async id => {
+      const m = mem.get(id); if (m) delete m.unsynced;
+      const off = s => { const r = s.get(id); r.onsuccess = () => { const v = r.result; if (v && v.unsynced) { delete v.unsynced; s.put(v, id); } }; return r; };
+      try { await tx('readwrite', off); } catch {}
+    },
+    drop: async id => { try { await tx('readwrite', s => s.delete(id)); } catch {} },            // from the database only
     del: async id => { mem.delete(id); try { await tx('readwrite', s => s.delete(id)); } catch {} },
     ids: async () => { try { return await there() ? await tx('readonly', s => s.getAllKeys()) : []; } catch { return null; } },
   };
@@ -45,8 +88,13 @@ function inTurn(id, fn) {
   turns.set(id, last); last.then(() => { if (turns.get(id) === last) turns.delete(id); });
   return done;
 }
-// A file as it is kept or sent, readable with key: as it is when it is not sealed, null when key does not open it.
-const openWith = async (x, key) => !x || !x.enc ? x : key ? unseal(x.enc, key).catch(() => null) : null;
+// A file as it is kept or sent, readable with key: as it is when it is not sealed, null when key does not open it. The
+// mark next to a sealed copy goes along into what is opened.
+const openWith = async (x, key) => {
+  if (!x || !x.enc) return x;
+  const d = key ? await unseal(x.enc, key).catch(() => null) : null;
+  return d && x.unsynced ? { ...d, unsynced: true } : d;
+};
 // What this browser holds of a file, readable with key (the key in hand); undefined when it holds nothing it can read.
 const held = async (id, key = app.vaultKey) => KBDB.mem(id) || await openWith(await KBDB.kept(id), key) || undefined;
 // Whether this browser keeps a file readable as it is: while encryption is on, that is one left so from before.
@@ -59,20 +107,23 @@ async function kbUpload(doc) {
   try { await SYNC.api('PUT', '/kb/' + doc.id, { data: await SYNC.wrap({ ...doc, unsynced: undefined }) }); return true; } catch { return false; }
 }
 // A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now.
-async function goUp(d) { if (await kbUpload(d)) { delete d.unsynced; await KBDB.put(d.id, d); } }
+async function goUp(d) { if (await kbUpload(d)) { delete d.unsynced; await KBDB.unmark(d.id); } }
 // A file kept here anew and sent up, as the lock is now. It is marked unsynced first: what cannot go up now goes later.
 async function keepUp(d) { if (SYNC.on()) d.unsynced = true; await KBDB.put(d.id, d); if (d.unsynced) await goUp(d); }
-// A file kept here as the lock is now, after it was kept in the other form (sealed or readable). The copy on the server
-// goes up again where it is in the other form too, or cannot be looked at now; a file gone from the server stays gone.
+// Whether a copy on the server is as the lock is now: sealed with the key in hand, or readable while encryption is off.
+const fits = async x => S.lock ? !!x.enc && !!(await openWith(x, app.vaultKey)) : !x.enc;
+// A file kept here as the lock is now, after it was kept otherwise (readable, sealed with a key that went, or in memory
+// only). The copy on the server goes up again unless it is as the lock is now (one sealed with a key that is gone, or
+// readable while encryption is on, is not), also when it cannot be looked at now; a file gone from the server stays gone.
 async function keepAsLock(d) {
   const known = SYNC.on() && !d.unsynced;      // the copy on the server was as this browser kept it
   if (known) d.unsynced = true;
   await KBDB.put(d.id, d);
   if (known) {
     let other = true;
-    try { const r = await SYNC.api('GET', '/kb/' + d.id); other = !!(r && r.data) && !!r.data.enc !== !!S.lock; }
+    try { const x = (await SYNC.api('GET', '/kb/' + d.id)).data; other = !!x && !(await fits(x)); }
     catch (e) { if (e.message === 'HTTP 404') other = false; }
-    if (!other) { delete d.unsynced; await KBDB.put(d.id, d); return; }
+    if (!other) { delete d.unsynced; await KBDB.unmark(d.id); return; }
   }
   if (d.unsynced) await goUp(d);
 }
@@ -90,45 +141,85 @@ const kbGet = id => inTurn(id, async () => {
   else await KBDB.put(id, d);
   return d;
 });
-// The lock changes here (ui/lock.js; main.js hands it these two). Right before, kbFiles reads the text of every file this
-// browser keeps or the projects list, with the key in hand then: it takes that key and the list at once. Once the lock
-// changed, kbKeep keeps them again as it is now, here and on the server, so that every device reads them with the lock
-// it gets: sealed with the new key, or readable once encryption is off.
+// The lock changes here (ui/lock.js; main.js hands it these two). Before anything changes, kbFiles reads the text of
+// every file this browser keeps or the projects list, with the key in hand then: it takes that key and the list at once,
+// and marks a listed file to go up. Once the lock changed, kbKeep keeps them again as it is now, here and on the server,
+// so that every device reads them with the lock it gets: sealed with the new key, or readable once encryption is off.
+// What cannot go up at once (Sleutel locked again, the server out of reach) keeps its mark and goes up later.
 export function kbFiles() {
-  const key = app.vaultKey, listed = listedIds();
+  const key = app.vaultKey, listed = listedIds(), synced = SYNC.on();
   return (async () => {
     const out = [];
-    for (const id of new Set([...(await KBDB.ids() || []), ...listed])) {
+    for (const id of new Set([...KBDB.inMemory(), ...(await KBDB.ids() || []), ...listed])) {
       let d = await held(id, key);
-      if (!d && listed.has(id) && SYNC.on()) { try { d = await openWith((await SYNC.api('GET', '/kb/' + id)).data, key); } catch {} }
-      if (d && d.text != null) out.push(d);
+      if (!d && listed.has(id) && synced) { try { d = await openWith((await SYNC.api('GET', '/kb/' + id)).data, key); } catch {} }
+      if (d && d.text != null) out.push(synced && listed.has(id) ? { ...d, unsynced: true } : d);
     }
     return out;
   })();
 }
 export async function kbKeep(files) {
-  const docs = await files, listed = listedIds(), up = [];
-  for (const d of docs) await inTurn(d.id, () => { if (SYNC.on() && listed.has(d.id)) { d.unsynced = true; up.push(d); } return KBDB.put(d.id, d); });
-  for (const d of up) await inTurn(d.id, () => goUp(d));
+  const docs = await files;
+  for (const d of docs) await inTurn(d.id, () => KBDB.put(d.id, d));
+  for (const d of docs) if (d.unsynced) await inTurn(d.id, () => goUp(d));
 }
-// Sleutel was unlocked (core/sync.js tells it): what was held in memory while it was locked is kept, and what this browser
-// kept readable from before while encryption is on is sealed, here and on the server.
-async function kbSealKept() {
-  await KBDB.flush();
+// The size of the copy on the server of a file sent up readable.
+const readableSize = d => JSON.stringify({ ...d, unsynced: undefined }).length;
+// With encryption off: the copies on the server, by id, that may be sealed. A sealed copy is at least a third larger than
+// the text of the file the projects list (see core/seal.js), so the others are known to be readable without reading
+// anything here. null when the server cannot say.
+async function maybeSealed() {
+  let docs; try { docs = (await SYNC.api('GET', '/kb')).docs || []; } catch { return null; }
+  const listed = new Map((app.projects || []).flatMap(p => (p.kb || []).map(d => [d.id, d.size || 0])));
+  return new Map(docs.filter(x => listed.has(x.id) && x.size >= 4 / 3 * (listed.get(x.id) + 76)).map(x => [x.id, x.size]));
+}
+// What this browser keeps follows the lock, here and on the server: once Sleutel is unlocked (core/sync.js tells it when
+// the pull that unlocking starts has ended), and once a page that opened with encryption off has pulled. A file held in
+// memory while Sleutel was locked is kept, and its copy on the server is looked at; a file kept readable from before while
+// encryption is on is sealed, here and on the server; a file marked to go up goes up; and with encryption off, a copy on
+// the server that an older Sleutel left sealed with a key that is gone is sent up readable from the one kept here.
+async function kbSettle() {
+  if (SYNC.paused()) return;
+  await relocking;                                     // what a relock holds in memory is all there first
+  const sizes = !S.lock && SYNC.on() ? await maybeSealed() : null;
+  for (const id of new Set([...KBDB.inMemory(), ...(await KBDB.ids() || [])])) {
+    if (SYNC.paused()) return;
+    await inTurn(id, async () => {
+      if (SYNC.paused()) return;
+      const m = KBDB.mem(id), k = !m && await KBDB.kept(id);
+      if (m) await keepAsLock(m);
+      else if (!k) return;
+      else if (S.lock && !k.enc) await keepAsLock(k);
+      else if (k.unsynced) { const d = await openWith(k, app.vaultKey); if (d) await goUp(d); }
+      else if (sizes && !k.enc && sizes.has(id) && readableSize(k) !== sizes.get(id)) await keepAsLock(k);
+    });
+  }
+}
+// Another device turned encryption on or changed the passphrase (core/sync.js tells it, with the key this browser had):
+// while Sleutel is locked, no copy of a file stays here readable, or sealed with the key that went. What that key opens is
+// held in memory until Sleutel is unlocked, and then kept and sent up with the new passphrase (kbSettle): a file that never
+// reached the server, or reached it sealed with that key, is not lost that way, unless the page is closed before.
+async function kbRelocked(key) {
   for (const id of await KBDB.ids() || []) {
-    if (!S.lock || !app.vaultKey) return;
-    await inTurn(id, async () => { const d = S.lock && app.vaultKey && await loose(id) && await held(id); if (d) await keepAsLock(d); });
+    await inTurn(id, async () => { const d = await openWith(await KBDB.kept(id), key); if (d) { KBDB.hold(id, d); await KBDB.drop(id); } });
   }
 }
 // Encryption was turned off on another device (core/sync.js tells it, with the key this browser had): what this browser
 // kept sealed with that key is kept readable again, and so is the copy on the server where that is still sealed, as the
 // copy of a file added here with the lock this browser still had.
 async function kbOpenAgain(key) {
-  for (const id of await KBDB.ids() || []) {
-    await inTurn(id, async () => { const k = await KBDB.kept(id), d = k && k.enc ? await openWith(k, key) : null; if (d) await keepAsLock(d); });
+  for (const id of new Set([...KBDB.inMemory(), ...(await KBDB.ids() || [])])) {
+    await inTurn(id, async () => {
+      const m = KBDB.mem(id), k = !m && await KBDB.kept(id), d = m || (k && k.enc ? await openWith(k, key) : null);
+      if (d) await keepAsLock(d);
+    });
   }
 }
-on('unlocked', kbSealKept);
+let settled = false;           // the page has pulled with encryption off, and kbSettle ran
+let relocking = Promise.resolve();
+on('unlocked', kbSettle);
+on('sync-state-changed', s => { if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); } });
+on('relocked', key => { relocking = kbRelocked(key).catch(() => {}); });
 on('encryption-off-elsewhere', kbOpenAgain);
 export function kbForget(id) { KBDB.del(id); kbIndex.delete(id); if (SYNC.on()) SYNC.api('DELETE', '/kb/' + id, {}).catch(() => {}); }
 async function fileText(f) {

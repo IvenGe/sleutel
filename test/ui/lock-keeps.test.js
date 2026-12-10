@@ -2,9 +2,10 @@
 // What the lock keeps besides chats and keys: the text of project files. It follows encryption, in this browser
 // (IndexedDB) and on the server: sealed while encryption is on, also while Sleutel is locked, and readable again on every
 // device once encryption is turned off or the passphrase changed, also when another device sealed a file before it took
-// in that encryption went off. What was left readable from before is sealed once a chat reads it, or at the next unlock. A
-// browser that forgets the account (Sign out, another account signs in), or forgets everything without one, forgets that
-// text as well. With a Sleutel of its own (see lib.js):
+// in that encryption went off. What was left readable from before is sealed once a chat reads it, or at the next unlock,
+// and a file that could not go up goes up then. A browser that forgets the account (Sign out, also while a chat reads a
+// file, another account signs in), or deletes everything without one, forgets that text as well; the files added in a
+// browser before its first sign-in become the account's. With a Sleutel of its own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/lock-keeps.test.js
 // The tests build on each other in this order: device A adds the files and turns encryption on, changes the passphrase
 // and turns encryption off, and signs out last. Device B of the same person stays in the background and pulls only when
@@ -12,6 +13,7 @@
 // encryption went off. Other browsers come and go in the tests that are about them. Every text and passphrase is made up.
 // Some tests need lines in ui/lock.js and main.js, which another package changes at the same time: they are todo until
 // those lines are in (their reason says which), and the tests after them do not lean on what they do.
+// What happens when the lock changes on another device is in lock-relock.test.js.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path');
@@ -20,11 +22,12 @@ const { stack, open, done, sleep } = require('./lib');
 let app, a, b;
 const P1 = 'correct horse battery staple', P2 = 'a second made-up passphrase';
 const LEASE = 'zq-lease-word', SALARY = 'zq-salary-word', NOTICE = 'zq-notice-word', FAREWELL = 'zq-farewell-word';
+const OFFLINE = 'zq-offline-word', WILL = 'zq-will-word';
 const WORDS = [LEASE, SALARY], ALL = [LEASE, SALARY, NOTICE, FAREWELL];
 const background = () => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
 // What is missing until the lines for the merge are in ui/lock.js and main.js.
 const NOT_HANDED = 'ui/lock.js does not hand the project files to features/kb.js yet when the lock changes (lines for the merge in ui/lock.js and main.js)';
-const NOT_WIPED = 'Forget everything in ui/lock.js does not delete the database of the project files yet (a line for the merge in ui/lock.js)';
+const NOT_WIPED = 'Delete everything on the unlock screen (ui/lock.js) does not delete the database of the project files yet (a line for the merge in ui/lock.js)';
 
 before(async () => {
   app = await stack(); a = await open(app); b = await open(app);
@@ -59,7 +62,7 @@ async function serverCopy(u, name) {
 // What device u keeps of the project files in this browser, as anything on the page could read it: the databases, and
 // the made-up words that can be read in them. A database deleted between the list and the look is not made again by
 // the look (opening one that is not there would create it): it is left out.
-const inBrowser = u => u.page.evaluate(async words => {
+const inBrowser = (u, words = ALL) => u.page.evaluate(async words => {
   const out = { bases: [], readable: [] };
   for (const { name } of await indexedDB.databases()) {
     if (!name.startsWith('sleutel-kb-')) continue;
@@ -71,14 +74,20 @@ const inBrowser = u => u.page.evaluate(async words => {
     out.readable.push(...words.filter(w => JSON.stringify(all).includes(w)));
   }
   return out;
-}, ALL);
-const readableIn = async u => (await inBrowser(u)).readable;
-// A file added to the project Legal on device u, as Add files does it.
-const addFile = (u, name, text) => u.sl(async ([name, text]) => {
+}, words);
+const readableIn = async (u, words) => (await inBrowser(u, words)).readable;
+// A file added to a project (Legal unless named) on device u, as Add files does it.
+const addFile = (u, name, text, project = ['p-legal', 'Legal']) => u.sl(async ([name, text, [id, title]]) => {
   const sl = window.__sl;
-  if (!sl.projects.some(p => p.id === 'p-legal')) { sl.projects.push({ id: 'p-legal', name: 'Legal', instructions: '', kb: [] }); sl.saveProjects(); }
-  await sl.kbAdd(sl.projects.find(p => p.id === 'p-legal'), [new File([text], name, { type: 'text/plain' })]);
-}, [name, text]);
+  if (!sl.projects.some(p => p.id === id)) { sl.projects.push({ id, name: title, instructions: '', kb: [] }); sl.saveProjects(); }
+  await sl.kbAdd(sl.projects.find(p => p.id === id), [new File([text], name, { type: 'text/plain' })]);
+}, [name, text, project]);
+// Uploads of project files from device u fail, as when the server cannot be reached, until the function given is called.
+async function failUploads(u) {
+  const refuse = r => r.request().method() === 'PUT' ? r.abort('connectionrefused') : r.fallback();
+  await u.page.route(/\/api\/kb\/[^/?]+$/, refuse);
+  return () => u.page.unroute(/\/api\/kb\/[^/?]+$/, refuse);
+}
 // A file of Legal as a Sleutel that did not seal the text of project files left it while encryption was on: readable on
 // the server and, with here, in this browser of device u; without here, this browser keeps no copy of it.
 const leftReadable = (u, name, here) => u.sl(async ([name, here, base]) => {
@@ -90,12 +99,13 @@ const leftReadable = (u, name, here) => u.sl(async ([name, here, base]) => {
   await new Promise((res, rej) => { const t = db.transaction('docs', 'readwrite'), s = t.objectStore('docs'); if (here) s.put(doc, doc.id); else s.delete(doc.id); t.oncomplete = res; t.onerror = () => rej(t.error); });
   db.close();
 }, [name, here, 'sleutel-kb-' + app.email]);
-// The made-up words a chat in Legal gets from its files on device u (features/kb.js, as chat/send.js asks for them).
-const reads = (u, words = WORDS) => u.sl(async words => {
+// The made-up words a chat in a project (Legal unless named) gets from its files on device u (features/kb.js, as
+// chat/send.js asks for them).
+const reads = (u, words = WORDS, project = 'p-legal') => u.sl(async ([words, project]) => {
   const kb = await import('/app/features/kb.js');
-  const note = await kb.knowledgeNote({ id: 'c-legal', projectId: 'p-legal' }, [{ role: 'user', content: words.join(' ') }], () => ({}), () => {}, 'anthropic', new AbortController().signal);
+  const note = await kb.knowledgeNote({ id: 'c-' + project, projectId: project }, [{ role: 'user', content: words.join(' ') }], () => ({}), () => {}, 'anthropic', new AbortController().signal);
   return words.filter(w => note.includes(w));
-}, words);
+}, [words, project]);
 // Settings › Security on device u, and a button of its Encryption row.
 async function security(u, button) {
   await u.sl(() => window.__sl.openSettingsTab('security'));
@@ -175,6 +185,16 @@ test('a file left readable from before is sealed in this browser and on the serv
   assert.equal(await settles(() => serverCopy(a, 'lease.txt'), 'sealed'), 'sealed', 'and sent up sealed');
 });
 
+test('a file added while the server could not be reached goes up sealed at the next unlock, before a chat reads it', async () => {
+  const back = await failUploads(a);
+  await addFile(a, 'offline.txt', `${OFFLINE}: written on a train without a connection.`);
+  await back();
+  assert.equal(await serverCopy(a, 'offline.txt'), 'none', 'not on the server yet');
+  await lockNow(a); await unlock(a, P1);
+  assert.equal(await settles(() => serverCopy(a, 'offline.txt'), 'sealed'), 'sealed', 'sent up sealed once unlocked');
+  assert.deepEqual(await readableIn(a, [OFFLINE]), [], 'and kept sealed in this browser');
+});
+
 test('after Change passphrase this device, and another one unlocked with the new passphrase, read the files', { todo: NOT_HANDED }, async () => {
   await push(a);
   await unlockAfterPull(b, P1);
@@ -239,7 +259,52 @@ test('another account signing in deletes the text of the project files of the on
   } finally { await d.close(); }
 });
 
-test('Forget everything on the unlock screen of a browser without an account deletes the text of its project files', { todo: NOT_WIPED }, async () => {
+test('Sign out on a phone while a chat reads a project file deletes its text from the browser all the same', async () => {
+  const e = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    await e.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+    await until('the file to be listed', async () => { await pull(e); return idOf(e, 'farewell.txt'); });
+    // A slow line: the file comes in 2 s (this browser keeps no copy of it yet), the page of the address that signs out
+    // in 4 s, so that the page is still there when the file has come.
+    await e.page.route(/\/api\/kb\/[^/?]+$/, async r => { if (r.request().method() === 'GET') await sleep(2000); await r.fallback().catch(() => {}); });
+    await e.page.route(/\/cdn-cgi\/access\/logout$/, async r => { await sleep(4000); await r.fallback().catch(() => {}); });
+    await e.sl(() => window.__sl.openSettingsTab('account'));
+    await e.page.locator('#signOut').scrollIntoViewIfNeeded(); await e.page.tap('#signOut');
+    await e.page.waitForSelector('#confirm[open]');
+    const reading = reads(e, [FAREWELL]).catch(() => []);
+    const gone = e.page.waitForURL(/\/cdn-cgi\/access\/logout$/, { timeout: 20000 });
+    await e.page.tap('#cfYes'); await gone; await reading;
+    assert.deepEqual(await inBrowser(e), { bases: [], readable: [] });
+  } finally { await e.close(); }
+});
+
+test('a project file added in a browser before its first sign-in is the account\'s: read there and on another device, and gone from the browser after Sign out', async () => {
+  const c = await open(app), nobody = r => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  try {
+    await c.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+    // First without an account: the server names nobody, and this browser holds nothing of one.
+    await c.page.route(/\/api\/me$/, nobody);
+    await c.sl(() => Object.keys(localStorage).filter(k => k.startsWith('sleutel.u.') || k === 'sleutel.account').forEach(k => localStorage.removeItem(k)));
+    await c.page.reload();
+    await c.page.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.state() === 'local');
+    await addFile(c, 'will.txt', `${WILL}: the will is with the notary.`, ['p-home', 'Home']);
+    assert.deepEqual(await reads(c, [WILL], 'p-home'), [WILL], 'read without an account');
+    // Then the person signs in: the server names the account, and the page starts again as that account.
+    await c.page.unroute(/\/api\/me$/, nobody);
+    await c.page.reload();
+    await until('the page to start as the account', () => c.page.evaluate(m => !!(window.__sl && window.__sl.sync && window.__sl.sync.account() === m && window.__sl.sync.fresh()), app.email).catch(() => false), 30000);
+    assert.deepEqual(await reads(c, [WILL], 'p-home'), [WILL], 'this browser reads it as the account');
+    await until('the other device to list it', async () => { await pull(b); return b.sl(() => window.__sl.projects.some(p => p.id === 'p-home' && p.kb.length)); });
+    assert.deepEqual(await settles(() => reads(b, [WILL], 'p-home'), [WILL]), [WILL], 'and so does another device of the account');
+    await c.sl(() => window.__sl.openSettingsTab('account'));
+    await c.page.click('#signOut'); await c.page.waitForSelector('#confirm[open]');
+    const gone = c.page.waitForURL(/\/cdn-cgi\/access\/logout$/);
+    await c.page.click('#cfYes'); await gone;
+    assert.deepEqual(await inBrowser(c, [WILL]), { bases: [], readable: [] }, 'no text of it stays in the browser after Sign out');
+  } finally { await c.close(); }
+});
+
+test('Delete everything on the unlock screen of a browser without an account deletes the text of its project files as well', { todo: NOT_WIPED }, async () => {
   // A browser of its own, where the server names nobody: Sleutel runs there without an account.
   const c = await open(app);
   try {
