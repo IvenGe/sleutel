@@ -120,6 +120,31 @@ test('Replace the canvas removes its versions', async () => {
   assert.equal((await canvasOf(id)).kind, 'doc');
 });
 
+test('code in another language is no new version of the code in the canvas', async () => {
+  const id = await chat('say: Three blocks.\n\n```python\nprint("oaks")\n```\n\n```js\nconsole.log("elms")\n```\n\n```python\nprint("elms")\n```\n\nDone.');
+  const canvasOfBlock = n => lastReply().getByRole('button', { name: 'Canvas', exact: true }).nth(n);
+  await canvasOfBlock(0).click();
+  assert.deepEqual(await canvasOf(id), { title: 'file-1.py', kind: 'code', vi: 0, texts: ['print("oaks")'], notes: ['Start'], open: true });
+  await S(() => {
+    const sl = window.__sl, cv = sl.current().canvas;
+    cv.versions.push({ text: 'print("oaks", "and more")', at: Date.now(), note: 'Your edit' }); cv.vi = 1; sl.saveChats(); sl.renderAll();
+  });
+  // JavaScript over Python: the canvas can be shown or replaced, not get the JavaScript as a version of its Python file.
+  await canvasOfBlock(1).click(); await page.waitForSelector('.menu');
+  assert.deepEqual(await menuLines(), ['# The canvas holds “file-1.py” (2 versions)', 'Show the canvas',
+    'Replace the canvas · Its 2 versions are removed (danger)']);
+  await page.keyboard.press('Escape');
+  // More Python is a new version of it, under the name of its file.
+  await canvasOfBlock(2).click(); await page.waitForSelector('.menu');
+  assert.deepEqual(await menuLines(), ['# The canvas holds “file-1.py” (2 versions)', 'Add as a new version', 'Show the canvas',
+    'Replace the canvas · Its 2 versions are removed (danger)']);
+  await page.getByRole('menuitem', { name: 'Add as a new version' }).click();
+  assert.deepEqual(await canvasOf(id), { title: 'file-1.py', kind: 'code', vi: 2, texts: ['print("oaks")', 'print("oaks", "and more")', 'print("elms")'],
+    notes: ['Start', 'Your edit', 'From the reply'], open: true });
+  assert.equal(await page.inputValue('#cvText'), 'print("elms")');
+  await page.click('#canvas [aria-label="Close the canvas"]');
+});
+
 test('the Canvas button brings the canvas back', async () => {
   const id = await chat('say: A chat with notes.');
   await trees(id);
@@ -238,6 +263,9 @@ test('narrow code headers keep their labels on one line', async () => {
       return `${s.textContent}${r.width > 2 ? '' : ' (icon)'}${lines > 1 || b.scrollHeight > b.clientHeight + 1 ? ' (broken)' : ''}`;
     }),
   })));
+  // The tips of the tools that show only their icon, in the order of the blocks.
+  const tips = (p = page) => p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head .code-tools button')]
+    .filter(b => b.querySelector('span').getBoundingClientRect().width <= 2).map(b => b.title));
   // A phone: the secondary tools are icons, the main Download keeps its words, nothing breaks inside a word.
   phone = await open(app, { viewport: PHONE });
   await chat(blocks, phone);
@@ -246,10 +274,14 @@ test('narrow code headers keep their labels on one line', async () => {
     { name: { text: 'document.docx', whole: true }, tools: ['Copy (icon)', 'Download Word file', 'Canvas (icon)'] },
     { name: { text: 'src/a-folder-with-a-long-name/trees-and-their-leaves.js', whole: true }, tools: ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'] },
   ]);
-  // The icons keep their names for screen readers.
+  // The icons keep their names for screen readers, and each has a tip for those who point at it.
   const names = await phone.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head .code-copy')]
     .slice(0, 4).map(b => b.innerText.trim() || b.textContent));
   assert.deepEqual(names, ['Run', 'Copy', 'Download', 'Canvas']);
+  const CANVAS = 'Open in the canvas to edit with Sleutel';
+  const TIPS = ['Run this Python code in your browser', 'Copy the code', 'Download file-1.py', CANVAS, 'Copy the text', CANVAS,
+    'Copy the code', 'Download trees-and-their-leaves.js', CANVAS];
+  assert.deepEqual(await tips(phone.page), TIPS);
   // The Canvas button is an icon on a phone, with its name.
   await S(() => {
     const sl = window.__sl, c = sl.current();
@@ -273,6 +305,7 @@ test('narrow code headers keep their labels on one line', async () => {
     ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'],
   ]);
   assert.ok((await heads()).every(h => h.name.whole));
+  assert.deepEqual(await tips(), TIPS);
   // The row under the reply wraps there: each of its buttons, Retry too, and the line about the model are in sight.
   assert.deepEqual(await page.evaluate(() => {
     const th = document.getElementById('thread').getBoundingClientRect();
@@ -293,10 +326,13 @@ test('the canvas on a phone has its title on a line of its own and its tools as 
   const head = await p.evaluate(() => {
     const t = document.querySelector('#canvas .cv-title').getBoundingClientRect(), bs = [...document.querySelectorAll('#canvas .cv-head button')];
     const icon = b => !b.querySelector('span') || b.querySelector('span').getBoundingClientRect().width <= 2;
-    return { below: bs.every(b => b.getBoundingClientRect().top >= t.bottom - 1), icons: bs.every(icon), names: bs.map(b => b.getAttribute('aria-label')) };
+    return { below: bs.every(b => b.getBoundingClientRect().top >= t.bottom - 1), icons: bs.every(icon),
+      names: bs.map(b => b.getAttribute('aria-label')), tips: bs.map(b => b.title) };
   });
-  // The canvas opens the way it was last shown on this page: as the edit box, so its switch reads Preview.
-  assert.deepEqual(head, { below: true, icons: true, names: ['Previous version', 'Next version', 'Preview', 'Copy', 'Download', 'Close the canvas'] });
+  // The canvas opens the way it was last shown on this page: as the edit box, so its switch reads Preview. Each icon has
+  // its name as its tip.
+  const names = ['Previous version', 'Next version', 'Preview', 'Copy', 'Download', 'Close the canvas'];
+  assert.deepEqual(head, { below: true, icons: true, names, tips: names });
   await p.click('#canvas [aria-label="Close the canvas"]');
 });
 

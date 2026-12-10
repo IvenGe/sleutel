@@ -33,6 +33,15 @@ async function chat(name, u = ui) {
   return S(n => { const sl = window.__sl, c = sl.current(); c.title = n; sl.saveChats(); sl.renderAll(); return c.id; }, name, u);
 }
 const CHAT_MENU = ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete (danger)'];
+// Picks a line of the title's menu with the keyboard: Enter on the title opens the menu on its first line, and the arrow
+// key goes down to the line.
+async function pickByKeys(label, p = page) {
+  await p.focus('#topTitleBtn'); await p.keyboard.press('Enter'); await p.waitForSelector('.menu');
+  const at = () => p.evaluate(() => document.activeElement.closest('.menu') && document.activeElement.querySelector('span').childNodes[0].textContent);
+  for (let i = 0; i < 12 && await at() !== label; i++) await p.keyboard.press('ArrowDown');
+  assert.equal(await at(), label);
+  await p.keyboard.press('Enter');
+}
 
 test('the title opens the menu of the open chat, the same as its ⋯ in the sidebar', async () => {
   const id = await chat('Roses');
@@ -149,6 +158,30 @@ test('after several repaints of the thread and the canvas, one click opens one m
   await page.click('#topTitleBtn');
   assert.equal(await menus(), 0);
   await S(() => { const sl = window.__sl; sl.current().canvas.open = false; sl.saveChats(); sl.renderAll(); });
+});
+
+test('Archive and Delete from the title give the focus to the message box', async () => {
+  // The chat goes, and the title with it: the focus goes to the message box, as when a dialog closes, and not to the top
+  // of the page.
+  const asters = await chat('Asters');
+  await pickByKeys('Archive');
+  assert.equal(await S(id => window.__sl.app.chats.find(c => c.id === id).archived, asters), true);
+  assert.equal(await S(() => window.__sl.app.currentId), null);
+  assert.equal(await focused(), 'input');
+  const irises = await chat('Irises');
+  await pickByKeys('Delete'); await page.waitForSelector('#confirm[open]');
+  assert.equal(await page.textContent('#cfTitle'), 'Delete this chat?');
+  await page.keyboard.press('Tab'); assert.equal(await focused(), 'cfYes');                  // Delete chat, after Cancel
+  await page.keyboard.press('Enter');
+  assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), irises), false);
+  assert.equal(await focused(), 'input');
+  // On a phone the focus stays out of the message box, so that its keyboard stays down.
+  phone = phone || await open(app, { viewport: PHONE });
+  const p = phone.page, poppies = await chat('Poppies', phone);
+  await pickByKeys('Archive', p);
+  assert.equal(await S(id => window.__sl.app.chats.find(c => c.id === id).archived, poppies, phone), true);
+  assert.equal(await S(() => window.__sl.app.currentId, null, phone), null);
+  assert.notEqual(await focused(p), 'input');
 });
 
 test('the page logged no errors', () => {

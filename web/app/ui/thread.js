@@ -1,7 +1,7 @@
 // The conversation on screen: the messages of the open chat, its title, the jump to the latest message, and
 // branching a chat. One message is drawn by ui/message.js.
 import { I } from '../core/icons.js';
-import { $, uid } from '../core/dom.js';
+import { $, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { current, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
@@ -18,12 +18,15 @@ const titleBtn = $('topTitleBtn');
 titleBtn.insertAdjacentHTML('beforeend', I.chev);
 titleBtn.addEventListener('click', () => { const c = current(); if (c && !c.private) openChatMenu(c, titleBtn); });
 // The title of the open chat, above the conversation and in the tab. On the start screen and in a private chat (which
-// is not kept, so it has no menu) it is plain text.
+// is not kept, so it has no menu) it is plain text. A chat archived or deleted from its title takes the title with it
+// while the title has the focus: the focus goes to the message box, as when a dialog closes (on a phone nowhere, so
+// that its keyboard stays down), and not to the top of the page.
 export function paintTop() {
-  const c = current(), pr = c && projectById(c.projectId);
+  const c = current(), pr = c && projectById(c.projectId), had = document.activeElement === titleBtn;
   $('topTitle').textContent = c ? (pr ? pr.name + ' / ' : '') + c.title : '';
   document.title = c ? `${c.title} – Sleutel` : 'Sleutel';
   titleBtn.disabled = !c || !!c.private;
+  if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }
 export function renderThread() {
   const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c);

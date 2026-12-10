@@ -23,10 +23,15 @@ const chatById = id => app.chats.find(c => c.id === id);
 const versions = n => `${n} version${n === 1 ? '' : 's'}`;
 const viewOf = cv => cv.kind === 'doc' && cv.versions[cv.vi].text ? 'view' : 'edit';
 
+// The kind of file code is: the extension of its file, which is the same for the names of one language (javascript and
+// js both give .js), or else the language its block named.
+const extOf = file => ((file || '').match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase() || '';
+const codeKind = x => extOf(x.file) || (x.lang || '').toLowerCase();
 // Opens a text in the canvas of this chat (what: title, kind, lang, text, file). A canvas that holds work, more than the
 // version it started with, is not replaced just like that: a menu at the button that was used (at) asks what to do. Add
-// the text as a new version (when both are documents, or both code), show the canvas as it is, or replace it. The same
-// text as the canvas shows only shows the canvas again.
+// the text as a new version (when both are documents, or both code of the same kind of file: the canvas keeps its name,
+// its language and its file), show the canvas as it is, or replace it. The same text as the canvas shows only shows the
+// canvas again.
 export function openCanvas(chat, what, at) {
   if (!chat) { toast('Start a chat first'); return; }
   canvasFlush();
@@ -34,7 +39,7 @@ export function openCanvas(chat, what, at) {
   if (cv && cv.versions[cv.vi].text === text) { showCanvas(c); return; }
   if (!cv || cv.versions.length < 2) { newCanvas(c, what); return; }
   if (!at) { showCanvas(c); return; }
-  const n = cv.versions.length, same = cv.kind === (what.kind === 'code' ? 'code' : 'doc');
+  const n = cv.versions.length, kind = what.kind === 'code' ? 'code' : 'doc', same = cv.kind === kind && (kind === 'doc' || codeKind(cv) === codeKind(what));
   // The chat as it is when a line is picked.
   const then = fn => () => { const x = chatById(c.id); if (x && x.canvas) fn(x); };
   openMenu(at, [
@@ -69,10 +74,12 @@ function paintButton(cv) {
 }
 // For the list of block kinds that main.js gives to ui/markdown.js: a finished block in a message gets a button that
 // opens it in the canvas. A document opens as text to read, code as code; a sheet has no place in the canvas.
+// Both have the tip that a narrow conversation needs, where it shows only their icon (index.html).
 export const canvasBlock = {
   wants: b => b.final && !!b.ctx && b.doc !== 'xlsx',
   buttons: b => [b.doc
-    ? { label: 'Canvas', icon: I.canvasIco, run: at => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: 'doc', text: b.raw, file: b.file }, at) }
+    ? { label: 'Canvas', icon: I.canvasIco, title: 'Open in the canvas to edit with Sleutel',
+      run: at => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: 'doc', text: b.raw, file: b.file }, at) }
     : { label: 'Canvas', icon: I.canvasIco, title: 'Open in the canvas to edit with Sleutel',
       run: at => openCanvas(b.ctx.chat, { title: b.file.split('/').pop(), kind: /^(markdown|md|text|txt|plain)$/i.test(b.lang || '') || /\.(md|txt)$/i.test(b.file) ? 'doc' : 'code', lang: b.lang, text: b.raw, file: b.file }, at) }],
   extend() {},
@@ -161,7 +168,7 @@ export function paintCanvas() {
   head.appendChild(t);
   const ver = el('span', 'ver'), a = el('button', '', I.left), bb = el('button', '', I.right), n = el('span');
   a.type = bb.type = 'button'; a.dataset.key = 'prev'; bb.dataset.key = 'next';
-  a.setAttribute('aria-label', 'Previous version'); bb.setAttribute('aria-label', 'Next version');
+  a.setAttribute('aria-label', 'Previous version'); bb.setAttribute('aria-label', 'Next version'); a.title = 'Previous version'; bb.title = 'Next version';
   // The count of versions, also after typing was saved, which does not draw the canvas again.
   const count = () => {
     const x = now(); if (!x) return; const xv = x.canvas;

@@ -42,7 +42,8 @@ function toolButton(d) {
   b.addEventListener('click', () => d.run(b));
   return b;
 }
-const copyButton = raw => toolButton({ label: 'Copy', icon: I.copy, run: b => copyText(raw, b, 'Copy') });
+// title: the tip, which the button needs where a narrow conversation shows only its icon (index.html).
+const copyButton = (raw, title) => toolButton({ label: 'Copy', icon: I.copy, title, run: b => copyText(raw, b, 'Copy') });
 const addButtons = (tools, kind, b) => kind.buttons(b).forEach(d => tools.appendChild(toolButton(d)));
 // What a block of code is: its language, its text, the file it is, and where it is drawn.
 function blockOf(code, final, n, used, ctx) {
@@ -55,7 +56,7 @@ function docCard(b, kinds) {
   const { lang, raw, doc: kind, final } = b, base = b.file.split('/').pop();
   const card = el('div', 'code doc-card'), head = el('div', 'code-head'), tools = el('div', 'code-tools'), body = el('div', 'doc-body');
   const name = el('span', 'code-name', I.doc); const nm = el('span'); nm.textContent = base; name.appendChild(nm);
-  tools.appendChild(copyButton(raw));
+  tools.appendChild(copyButton(raw, 'Copy the text'));
   if (final) tools.appendChild(toolButton({ cls: 'doc-get', label: `Download ${KINDS[kind].label} file`, icon: I.down, run: () => saveAs(kind, base, raw, '', lang) }));
   kinds.forEach(k => addButtons(tools, k, b));
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
@@ -71,7 +72,7 @@ function codeFrame(pre, code, b, kinds) {
   const { lang, raw, file, named, final } = b, base = file.split('/').pop();
   const wrap = el('div', 'code'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
   const name = el('span', 'code-name' + (named ? ' is-file' : '')); name.textContent = named ? file : (lang || 'code'); name.title = name.textContent;
-  tools.appendChild(copyButton(raw));
+  tools.appendChild(copyButton(raw, 'Copy the code'));
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
