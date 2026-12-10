@@ -109,8 +109,8 @@ function connectorRow(c, next) {
     onChange: v => { if (find(c)) saveSetting(onSetting(c), v); else { toast(GONE); refreshPart(BOX); } } });
   // A row that goes while its editor or its question is open gives the focus to the row next to it (ui/dialog.js).
   return { key: c.id, name: c.name, detail: c.url, data: { home: homeOf(next) }, actions: [on],
-    menu: [{ label: 'Edit', run: () => { const x = find(c); if (x) editConnector(x); else { toast(GONE); refreshPart(BOX); } } },
-      { label: 'Remove', danger: true, run: () => removeConnector(c) }] };
+    menu: [{ label: 'Edit', dialog: true, run: () => { const x = find(c); if (x) editConnector(x); else { toast(GONE); refreshPart(BOX); } } },
+      { label: 'Remove', danger: true, dialog: true, run: () => removeConnector(c) }] };
 }
 // The line under the heading: which models can use connectors (a part of the page that draws its own section line).
 function describe(box, text) {

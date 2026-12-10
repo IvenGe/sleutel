@@ -214,20 +214,23 @@ function redraw(box, draw) {
 }
 // Use and Run close Settings first, as a prompt goes into the message box and a command works on the chat that is open.
 // They run once Settings has given the focus back (ui/dialog.js), so that the focus goes where they put it. Settings
-// stays open when it asks about a key that was typed and not saved, and the answer is Keep editing.
+// stays open when it asks about a key that was typed and not saved, and the answer is Keep editing. The wait for its
+// close event starts once it has closed, however long that answer took: the browser sends that event a moment after
+// the close, and the listener of ui/dialog.js that gives the focus back hears it first.
 const fromSettings = run => async () => {
-  const d = $('settings'), closed = new Promise(ok => { d.addEventListener('close', ok, { once: true }); setTimeout(ok, 300); });
+  const d = $('settings');
   await closeSettingsDialog();
   if (d.open) return;
-  await closed; run();
+  await new Promise(ok => { d.addEventListener('close', ok, { once: true }); setTimeout(ok, 300); });
+  run();
 };
 function promptRow(p, next) {
   const fresh = () => find(p);
   // A row that goes while its editor or its question is open gives the focus to the row next to it (ui/dialog.js).
   return { key: p.id, name: '/' + p.name, detail: excerpt(p.text, 90), data: { home: homeOf(next) },
     actions: [{ label: 'Use', id: 'promptUse-' + p.id, ariaLabel: `Use /${p.name}`, run: fromSettings(() => { const x = fresh(); if (x) usePrompt(x); else toast(GONE); }) }],
-    menu: [{ label: 'Edit', run: () => { const x = fresh(); if (x) editPrompt(x); else { toast(GONE); refreshPart('setPrompts'); } } },
-      { label: 'Delete', danger: true, run: () => deletePrompt(p) }] };
+    menu: [{ label: 'Edit', dialog: true, run: () => { const x = fresh(); if (x) editPrompt(x); else { toast(GONE); refreshPart('setPrompts'); } } },
+      { label: 'Delete', danger: true, dialog: true, run: () => deletePrompt(p) }] };
 }
 function fillPrompts(box) {
   redraw(box, () => {
