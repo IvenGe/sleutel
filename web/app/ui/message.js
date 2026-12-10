@@ -7,15 +7,17 @@ import { answerOf, plainText } from '../core/chats.js';
 import { stepsEl } from './steps.js';
 import { renderProse } from './markdown.js';
 
-// What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), and what
-// stands under the text of a finished reply, top to bottom. Every entry of these lists is a function of the message,
+// What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), what stands
+// under the text of a finished reply, top to bottom, and what stands after its row of buttons (the answers of other
+// models, which come with buttons of their own). Every entry of these lists is a function of the message,
 //   ({ chat, m, i, text, files, box, isLast }) => an element, or nothing
 // m is the message, i its place in the chat, text what it says, files the files in a reply, box the message on screen,
 // isLast whether it is the last of the chat.
 let actions = { user: [], assistant: [] };
 export function setMessageActions(lists) { actions = lists; }
-let replyParts = [];
+let replyParts = [], replyAfter = [];
 export function setReplyParts(list) { replyParts = list; }
+export function setReplyAfter(list) { replyAfter = list; }
 // The classes that mark a question as one of a kind, a step of a work plan for example; also handed over by main.js.
 // Each entry is a function of the question, m => a class name, or nothing.
 let questionClasses = [];
@@ -70,6 +72,7 @@ function replyEl(chat, m, i) {
   const ctx = { chat, m, i, text, files, box, isLast: i === chat.messages.length - 1 };
   addEach(box, replyParts, ctx);
   box.appendChild(actionsEl(actions.assistant, ctx));
+  addEach(box, replyAfter, ctx);
   return box;
 }
 export function messageEl(chat, m, i) { return m.role === 'user' ? questionEl(chat, m, i) : replyEl(chat, m, i); }

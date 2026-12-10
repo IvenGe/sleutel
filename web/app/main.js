@@ -46,7 +46,7 @@ import { saveTokensEntry, saveTokensPill, saveTokensSettings } from './features/
 import { screenshotEntry } from './features/screenshot.js';
 import { maskEntry, maskPill, maskSettings } from './features/mask.js';
 import { agentsCommand, councilEntry, councilPill, councilSettings } from './features/council.js';
-import { paintPlan, planCommand, planEntry, planPill, planSettings, wirePlanButton } from './features/plan.js';
+import { paintPlan, planCommand, planEntry, planPill, planSettings, settleStep, wirePlanButton } from './features/plan.js';
 import { createEntry, diagramCommand, imageCommand, picturesSettings, slidesCommand } from './features/visuals.js';
 import { voiceSettings, wireMic } from './features/voice.js';
 import { commandsSettings, promptsCommand, promptsEntry, promptsSettings, setSlashCommands, slashOpen, wireSlash } from './features/prompts.js';
@@ -103,6 +103,7 @@ on('settings-replaced', repaintOpenPage);   // last: the page of Settings that i
 on('data-changed', renderAll);
 on('data-changed', notifyTaskResults);
 on('reply-done', notifyReplyDone);
+on('reply-done', settleStep);              // the reply to a step of a work plan, also after Retry, settles that step
 on('passphrase-needed', showUnlock);
 on('model-checked', paintModel);
 on('model-checked', renderModes);
@@ -199,7 +200,7 @@ wireNotify(); wireIdleLock();
 import { setCommandAsk, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
 import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
-import { setMessageActions, setQuestionClasses, setReplyParts } from './ui/message.js';
+import { setMessageActions, setQuestionClasses, setReplyAfter, setReplyParts } from './ui/message.js';
 import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
 import { askCloud } from './features/save-tokens.js';
@@ -223,7 +224,8 @@ setMessageActions({                             // the row under a message, left
   user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, versionSwitch],
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
 });
-setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, comparePart, refusalNote]);       // under the text of a reply, top to bottom
+setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
+setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own
 // A branch of a chat keeps its project, privacy, labels, the values the privacy mask hid and the names the local model
 // found (with what it read of what goes along with the messages); the copied messages lose the answers of Compare models.
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen'], drop: ['compare'] });

@@ -1,0 +1,305 @@
+'use strict';
+// Settings › Modes and what the modes show around the chat: the page holds the same switches as the menus of the + menu,
+// the answers of other models stand under the buttons of the reply with buttons of their own, and a work plan has a
+// button in the top bar and, on a phone, folds into one line under it. With a Sleutel of its own (see lib.js):
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/modes-page.test.js
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, page, phone, start;
+// While its tab is in view the page asks the server for news every 30 seconds and then swaps its chats for the server's
+// copies. Here the tabs say they are in the background, so that no test depends on where those 30 seconds fall.
+const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+before(async () => {
+  app = await stack(); ui = await open(app); page = ui.page;
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  // No request for a name of the chat after the first answer.
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (phone) await phone.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ---- the screen ---- */
+const S = (fn, arg) => ui.sl(fn, arg);
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A line of the open menu, by the start of its text.
+const lineOf = (label, p = page) => p.locator('.menu button', { hasText: new RegExp('^' + esc(label)) }).first();
+const closeAll = async (p = page) => { for (let i = 0; i < 4 && await p.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await p.keyboard.press('Escape'); };
+// Opens the + menu and goes down it: plus('Save tokens', 'Extreme saving').
+async function plus(...labels) { await closeAll(); await page.click('#attach'); for (const l of labels) await lineOf(l).click(); }
+// The open menu, a line of text per row: '# …' for a heading, '= …' for the note under it, '! …' for the text above its
+// lines, '{icon} label' for an item (its icon named after its key in core/icons.js), a switch ending in (on) or (off).
+const menuLines = (p = page) => p.evaluate(async () => {
+  const { I } = await import('/app/core/icons.js');
+  const shape = html => { const t = document.createElement('template'); t.innerHTML = html; const s = t.content.querySelector('svg'); return s ? s.innerHTML : ''; };
+  const icons = new Map(Object.entries(I).map(([k, v]) => [shape(typeof v === 'function' ? v() : v), k]));
+  return [...document.querySelector('.menu').children].map(n => {
+    if (n.classList.contains('menu-head')) return '# ' + n.textContent;
+    if (n.classList.contains('menu-note')) return '= ' + n.textContent;
+    if (n.classList.contains('menu-intro')) return '! ' + n.textContent;
+    const label = n.querySelector('span'), icon = n.querySelector(':scope > svg');
+    const on = n.getAttribute('role') === 'menuitemcheckbox' ? ` (${n.getAttribute('aria-checked') === 'true' ? 'on' : 'off'})` : '';
+    return (icon ? `{${icons.get(icon.innerHTML) || '?'}} ` : '') + label.childNodes[0].textContent + on;
+  });
+});
+// The pills as 'text — title', with '(off)' in front of a pill that is greyed out.
+const pills = (p = page) => p.evaluate(() => [...document.querySelectorAll('#modes .pill')].map(x => `${x.classList.contains('is-off') ? '(off) ' : ''}${x.querySelector('.pill-text').textContent} — ${x.title}`));
+const foot = () => page.locator('#setFootNote').innerText();
+// Settings, open at the part with this id.
+const settingsAt = async id => { await closeAll(); await S(t => window.__sl.openSettingsAt(t), id); await page.waitForSelector('#settings[open]'); };
+// The rows of a box of Settings, one line each: 'name | the line under it | its controls', a nested row indented. A
+// control is 'switch on', 'switch off', 'select <what it shows>' or 'button <label>', with ' (disabled)' when it cannot
+// be used; a status line under a row is '(status) …', and one at the end of the box too.
+const rows = box => page.evaluate(id => [...document.getElementById(id).querySelectorAll('.set-row, :scope > .key-status')].map(r => {
+  if (r.matches('.key-status')) return '(status) ' + r.textContent;
+  const name = r.querySelector('.set-row-name').textContent, desc = (r.querySelector('.set-row-desc') || {}).textContent || '';
+  const ctl = [...r.querySelectorAll('.set-row-ctl input, .set-row-ctl select, .set-row-ctl button')].map(c => (c.matches('select') ? 'select ' + (c.selectedOptions[0] || {}).textContent
+    : c.matches('input') ? 'switch ' + (c.checked ? 'on' : 'off') : 'button ' + c.textContent.trim()) + (c.disabled ? ' (disabled)' : '')).join(', ');
+  const st = r.querySelector('.key-status');
+  return `${r.classList.contains('is-sub') ? '  ' : ''}${name} | ${desc} | ${ctl}${st && st.textContent ? ' | (status) ' + st.textContent : ''}`;
+}), box);
+const answer = (p = page) => p.locator('.msg-assistant').last();
+
+/* ---- the pretend models ---- */
+const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+const stepOf = r => +(/Do only step (\d+) now/.exec(sysOf(r)) || [])[1] || 0;
+const PLAN = { title: 'Five chapters', steps: ['one', 'two', 'three', 'four', 'five'].map(n => ({ title: 'Write chapter ' + n })) };
+// The planner and the worker: this plan, then 'Result of step n.' for every step; broken: the steps that fail.
+const planner = (broken = []) => r => /You plan work for a chat assistant/.test(sysOf(r)) ? { text: JSON.stringify(PLAN) }
+  : stepOf(r) && broken.includes(stepOf(r)) ? { error: { status: 500, message: `Step ${stepOf(r)} broke.` } } : stepOf(r) && r.stream ? { text: `Result of step ${stepOf(r)}.` } : null;
+const twice = r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Haiku says **B**.' } : { text: 'Sonnet says A.' }) : null;
+
+// Every test starts from the same place: Settings and menus closed, the settings of a new account with Claude Sonnet 5 as
+// the chat model, an empty new chat. local: a model on this computer is connected too. set: settings on top of that.
+async function fresh({ local = false, set = {} } = {}) {
+  await closeAll(); app.model.script(null);
+  await S(([was, more]) => {
+    const s = window.__sl.S; Object.keys(s).forEach(k => delete s[k]); Object.assign(s, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) s[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...s[k], ...v } : v;
+    window.__sl.saveSettings(); window.__sl.renderModes();
+  }, [start, set]);
+  if (local) await ui.use('local', 'local-test-model');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await page.click('#newChat');
+  app.model.requests.length = 0;
+}
+
+/* ================= Settings › Modes ================= */
+test('Settings › Modes: a section for each mode, with the switches and choices of its menu', async () => {
+  await fresh({ local: true, set: { mask: { words: ['Acme', 'Project Blue', 'Zeta', 'Ostrich'] }, saved: { local: 41, frontier: 19, trimmed: 0 } } });
+  await settingsAt('setPlan');
+  assert.deepEqual(await page.evaluate(() => [...document.querySelector('#settings .set-sec:not([hidden])').querySelectorAll(':scope > .set-section')].filter(x => !x.hidden)
+    .map(x => x.querySelector(':scope > .set-section-head .set-section-title').textContent)), ['Work plan', 'Multi-agent', 'Compare models', 'Save tokens', 'Privacy mask']);
+  assert.deepEqual(await rows('setPlan'), [
+    'Work plan | Big requests become a plan of steps, done one by one. About 11 requests for 10 steps. | switch off',
+    '  Let me check the plan first | You start the steps yourself, after editing them if you like. | switch off (disabled)']);
+  assert.deepEqual(await rows('setCompare'), [
+    'Compare models | Other models answer the same question, under the reply. | switch off',
+    'Compare with | Up to 2 models. | select None, select None']);
+  assert.deepEqual(await rows('setSaveTokens'), [
+    'Save tokens | Your local model answers easy questions; the rest goes to the cloud model. | switch off',
+    '  Extreme saving | Your local model also shortens what goes to the cloud, and answers are kept brief. | switch off (disabled)',
+    'Local model that reads each question first |  | select local-test-model',
+    'Models the router may choose from | ' + await S(() => document.getElementById('saveAllowed-d').textContent) + ' | button Choose',
+    '  Search the web when needed | Turns on web search for questions about current things. | switch on (disabled)',        // on from the start, as before
+    '(status) So far 41 of 60 questions stayed on your computer.']);
+  assert.deepEqual(await rows('setMask'), [
+    'Privacy mask | Cloud models see ⟦NAME-1⟧ instead of names, companies, e-mails, phone and account numbers, also inside PDFs. | switch off',
+    '  Let your local model spot names | It reads each message first and adds the names it finds. | switch on (disabled)',     // on from the start too
+    'Words to always hide | 4 words | button Edit']);
+  assert.equal(await page.getAttribute('#saveAllowed', 'aria-haspopup'), 'menu');
+  // without a model on this computer, Save tokens asks for one, and the local model cannot spot names
+  await fresh();
+  await settingsAt('setSaveTokens');
+  assert.deepEqual(await rows('setSaveTokens'), ['Needs a local model | It reads each question first and passes on only what it cannot handle. | button Connect']);
+  assert.deepEqual((await rows('setMask'))[1], '  Let your local model spot names | Needs a local model. | button Connect (disabled)');
+  await closeAll();
+});
+
+// For each switch: where it is in Settings, and the way to its line in the + menu.
+const SWITCHES = [['planOn', 'Work plan', ['Work plan', 'Work plan']], ['planReview', 'Let me check the plan first', ['Work plan', 'Let me check the plan first']],
+  ['cmpOn', 'Compare models', ['Compare models', 'Compare models']],
+  ['saveOn', 'Save tokens', ['Save tokens', 'Save tokens']], ['saveExtreme', 'Extreme saving', ['Save tokens', 'Extreme saving']], ['saveWeb', 'Search the web when needed', ['Save tokens', 'Search the web when needed']],
+  ['maskOn', 'Privacy mask', ['Privacy mask', 'Privacy mask']], ['maskDetect', 'Let your local model spot names', ['Privacy mask', 'Let your local model spot names']]];
+
+test('a switch on Modes and the + menu line are the same setting', async () => {
+  await fresh({ local: true, set: { saveWeb: false, mask: { detect: false } } });          // two that are on from the start
+  const line = async path => { await plus(...path.slice(0, -1)); const l = lineOf(path[path.length - 1]); const v = [await l.getAttribute('role'), await l.getAttribute('aria-checked')]; return v; };
+  // switched on in Settings, each is on in its menu
+  for (const [id, label, path] of SWITCHES) {
+    await settingsAt(id);
+    await page.check('#' + id);
+    assert.equal(await foot(), 'Saved: ' + label, id);
+    assert.deepEqual(await line(path), ['menuitemcheckbox', 'true'], id);
+  }
+  await closeAll();
+  assert.deepEqual(await pills(), ['Work plan — Your request is turned into a plan of steps that are done one by one', '(off) Compare — Pick one or two models to compare with',
+    'Extreme saving — Your local model answers first and passes on what it cannot handle', 'Privacy mask — Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model']);
+  // switched off in the menu, each is off in Settings; the nested ones first
+  for (const [id, , path] of SWITCHES.slice().reverse()) {
+    await plus(...path);
+    assert.equal(await lineOf(path[path.length - 1]).getAttribute('aria-checked'), 'false', id);
+    await settingsAt(id);
+    assert.equal(await page.isChecked('#' + id), false, id);
+  }
+  // a choice is one setting too: the model to compare with, and the local model that reads each question first
+  await settingsAt('cmpWith1');
+  await page.selectOption('#cmpWith1', 'anthropic::claude-haiku-5-5');
+  assert.equal(await foot(), 'Saved: Compare with');
+  await plus('Compare models');
+  assert.equal(await lineOf('Claude Haiku 5.5').getAttribute('aria-checked'), 'true');
+  await lineOf('Claude Haiku 5.5').click();
+  await settingsAt('cmpWith1');
+  assert.equal(await page.inputValue('#cmpWith1'), '');
+  await plus('Save tokens');
+  assert.equal(await lineOf('local-test-model').getAttribute('role'), 'menuitemradio');
+  assert.equal(await lineOf('local-test-model').getAttribute('aria-checked'), 'true');
+  assert.equal(await lineOf('Models the router may choose from').getAttribute('aria-haspopup'), 'menu');
+  await closeAll();
+});
+
+test('the pills of Compare and Work plan are greyed out, and say why, while they do nothing for the next message', async () => {
+  await fresh();
+  const set = v => S(v => {
+    const sl = window.__sl; Object.assign(sl.S.compare, v.compare || {}); if ('mask' in v) sl.S.mask.on = v.mask; if ('plan' in v) sl.S.planMode = v.plan;
+    if ('openai' in v) { if (v.openai) sl.S.keys.openai = 'sk-test-openai'; else delete sl.S.keys.openai; }
+    sl.saveSettings(); sl.renderModes();
+  }, v);
+  await set({ compare: { on: true, models: [] } });
+  assert.deepEqual(await pills(), ['(off) Compare — Pick one or two models to compare with']);
+  await set({ compare: { models: ['anthropic::claude-haiku-5-5'] } });
+  assert.deepEqual(await pills(), ['Compare — Other models answer too, side by side']);
+  await set({ compare: { models: ['anthropic::claude-sonnet-5'] } });                  // the chat model itself
+  assert.deepEqual(await pills(), ['(off) Compare — Pick one or two models to compare with']);
+  await set({ compare: { models: ['openai::gpt-6-sol'] }, openai: true, mask: true });
+  assert.equal((await pills())[0], '(off) Compare — Paused while Privacy mask is on: only models of the same service or your local model are asked');
+  // Settings says the same under the models to compare with
+  await settingsAt('cmpWith1');
+  assert.equal(await page.locator('#cmpIdle').innerText(), 'Paused while Privacy mask is on: only models of the same service or your local model are asked');
+  await closeAll();
+  await set({ compare: { on: false, models: [] }, openai: false, mask: false, plan: true });
+  assert.deepEqual(await pills(), ['Work plan — Your request is turned into a plan of steps that are done one by one']);
+  await page.click('#privBtn');
+  assert.deepEqual(await pills(), ['(off) Work plan — A private chat is answered without a work plan']);
+  await page.click('#privBtn');
+  assert.deepEqual(await pills(), ['Work plan — Your request is turned into a plan of steps that are done one by one']);
+});
+
+test('Compare models without a model says what to do at the top of its menu', async () => {
+  await fresh();
+  await plus('Compare models', 'Compare models');
+  assert.equal((await menuLines())[0], '! Pick one or two models to compare with');
+  // it is drawn over the page, where it can be read: not a toast that stands under the menu
+  assert.equal(await page.evaluate(() => { const i = document.querySelector('.menu .menu-intro'), r = i.getBoundingClientRect(); return i.contains(document.elementFromPoint(r.left + 10, r.top + r.height / 2)); }), true);
+  await lineOf('Claude Haiku 5.5').click();
+  assert.equal((await menuLines())[0], '{back} Back');
+  assert.deepEqual(await pills(), ['Compare — Other models answer too, side by side']);
+  await closeAll();
+});
+
+test('the menu of the greyed Compare pill says why once, and no longer once a model is picked', async () => {
+    await fresh({ set: { compare: { on: true, models: [] } } });
+    await page.locator('#modes .pill-text', { hasText: /^Compare$/ }).click(); await page.waitForSelector('.menu');
+    assert.equal((await menuLines())[0], '! Pick one or two models to compare with');
+    await lineOf('Claude Haiku 5.5').click();
+    assert.equal((await menuLines())[0], '{back} Back');
+    await closeAll();
+  });
+
+/* ================= under the reply ================= */
+test("Compare shows under the reply's buttons with its own Copy", async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  await ui.say('Which is better, A or B?');
+  await ui.reply(/Haiku says B\./);
+  // under the reply: its text, its buttons, and then the other model, with a quiet heading
+  assert.deepEqual(await answer().evaluate(m => [...m.children].map(c => c.tagName.toLowerCase() + (c.classList[0] ? '.' + c.classList[0] : '')).slice(-2)), ['div.msg-actions', 'div.cmp']);
+  const cmp = answer().locator('.cmp');
+  assert.equal(await cmp.getAttribute('role'), 'group');
+  assert.equal(await page.getByRole('group', { name: 'Same question, other model' }).count(), 1);
+  assert.equal(await cmp.locator('.cmp-head').innerText(), 'Same question, other model');
+  const card = page.getByRole('group', { name: 'Claude Haiku 5.5' });
+  assert.equal(await card.locator('.cmp-body').innerText(), 'Haiku says B.');
+  assert.deepEqual(await card.getByRole('button').allInnerTexts(), ['Use this answer', 'Copy']);
+  // its Copy copies its own answer, as written; the Copy of the reply copies the reply
+  await S(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+  await card.getByRole('button', { name: 'Copy' }).click();
+  await page.waitForFunction(() => window.__copied.length === 1);
+  assert.equal(await card.getByRole('button', { name: 'Copied' }).count(), 1);
+  await answer().locator('.msg-actions').getByRole('button', { name: 'Copy reply' }).click();
+  await page.waitForFunction(() => window.__copied.length === 2);
+  assert.deepEqual(await S(() => window.__copied), ['Haiku says **B**.', 'Sonnet says A.']);
+  // choosing it keeps the cards under the buttons
+  await card.getByRole('button', { name: 'Use this answer' }).click();
+  assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Haiku 5.5');
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
+  assert.equal(await page.getByRole('group', { name: 'Claude Sonnet 5' }).locator('.cmp-body').innerText(), 'Sonnet says A.');
+});
+
+/* ================= the work plan ================= */
+test('the work plan button reads Work plan 3/5 and is named Show the work plan', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner([4]));
+  await ui.say('Write a book in five chapters.');
+  await page.waitForFunction(() => /3 of 5 done · paused$/.test((document.querySelector('#planPanel .plan-sub') || {}).textContent || ''), null, { timeout: 30000 });
+  assert.equal(await page.locator('#planPanel h3').innerText(), 'Work plan');
+  assert.equal(await page.locator('#planPanel .plan-why').innerText(), 'Step 4 failed. Continue asks for it again.');
+  await page.click('#planPanel button[aria-label="Hide the work plan"]');
+  const btn = page.getByRole('button', { name: 'Show the work plan' });
+  assert.equal(await btn.innerText(), 'Work plan 3/5');
+  assert.equal(await page.locator('#planBtn').getAttribute('aria-label'), 'Show the work plan');
+  await btn.click();
+  assert.equal(await page.locator('#planPanel').isVisible(), true);
+  assert.equal(await page.locator('#planBtn').isHidden(), true);
+  // on a computer the panel shows at once: there is no line to unfold
+  assert.equal(await page.locator('#planPanel .plan-fold').isVisible(), false);
+  assert.equal(await page.locator('#planPanel .plan-steps').isVisible(), true);
+  await page.locator('#planPanel .plan-actions button', { hasText: 'Stop plan' }).click();
+});
+
+test('on a phone the work plan is a fold that does not cover the chat', async () => {
+  phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  await phone.ctx.addInitScript(background); await phone.sl(background);
+  const p = phone.page;
+  await phone.use('anthropic', 'claude-sonnet-5');
+  await phone.sl(() => { const s = window.__sl.S; s.planMode = true; s.planReview = true; s.autoTitle = false; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  await phone.sl(() => window.__sl.newChat());                                          // the button for it is in the sidebar, closed on a phone
+  app.model.script(planner());
+  await phone.say('Write a book in five chapters.');
+  const fold = p.locator('#planPanel .plan-fold');
+  await fold.waitFor();
+  // folded: one line under the top bar, above the chat
+  const where = () => p.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); const f = r('#planPanel .plan-fold'), top = r('.topbar'), panel = r('#planPanel'), chat = r('#scroll');
+    return { fold: Math.round(f.height), underBar: f.top >= top.top + 40, aboveChat: panel.bottom <= chat.top + 1, inView: panel.left >= 0 && panel.right <= innerWidth }; });
+  assert.equal(await fold.innerText(), 'Work plan · 0 of 5 done · not started');
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await where(), { fold: 40, underBar: true, aboveChat: true, inView: true });
+  assert.equal(await p.locator('#planPanel .plan-steps').isVisible(), false);
+  // a tap unfolds it: the steps and the buttons push the chat down instead of lying over it
+  await fold.tap();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  assert.equal(await p.locator('#planPanel .plan-steps').isVisible(), true);
+  assert.deepEqual(await p.locator('#planPanel .plan-actions button').allInnerTexts(), ['Start', 'Edit steps', 'Cancel']);
+  assert.equal((await where()).aboveChat, true);
+  assert.equal(await p.evaluate(() => { const m = [...document.querySelectorAll('.msg-assistant')].pop().getBoundingClientRect(); const at = document.elementFromPoint(m.left + 20, Math.max(m.top, document.getElementById('scroll').getBoundingClientRect().top) + 5); return !!at && !at.closest('#planPanel'); }), true);
+  // while it runs, the line names the step at hand
+  let release; const held = new Promise(r => { release = r; });
+  await p.route(/\/(messages|chat\/completions|responses)$/, async route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (b && /Do only step 2 now/.test(typeof b.system === 'string' ? b.system : '')) await held; return route.fallback(); });
+  await p.locator('#planPanel .plan-actions button', { hasText: 'Start' }).tap();
+  await p.waitForFunction(() => /step 2 of 5/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''));
+  assert.equal(await fold.innerText(), 'Work plan · step 2 of 5: Write chapter two');
+  await fold.tap();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await where(), { fold: 40, underBar: true, aboveChat: true, inView: true });
+  release();
+  await p.waitForFunction(() => /5 of 5 done/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''), null, { timeout: 30000 });
+  assert.equal(await fold.innerText(), 'Work plan · 5 of 5 done');
+  await p.unroute(/\/(messages|chat\/completions|responses)$/);
+});
+
+test('the pages logged no errors', () => {
+  const real = e => !/Failed to load resource/.test(e);
+  assert.deepEqual(ui.errors.filter(real), []);
+  if (phone) assert.deepEqual(phone.errors.filter(real), []);
+});

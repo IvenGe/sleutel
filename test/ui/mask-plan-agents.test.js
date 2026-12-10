@@ -5,6 +5,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const { stack, open, done } = require('./lib');
+const { A } = require('../mock/events');
 
 let app, ui, start;
 const CDN = /^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdnDown = [];     // libraries the page could not fetch
@@ -59,7 +60,7 @@ const planLine = () => panel().locator('.plan-sub').innerText();
 const planSteps = () => panel().locator('.plan-step').evaluateAll(l => l.map(x => x.className.replace('plan-step ', '') + ': ' + x.textContent));
 const planButtons = () => panel().locator('.plan-actions button').allInnerTexts();
 const planButton = label => panel().locator('.plan-actions button', { hasText: label });
-// Waits until the line under "Progress" fits. A panel that is not shown still holds the plan of an earlier chat.
+// Waits until the line under "Work plan" fits. A panel that is not shown still holds the plan of an earlier chat.
 const planIs = re => ui.page.waitForFunction(src => { const p = document.querySelector('#planPanel'); return !p.hidden && new RegExp(src).test((p.querySelector('.plan-sub') || {}).textContent || ''); }, re.source, { timeout: 20000 });
 
 /* ---- waiting, holding back, the server ---- */
@@ -135,7 +136,7 @@ test('the privacy mask is switched on in the + menu and off again with its pill'
   await plus('Privacy mask');
   assert.match(await item('Let your local model spot names').innerText(), /Needs a local model/);
   await item('Privacy mask').click();
-  assert.equal(await item('Privacy mask').locator('.check').count(), 1);
+  assert.equal(await item('Privacy mask').getAttribute('aria-checked'), 'true');          // a switch
   await shut();
   assert.deepEqual(await pills(), ['Privacy mask']);
   await ui.say('say: Write to jan.peeters@voorbeeld.be today.');
@@ -233,7 +234,7 @@ test('a picture is not sent while the mask is on', async () => {
   assert.equal(await ui.page.locator('.msg-user .msg-files img').count(), 1);       // the picture itself stays in the chat
 });
 
-test('the step about the mask speaks of PDFs only when there is one', { todo: 'it says "PDFs read on your device" for a picture too' }, async () => {
+test('the step about the mask speaks of PDFs only when there is one', async () => {
   await fresh({ set: { mask: { on: true } } });
   await attach('photo.png', 'image/png', PNG);
   await ui.say('say: What is on the photo?');
@@ -375,7 +376,7 @@ test('the mask works the same for OpenAI and DeepSeek, also when OpenAI searches
   }
 });
 
-test('the notes of the environment of the Computer are masked like everything else', { todo: 'they are added to the system text after the masking, and leave as they are' }, async () => {
+test('the notes of the environment of the Computer are masked like everything else', async () => {
   const env = { id: 'env-test', name: 'Numonix code', image: 'base', net: 'none', notes: 'The code of Numonix is in /workspace/numonix; ask kim@numonix.example when stuck.' };
   await fresh({ set: { mask: { on: true, words: ['Numonix'] }, sandbox: { on: true, env: env.id, envs: [env] } } });
   await ui.say('say: Hello Numonix.');
@@ -385,7 +386,7 @@ test('the notes of the environment of the Computer are masked like everything el
   assert.deepEqual(leaks(r, /numonix/i), []);
 });
 
-test('a phone number written with a slash or after "tel:" is masked too', { todo: 'only numbers split by spaces, dots or dashes are found: 0475/12.34.56 and tel:0475123456 leave as they are' }, async () => {
+test('a phone number written with a slash or after "tel:" is masked too', async () => {
   await fresh({ set: { mask: { on: true } } });
   await ui.say('say: Call 0475/12.34.56 or tel:0475123456 today.');
   await ui.reply(/Call/);
@@ -744,7 +745,8 @@ test('the progress can be put away, brought back, and removed when the plan is d
   await planIs(/3 of 3 done$/);
   await panel().locator('button[aria-label="Hide the work plan"]').click();
   assert.equal(await panel().isHidden(), true);
-  assert.equal(await ui.page.locator('#planBtn').innerText(), 'Progress 3/3');
+  assert.equal(await ui.page.locator('#planBtn').innerText(), 'Work plan 3/3');
+  assert.equal(await ui.page.locator('#planBtn').getAttribute('aria-label'), 'Show the work plan');
   await ui.page.click('#planBtn');
   assert.equal(await panel().isVisible(), true);
   assert.equal(await ui.page.locator('#planBtn').isHidden(), true);
@@ -852,7 +854,64 @@ test('a step that fails pauses the plan, and Continue takes it up again at that 
   assert.deepEqual(await planSteps(), ['done: Write chapter one', 'done: Write chapter two', 'done: Write chapter three']);
 });
 
-test('a failed step that works on Retry counts as done', { todo: 'Retry writes the reply but the step stays failed, so Continue does it a second time' }, async () => {
+test('Continue after a failed step leaves one Step 2 of 3 question, and no request holds two user turns in a row', async () => {
+  await fresh({ set: { planMode: true } });
+  let broken = true;
+  app.model.script(planner(breaks(2, () => broken)));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/paused$/);
+  assert.equal(await panel().locator('.plan-why').innerText(), 'Step 2 failed. Continue asks for it again.');
+  broken = false;
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.equal(await panel().locator('.plan-why').count(), 0);
+  assert.deepEqual(await ui.page.locator('.msg-user.is-step').allInnerTexts(), ['Step 1 of 3: Write chapter one\nAbout the start', 'Step 2 of 3: Write chapter two', 'Step 3 of 3: Write chapter three']);
+  assert.equal(await ui.page.locator('.msg-error').count(), 0);                       // the reply that failed made room for the new one
+  for (const r of sent('chat')) {
+    const roles = r.body.messages.map(m => m.role);
+    assert.ok(roles.every((x, i) => i === 0 || x !== roles[i - 1]), `step ${stepOf(r)}: ${roles.join(', ')}`);
+  }
+  const theirs = await stored(c => c.plan && c.plan.state === 'done');
+  assert.equal(theirs.messages.filter(m => m.planStep === 2).length, 1);
+  assert.equal('why' in theirs.plan, false);
+});
+
+// A reply written out in the page itself, as the service would send it: here one that reaches the length limit.
+const stream = events => ({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/event-stream' },
+  body: events.flat(Infinity).map(e => typeof e === 'string' ? e : `data: ${JSON.stringify(e)}\n\n`).join('') });
+
+test('a step cut off at the length limit pauses the plan, and Continue asks for that step again', async () => {
+  await fresh({ set: { planMode: true } });
+  app.model.script(planner());
+  let cut = 0;      // the first request for step 2 is answered in the page, and does not reach the pretend models
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {}
+    if (cut || !b || !/Do only step 2 now/.test(bodySys(b))) return route.fallback();
+    cut++; return route.fulfill(stream(A.said('Half of step 2.', 'max_tokens'))); };
+  await ui.page.route(MODEL, handler);
+  try {
+    await ui.say('Write a book in three chapters.');
+    await planIs(/paused$/);
+    assert.equal(cut, 1);
+    assert.equal(await planLine(), 'Three chapters · 1 of 3 done · paused');
+    assert.deepEqual(await planSteps(), ['done: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three']);
+    assert.equal(await panel().locator('.plan-why').innerText(), 'Step 2 reached the length limit and was cut off. Continue asks for it again.');
+    assert.deepEqual(await planButtons(), ['Continue', 'Edit steps', 'Stop plan']);
+    assert.match(await answer().locator('.msg-note').innerText(), /reached the length limit and was cut off/);
+    assert.deepEqual(asked(), ['plan', 'step 1']);
+    await planButton('Continue').click();
+    await planIs(/3 of 3 done$/);
+    assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
+    assert.equal(sent('chat')[1].said, 'Step 2 of 3: Write chapter two');
+    // the step was asked once more, and what was cut off stays as the first version of its reply
+    assert.equal(await ui.page.locator('.msg-user.is-step').count(), 3);
+    const theirs = await stored(c => c.plan && c.plan.state === 'done');
+    const reply = theirs.messages[theirs.messages.findIndex(m => m.planStep === 2) + 1];
+    assert.deepEqual(reply.versions.map(v => textOf(v[0].content)), ['Half of step 2.', 'Result of step 2.']);
+    assert.deepEqual(sent('chat').map(r => r.body.messages.map(m => m.role).slice(-2)), [['assistant', 'user'], ['assistant', 'user'], ['assistant', 'user']]);
+  } finally { await ui.page.unroute(MODEL, handler); }
+});
+
+test('a failed step that works on Retry counts as done', async () => {
   await fresh({ set: { planMode: true } });
   let broken = true;
   app.model.script(planner(breaks(2, () => broken)));
@@ -895,6 +954,23 @@ test('the steps can be changed halfway: what is done stays done', async () => {
   await planIs(/4 of 4 done$/);
   assert.deepEqual(asked(), ['step 2', 'step 3', 'step 4']);
   assert.equal(app.model.requests[0].said, 'Step 2 of 4: Write chapter two, but shorter');
+});
+
+test('steps changed in the editor are kept when a new copy of the chat came from the server meanwhile', async () => {
+  await fresh({ set: { planMode: true, planReview: true } });
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/not started$/);
+  await planButton('Edit steps').click();
+  await ui.page.fill('#ed-steps', 'Write chapter one — About the start\nWrite chapter two\nWrite chapter three\nWrite the index');
+  // while the editor is open the chat comes back from the server, as a new object in place of the one that was open
+  assert.equal(await ui.sl(async () => { const was = window.__sl.current(); await window.__sl.sync.push(); await window.__sl.sync.pull(); return window.__sl.current() === was; }), false);
+  await ui.page.click('#edSave');
+  assert.equal(await planLine(), 'Three chapters · 0 of 4 done · not started');
+  assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three', 'todo: Write the index']);
+  const theirs = await stored(c => c.plan && c.plan.steps.length === 4);
+  assert.equal(theirs.plan.steps[3].title, 'Write the index');
+  assert.match(textOf(theirs.messages.find(m => m.planMsg).content), /4\. Write the index$/);
 });
 
 test('the plan pauses after the step at hand when asked, and goes on with Keep going or Continue', async () => {
@@ -956,7 +1032,7 @@ test('a paused plan is kept: it is on the server, and still there when the page 
   await planIs(/3 of 3 done$/);
 });
 
-test('a finished step stays finished when the page is loaded again during the next one', { todo: 'a step is only kept as done when the next reply ends: after loading the page again it is done a second time' }, async () => {
+test('a finished step stays finished when the page is loaded again during the next one', async () => {
   await fresh({ set: { planMode: true } });
   app.model.script(planner());
   const gate = await hold(b => /Do only step 3 now/.test(bodySys(b)));
@@ -1019,7 +1095,7 @@ test('Compare models gives the same question to a second model and shows its ans
   await plus('Compare models');
   assert.equal(await ui.page.locator('.menu .menu-head').innerText(), 'Compare Claude Sonnet 5 with (up to 2)');
   await item('Claude Haiku 5.5').click();                                               // choosing a model also switches comparing on
-  assert.equal(await item('Compare models').locator('.check').count(), 1);
+  assert.equal(await item('Compare models').getAttribute('aria-checked'), 'true');
   await shut();
   assert.deepEqual(await pills(), ['Compare']);
   app.model.script(twice);
@@ -1031,11 +1107,11 @@ test('Compare models gives the same question to a second model and shows its ans
   assert.equal(second.stream, false); assert.equal(second.body.max_tokens, 8000);
   assert.equal(second.body.system, first.body.system); assert.deepEqual(second.body.messages, first.body.messages);      // the very same question
   const cmp = answer().locator('.cmp');
-  assert.equal(await cmp.locator('.cmp-head').innerText(), 'Above: Claude Sonnet 5. The same question to another model; pick the best answer to continue with it.');
+  assert.equal(await cmp.locator('.cmp-head').innerText(), 'Same question, other model');
   assert.equal(await cmp.locator('.cmp-name').innerText(), 'Claude Haiku 5.5');
   assert.equal(await cmp.locator('.cmp-body').innerText(), 'Haiku says B.');
   assert.equal(await cmp.locator('.cmp-body strong').innerText(), 'B');
-  assert.equal(await cmp.locator('.cmp-card button').innerText(), 'Use this answer');
+  assert.deepEqual(await cmp.locator('.cmp-card button').allInnerTexts(), ['Use this answer', 'Copy']);
 });
 
 test('the second answer shows "Writing…" until it is there', async () => {
@@ -1048,7 +1124,7 @@ test('the second answer shows "Writing…" until it is there', async () => {
   assert.equal(await ui.page.locator('.cmp-card button').count(), 0);                   // nothing to choose yet
   await gate.release();
   await ui.reply(/Haiku says B\./);
-  assert.equal(await ui.page.locator('.cmp-card button').count(), 1);
+  assert.deepEqual(await ui.page.locator('.cmp-card button').allInnerTexts(), ['Use this answer', 'Copy']);
 });
 
 test('choosing the other answer swaps the two, and the conversation goes on with the chosen one', async () => {
@@ -1059,7 +1135,7 @@ test('choosing the other answer swaps the two, and the conversation goes on with
   await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
   assert.equal(await toast(), 'Continuing with Claude Haiku 5.5');
   assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
-  assert.equal(await answer().locator('.cmp-head').innerText(), 'Above: Claude Haiku 5.5. The same question to another model; pick the best answer to continue with it.');
+  assert.equal(await answer().locator('.cmp-head').innerText(), 'Same question, other model');
   assert.equal(await answer().locator('.cmp-name').innerText(), 'Claude Sonnet 5');
   assert.equal(await answer().locator('.cmp-body').innerText(), 'Sonnet says A.');
   const theirs = await stored(c => c.messages.length === 2 && c.messages[1].model === 'claude-haiku-5-5');
@@ -1076,13 +1152,13 @@ test('a compared model that fails says what went wrong and cannot be chosen', as
   app.model.script(r => kind(r) !== 'second' ? (r.stream ? { text: 'First answer.' } : null) : r.provider === 'openai' ? { error: { status: 429, message: 'Slow down.' } } : { text: 'Second answer.' });
   await ui.say('Compare these.');
   await ui.reply(/First answer\./);
-  assert.equal(await ui.page.locator('.cmp-head').innerText(), 'Above: Claude Sonnet 5. The same question to 2 other models; pick the best answer to continue with it.');
+  assert.equal(await ui.page.locator('.cmp-head').innerText(), 'Same question, other models');
   assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['gpt-6-sol · OpenAI', 'Claude Haiku 5.5']);
   const cards = ui.page.locator('.cmp-card');
   assert.equal(await cards.nth(0).locator('.cmp-body.is-err').innerText(), 'Rate or spending limit reached. Slow down.');
   assert.equal(await cards.nth(0).locator('button').count(), 0);
   assert.equal(await cards.nth(1).locator('.cmp-body').innerText(), 'Second answer.');
-  assert.equal(await cards.nth(1).locator('button').innerText(), 'Use this answer');
+  assert.deepEqual(await cards.nth(1).locator('button').allInnerTexts(), ['Use this answer', 'Copy']);
   // the other service is asked in its own way
   const other = app.model.requests.find(r => r.provider === 'openai');
   assert.deepEqual([other.format, other.body.model, other.stream, other.said], ['chat', 'gpt-6-sol', false, 'Compare these.']);
@@ -1107,21 +1183,58 @@ test('when the first model fails, the second answer can still be chosen', async 
   assert.deepEqual(app.model.requests[0].body.messages.map(m => textOf(m.content)), ['Which is better, A or B?', 'Haiku says B.', 'say: Thanks.']);
 });
 
-test('the answer of a model that failed is not offered as a choice', { todo: 'once the other answer is chosen, the failed one is an empty card with "Use this answer"' }, async () => {
+test('the answer of a model that failed is not offered as a choice', async () => {
   await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
   app.model.script(onlySecond);
   await ui.say('Which is better, A or B?');
   await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
   assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
   assert.deepEqual(await ui.page.locator('.cmp-card:has(button)').allInnerTexts(), []);
+  assert.match(await ui.page.locator('.cmp-card .cmp-body.is-err').innerText(), /Anthropic's API had a problem/);    // what happened to it is still said
+});
+
+test('a second answer that comes after a new copy of the chat came from the server lands in the chat', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  const gate = await hold(b => !b.stream && b.max_tokens === 8000);
+  await ui.say('Which is better, A or B?');
+  await until(() => gate.count() === 1, 'the question for the second model');
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');
+  assert.equal(await ui.sl(async () => { const was = window.__sl.current(); await window.__sl.sync.push(); await window.__sl.sync.pull(); return window.__sl.current() === was; }), false);
+  assert.match(await answer().locator('.cmp-body').innerText(), /Writing…/);           // still on its way in the new copy
+  await gate.release();
+  await ui.reply(/Haiku says B\./);
+  assert.deepEqual(await ui.page.locator('.cmp-card button').allInnerTexts(), ['Use this answer', 'Copy']);
+  const theirs = await stored(c => c.messages[1] && c.messages[1].compare && !c.messages[1].compare[0].busy);
+  assert.equal(theirs.messages[1].compare[0].text, 'Haiku says **B**.');
+  await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');
+});
+
+test('a second answer that was on its way when the page was loaded again says it stopped', async () => {
+  await fresh({ set: { compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } } });
+  app.model.script(twice);
+  const gate = await hold(b => !b.stream && b.max_tokens === 8000);
+  await ui.say('Reloaded: A or B?');
+  await until(() => gate.count() === 1, 'the question for the second model');
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await stored(c => c.messages[1] && c.messages[1].compare && c.messages[1].compare[0].busy);
+  await ui.reload();
+  await gate.drop();
+  await ui.page.locator('#chatList .chat-item', { hasText: 'Reloaded: A or B?' }).click();
+  assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');
+  assert.equal(await answer().locator('.cmp-body.is-err').innerText(), 'Stopped.');
+  assert.equal(await answer().locator('.cmp-card button').count(), 0);
+  assert.equal(await ui.page.locator('#thread .live-dot').count(), 0);
 });
 
 test('at most two models are compared: a third takes the place of the first', async () => {
   await fresh({ set: { keys: { openai: 'sk-test-openai' } } });
-  const chosen = async () => (await ui.page.locator('.menu button:has(.check)').allInnerTexts()).map(t => t.split('\n')[0]);
+  const chosen = async () => (await ui.page.locator('.menu button[aria-checked="true"]').allInnerTexts()).map(t => t.split('\n')[0]);
   await plus('Compare models');
   await item('Compare models').click();
-  assert.equal(await toast(), 'Pick one or two models to compare with');
+  assert.equal(await ui.page.locator('.menu .menu-intro').innerText(), 'Pick one or two models to compare with');
   await item('Claude Haiku 5.5').click(); await item('gpt-6-sol').click();
   assert.deepEqual(await chosen(), ['Compare models', 'Claude Haiku 5.5', 'gpt-6-sol']);
   await item('gpt-6-luna').click();
@@ -1254,7 +1367,7 @@ test('the router may answer with JSON or in plain words', async () => {
 
 test('the router only chooses between the models you allow', async () => {
   await fresh({ local: true, set: { saveTokens: true } });
-  const allowed = async () => (await ui.page.locator('.menu button:has(.check)').allInnerTexts()).map(t => t.split('\n')[0]);
+  const allowed = async () => (await ui.page.locator('.menu button[aria-checked="true"]').allInnerTexts()).map(t => t.split('\n')[0]);
   await plus('Save tokens', 'Models the router may choose from');
   assert.deepEqual(await allowed(), ['Claude Haiku 5.5', 'Claude Sonnet 5']);
   await item('Claude Sonnet 5').click();

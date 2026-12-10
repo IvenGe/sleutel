@@ -7,22 +7,40 @@ import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
 import { openEditor } from '../ui/editor.js';
+import { openKeyFor } from '../ui/settings.js';
+import { settingRow, switchEl } from '../ui/controls.js';
+import { saveSetting } from '../ui/settings-save.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 
 if (!S.mask || typeof S.mask !== 'object') S.mask = { on: false, words: [], detect: true };
 export const MASK_HINT = 'Privacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one.';
+/* ---- what is found without a model: these lines need no page (test/unit/mask-phone.test.js runs them on their own) ---- */
+// A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
+const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
+// A phone number has at least 8 digits, in groups split by spaces, dots, dashes or slashes, and stands after anything but
+// a letter or a digit ("tel:0475…"). It starts with + or 0 (+32 475…, 0032 475…, 0475…, (02) …), or has the form of the
+// United States (555-123-4567). Other long numbers stay: amounts (12.500.000), times (1733241600), and a date, which
+// is passed over whole, so that a phone number right after it is still found.
+const isPhone = n => n.replace(/\D/g, '').length >= 8 && (/^(?:\+|\(?0)/.test(n) || /^(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(n));
+// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. keep, when
+// there is one, says whether a match is that kind of value after all.
 const MASK_RE = [
-  ['EMAIL', /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],
-  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
-  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
-  ['PHONE', /(?:(?<=\s)|^)(?:\+\d{1,3}[\s.-]?)?(?:\(?0?\d{1,4}\)?[\s.-]?)\d{2,4}(?:[\s.-]?\d{2,4}){1,3}\b/g],
-];
-MASK_RE.unshift(
   ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
   ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
   ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
-);
+  ['EMAIL', /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],
+  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
+  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
+  ['PHONE', new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(${DATE})(?!\p{N})|(?:\+\d{1,3}[\s./-]?)?(?:\(?0?\d{1,4}\)?[\s./-]?)\d{2,4}(?:[\s./-]?\d{2,4}){1,3}(?![\p{L}\p{N}]))`, 'gu'),
+    (m, date) => !date && isPhone(m)],
+];
+// The text with each value found replaced by what put(kind, value) gives for it.
+function valuesIn(text, put) {
+  for (const [kind, re, keep] of MASK_RE) text = text.replace(re, (m, ...g) => (keep && !keep(m, ...g) ? m : put(kind, m)));
+  return text;
+}
+/* ---- (end of what is found without a model) ---- */
 const PH_RE = /⟦[A-Z]+-\d+⟧/g;
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let pdfWorker = null;
@@ -271,7 +289,7 @@ export function maskText(chat, text) {
   let out = text;
   const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || [])].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
-  MASK_RE.forEach(([kind, re]) => { out = out.replace(re, m => (kind === 'PHONE' && m.replace(/\D/g, '').length < 8) ? m : put(kind, m)); });
+  out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
   // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
   words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?=s?(?![\\p{L}]))`, 'giu'), () => put('NAME', w)); });
@@ -331,13 +349,21 @@ function listIn(answer) {
   }
   return all;
 }
+// The words to always hide, in the editor. save gets the words as they are saved: the menu saves them at once, a row of
+// Settings as a change of Settings, with Undo.
+function editWords(save = words => { S.mask.words = words; saveSettings(); renderModes(); }) {
+  openEditor({ title: 'Words to always hide', saveLabel: 'Save', values: { words: S.mask.words.join('\n') },
+    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Iven\nNumonix\nProject Falcon', help: 'These are replaced by ⟦NAME-n⟧ in everything sent to a cloud model, and put back in the answers you see.' }],
+    onSave: v => save(v.words.split('\n').map(x => x.trim()).filter(Boolean)) });
+}
+// Its menu: the mask and the reading for names are switches; without a local model that line leads to connecting one.
 export function openMaskMenu() {
+  const local = ready('local');
   subMenu([
-    { label: 'Privacy mask', sub: 'Hide names, companies, e-mails, phone, company and account numbers from cloud models, also inside PDFs', icon: I.shield, checked: !!S.mask.on, run: () => { S.mask.on = !S.mask.on; saveSettings(); renderModes(); openMaskMenu(); } },
-    { label: 'Let your local model spot names', sub: ready('local') ? 'It reads each message first and adds the names it finds' : 'Needs a local model', icon: I.leaf, checked: !!S.mask.detect && ready('local'), run: () => { S.mask.detect = !S.mask.detect; saveSettings(); openMaskMenu(); } },
-    { label: 'Words to always hide', sub: S.mask.words.length ? S.mask.words.slice(0, 5).join(', ') + (S.mask.words.length > 5 ? '…' : '') : 'Names, companies, project code names…', icon: I.pen, run: () => openEditor({ title: 'Words to always hide', saveLabel: 'Save', values: { words: S.mask.words.join('\n') },
-      fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Iven\nNumonix\nProject Falcon', help: 'These are replaced by ⟦NAME-n⟧ in everything sent to a cloud model, and put back in the answers you see.' }],
-      onSave: v => { S.mask.words = v.words.split('\n').map(x => x.trim()).filter(Boolean); saveSettings(); renderModes(); } }) },
+    { label: 'Privacy mask', sub: 'Hide names, companies, e-mails, phone, company and account numbers from cloud models, also inside PDFs', icon: I.shield, on: !!S.mask.on, run: () => { S.mask.on = !S.mask.on; saveSettings(); renderModes(); openMaskMenu(); } },
+    local ? { label: 'Let your local model spot names', sub: 'It reads each message first and adds the names it finds', icon: I.leaf, on: !!S.mask.detect, run: () => { S.mask.detect = !S.mask.detect; saveSettings(); openMaskMenu(); } }
+      : { label: 'Let your local model spot names', sub: 'Needs a local model', icon: I.leaf, dialog: true, run: () => openKeyFor('local') },
+    { label: 'Words to always hide', sub: S.mask.words.length ? S.mask.words.slice(0, 5).join(', ') + (S.mask.words.length > 5 ? '…' : '') : 'Names, companies, project code names…', icon: I.pen, dialog: true, run: () => editWords() },
   ], { note: 'The real values stay in this browser; cloud models only see placeholders and are told to keep them as they are. PDFs are read on your device and sent as masked text; images are not sent while the mask is on. The connection itself is already encrypted (HTTPS). Local models see the real text.' });
 }
 // The line of the + menu that opens the menu above.
@@ -345,5 +371,20 @@ export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see 
 // Privacy mask as a pill.
 export const maskPill = () => S.mask.on && { text: 'Privacy mask', title: 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', remove() { S.mask.on = false; saveSettings(); renderModes(); } };
 export function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
-// Its part of Settings (Modes › Privacy mask). What it shows comes later; until then its section is left out.
-export const maskSettings = { box: 'setMask' };
+/* ---- its part of Settings (Modes › Privacy mask): the same switches as its menu, and the words to always hide ---- */
+const ON = { label: 'Privacy mask', el: { id: 'maskOn' }, get: () => !!S.mask.on, set: v => { S.mask.on = !!v; renderModes(); } };
+const DETECT = { label: 'Let your local model spot names', el: { id: 'maskDetect' }, get: () => !!S.mask.detect, set: v => { S.mask.detect = !!v; } };
+const WORDS = { label: 'Words to always hide', el: { id: 'maskWords' }, get: () => S.mask.words.slice(), set: v => { S.mask.words = v; renderModes(); } };
+const wordCount = () => { const n = S.mask.words.length; return n ? `${n} word${n === 1 ? '' : 's'}` : 'None yet'; };
+function fillMask(box) {
+  box.textContent = '';
+  const on = switchEl({ id: 'maskOn', checked: !!S.mask.on, onChange: v => saveSetting(ON, v) });
+  box.appendChild(settingRow({ name: 'Privacy mask', desc: 'Cloud models see ⟦NAME-1⟧ instead of names, companies, e-mails, phone and account numbers, also inside PDFs.', control: on }).row);
+  box.appendChild(ready('local')
+    ? settingRow({ name: 'Let your local model spot names', desc: 'It reads each message first and adds the names it finds.', sub: on,
+      control: switchEl({ id: 'maskDetect', checked: !!S.mask.detect, onChange: v => saveSetting(DETECT, v) }) }).row
+    : settingRow({ name: 'Let your local model spot names', desc: 'Needs a local model.', sub: on, control: { label: 'Connect', id: 'maskConnect', run: () => openKeyFor('local') } }).row);
+  box.appendChild(settingRow({ name: 'Words to always hide', desc: wordCount(),
+    control: { label: 'Edit', id: 'maskWords', run: () => editWords(words => { saveSetting(WORDS, words); const d = document.getElementById('maskWords-d'); if (d) d.textContent = wordCount(); }) } }).row);
+}
+export const maskSettings = { box: 'setMask', holds: [/^mask/], fill: fillMask };

@@ -143,7 +143,7 @@ export async function runAssistant(chat, opts = {}) {
     if (maskOn(chat, prov)) {
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
       const say = t => { st.reason = t; queue(); };
-      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document' || b.type === 'image'));
+      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'document'));
       // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
       // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
       // conversation was shortened; your own instructions, what is remembered, those of the project and of the agents
@@ -182,7 +182,7 @@ export async function runAssistant(chat, opts = {}) {
     if (sbx) {
       // The hint names what the server offers; wait for that the first time, but never long.
       if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
-      sys = [sys, sandboxHint(chat)].filter(Boolean).join('\n\n');
+      sys = [sys, maskOn(chat, prov) ? maskText(chat, sandboxHint(chat)) : sandboxHint(chat)].filter(Boolean).join('\n\n');
     }
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".

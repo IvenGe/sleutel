@@ -187,7 +187,7 @@ test('Settings: the pages in their groups and what stands on each', async () => 
       '## Your AI services: #setMine', '## Add a service: .set-rows #keyBlocks #key-anthropic-n, #setServices',
       '## On this computer (Sleutel has one local model; add other servers by their address.): .set-rows #fLocal-n #fLocal-d, #setFound', foot],
     ['AI › {plug} Tools', 'Tools: What Sleutel can use in a chat. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Computer: #setComputerTool', foot],
-    ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Multi-agent: #setCouncil', foot],
+    ['AI › {agents} Modes', 'Modes: Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.', '## Work plan: #setPlan', '## Multi-agent: #setCouncil', '## Compare models: #setCompare', '## Save tokens: #setSaveTokens', '## Privacy mask: #setMask', foot],
     ['AI › {coin} Usage & costs', 'Usage & costs: What your use of the AI services costs, by estimate.', '#setUsage', foot],
     ['Automation › {terminal} Computer', 'Computer: The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.', '#setSandbox', '## Agent programs: #setAgents', foot],
     ['Automation › {clock} Scheduled tasks', 'Scheduled tasks: What Sleutel does on the server at a set time, also when your devices are off.', '## Tasks: #setTasks', foot],
@@ -410,7 +410,7 @@ const PILLS_ALL_ON = [
   'Computer — Sleutel can run commands in an isolated Linux sandbox',
   'Work plan — Your request is turned into a plan of steps that are done one by one',
   '3 agents — Multi-agent: Analyst, Critic, Pragmatist discuss before the final answer',
-  'Compare — Other models answer too, side by side',
+  '(off) Compare — Pick one or two models to compare with',
   '(off) Save tokens — Connect a local model in Settings to use this',
   'Privacy mask — Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model',
 ];
@@ -515,7 +515,7 @@ test('a pill opens the menu of its + menu line, and its cross turns it off', asy
     await text('Work plan').click(); await page.waitForSelector('.menu');
     await page.locator('.menu button', { hasText: /^Let me check the plan first/ }).click();
     assert.deepEqual(await state(), { expanded: ['Work plan'], focus: 'Let me check the plan first' });
-    assert.match((await menuLines()).find(l => l.includes('Let me check the plan first')), /✓$/);
+    assert.match((await menuLines()).find(l => l.includes('Let me check the plan first')), /\(on\)$/);
     await page.locator('.menu button', { hasText: /^Work planYour request/ }).click();
     assert.equal(await text('Work plan').count(), 0);
     assert.deepEqual(await state(), { expanded: ['attach'], focus: 'Work plan' });
