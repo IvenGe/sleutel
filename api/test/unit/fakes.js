@@ -5,7 +5,7 @@
 // answered. Nothing here touches the disk, the network or the time.
 const { EventEmitter } = require('events');
 const { createRouter } = require('../../lib/http');
-const { headOfText } = require('../../lib/files');
+const { headOfText, revOfText } = require('../../lib/files');
 const { createChange } = require('../../lib/accounts');
 
 // clock.now() gives the time; clock.tick(ms) moves it on; clock.set(ms) puts it somewhere else.
@@ -17,7 +17,7 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
 // times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 // log: the durable steps in the order they were made: ['write', file], ['remove', file], ['rename', from, to].
-// A record's head is read by the code of lib/files.js (headOfText), from the record's JSON text.
+// A record's head and its revision are read by the code of lib/files.js (headOfText, revOfText), from its JSON text.
 function fakeFiles(disk = new Map()) {
   const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map(), log = [];
   const text = f => (disk.has(f) && disk.get(f) !== undefined ? JSON.stringify(disk.get(f)) : null);
@@ -33,6 +33,7 @@ function fakeFiles(disk = new Map()) {
     writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
     readText: text,
     readHead: f => headOfText(text(f)),
+    revOf: f => revOfText(text(f)),
     // the head as stored (every key but data) goes through fn; the data stays as it was, the last key
     rewriteHead: (f, fn) => {
       const v = disk.get(f);

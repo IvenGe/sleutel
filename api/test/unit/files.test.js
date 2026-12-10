@@ -262,3 +262,41 @@ test('rewriteHead writes a record again with the head it is given for the head i
   assert.equal(files.rewriteHead(path.join(dir, 'none.json'), () => ({})), false);
   assert.equal(fs.existsSync(path.join(dir, 'none.json')), false);
 });
+
+// What fs.readSync and fs.readFileSync read while fn runs: the bytes of each, and the files read whole.
+function readsDuring(t, fn) {
+  const seen = { bytes: 0, calls: 0, whole: [] }, readSync = fs.readSync, readFileSync = fs.readFileSync;
+  t.mock.method(fs, 'readSync', (...a) => { const n = readSync(...a); seen.bytes += n; seen.calls++; return n; });
+  t.mock.method(fs, 'readFileSync', (f, ...a) => { seen.whole.push(String(f)); return readFileSync(f, ...a); });
+  try { seen.result = fn(); } finally { t.mock.restoreAll(); }
+  return seen;
+}
+
+test('revOf reads the revision of a record from its first bytes and its last ones: of a chat of a few MB, at most 64 KB and 64 bytes, and never the whole file', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'chats', 'chat-big.json');
+  const big = { id: 'chat-big', messages: Array.from({ length: 3000 }, (_, i) => ({ role: 'user', content: [{ type: 'text', text: `message ${i} "rev": 1, "data": {` + 'x'.repeat(1000) }] })) };
+  files.writeJson(f, { rev: 1700000000123, data: big });
+  assert.ok(fs.statSync(f).size > 3e6);
+  const seen = readsDuring(t, () => files.revOf(f));
+  assert.equal(seen.result, 1700000000123);
+  assert.ok(seen.bytes <= 65536 + 64, 'bytes read: ' + seen.bytes); assert.deepEqual(seen.whole, []);
+  // a head of Release 1, with its hist and shas before the data
+  files.writeJsonDurable(f, { rev: 1700000000124, by: 'p1:tab-"data":', wid: 'w,"data":{', k: '', hist: Array.from({ length: 32 }, (_, i) => [1700000000000 + i, 'dev-A.' + i]), shas: ['0123456789abcdef'], at: 5, data: big });
+  assert.equal(readsDuring(t, () => files.revOf(f)).result, 1700000000124);
+  // a small file is read once, whole, and its head the same way
+  files.writeJson(f, { rev: 7, size: 2, data: {} }); assert.equal(files.revOf(f), 7);
+  fs.writeFileSync(f, ' {\n "rev" : 8 ,\n "data" : { "a" : 1 }\n}\n'); assert.equal(files.revOf(f), 8, 'white space between the parts');
+});
+
+test('revOf gives null when the first and last bytes cannot tell the revision: no file, no record, a file cut off, data before rev, a head longer than it reads', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'r.json'), cut = '{"rev":5,"data":{"id":"chat-1","messages":[{"role":"user","content":"' + 'y'.repeat(100000);
+  assert.equal(files.revOf(f), null); assert.equal(files.revOf(dir), null);
+  for (const text of ['', 'null', '[1,2]', '{"rev":5}', '{"rev":5,"by":"p1"}', '{"rev":x,"data":{}}', '{rev:5,"data":{}}', '{"rev":"5","data":{}}', '{"data":{"a":1},"rev":5}', '{"rev":5,"data":{"a":"b"', cut, cut + '"}]}']) {
+    fs.writeFileSync(f, text);
+    assert.equal(files.revOf(f), null, text.slice(0, 60));
+  }
+  fs.writeFileSync(f, JSON.stringify({ rev: 9, hist: Array.from({ length: 30 }, (_, i) => [i, 'w' + i]), data: {} }));
+  assert.equal(files.revOf(f, 64), null, 'its head goes on past the bytes read'); assert.equal(files.revOf(f), 9);
+  fs.writeFileSync(f, '{"rev":123456789012,"data":{"x":"' + 'z'.repeat(100) + '"}}');
+  assert.equal(files.revOf(f, 14), null, 'a number cut where the bytes end'); assert.equal(files.revOf(f), 123456789012);
+});

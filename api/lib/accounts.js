@@ -24,8 +24,8 @@ const refuse = what => { throw new TypeError(what); };
 // an account inside a change of the same account is refused as well: the outer one would write back an index it read
 // before the inner one wrote. When fn throws, nothing is written. io (usable only while fn runs):
 //   dir, chatFile(id), blob(name)    where the records of the account are
-//   readFile(file, d), readHead(file), names(sub)    what is on disk now (files.readJson, files.readHead, the names
-//                                    in a folder of the account)
+//   readFile(file, d), readHead(file), revOf(file), names(sub)    what is on disk now (files.readJson,
+//                                    files.readHead, files.revOf, the names in a folder of the account)
 //   write(file, record)              a record file of the account (a chat, the settings, the projects)
 //   renumber({id, rev})              chats/<id>.json takes revision rev and keeps its data as it is: its head as
 //                                    sync-rules' renumbered makes it (the repair's renumbers have this shape)
@@ -61,7 +61,7 @@ function createChange({ files, failed = () => {} }) {
     const pidOf = pid => (safeName(pid) ? pid : refuse('a proposal is named by its pid, which stays in legacy/: not ' + pid));
     const io = {
       dir, chatFile: id => path.join(dir, 'chats', id + '.json'), blob: name => path.join(dir, name + '.json'),
-      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), names: sub => files.names(path.join(dir, sub)),
+      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), revOf: f => files.revOf(f), names: sub => files.names(path.join(dir, sub)),
       write: (f, value) => { records.push([record(inside(f)), value]); },
       renumber: item => {
         inside(item);
@@ -150,16 +150,24 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // above the floor, in the index and in their record; the moves to the trash; then the index with its revision lifted
   // by the floor (above every revision on disk, and at least the clock of this request), so that no revision given
   // out later falls below a cursor a page holds. Today's pages hold clock readings.
+  // A chat the index lists at the revision its file starts with, and has no delete of, is left as it is: of that file
+  // only the first bytes and the last ones are read (revOf; a folder can hold GBs of chats). Every other one is read
+  // whole (readHead), as what the plan does with it depends on all of it: one cut off is unreadable, and stays.
   function repair(dir) {
     const lines = step(dir, (idx, io) => {
-      const disk = { chats: {} };
+      const disk = { chats: {} }, own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
       for (const name of io.names('chats')) {
         const id = name.endsWith('.json') ? name.slice(0, -5) : '';
         if (!isId(id)) continue;      // a temporary file left by a write that stopped, or what no route writes
-        const head = io.readHead(io.chatFile(id));
+        const f = io.chatFile(id), quick = io.revOf(f);
+        if (quick !== null && own(idx.chats, id) && idx.chats[id] === quick && !own(idx.deleted, id)) { disk.chats[id] = quick; continue; }
+        const head = io.readHead(f);
         disk.chats[id] = head && Number.isFinite(head.rev) ? head.rev : null;
       }
-      for (const kind of ['settings', 'projects']) { const head = io.readHead(io.blob(kind)); if (head) disk[kind] = head.rev; }
+      for (const kind of ['settings', 'projects']) {
+        const quick = io.revOf(io.blob(kind)), head = quick === null ? io.readHead(io.blob(kind)) : { rev: quick };
+        if (head) disk[kind] = head.rev;
+      }
       const plan = repairPlan(idx, disk, io.names('trash'), now());
       for (const key of Object.keys(idx)) delete idx[key];
       Object.assign(idx, { rev: plan.idx.rev }, plan.idx);

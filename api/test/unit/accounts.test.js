@@ -540,3 +540,27 @@ test('a chat the repair lists again reaches a device whose cursor is above its f
   assert.deepEqual(b.idx.chats, a.idx.chats); assert.deepEqual(logged, []);
   assert.equal(fs.readFileSync(path.join(dir, 'chats/chat-2.json'), 'utf8'), text);
 });
+
+test('the repair at the first request reads only the start and the end of a chat listed at its file\'s revision: a folder of large chats is not read whole, and what needs a repair still is', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-firstread-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const clock = fakeClock(T0), files = createFiles({ now: clock.now, pid: 4242 }), logged = [];
+  const dir = path.join(root, path.basename(ANN)), chats = path.join(dir, 'chats'), MB2 = 'x'.repeat(2 * 1024 * 1024);
+  fs.mkdirSync(chats, { recursive: true });
+  const idx = { chats: {}, deleted: {} };
+  for (let i = 1; i <= 3; i++) { fs.writeFileSync(path.join(chats, `chat-${i}.json`), JSON.stringify({ rev: T0 - 100 + i, data: chatData('chat-' + i, MB2) })); idx.chats['chat-' + i] = T0 - 100 + i; }
+  fs.writeFileSync(path.join(chats, 'chat-cut.json'), JSON.stringify({ rev: T0 - 50, data: chatData('chat-cut', MB2) }).slice(0, 1e6)); idx.chats['chat-cut'] = T0 - 40;
+  fs.writeFileSync(path.join(chats, 'chat-new.json'), JSON.stringify({ rev: T0 - 30, data: chatData('chat-new', MB2) }));      // not listed
+  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(idx));
+  const seen = { bytes: new Map(), whole: [] }, readSync = fs.readSync, readFileSync = fs.readFileSync, openSync = fs.openSync, fdName = new Map();
+  t.mock.method(fs, 'openSync', (f, ...a) => { const fd = openSync(f, ...a); fdName.set(fd, path.basename(String(f))); return fd; });
+  t.mock.method(fs, 'readSync', (fd, ...a) => { const n = readSync(fd, ...a), name = fdName.get(fd); seen.bytes.set(name, (seen.bytes.get(name) || 0) + n); return n; });
+  t.mock.method(fs, 'readFileSync', (f, ...a) => { seen.whole.push(path.basename(String(f))); return readFileSync(f, ...a); });
+  let a;
+  try { a = createAccounts({ dir: root, files, now: clock.now, log: (...l) => logged.push(l.join(' ')) }).open('ann@example.com'); } finally { t.mock.restoreAll(); }
+  for (let i = 1; i <= 3; i++) assert.ok((seen.bytes.get(`chat-${i}.json`) || 0) <= 65536 + 64, `chat-${i}: ${seen.bytes.get(`chat-${i}.json`)} bytes`);
+  assert.deepEqual(seen.whole.filter(n => /^chat-\d\.json$/.test(n)), [], 'no chat listed at its revision is read whole');
+  // what needs a repair is read whole and handled as before: the cut-off one is left alone, the new one is listed
+  assert.equal(a.idx.chats['chat-cut'], T0 - 40); assert.match(logged.join('\n'), /unreadable chat-cut/);
+  assert.ok(a.idx.chats['chat-new'] > T0); assert.match(logged.join('\n'), /listed chat-new/);
+  for (let i = 1; i <= 3; i++) assert.equal(a.idx.chats['chat-' + i], T0 - 100 + i);
+});
