@@ -4,12 +4,13 @@
 // many are deleted on all devices and offers Export first. The unlock dialog's red button says what it does, Esc does
 // not close the dialog, and nothing of the lock changes while Sleutel is locked; a question open when it locks ends as
 // Cancel, and is asked anew once unlocked. A passphrase that ends in a space unlocks as it was typed, the chosen model
-// stays through a lock, and Lock when idle (with the page's own clock) locks after the time this device chose, not while
-// a reply is written, an answer is on its way, the page reads aloud or a command waits for its OK. The time chosen in
-// one tab counts in the other tabs of the browser, and a tab that locks when idle writes nothing over what another tab
-// saved since, with a server and without one. The chat that was open comes back once unlocked, with what was being
-// written in it; a private chat ends with the lock, and a chat that a notification names while locked opens in its
-// place. On a touch screen the fold under the rows is a touch target.
+// stays through a lock, a reply that ends while locked remembers nothing, and Lock when idle (with the page's own
+// clock) locks after the time this device chose, not while a reply is written, an answer is on its way, the page reads
+// aloud or a command waits for its OK. The time chosen in one tab counts in the other tabs of the browser, and a tab
+// that locks when idle writes nothing over what another tab saved since, with a server and without one. The chat that
+// was open comes back once unlocked, with what was being written in it; a private chat ends with the lock, and a chat
+// that a notification names while locked opens in its place. On a touch screen the fold under the rows is a touch
+// target.
 //
 // The tests build on each other in this order: one device signed in to its Sleutel server (ui) and, from the first
 // test on, a browser that cannot reach the server (off). Lock when idle comes last: it puts a clock in the browser that
@@ -350,6 +351,33 @@ test('with encryption on, the chosen service and model stay through Lock now, a 
   const s = await serverSettings();
   assert.deepEqual({ whileLocked, unlocked: await choice(), server: `${s.provider} ${s.model}` }, { whileLocked: want, unlocked: want, server: want });
   await ui.use('anthropic', 'claude-haiku-5-5');
+});
+
+// Lock now while a reply that asks to remember something is written: the reply ends while Sleutel is locked, when the
+// memory is sealed away. What it asks to remember is not put in the memory of the locked app (where it could be read,
+// and which the memory of the vault replaces once unlocked), and no toast says it was saved.
+test('a reply that ends while Sleutel is locked remembers nothing: no toast says so, the locked app holds no memory, and once unlocked the memory is as it was', async () => {
+  const fact = 'The user zq-locked-fact keeps bees', p = ui.page;
+  const memory = () => ui.sl(() => window.__sl.S.memory.items.map(x => x.text));
+  await ui.sl(() => { const S = window.__sl.S; S.memory.on = true; S.memory.items = [{ id: 'zq-m0', text: 'The user lives in Ghent', at: Date.now() }]; window.__sl.saveSettings(); });
+  // Every toast that shows from here on.
+  await ui.sl(() => {
+    const t = document.getElementById('toast'); window.__toasts = [];
+    new MutationObserver(() => { if (t.classList.contains('is-on')) window.__toasts.push(t.textContent); }).observe(t, { attributes: true, childList: true, subtree: true, characterData: true });
+  });
+  await ui.sl(() => window.__sl.newChat());
+  await ui.say('slow: Noted, one two three four five six seven eight nine ten eleven twelve.\n\n```memory\n- ' + fact + '\n```');
+  await until('the reply on its way', () => ui.sl(() => !!window.__sl.app.streaming));
+  await security(ui); await press(ui, 'Lock now');
+  await p.waitForSelector('#unlock[open]');
+  assert.equal(await ui.sl(() => !!window.__sl.app.streaming), true, 'locked while the reply is written');
+  await until('the end of the reply', async () => !(await ui.sl(() => !!window.__sl.app.streaming)));
+  await sleep(300);
+  const locked = { toasts: await ui.sl(() => window.__toasts.filter(t => /memory/i.test(t))), memory: await memory() };
+  await unlock(ui);
+  const unlocked = await memory();
+  await ui.sl(() => { window.__sl.S.memory.items = []; window.__sl.saveSettings(); });
+  assert.deepEqual({ locked, unlocked }, { locked: { toasts: [], memory: [] }, unlocked: ['The user lives in Ghent'] });
 });
 
 test('Lock when idle locks after the time, not while a reply is written or a command waits', async () => {

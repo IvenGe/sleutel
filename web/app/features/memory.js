@@ -96,9 +96,11 @@ function outsideOf(chat, msg) {
 }
 
 // After a reply: the blocks it ends with leave its text, and what they say is remembered and forgotten, with a step
-// under the reply that names it and can undo it. Not in a private chat, nor with memory off. The change is offered
-// instead, to make with a press of a button, when the reply took in content from outside (see outsideOf), when a block
-// is long (more than five lines with text: files/fences.js endBlocks), and when a line to forget is loose (planned).
+// under the reply that names it and can undo it. Not in a private chat, nor with memory off, nor while Sleutel is locked
+// (Lock now while the reply was written): the memory is sealed away then, and the one of the vault takes the place of
+// what the locked app holds once it is unlocked. The change is offered instead, to make with a press of a button, when
+// the reply took in content from outside (see outsideOf), when a block is long (more than five lines with text:
+// files/fences.js endBlocks), and when a line to forget is loose (planned).
 const UNDO = new WeakMap();                       // step -> what Undo puts back; for as long as this page is open
 export function memoryAfter(chat, msg) {
   const b = (msg.content || []).filter(x => x.type === 'text' && x.text).pop();
@@ -106,7 +108,7 @@ export function memoryAfter(chat, msg) {
   const { text, blocks } = endBlocks(b.text, KINDS);
   if (!blocks.length) return;
   b.text = text;
-  if (chat.private || !S.memory.on) return;
+  if (chat.private || !S.memory.on || (S.lock && !app.vaultKey)) return;
   const { add, drop } = factsOf(blocks), plan = planned(S.memory.items, add, drop);
   if (!plan.added.length && !plan.dropped.length && !plan.loose.length) return;
   msg.steps = msg.steps || [];
