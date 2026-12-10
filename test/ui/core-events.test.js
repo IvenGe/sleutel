@@ -139,7 +139,7 @@ test('encryption turned on on another device: this one asks for the passphrase, 
 // With encryption on and unlocked, as the test before leaves this device; this one leaves it so too.
 test('the Encryption row of an open Settings follows the lock another device removed or set, and a Lock now left over empties nothing', async () => {
   const row = () => ui.page.$$eval('#lockRow button', b => b.map(x => x.textContent));
-  const ON = ['Lock now', 'Change passphrase', 'Turn encryption off'], OFF = ['Encrypt with a passphrase'];
+  const ON = ['Change passphrase', 'Lock now', 'Turn encryption off'], OFF = ['Encrypt with a passphrase'];
   await ui.sl(() => window.__sl.openSettingsTab('security'));
   assert.deepEqual(await row(), ON);
   // A Lock now from before the lock went (the row not yet drawn anew) neither closes Settings nor empties this device.

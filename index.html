@@ -1198,7 +1198,8 @@ p.vm-key{line-height:1.45}
 
 
 /* ==== vault-lock ==== */
-
+/* The rows of Encryption stand in #lockRow, with the fold of its help under them: the last row keeps its line. */
+#lockRow > .set-row:last-child{border-bottom:1px solid var(--line-soft)}
 
 </style>
 </head>
@@ -1311,11 +1312,10 @@ p.vm-key{line-height:1.45}
       <div class="set-row" data-part="fFiles" data-row="fFiles"><div class="set-row-text"><label class="set-row-name" id="fFiles-n" for="fFiles">Ask models to name the files they write</label>
         <p class="set-row-desc" id="fFiles-d">Files in a reply get their own Download button: Word, PDF, PowerPoint, Excel.</p></div>
         <div class="set-row-ctl"><input class="switch" type="checkbox" role="switch" id="fFiles" aria-describedby="fFiles-d"></div></div>
-      <div class="field" data-part="lockRow">
-        <span class="label">Encryption</span>
-        <div class="btn-row" id="lockRow"></div>
-        <p class="help" id="lockHelp"></p>
-      </div>
+      <!-- Security › Encryption: ui/lock.js draws the rows of the lock in #lockRow (data-lock says which: off, on or
+           locked); the longer help is folded under them. -->
+      <div class="set-rows" data-part="lockRow"><div id="lockRow"></div>
+        <details class="set-more"><summary>More about this</summary><p id="lockHelp"></p></details></div>
       <!-- Data controls › Your chats: Export, Import (with its file picker), Delete all and the help, which ui/events.js
            draws as rows. -->
       <div class="set-rows" data-part="exportBtn">
@@ -1353,7 +1353,7 @@ p.vm-key{line-height:1.45}
       <div class="field"><label for="ulPass">Passphrase</label><input class="input" id="ulPass" type="password" autocomplete="current-password"><p class="key-status bad" id="ulErr" role="alert"></p>
       <p class="help">Your chats and API keys are encrypted on this device. Without the passphrase they cannot be read, by anyone.</p></div>
     </div>
-    <div class="dlg-foot"><button class="btn btn-danger" id="ulWipe" type="button" style="margin-right:auto">Forget everything</button><button class="btn btn-primary" id="ulGo" type="button">Unlock</button></div>
+    <div class="dlg-foot"><button class="btn btn-danger" id="ulWipe" type="button" style="margin-right:auto">Delete everything</button><button class="btn btn-primary" id="ulGo" type="button">Unlock</button></div>
   </div>
 </dialog>
 

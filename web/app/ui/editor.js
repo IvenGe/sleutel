@@ -9,6 +9,7 @@ import { confirmDialog } from './toast.js';
 // label, unavailable]), 'checkbox', 'switch' (on or off, its name at the left), 'days' (Mon to Sun; its value is a list
 // of day numbers, 1 for Monday), 'password' (hidden, with a button that shows it), or an input type such as 'number'.
 // half: two fields share a row. show(values) decides whether a field is there, given what the other fields say now.
+// What is typed is trimmed, except in a field with raw: a passphrase is kept as it was typed, spaces at its ends too.
 // Between the fields: type 'heading' starts a group, type 'note' is a line of explanation (link: { label, to } ends it
 // with a link to the field with id to; a label that is a function of the values is a line that follows every change,
 // such as a summary), and type 'fold' is a group of fields (fields) that opens on a click, and by itself when one of
@@ -267,7 +268,7 @@ function valueOf(f) {
   const n = $('ed-' + f.id);
   if (f.type === 'checkbox' || f.type === 'switch') return n.checked;
   if (f.type === 'days') return [...n.querySelectorAll('input:checked')].map(c => Number(c.value));
-  return n.value.trim();
+  return f.raw ? n.value : n.value.trim();
 }
 
 // Back to what opened the editor. ui/dialog.js focuses it when it is still on the page, but a page under the editor

@@ -5,13 +5,17 @@
 // where the server can read them take no key elsewhere: the devices keep those sealed in the vault. Lock now in the
 // middle of a pull, a push, a check of a key or a question to an added AI loses nothing: the answer is taken in once the
 // device is unlocked, and nothing of it is saved into the locked app. No field keeps the passphrase or a key that was
-// typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model.
+// typed and not saved, Lock now keeps the lists of models, and a page that opens locked keeps the chosen model. An
+// editor open when another device locks this one closes with what was typed in it. Encryption turned off here deletes
+// the saved passwords everywhere and writes no private chat; a vault that cannot be written leaves encryption off, and a
+// device that lost its encrypted copy is not unlocked empty (which would delete its chats on the server).
 //
-// The tests build on each other in this order, and the last one turns encryption off. Encryption is turned on as in
-// server-work.test.js, on device A; device B is unlocked with the same passphrase; device C synced before and is left as
-// it was. The pages say they are in the background, so that they only pull when a test says so; they push when a test
-// says so and, as they do in use, shortly after something changed on them (a reply, a saved password). Saved passwords
-// are added and deleted through core/passwords.js, as the pages that come later do it. Every value is made up.
+// The tests build on each other in this order: encryption is turned off by another device, then on and off here, and
+// at last on again on A alone. Encryption is turned on as in server-work.test.js, on device A; device B is unlocked
+// with the same passphrase; device C synced before and is left as it was. The pages say they are in the background, so
+// that they only pull when a test says so; they push when a test says so and, as they do in use, shortly after something
+// changed on them (a reply, a saved password). Saved passwords are added and deleted through core/passwords.js, as the
+// pages that come later do it. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), http = require('http'), { pathToFileURL } = require('url');
@@ -709,18 +713,19 @@ test('a key typed for an added AI and not saved: Lock now says Key not saved, an
   assert.deepEqual(seen, expected);
 });
 
+// A new passphrase on A, through Settings › Security (the lock comes a moment after the editor closed), and up to the server.
+async function passphrase(pass) {
+  const was = await a.sl(() => window.__sl.S.lock.salt);
+  await a.sl(() => window.__sl.openSettingsTab('security'));
+  await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+  await a.page.fill('#ed-p1', pass); await a.page.fill('#ed-p2', pass); await a.page.click('#edSave');
+  const salt = await until('the new lock on A', () => a.sl(was => window.__sl.S.lock.salt !== was && window.__sl.S.lock.salt, was));
+  await a.page.evaluate(() => document.getElementById('settings').close());
+  await until('the new lock on the server', async () => { await push(a); return (await serverRecord()).data.lock.salt === salt; });
+}
+
 test('a passphrase changed on another device closes the open Settings of this one: no key stays to be read while it is locked, and once unlocked it has its own keys back', async () => {
   const other = 'another made-up passphrase', typed = 'sk-test-typed-at-relock', onlyHere = 'sk-test-only-on-b', shared = 'AIza-test-shared-relock';
-  // A new passphrase on A, through Settings › Security (the lock comes a moment after the editor closed), and up to the server.
-  const passphrase = async pass => {
-    const was = await a.sl(() => window.__sl.S.lock.salt);
-    await a.sl(() => window.__sl.openSettingsTab('security'));
-    await a.page.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
-    await a.page.fill('#ed-p1', pass); await a.page.fill('#ed-p2', pass); await a.page.click('#edSave');
-    const salt = await until('the new lock on A', () => a.sl(was => window.__sl.S.lock.salt !== was && window.__sl.S.lock.salt, was));
-    await a.page.evaluate(() => document.getElementById('settings').close());
-    await until('the new lock on the server', async () => { await push(a); return (await serverRecord()).data.lock.salt === salt; });
-  };
   const keysOf = u => u.sl(() => ({ ...window.__sl.S.keys }));
   // B has a key that A has too, and one of its own that has not gone up yet. Its Settings is open on Models & keys,
   // with a key typed for Another AI and not saved.
@@ -760,6 +765,32 @@ test('a passphrase changed on another device closes the open Settings of this on
     'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
 });
 
+test('an editor of a saved password that is open when another device locks this one closes: what was typed in it is in no element, also not once unlocked', async () => {
+  const other = 'another made-up passphrase', typed = MARK + '-typed-in-the-editor';
+  // B edits its saved password (Settings › Passwords & keys, the ⋯ of the row, Edit) and has typed in two of its fields.
+  await b.sl(() => window.__sl.openSettingsTab('vault'));
+  await b.page.getByRole('button', { name: 'Options for Example login', exact: true }).click();
+  await b.page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await b.page.waitForSelector('#editor[open] #ed-pass');
+  await b.page.fill('#ed-pass', typed); await b.page.fill('#ed-note', typed);
+  // A new passphrase on A: B, at its next pull, is locked until it is typed.
+  await passphrase(other);
+  await pull(b);
+  await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+  await sleep(500);
+  const typedIn = u => u.sl(t => ({ fields: [...document.querySelectorAll('input, textarea')].filter(f => f.value.includes(t)).map(f => f.id),
+    text: document.body.innerText.includes(t), dialogs: [...document.querySelectorAll('dialog[open]')].map(d => d.id) }), typed);
+  const locked = await typedIn(b);
+  await unlock(b.page, other);
+  await sleep(500);
+  const unlocked = await typedIn(b);
+  // The passphrase of the tests comes back.
+  await passphrase(PASS);
+  await pull(b); await unlock(b.page);
+  await inStep(b); await inStep(a);
+  assert.deepEqual({ locked, unlocked }, { locked: { fields: [], text: false, dialogs: ['unlock'] }, unlocked: { fields: [], text: false, dialogs: [] } });
+});
+
 test('settings taken from a device that turned encryption off leave no password readable', async () => {
   assert.ok((await held(b)).items.length > 0, 'B holds saved passwords');
   // Another device turned encryption off: its settings come without a lock and without the vault.
@@ -779,6 +810,133 @@ test('settings taken from a device that turned encryption off leave no password 
   assert.deepEqual(sentByB.filter(body => body.includes(MARK)), [], 'no request B sent holds a saved password readable');
   assert.deepEqual(where(MARK), [], 'no file of the server holds one');
   assert.ok(!('passwords' in (await serverRecord()).data), 'the settings on the server have no saved passwords');
+});
+
+/* ================= encryption turned off here, and a lock that is not fully in place ================= */
+
+const security = u => u.sl(() => window.__sl.openSettingsTab('security'));
+const closeSettings = u => u.page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+// Encryption turned on on device u alone, through Security › Encryption, with the passphrase of the tests.
+async function encryptOn(u) {
+  await security(u); await u.page.click('#lockRow button.btn-primary');
+  await u.page.fill('#ed-p1', PASS); await u.page.fill('#ed-p2', PASS);
+  await u.page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await u.page.click('#edSave');
+  await u.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+  await closeSettings(u);
+}
+// Encryption turned off on device u through its red button, and yes to the question. Gives the words of that yes.
+async function encryptOff(u) {
+  await security(u);
+  await u.page.locator('#lockRow button', { hasText: 'Turn encryption off' }).click();
+  await u.page.waitForSelector('#confirm[open]');
+  const yes = await u.page.textContent('#cfYes');
+  await u.page.click('#cfYes');
+  await u.page.waitForFunction(() => !window.__sl.S.lock);
+  await closeSettings(u);
+  return yes;
+}
+// The keys of the browser storage of device u that hold this text.
+const keptWith = (u, text) => u.sl(t => Object.keys(localStorage).filter(k => (localStorage.getItem(k) || '').includes(t)), text);
+
+test('turning encryption off here deletes the saved passwords: the fake string is in neither localStorage, nor a request body, nor the API\'s data folder, and the other device drops them at its next pull', async () => {
+  const sentByA = [], sent = r => { const body = r.postData(); if (body) sentByA.push(body); };
+  a.page.on('request', sent);
+  // Encryption on again, on A and B, and two saved passwords of A, which B takes in too.
+  await encryptionOn();
+  await put(a, { kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'me@example.com', pass: MARK + '-pass-bank' });
+  await put(a, { kind: 'note', name: 'Safe', note: MARK + '-note-safe' });
+  await push(a);
+  await until('the saved passwords on the server', async () => { const v = await onServer(); return !!v && v.items.length === 2; });
+  await until('the saved passwords on B', async () => { await pull(b); return (await held(b)).items.length === 2; });
+  // Off on A, through its red button: the question says that the passwords go.
+  assert.equal(await encryptOff(a), 'Delete passwords and turn off');
+  await push(a);
+  await until('the settings without the lock on the server', async () => !(await serverRecord()).data.lock);
+  a.page.off('request', sent);
+  assert.deepEqual(await held(a), { items: [], gone: 0 });
+  assert.equal(await a.sl(() => 'passwords' in window.__sl.S), false, 'no saved passwords are left in memory');
+  assert.deepEqual(await keptWith(a, MARK), [], 'no saved password is in the browser storage of A');
+  assert.ok(!/\.vault\.v1=/.test(await storageOf(a)), 'nor is the sealed vault');
+  assert.ok(sentByA.length > 0, 'A sent requests');
+  assert.deepEqual(sentByA.filter(body => body.includes(MARK)), [], 'no request A sent holds a saved password readable');
+  assert.deepEqual(where(MARK), [], 'no file of the server holds one');
+  const rec = (await serverRecord()).data;
+  assert.deepEqual(['lock', 'vault', 'passwords'].filter(k => k in rec), [], 'the settings on the server hold no lock, vault or saved password');
+  // B drops them at its next pull.
+  await until('the settings without the lock taken on B', async () => { await pull(b); return b.sl(() => !window.__sl.S.lock); });
+  await inStep(b); await inStep(a);
+  assert.deepEqual(await held(b), { items: [], gone: 0 });
+  assert.deepEqual(await keptWith(b, MARK), [], 'no saved password is in the browser storage of B');
+  assert.deepEqual(sentByB.filter(body => body.includes(MARK)), [], 'no request B sent holds one');
+});
+
+test('Turn encryption off writes no private chat readable', async () => {
+  const PRIV = 'zq-private-words';
+  await encryptOn(a);
+  await a.sl(() => window.__sl.newChat());
+  await a.page.click('#privBtn');
+  await a.say(`say: ${PRIV} in my private chat`); await a.reply(new RegExp(PRIV));
+  assert.deepEqual(await keptWith(a, PRIV), [], 'a private chat is never written');
+  await encryptOff(a);
+  assert.deepEqual(await keptWith(a, PRIV), [], 'nor once encryption is off');
+  assert.equal(await a.sl(w => document.body.innerText.includes(w), PRIV), true, 'while the chat stays open');
+  await inStep(a);
+});
+
+test('a vault that cannot be written leaves encryption off: the toast says why, and after a reload the chats and keys are there as before', async () => {
+  const key = 'AIza-test-kept-through-full-storage', chat = chatOf('chat-full-storage', 'Kept through a full storage', Date.now());
+  await a.sl(([k, c]) => { const sl = window.__sl; sl.S.keys.gemini = k; sl.saveSettings(); sl.app.chats.unshift(c); sl.saveChats(); }, [key, chat]);
+  await inStep(a);
+  // The chats that are kept (a private chat is not, and does not come back after a reload).
+  const kept = () => a.sl(() => window.__sl.app.chats.filter(c => !c.private).map(c => c.title).sort());
+  const before = await kept();
+  assert.ok(before.includes('Kept through a full storage'), 'A holds the chat');
+  // The browser refuses to keep the vault, as it does when its storage is full.
+  await a.page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (/\.vault\.v1$/.test(k)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); return set.call(this, k, v); };
+  });
+  await security(a); await a.page.click('#lockRow button.btn-primary');
+  await a.page.fill('#ed-p1', PASS); await a.page.fill('#ed-p2', PASS);
+  await a.page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await a.page.click('#edSave');
+  await a.page.waitForFunction(() => document.getElementById('toast').textContent !== '', null, { timeout: 20000 });
+  const told = await a.page.textContent('#toast'), row = await a.page.getAttribute('#lockRow', 'data-lock');
+  await closeSettings(a);
+  // What is saved next (a setting changed here) goes without a lock, also to the server.
+  await a.sl(() => window.__sl.saveSettings());
+  await push(a);
+  const atOnce = { lock: await a.sl(() => !!window.__sl.S.lock), row, told, server: !!(await serverRecord()).data.lock };
+  await a.page.reload();
+  await a.page.waitForFunction(() => window.__sl && window.__sl.sync && (window.__sl.sync.fresh() || document.getElementById('unlock').open), null, { timeout: 30000 });
+  const reloaded = { lock: await a.sl(() => !!window.__sl.S.lock), titles: await kept(), key: await a.sl(() => window.__sl.S.keys.gemini || null) };
+  assert.deepEqual({ atOnce, reloaded }, {
+    atOnce: { lock: false, row: 'off', told: 'Browser storage is full, so encryption was not turned on. Export and delete old chats, then try again.', server: false },
+    reloaded: { lock: false, titles: before, key },
+  });
+  await a.sl(() => { delete window.__sl.S.keys.gemini; window.__sl.saveSettings(); });
+  await inStep(a);
+});
+
+test('a device that lost its encrypted copy is not unlocked empty: it says so, and no chat is deleted on the server', async () => {
+  await encryptOn(a);
+  await inStep(a);
+  const was = await chatsOnServer();
+  assert.ok(was.titles.length > 0, 'the server has the chats of A');
+  await lockNow(a);
+  // The encrypted copy leaves the browser (a cleanup of its storage, or a lock that an older version left half on).
+  const copy = await a.sl(() => { const k = Object.keys(localStorage).find(n => /\.vault\.v1$/.test(n)), v = localStorage.getItem(k); localStorage.removeItem(k); return [k, v]; });
+  await a.page.fill('#ulPass', PASS); await a.page.click('#ulGo');
+  await a.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
+  await sleep(2000);                                       // the pull and the push that an unlock starts have had the time
+  const seen = { asked: await a.sl(() => document.getElementById('unlock').open), err: await a.page.textContent('#ulErr'), server: await chatsOnServer() };
+  // With the copy back, the passphrase opens it as before.
+  if (seen.asked) { await a.sl(([k, v]) => localStorage.setItem(k, v), copy); await unlock(a.page); }
+  await inStep(a);
+  assert.deepEqual(seen, { asked: true, err: 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.', server: was });
+  const here = await titles(a);
+  assert.deepEqual({ missing: was.titles.filter(t => !here.includes(t)), server: await chatsOnServer() }, { missing: [], server: was });
 });
 
 test('the pages logged no errors', () => {
