@@ -28,12 +28,13 @@ function start(ctx) {
   let thought = '';                                  // the thinking of this round
   let thinking = null;                               // the step that thinking is written to; text closes it, a round of tools does not
   let stop = '';                                     // why this round stopped
+  let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
   return {
     url: ctx.base + '/chat/completions', headers: ctx.headers, variants,
     body: variant => ({ ...body, ...variant.fields }),
     read(ev) {
       if (ev.error) throw new Error(ev.error.message || 'The reply was interrupted.');
-      if (ev.usage) reply.usage(ev.usage.prompt_tokens || 0, ev.usage.completion_tokens || 0);
+      if (ev.usage) { roundIn = ev.usage.prompt_tokens || 0; roundOut = ev.usage.completion_tokens || 0; reply.usage(inDone + roundIn, outDone + roundOut); }
       const ch = ev.choices && ev.choices[0]; if (!ch) return;
       const d = ch.delta || {}, rc = d.reasoning_content || d.reasoning;
       if (Array.isArray(d.tool_calls)) d.tool_calls.forEach(tc => {
@@ -56,11 +57,11 @@ function start(ctx) {
       const said = wanted.filter(Boolean).map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
       body.messages.push({ role: 'assistant', content: text || null, tool_calls: said, ...(provider.reasoningBack && thought ? { reasoning_content: thought } : {}) },
         ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: results[k] })));
-      wanted = []; thought = ''; stop = '';
+      wanted = []; thought = ''; stop = ''; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0;
     },
     paused: () => false,
     resume() {},
-    rewind() { wanted = []; thought = ''; thinking = null; stop = ''; },
+    rewind() { wanted = []; thought = ''; thinking = null; stop = ''; roundIn = roundOut = 0; },
   };
 }
 

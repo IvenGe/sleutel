@@ -313,7 +313,7 @@ test('the Download menu of a reply stays open, with the focus, when the chat is 
 });
 // The Download reply drawn anew is the button of the menu from then on, as a ⋯ in Settings is: the menu follows it, and
 // Esc gives the focus to it.
-test('the Download menu of a reply follows its button when the chat is drawn anew', { todo: 'needs the line for the merge in ui/message-parts.js (replies): an id for the Download reply button' }, async () => {
+test('the Download menu of a reply follows its button when the chat is drawn anew', async () => {
   const at = await downloadMenuDrawnAnew();
   assert.deepEqual(await offsetFrom(download), at, 'the menu stands where it stood next to Download reply');
   await page.keyboard.press('Escape');

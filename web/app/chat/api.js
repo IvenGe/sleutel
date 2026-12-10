@@ -57,3 +57,13 @@ export function explain(e, p) {
   if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
+// What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
+// 'model' (another model), 'local' (the local model and its address), or '' when Retry is all there is. It reads the
+// text a reply keeps, so replies saved before get their step as well, and what is stored stays as it was.
+export function errorKindOf(text) {
+  const t = String(text || '');
+  if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
+  if (/^This model is not available for your key\.|^This AI service is no longer set up/.test(t)) return 'model';
+  if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';
+  return '';
+}

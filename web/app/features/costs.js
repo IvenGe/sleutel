@@ -31,11 +31,18 @@ deepseek = 0.28 / 0.42`;
 if (!S.spend || typeof S.spend !== 'object' || !S.spend.days) S.spend = { days: {}, budget: 0 };
 // The price of a model: from the prices the person wrote if they did, else the price its service lists for it (OpenRouter),
 // else from the prices above. A model of a service the person added by its address costs nothing unless a line names it.
+// It comes as [in, out, how]; how says where it came from, for the line under the model in the table: 'free' (on this
+// computer), 'yours', 'listed', 'default' (also a line of the person's that the default prices have as well), 'none'
+// (an added AI without a line) or 'guess' (a model no line names).
 const fromTable = (table, model) => { for (const line of String(table).split('\n')) { const x = line.match(/^\s*([^#=]+?)\s*=\s*([\d.]+)\s*\/\s*([\d.]+)/); if (x && String(model || '').toLowerCase().includes(x[1].toLowerCase())) return [+x[2], +x[3]]; } return null; };
 function priceOf(prov, model) {
-  if (prov === 'local') return [0, 0];
-  const listed = ((S.models && S.models[prov]) || []).find(m => m && m.id === model && Array.isArray(m.price));
-  return (S.prices ? fromTable(S.prices, model) : null) || (listed && listed.price) || (S.prices ? null : fromTable(PRICE_DEFAULT, model)) || (PROVIDERS[prov] && PROVIDERS[prov].own ? [0, 0] : [2, 10]);
+  if (prov === 'local') return [0, 0, 'free'];
+  const listed = ((S.models && S.models[prov]) || []).find(m => m && m.id === model && Array.isArray(m.price)), dflt = fromTable(PRICE_DEFAULT, model);
+  const yours = S.prices ? fromTable(S.prices, model) : null;
+  if (yours) return [...yours, dflt && dflt[0] === yours[0] && dflt[1] === yours[1] ? 'default' : 'yours'];
+  if (listed) return [...listed.price, 'listed'];
+  if (dflt && !S.prices) return [...dflt, 'default'];
+  return PROVIDERS[prov] && PROVIDERS[prov].own ? [0, 0, 'none'] : [2, 10, 'guess'];
 }
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const costOf = (k, r) => { const c = k.indexOf('::'), [pi, po] = priceOf(k.slice(0, c), k.slice(c + 2)); return r.in / 1e6 * pi + r.out / 1e6 * po; };
@@ -58,6 +65,22 @@ const monthOf = (days, m) => Object.keys(days).filter(d => d.startsWith(m)).redu
 const daySpend = d => spendOn(S.spend.days, d) + spendOn(server.days, d);
 const monthSpend = (m = dayKey().slice(0, 7)) => monthOf(S.spend.days, m) + monthOf(server.days, m);
 const money = v => '$' + (v < 0.995 ? v.toFixed(v < 0.1 ? 3 : 2) : v < 100 ? v.toFixed(2) : Math.round(v));
+// The line under a model in the table: the service that ran it and the price this overview used for it.
+function priceLine(prov, model) {
+  const [pin, pout, how] = priceOf(prov, model), service = (PROVIDERS[prov] || {}).name || 'A removed service';
+  if (how === 'free') return 'On your computer · free';
+  if (how === 'none') return `${service} · no price set, add a line under Prices`;
+  const used = { yours: 'your price', listed: `${service}'s price`, default: 'default price', guess: 'a guess (add a line under Prices)' }[how];
+  return `${service} · $${pin.toFixed(2)} / $${pout.toFixed(2)} per million, ${used}`;
+}
+// The first cell of a row: the model by name, and under it the line above, so that the same model of two services reads
+// apart and the price that was used can be checked.
+function modelCell(k) {
+  const c = k.indexOf('::'), prov = k.slice(0, c), model = k.slice(c + 2), td = el('td'), name = el('div', 'cost-model'), via = el('div', 'cost-via');
+  name.textContent = modelName(prov, model); via.textContent = priceLine(prov, model);
+  td.append(name, via);
+  return td;
+}
 // Warns once a day while this month's costs are over the budget. Gives whether it warned.
 function checkBudget() {
   const d = dayKey();
@@ -106,12 +129,16 @@ function paintCosts(body) {
     const bars = el('div', 'bars'); days.forEach((d, k) => { const i = el('i'); i.style.height = (vals[k] / top * 100).toFixed(1) + '%'; i.title = `${d}: ${money(vals[k])}`; bars.appendChild(i); }); body.appendChild(bars);
     const rows = {}; [S.spend.days, server.days].forEach(days => Object.keys(days).filter(d => d.startsWith(m)).forEach(d => Object.entries(days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += r.in; x.out += r.out; x.n += r.n; })));
     const tb = el('table', 'pn-table'); tb.innerHTML = '<tr><th>Model, this month</th><th>Requests</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr>';
-    Object.entries(rows).sort((a, b) => costOf(b[0], b[1]) - costOf(a[0], a[1])).forEach(([k, r]) => { const c = k.indexOf('::'), tr = el('tr'); [modelName(k.slice(0, c), k.slice(c + 2)) + (k.startsWith('local::') ? ' (local)' : ''), r.n, r.in.toLocaleString(), r.out.toLocaleString(), money(costOf(k, r))].forEach(v => { const td = el('td'); td.textContent = v; tr.appendChild(td); }); tb.appendChild(tr); });
+    Object.entries(rows).sort((a, b) => costOf(b[0], b[1]) - costOf(a[0], a[1])).forEach(([k, r]) => {
+      const tr = el('tr'); tr.appendChild(modelCell(k));
+      [r.n, r.in.toLocaleString(), r.out.toLocaleString(), money(costOf(k, r))].forEach(v => { const td = el('td'); td.textContent = v; tr.appendChild(td); });
+      tb.appendChild(tr);
+    });
     if (!Object.keys(rows).length) { const tr = el('tr'), td = el('td'); td.colSpan = 5; td.textContent = 'Nothing used yet this month.'; tr.appendChild(td); tb.appendChild(tr); }
     body.appendChild(tb);
     const tasks = monthOf(server.days, m), site = Object.keys(server.siteDays).filter(d => d.startsWith(m)).flatMap(d => Object.entries(server.siteDays[d]));
     const runs = site.reduce((n, [, r]) => n + r.n, 0), siteCost = site.reduce((n, [k, r]) => n + costOf(k, r), 0);
-    const note = el('p', 'pn-note'); note.style.marginTop = '10px'; note.textContent = 'Counted on your devices, and on the server for scheduled tasks, from the tokens each service reports, with the prices below. These are estimates: your invoice from each service is what counts. Web searches, images and speech are not included.'
+    const note = el('p', 'pn-note'); note.style.marginTop = '10px'; note.textContent = 'Counted on your devices, and on the server for scheduled tasks, from the tokens each service reports, with the prices shown per model (change them under Prices). These are estimates: your invoice from each service is what counts. Web searches, images and speech are not included.'
       + (tasks > 0 ? ` Scheduled tasks cost ${money(tasks)} of this month.` : ''); body.appendChild(note);
     if (runs) { const p = el('p', 'pn-note'); p.textContent = `Scheduled tasks also asked a model ${runs} time${runs === 1 ? '' : 's'} this month with the API key of this Sleutel server, about ${money(siteCost)}. Whoever runs the server pays for that, so it is not in your costs or your budget.`; body.appendChild(p); }
     const foot = el('div', 'pn-foot');
@@ -119,7 +146,8 @@ function paintCosts(body) {
         fields: [{ id: 'budget', label: 'Budget per month in dollars', placeholder: '20', help: 'You get a warning when you pass it. Leave empty for no budget.' }],
         onSave: v => { const n = parseFloat(String(v.budget).replace(',', '.')); S.spend.budget = n > 0 ? n : 0; delete S.spend.warned; saveSettings(); setTimeout(openCosts); } })),
       pbtn('Prices', () => openEditor({ title: 'Prices per million tokens', saveLabel: 'Save prices', values: { prices: S.prices || PRICE_DEFAULT },
-        fields: [{ id: 'prices', label: 'One line per model name: name = input / output', type: 'textarea', help: 'Check the current prices on the pricing page of each service. The first matching line wins, so put specific names first.' }],
+        fields: [{ id: 'prices', label: 'One line per model name: name = input / output', type: 'textarea', help: 'Check the current prices on the pricing page of each service. The first matching line wins, so put specific names first. ' +
+          'Your lines win over the price a service lists (OpenRouter).' }],
         onSave: v => { S.prices = v.prices.trim() || ''; if (S.prices === PRICE_DEFAULT) delete S.prices; saveSettings(); setTimeout(openCosts); } })),
       pbtn('Reset', async () => {
         if (!(await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset'))) return;

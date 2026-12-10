@@ -198,7 +198,7 @@ test('the model menu and Effort open on the current choice', async () => {
     await pick('Effort');
     const effort = await page.textContent('#effortName');
     assert.equal(await focused(), effort);
-    const higher = (await labels()).find(l => l !== effort);
+    const higher = (await labels()).find(l => l !== effort && l !== 'Back');            // the submenu starts with Back, to the model menu
     await pick(higher);
     await page.click('#modelBtn'); await pick('Effort');
     assert.equal(await focused(), higher);

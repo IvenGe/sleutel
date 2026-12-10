@@ -339,7 +339,7 @@ test('a chat whose first reply failed gets its name after the first reply that w
   await say('say: Answer for Papayas'); await titled('Papayas at last');
 });
 
-test('a name given by hand while the model was still thinking of one is kept', { todo: 'the name from the model comes later and takes its place' }, async () => {
+test('a name given by hand while the model was still thinking of one is kept', async () => {
   const first = 'say: Answer for Peaches', name = await holdName();
   try {
     await say(first); await ended();
@@ -349,7 +349,7 @@ test('a name given by hand while the model was still thinking of one is kept', {
   assert.equal(await top(), 'My peaches');
 });
 
-test('a name that comes with a second line loses its quotes and its full stop as well', { todo: 'they are taken off the end of the whole answer, not off its first line' }, async () => {
+test('a name that comes with a second line loses its quotes and its full stop as well', async () => {
   const first = 'say: Hello, name me in two lines';
   called[first] = '"Garden plans."\nThis name is about a garden.';
   await say(first); await seen(ui, 'a name from the model', f => document.getElementById('topTitle').textContent !== f, first);
@@ -435,7 +435,7 @@ test('a chat that is deleted while its reply is being written does not come back
   assert.ok(!s.chats.some(c => /Icebergs/.test(c.title)));
 });
 
-test('after a chat was deleted while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
+test('after a chat was deleted while its reply was being written, the send button sends again', async () => {
   const first = 'slow: Answer for Kelp ' + words(40);
   await say(first);
   await seen(ui, 'the first words of the reply', () => /Answer for Kelp/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
@@ -858,12 +858,12 @@ test('a branch of a private chat is private as well', async () => {
   assert.ok(!(await listed()).some(n => /Whisper/.test(n)));
 });
 
-test('the tab of the browser does not show the name of a private chat', { todo: 'the name the model gives ends up in the title of the tab' }, async () => {
+test('the tab of the browser does not show the name of a private chat', async () => {
   await ui.page.click('#privBtn'); await say('say: Answer for Secret'); await titled('Secret');
   assert.equal(await ui.page.title(), 'Private chat – Sleutel');
 });
 
-test('after a private chat was left while its reply was being written, the send button sends again', { todo: 'the button stays a stop button that does nothing, until something is typed' }, async () => {
+test('after a private chat was left while its reply was being written, the send button sends again', async () => {
   await ui.page.click('#privBtn'); await say('slow: Answer for Murmur ' + words(40));
   await seen(ui, 'the first words of the reply', () => /Answer for Murmur/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
   await ui.page.click('#newChat');
@@ -1174,7 +1174,7 @@ test('while a reply is being written, its conversation cannot be edited or branc
   await seen(ui, 'the reply to stop', () => document.getElementById('send').getAttribute('aria-label') === 'Send message');
 });
 
-test('a branch is still called a branch after the conversation went on in it', { todo: 'the model names it after its first reply, and it ends up with the name of the chat it came from' }, async () => {
+test('a branch is still called a branch after the conversation went on in it', async () => {
   await chat('Roots'); await copy();
   await ask('say: Going on in the branch'); await ask('say: And on');
   assert.equal(await top(), 'Branch of Roots');

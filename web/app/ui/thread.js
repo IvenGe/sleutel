@@ -24,7 +24,7 @@ titleBtn.addEventListener('click', () => { const c = current(); if (c && !c.priv
 export function paintTop() {
   const c = current(), pr = c && projectById(c.projectId), had = document.activeElement === titleBtn;
   $('topTitle').textContent = c ? (pr ? pr.name + ' / ' : '') + c.title : '';
-  document.title = c ? `${c.title} – Sleutel` : 'Sleutel';
+  document.title = !c ? 'Sleutel' : c.private ? 'Private chat – Sleutel' : `${c.title} – Sleutel`;
   titleBtn.disabled = !c || !!c.private;
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }

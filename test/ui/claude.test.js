@@ -152,7 +152,8 @@ test('a server with neither road: Claude needs a key like every other service, a
   await closeSettings(ui);
   assert.deepEqual(seen.filter(s => !s.startsWith('GET ')), [], 'no message went to a road that is not there');
   assert.deepEqual(app.model.requests, []);
-  // With a key of another service, that service is chosen, not Claude; the model menu offers to add an Anthropic key.
+  // With a key of another service, that service is chosen, not Claude. The model menu lists its models by name, and
+  // offers an Anthropic key in its group 'Add a service' at the end.
   await settings(ui);
   await keyField(ui, 'OpenAI').fill('sk-test-openai');
   await keyField(ui, 'OpenAI').press('Enter');                      // Enter checks the key, then saves it
@@ -161,7 +162,9 @@ test('a server with neither road: Claude needs a key like every other service, a
   await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'OpenAI key saved');
   await ui.page.click('#modelBtn');
-  assert.match(await ui.page.evaluate(() => document.body.innerText), /Add an Anthropic key/);
+  const menu = await ui.page.evaluate(() => document.querySelector('.menu').innerText);
+  assert.match(menu, /\nOpenAI\ngpt-6-sol\ngpt-6-luna\nAdd a service\nAdd an Anthropic key\nAdd a DeepSeek key\nMore AI services…\n/);
+  assert.doesNotMatch(menu, /\nAnthropic\n/, 'no heading for a service that cannot answer');
   await ui.page.keyboard.press('Escape');
   await reload(ui);
   assert.equal(await ui.sl(() => window.__sl.S.provider), 'openai', 'and it stays chosen when the page loads again');

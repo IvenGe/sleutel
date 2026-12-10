@@ -41,13 +41,16 @@ async function menuOf(name) {
   return lines;
 }
 const question = async () => { await page.waitForSelector('#confirm[open]'); return [await page.locator('#cfTitle').innerText(), await page.locator('#cfText').innerText()]; };
-// The text of the model menu, as it reads.
+// The text of the model menu, as it reads: models by name, and the services that can be added in a group at the end.
 async function modelMenu(p = page) {
   await p.click('#modelBtn'); await p.waitForSelector('.menu');
   const text = await p.evaluate(() => [...document.querySelectorAll('.menu')].pop().innerText);
   await p.keyboard.press('Escape');
   return text;
 }
+// The part of that text with the services that are ready and their models, before the group 'Add a service'.
+const readyPart = text => text.split(/\nAdd a service\n/)[0];
+const ADD_GROUP = /\nAdd a service\nAdd an OpenAI key\nAdd a DeepSeek key\nMore AI services…\nGemini \(free key\), OpenRouter, or any AI by its address\nConnect a local model\n/;
 
 test('Add a service: Gemini and OpenRouter rows with a key field, and the menu names neither before it is added', async () => {
   await openModels();
@@ -61,7 +64,10 @@ test('Add a service: Gemini and OpenRouter rows with a key field, and the menu n
   assert.deepEqual([await card('gemini').locator('button').allInnerTexts(), await card('openrouter').locator('button').allInnerTexts()], [['Add'], ['Add']]);
   assert.deepEqual(await page.$$eval('#setMine [data-svc]', r => r.map(x => x.dataset.svc)), ['anthropic'], 'Your AI services: Claude, which this site includes');
   await closeSettings();
-  assert.doesNotMatch(await modelMenu(), /Gemini|OpenRouter|Kimi/);
+  // Before they are added, the menu offers them only in its group 'Add a service', through More AI services…
+  const menu = await modelMenu();
+  assert.doesNotMatch(readyPart(menu), /Gemini|OpenRouter|Kimi/);
+  assert.match(menu, ADD_GROUP);
 });
 
 test('Gemini: a key Google refuses says so; a good key adds its chat models, newest first, and a message goes to Gemini', async () => {
@@ -99,6 +105,8 @@ test('Gemini: a key Google refuses says so; a good key adds its chat models, new
   await page.keyboard.press('Escape');
   assert.match(menu, /Gemini\s+Gemini 4 Hydrogen[\s\S]*Gemini 3\.8 Flash[\s\S]*Gemini 3\.5 Flash Lite[\s\S]*Show 2 older and dated models/);
   assert.doesNotMatch(menu, /Gemini 3\.6 Flash|preview|embedding|gemma|image/i);
+  // The models by name only: their ids are not lines of the menu.
+  assert.doesNotMatch(menu, /gemini-4-hydrogen|gemini-3\.8-flash|claude-haiku-5-5/);
 
   await ui.use('gemini', 'gemini-3.8-flash');
   await page.click('#newChat');
@@ -144,8 +152,13 @@ test('OpenRouter: it checks the key itself; Kimi K3.1 Pro comes with its name an
   await ui.use('openrouter', 'moonshotai/kimi-k3.1-pro');
   await page.click('#newChat');
   app.model.script(q => q.said === 'say: Hello from Kimi.' ? { text: 'Hello from Kimi.', usage: { in: 1e6, out: 1e6 } } : undefined);      // a million tokens each way, to see the price
+  // The model does not name this chat: the name would be asked of Kimi too, and counted with this reply in the costs.
+  const named = await S(() => { const was = window.__sl.S.autoTitle; window.__sl.S.autoTitle = false; window.__sl.saveSettings(); return was; });
   await ui.say('say: Hello from Kimi.');
-  try { assert.match(await ui.reply(/Hello from Kimi/), /Hello from Kimi\./); } finally { app.model.script(null); }
+  try { assert.match(await ui.reply(/Hello from Kimi/), /Hello from Kimi\./); } finally {
+    app.model.script(null);
+    await S(was => { window.__sl.S.autoTitle = was; window.__sl.saveSettings(); }, named);
+  }
   const r = sent();
   assert.equal(r.provider, 'openrouter'); assert.equal(r.body.model, 'moonshotai/kimi-k3.1-pro');
   assert.equal(r.path, '/openrouter/api/v1/chat/completions'); assert.equal(r.headers.authorization, 'Bearer sk-or-test');
@@ -161,8 +174,10 @@ test('OpenRouter: it checks the key itself; Kimi K3.1 Pro comes with its name an
 test('what a reply of OpenRouter costs is counted with the price its list gives: 0.253 + 8.8 dollars for a million tokens each way', async () => {
   await openModels(); await page.click('#tab-usage');
   await page.waitForSelector('#setUsage .pn-table');
-  const row = await page.$$eval('#setUsage .pn-table tr', rows => rows.map(r => [...r.children].map(c => c.textContent)).find(c => c[0] === 'Kimi K3.1 Pro'));
-  assert.deepEqual(row, ['Kimi K3.1 Pro', '1', (1e6).toLocaleString(), (1e6).toLocaleString(), '$9.05']);
+  // The row is found by its first line, the model; its second line says which service ran it and which price was used.
+  const row = await page.$$eval('#setUsage .pn-table tr', rows => rows.map(r => [...r.children].map((c, i) => i ? c.textContent
+    : [(c.querySelector('.cost-model') || {}).textContent, (c.querySelector('.cost-via') || {}).textContent])).find(c => c[0][0] === 'Kimi K3.1 Pro'));
+  assert.deepEqual(row, [['Kimi K3.1 Pro', "OpenRouter · $0.25 / $8.80 per million, OpenRouter's price"], '1', (1e6).toLocaleString(), (1e6).toLocaleString(), '$9.05']);
   await closeSettings();
 });
 
@@ -296,7 +311,7 @@ test('removing Gemini through Options for Gemini takes its key and models away, 
   assert.deepEqual([await field('Gemini API key').inputValue(), await card('gemini').locator('button').allInnerTexts()], ['', ['Add']]);
   assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label')), 'Options for OpenRouter', 'the focus goes to the row that took its place');
   await closeSettings();
-  assert.doesNotMatch(await modelMenu(), /Gemini/);
+  assert.doesNotMatch(readyPart(await modelMenu()), /Gemini/);
 });
 
 test('OpenRouter can be removed after its last model is taken out', async () => {
@@ -324,7 +339,7 @@ test('OpenRouter can be removed after its last model is taken out', async () => 
   assert.deepEqual(await S(() => [window.__sl.S.keys.openrouter, window.__sl.S.models.openrouter]), [undefined, undefined]);
   assert.deepEqual(await card('openrouter').locator('button').allInnerTexts(), ['Add']);
   await closeSettings();
-  assert.doesNotMatch(await modelMenu(), /OpenRouter|DeepSeek V4 Pro/);
+  assert.doesNotMatch(readyPart(await modelMenu()), /OpenRouter|DeepSeek V4 Pro/);
 });
 
 test('Your AI services lists every ready service with its state, and each one can be removed from its menu', async () => {

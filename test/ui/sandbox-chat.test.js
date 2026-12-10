@@ -360,7 +360,7 @@ test('the line under a reply of Claude counts both rounds of the tool loop', { s
   assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
   assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
 });
-test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip, todo: 'only the last round is counted for these services, in the line and in the costs' }, () => {
+test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip }, () => {
   for (const f of FORMATS.slice(0, 4)) assert.match(usage[f.name], /20 tokens in, 10 out/, f.name);
 });
 

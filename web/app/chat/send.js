@@ -6,8 +6,9 @@ import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
+import { writeChatsLocal } from '../core/local.js';
 import { toast } from '../ui/toast.js';
-import { stepsEl } from '../ui/steps.js';
+import { stepsEl, updateSteps } from '../ui/steps.js';
 import { modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
@@ -19,7 +20,7 @@ import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
-import { autosize } from '../ui/composer.js';
+import { autosize, syncSend } from '../ui/composer.js';
 import { MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readAll, readForNames, unmaskText } from '../features/mask.js';
 import { agentTexts, runCouncil } from '../features/council.js';
 import { makePlan, planNote, planWords } from '../features/plan.js';
@@ -34,12 +35,20 @@ import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
 import { RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
+// What a message without a model says: where the models of that service come from, and where its connection is checked.
+const noModelText = p => PROVIDERS[p] && !PROVIDERS[p].onDevice
+  ? `No model found for ${PROVIDERS[p].name}. Check its connection in Settings › Models & keys.`
+  : 'No model found on your local server. Load one there, then check the connection in Settings › Models & keys.';
+// What there is of a reply is kept in this browser while it is written, so that a page that is closed or loaded again
+// halfway still has the question, the files that went with it and the reply so far, which then says it was
+// interrupted. Under the privacy mask the reply holds placeholders until it ends: then only the question is kept.
+const keepSoFar = chat => { if (!chat.maskMap && app.chats.includes(chat)) writeChatsLocal(); };
 export async function submit() {
   if (app.streaming) { app.streaming.controller.abort(); return; }
   const input = $('input'), text = input.value.trim();
   if (!text && !app.pendingFiles.length) return;
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
-  if (!S.model) { toast('No model found on your local server. Load one there, then check the connection in Settings.'); return; }
+  if (!S.model) { toast(noModelText(S.provider)); return; }
   let chat = current();
   if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
   const content = app.pendingFiles.map(f => f.block);
@@ -48,6 +57,7 @@ export async function submit() {
   // the privacy mask.
   const said = text && input.dataset.dictated; delete input.dataset.dictated;
   chat.messages.push({ role: 'user', content, ...(said ? { dictated: said } : {}) });
+  saveChats();
   input.value = ''; autosize(); app.pendingFiles = [];
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
@@ -59,9 +69,11 @@ export async function retry(chat, opts) {
   if (keep) {                                                                       // the new reply becomes version n+1 of this answer
     const u0 = chat.messages[chat.messages.length - 1];
     if (u0 && u0.planStep && chat.plan) opts = { ...(opts || {}), planNote: planNote(chat.plan, u0.planStep - 1) };
-    await runAssistant(chat, opts);
-    const nm = chat.messages[at];
-    if (nm && nm.role === 'assistant') { keep.push([stripV(nm)]); chat.messages[at] = { ...stripV(nm), versions: keep, vi: keep.length - 1 }; saveChats(); renderAll(); }
+    // It is a version from the start, so that what is saved while it is written still holds the answers before it.
+    const run = runAssistant(chat, opts), nm = chat.messages[at];
+    nm.versions = [...keep, [stripV(nm)]]; nm.vi = keep.length; keepSoFar(chat);
+    await run;
+    nm.versions[nm.vi] = [stripV(nm)]; saveChats(); renderAll();
     return;
   }
   const u = chat.messages[chat.messages.length - 1];
@@ -71,8 +83,8 @@ export async function retry(chat, opts) {
 export async function runAssistant(chat, opts = {}) {
   let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3;
   const history = chat.messages.slice();
-  const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, steps: [], sources: [] };
-  chat.messages.push(msg); chat.updatedAt = Date.now();
+  const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, unfinished: true, steps: [], sources: [] };
+  chat.messages.push(msg); chat.updatedAt = Date.now(); keepSoFar(chat);
   const controller = new AbortController();
   app.streaming = { controller, chatId: chat.id };
   // The thread is busy while the reply is written, so that a screen reader reads the finished reply once. Sending
@@ -86,7 +98,7 @@ export async function runAssistant(chat, opts = {}) {
     if (app.currentId !== chat.id) return;
     const node = $('thread').lastElementChild; if (!node || !node._prose) return;
     const stick = nearBottom();
-    const fresh = stepsEl(msg, true); node._steps.replaceWith(fresh); node._steps = fresh;
+    node._steps = updateSteps(node._steps, stepsEl(msg, true));
     const shown = answerOf(msg);
     if (shown) {
       renderProse(node._prose, unmaskText(chat, shown), false);
@@ -98,6 +110,7 @@ export async function runAssistant(chat, opts = {}) {
   const queue = () => { if (!raf) raf = requestAnimationFrame(paint); };
   const step = st => { msg.steps.push(st); queue(); return st; };
   const addSource = c => { if (c && /^https?:/i.test(c.url || '') && !msg.sources.some(x => x.url === c.url)) msg.sources.push({ url: c.url, title: c.title || c.url }); };
+  const keeper = setInterval(() => keepSoFar(chat), 10000);
 
   try {
     await readLinks(chat, history, step, queue, controller.signal);
@@ -138,7 +151,7 @@ export async function runAssistant(chat, opts = {}) {
       st.done = true; queue();
     }
     const web = toolsOk(prov) && (S.webSearch || S.research || routeWeb), conns = toolsOk(prov) ? S.connectors.filter(c => c.on && c.url) : [];
-    if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Claude and OpenAI models. This reply is written without them.');
+    if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Anthropic and OpenAI models. This reply is written without them.');
     // Privacy mask: find names with the local model, then replace private values before anything leaves this device.
     if (maskOn(chat, prov)) {
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
@@ -211,8 +224,9 @@ export async function runAssistant(chat, opts = {}) {
     let drops = 0, toolRounds = 0;
     for (let round = 0; ; round++) {
       const textBefore = msg.content[0].text, stepsBefore = msg.steps.length, t0 = Date.now();
+      let started = false;                                  // whether this request reached the service at all
       try {
-        const res = await open();
+        const res = await open(); started = true;
         if (round === 0) {
           if (S.effortOk[okKey] !== vi) { S.effortOk[okKey] = vi; saveSettings(); }
           msg.effort = tries[vi].effort;
@@ -223,6 +237,9 @@ export async function runAssistant(chat, opts = {}) {
         const dropped = e.name !== 'AbortError' && !e.status && !controller.signal.aborted && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || ''));
         if (!dropped) throw e;
         const secs = Math.round((Date.now() - t0) / 1000);
+        // A request that did not reach the service goes once more. When that one does not either, the service cannot
+        // be reached, and explain() says that instead of a connection that broke off.
+        if (!started && drops >= 1) throw e;
         if (drops >= 2) { e.dropped = secs; throw e; }
         drops++; msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind();
         step({ t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3`, done: true });
@@ -239,6 +256,7 @@ export async function runAssistant(chat, opts = {}) {
         wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
         delete msg.stopReason;
         if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
+        keepSoFar(chat);
         if (limit && toolRounds > SANDBOX_MAX_ROUNDS + 1) break;
         continue;
       }
@@ -249,10 +267,11 @@ export async function runAssistant(chat, opts = {}) {
   } catch (e) {
     if (e.name === 'AbortError') msg.stopped = true; else msg.error = explain(e, prov);
   } finally {
+    clearInterval(keeper);
     if (raf) cancelAnimationFrame(raf);
     $('thread').setAttribute('aria-busy', 'false');
     if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }
-    delete msg.pending; app.streaming = null; chat.updatedAt = Date.now();
+    delete msg.pending; delete msg.unfinished; app.streaming = null; chat.updatedAt = Date.now();
     // What else went out on the way (passages of project files, what a command printed, what an agent said) may have
     // been left unread too: then the reply is read for names after all.
     if (msg.masked && !readAll(controller.signal)) msg.masked = false;
@@ -263,7 +282,9 @@ export async function runAssistant(chat, opts = {}) {
     if (msg.usage) addSpend(msg.provider || prov, msg.model || model, msg.usage);
     saveChats();
     const stick = nearBottom();
-    if (app.chats.includes(chat)) { renderAll(); if (stick) toBottom(); }
+    // A chat that was deleted or left (a private one) while its reply was written is not drawn again: the send button
+    // is set back on its own.
+    if (app.chats.includes(chat)) { renderAll(); if (stick) toBottom(); } else syncSend();
   }
   if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
@@ -271,7 +292,10 @@ export async function runAssistant(chat, opts = {}) {
 }
 async function nameChat(chat) {
   chat.titled = true;
-  if (!S.autoTitle) { saveChats(); return; }
+  // A branch keeps its name, which says where it came from: the model would name it after the first message, as the
+  // chat it came from was named.
+  if (!S.autoTitle || chat.branchOf) { saveChats(); return; }
+  const was = chat.title;
   try {
     const last = chat.messages[chat.messages.length - 1], p = last.provider || S.provider, P = PROVIDERS[p];
     if (!ready(p)) return;
@@ -280,8 +304,16 @@ async function nameChat(chat) {
     const reply = (maskOn(chat, p) ? maskText(chat, answerOf(last)) : answerOf(last)).slice(0, 600);
     const sys = 'You name conversations. Reply with a title of 2 to 6 words in the same language as the user message. No quotes, no final punctuation, nothing else.';
     const question = `User message:\n${first}\n\nStart of the reply:\n${reply}\n\nTitle:`;
-    const { text } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true });
-    const t = text.trim().replace(/^["'“”]+|["'“”.]+$/g, '').split('\n')[0].slice(0, 70);
-    if (t && app.chats.includes(chat)) { chat.title = unmaskText(chat, t); saveChats(); renderList(); paintTop(); }
+    const { text, usage } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true });
+    if (usage) addSpend(p, small, usage);                    // the name is a request of its own, and costs as one
+    // The first line of the answer, without the quotes and the full stop around it.
+    const t = text.trim().split('\n')[0].trim().replace(/^["'“”]+|["'“”.]+$/g, '').slice(0, 70);
+    // A name given by hand while the model was thinking of one is kept.
+    if (t && app.chats.includes(chat) && chat.title === was) {
+      chat.title = unmaskText(chat, t); saveChats(); renderList();
+      // The bar above the conversation shows the name when this chat is the one on screen; another chat may be open by
+      // now, a private one too.
+      if (app.currentId === chat.id) paintTop();
+    }
   } catch {} finally { saveChats(); }
 }

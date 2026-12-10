@@ -1111,6 +1111,21 @@ body:has(.vis.is-max) .toast{z-index:61}
 }
 
 /* ==== replies ==== */
+/* An error note with the step it asks for: the text, and its button beside it, or under it where the column is narrow. */
+.msg-error-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:4px;padding:10px 14px;border-radius:12px;background:var(--danger-soft)}
+.msg-error-box > .msg-error{flex:1 1 240px;margin:0;padding:0;border-radius:0;background:none}
+.msg-error-box > .btn{flex:none}
+/* Usage & costs: under the model, the service that ran it and the price that was used. The first column holds names,
+   whose figures need no columns of their own: with even widths a name such as 3.8 Flash reads as "3 . 8". */
+.pn-table td:first-child,.pn-table th:first-child{font-variant-numeric:normal}
+.pn-table .cost-via{margin-top:1px;font-size:12px;color:var(--muted)}
+/* On a phone five columns leave the name a word wide: there it takes the width of its row, with the four counts under it. */
+@media (max-width:560px){
+  #setUsage .pn-table,#setUsage .pn-table tbody{display:block}
+  #setUsage .pn-table tr{display:grid;grid-template-columns:.8fr 1.2fr 1.2fr 1fr;border-bottom:1px solid var(--line)}
+  #setUsage .pn-table td,#setUsage .pn-table th{border-bottom:0}
+  #setUsage .pn-table td:first-child,#setUsage .pn-table th:first-child{grid-column:1/-1;padding-bottom:2px}
+}
 
 
 /* ==== topbar-canvas ==== */

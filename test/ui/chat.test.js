@@ -3,10 +3,14 @@
 // the page is loaded again.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app, ui;
-before(async () => { app = await stack(); ui = await open(app); });
+before(async () => {
+  app = await stack(); ui = await open(app);
+  // Nothing on this computer is asked: a local model at localhost is a server that is not there.
+  await ui.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+});
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 test('a message gets its answer, as formatted text', async () => {
@@ -41,6 +45,12 @@ test('an error from the service is shown in plain words', async () => {
   await ui.say('fail: 400 This model does not take that setting.');
   await ui.reply();
   assert.match(await ui.page.locator('.msg-error').last().innerText(), /This model does not take that setting/);
+  // An error the person can do something about has a button for that next to it.
+  await ui.say('fail: 401 invalid x-api-key');
+  await ui.reply();
+  const box = ui.page.locator('.msg-error-box').last();
+  assert.equal(await box.locator('.msg-error').innerText(), 'The Anthropic key was rejected. Check the key in Settings.');
+  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Check the key']);
 });
 
 test('the conversation is still there after the page is loaded again', async () => {
@@ -48,7 +58,54 @@ test('the conversation is still there after the page is loaded again', async () 
   await ui.page.locator('#chatList .chat-item').first().click();
   await ui.page.waitForSelector('.msg-assistant');
   assert.match(await ui.page.locator('#thread').innerText(), /Hello there, this is code\./);
-  assert.equal(await ui.page.locator('.msg-user').count(), 4);
+  assert.equal(await ui.page.locator('.msg-user').count(), 5);
+});
+
+// What there is of a reply is kept while it is written: a page loaded again halfway still has the question with its
+// file, and the reply says it was interrupted. Here the reply never comes at all.
+async function holdReplies() {
+  let go; const wait = new Promise(r => { go = r; });
+  const held = async route => { if (/"stream":true/.test(route.request().postData() || '')) await wait; await route.continue().catch(() => {}); };
+  await ui.page.route('**/anthropic/v1/messages', held);
+  return async () => { go(); await ui.page.unroute('**/anthropic/v1/messages', held).catch(() => {}); };
+}
+const lastChat = async () => { await ui.page.locator('#chatList .chat-item').first().click(); await ui.page.waitForSelector('.msg-assistant'); };
+
+test('a page loaded again while a reply was being written keeps the question with its file, and the reply says it was interrupted', async () => {
+  const release = await holdReplies();
+  try {
+    await ui.page.setInputFiles('#file', { name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('step one\n') });
+    await ui.page.locator('#chips .chip', { hasText: 'plan.txt' }).waitFor();
+    await ui.say('say: Read the plan');
+    await ui.page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Stop reply');
+    await ui.reload();
+  } finally { await release(); }
+  await lastChat();
+  const question = ui.page.locator('.msg-user').last();
+  assert.equal(await question.locator('.msg-files').innerText(), 'plan.txt');
+  assert.match(await question.innerText(), /say: Read the plan$/);
+  assert.equal(await ui.page.locator('.msg-assistant').last().locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Retry.');
+  assert.equal(await ui.page.locator('.msg-user').count(), 6);
+});
+
+test('a reply that is tried again keeps the answer before it as a version, also when the page is loaded again halfway', async () => {
+  await ui.say('say: The first answer');
+  await ui.reply(/The first answer/);
+  const release = await holdReplies();
+  try {
+    const reply = ui.page.locator('.msg-assistant').last();
+    await reply.hover(); await reply.getByRole('button', { name: 'Retry' }).click();
+    await ui.page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Stop reply');
+    await ui.sl(() => window.__sl.saveChats());                     // anything that saves while the reply is written
+    await ui.reload();
+  } finally { await release(); }
+  await lastChat();
+  const reply = ui.page.locator('.msg-assistant').last();
+  assert.equal(await reply.locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Retry.');
+  assert.equal(await reply.locator('.ver span').innerText(), '2/2');
+  await reply.hover(); await reply.getByRole('button', { name: 'Previous version' }).click();
+  await ui.page.waitForFunction(() => /The first answer/.test([...document.querySelectorAll('.msg-assistant')].pop().innerText));
+  assert.equal(await ui.page.locator('.msg-assistant').last().locator('.ver span').innerText(), '1/2');
 });
 
 test('a second device of the same person gets the conversation', async () => {
@@ -62,4 +119,121 @@ test('a second device of the same person gets the conversation', async () => {
   } finally { await other.close(); }
 });
 
-test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
+// The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
+// stays open. The press and the release are apart, as from a hand: several words come in between. A chat of its own,
+// short enough that the thread does not scroll under the pointer.
+test('a step opened while the reply is still being written stays open', async () => {
+  const words = Array.from({ length: 40 }, (_, i) => 'word' + i).join(' ');
+  app.model.script(q => q.said === 'Think first, then talk slowly' ? { think: 'First the question.\nThen the answer, word by word.', text: words, slow: true } : undefined);
+  await ui.page.click('#newChat');
+  try {
+    await ui.say('Think first, then talk slowly');
+    await ui.page.waitForFunction(() => /word2\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+    const row = ui.page.locator('.msg-assistant').last().locator('details.step').first();
+    assert.equal(await row.evaluate(d => d.open), false);
+    const at = await row.locator('summary').boundingBox();
+    await ui.page.mouse.move(at.x + 20, at.y + at.height / 2);
+    await ui.page.mouse.down(); await sleep(400); await ui.page.mouse.up();
+    assert.match(await ui.last(), /word[4-9]\b/, 'the reply went on while the row was pressed');
+    assert.equal(await row.evaluate(d => d.open), true, 'the row opened');
+    await sleep(400);
+    assert.equal(await row.evaluate(d => d.open), true, 'and stays open while the reply goes on');
+    assert.equal(await row.locator('.step-body').innerText(), 'First the question.\nThen the answer, word by word.');
+    await ui.reply(/word39/);
+    assert.equal(await ui.page.locator('.msg-assistant').last().locator('details.step').first().evaluate(d => d.open), true, 'and once the reply is done');
+  } finally {
+    app.model.script(null);
+    if (await ui.page.getAttribute('#send', 'aria-label') === 'Stop reply') { await ui.page.click('#send'); await ui.reply(); }
+  }
+});
+
+// The name of a chat is asked of the small model of the service, in a request of its own: that is paid for too.
+test('the request for the name of a new chat is counted in the costs', async () => {
+  await ui.page.click('#newChat');
+  await ui.use('openai', 'gpt-6-sol');
+  try {
+    await ui.say('say: Hello from OpenAI');
+    await ui.reply(/Hello from OpenAI/);
+    await ui.page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Test chat', null, { timeout: 15000 });
+    const day = await ui.sl(() => { const d = new Date(), S = window.__sl.S; return S.spend.days[`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`]; });
+    assert.deepEqual([day['openai::gpt-6-sol'], day['openai::gpt-6-luna']], [{ in: 10, out: 5, n: 1 }, { in: 10, out: 5, n: 1 }]);
+  } finally { await ui.use('anthropic', 'claude-haiku-5-5'); }
+});
+
+// A local model that is not there: the request is sent once more, and then the reply says what to check, at once,
+// instead of after three tries as for a connection that broke off.
+test('a local model that cannot be reached says so within about two seconds', async () => {
+  await ui.page.click('#newChat');
+  await ui.use('local', 'local-test-model');
+  try {
+    await ui.sl(() => { window.__sl.S.localUrl = 'http://localhost:9/v1'; window.__sl.saveSettings(); });
+    const t0 = Date.now();
+    await ui.say('say: Are you there?');
+    await ui.page.waitForFunction(() => !!document.querySelector('.msg-assistant .msg-error'), null, { timeout: 10000 });
+    const took = Date.now() - t0;
+    const box = ui.page.locator('.msg-error-box').last();
+    assert.match(await box.locator('.msg-error').innerText(), /^Could not connect to your local model at http:\/\/localhost:9\/v1\. Check that the server is running/);
+    assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Check the local model']);
+    const rows = ui.page.locator('.msg-assistant').last().locator('.step-row');
+    assert.deepEqual([await rows.locator('.step-label').allTextContents(), await rows.locator('.step-sub').allTextContents()], [['The connection dropped, trying again'], ['after 0 s, attempt 2 of 3']]);      // in the folded box
+    assert.ok(took < 3000, `it took ${took} ms`);
+  } finally { await ui.use('anthropic', 'claude-haiku-5-5'); }
+});
+
+// The name of a chat comes in a request of its own, after the first reply. Another chat can be open by the time it
+// comes, a private one as well: the tab of a private chat says just that, and never what was said in it.
+test('the tab of a private chat stays private when the name of another chat comes in meanwhile', async () => {
+  app.model.script(q => q.stream ? undefined : /^User message:\nsay: An ordinary question/.test(q.said) ? { text: 'Ordinary things' }
+    : /^User message:\nsay: My secret plan/.test(q.said) ? { text: 'Secret plans' } : undefined);
+  // Only the request that names the ordinary chat waits, until the private chat has its name as well.
+  let go; const wait = new Promise(r => { go = r; });
+  const held = async route => {
+    const b = route.request().postData() || '';
+    if (!/"stream":true/.test(b) && /An ordinary question/.test(b)) await wait;
+    await route.continue().catch(() => {});
+  };
+  await ui.page.route('**/anthropic/v1/messages', held);
+  try {
+    await ui.page.click('#newChat');
+    await ui.say('say: An ordinary question'); await ui.reply(/An ordinary question/);
+    await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+    await ui.say('say: My secret plan for Tuesday'); await ui.reply(/My secret plan for Tuesday/);
+    await ui.page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Secret plans', null, { timeout: 15000 });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel');
+    go();
+    await ui.page.locator('#chatList .chat-item', { hasText: 'Ordinary things' }).waitFor();
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'the tab does not show what was said in the private chat');
+    assert.equal(await ui.page.textContent('#topTitle'), 'Secret plans', 'the bar above the conversation still shows the private chat');
+  } finally {
+    go(); app.model.script(null); await ui.page.unroute('**/anthropic/v1/messages', held).catch(() => {});
+    await ui.page.click('#newChat');
+  }
+});
+
+// Whatever draws the conversation or the list again draws the title above it (paintTop of ui/thread.js), which is
+// also what the tab shows. Here the edit box of a question in a private chat is closed with Esc, and another chat is
+// renamed in the list while the private chat is open.
+test('the tab of a private chat stays private when its conversation or the list is drawn again', async () => {
+  app.model.script(q => !q.stream && /^User message:\nsay: Whisper this/.test(q.said) ? { text: 'Whispers' } : undefined);
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+  try {
+    await ui.say('say: Whisper this'); await ui.reply(/Whisper this/);
+    await ui.page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Whispers', null, { timeout: 15000 });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel');
+    const q = ui.page.locator('.msg-user').last();
+    await q.hover(); await q.getByRole('button', { name: 'Edit message' }).click();
+    await ui.page.locator('.edit-box textarea').waitFor();
+    await ui.page.keyboard.press('Escape');
+    await ui.page.locator('.edit-box').waitFor({ state: 'detached' });
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'after Esc in the edit box of its question');
+    const row = ui.page.locator('#chatList .chat-item').first();
+    await row.hover(); await row.locator('.chat-more').click(); await ui.page.waitForSelector('.menu');
+    await ui.page.locator('.menu button', { hasText: /^Rename/ }).click();
+    await ui.page.fill('.chat-rename', 'Renamed while private'); await ui.page.press('.chat-rename', 'Enter');
+    await ui.page.locator('#chatList .chat-item', { hasText: 'Renamed while private' }).waitFor();
+    assert.equal(await ui.page.title(), 'Private chat – Sleutel', 'after another chat was renamed in the list');
+    assert.equal(await ui.page.textContent('#topTitle'), 'Whispers');
+  } finally { app.model.script(null); await ui.page.click('#newChat'); }
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)), []); });
