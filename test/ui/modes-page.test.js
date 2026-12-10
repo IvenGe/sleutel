@@ -60,6 +60,11 @@ const rows = box => page.evaluate(id => [...document.getElementById(id).querySel
   return `${r.classList.contains('is-sub') ? '  ' : ''}${name} | ${desc} | ${ctl}${st && st.textContent ? ' | (status) ' + st.textContent : ''}`;
 }), box);
 const answer = (p = page) => p.locator('.msg-assistant').last();
+// The heights of the buttons under the answer of another model, in pixels.
+const heights = card => card.locator('.cmp-actions .btn').evaluateAll(l => l.map(b => Math.round(b.getBoundingClientRect().height)));
+// What a screen reader says after the name of a control: the texts that aria-describedby points at.
+const description = loc => loc.evaluate(e => (e.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  .map(id => document.getElementById(id).textContent).join(' | '));
 
 /* ---- the pretend models ---- */
 const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
@@ -159,6 +164,67 @@ test('a switch on Modes and the + menu line are the same setting', async () => {
   await closeAll();
 });
 
+// The local model server of the test lists one model; for a choice of the model that reads each question first it lists two.
+const TWO_LOCAL = { object: 'list', data: [{ id: 'local-test-model', object: 'model' }, { id: 'local-small-model', object: 'model' }] };
+test('the controls that are only in Settings: Choose, the local model that reads first, Edit and Connect', async () => {
+  await page.route(/\/local\/v1\/models$/, r => r.fulfill({ json: TWO_LOCAL }));
+  try {
+    await fresh({ local: true, set: { saveTokens: true } });
+    // Choose: the models the router may choose from are switches in a menu in the dialog, which stays open while they are switched
+    await settingsAt('saveAllowed');
+    assert.equal(await page.locator('#saveAllowed-d').innerText(), 'Claude Haiku 5.5, Claude Sonnet 5');
+    await page.click('#saveAllowed');
+    const haiku = page.locator('#settings .menu button', { hasText: /^Claude Haiku 5\.5/ });
+    assert.deepEqual([await haiku.getAttribute('role'), await haiku.getAttribute('aria-checked')], ['menuitemcheckbox', 'true']);
+    await haiku.click();
+    assert.equal(await foot(), 'Saved: Models the router may choose from');
+    assert.equal(await page.locator('#settings .menu').count(), 1);
+    assert.equal(await haiku.getAttribute('aria-checked'), 'false');
+    assert.equal(await page.evaluate(() => document.activeElement.closest('.menu button').textContent.startsWith('Claude Haiku 5.5')), true);
+    assert.equal(await page.locator('#saveAllowed-d').innerText(), 'Claude Sonnet 5');
+    assert.deepEqual(await S(() => window.__sl.S.allowed), ['anthropic::claude-sonnet-5']);
+    await page.keyboard.press('Escape');                                                // the menu closes, Settings stays
+    assert.equal(await page.locator('.menu').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'saveAllowed');
+    await page.click('#setUndo');
+    assert.equal(await page.locator('#saveAllowed-d').innerText(), 'Claude Haiku 5.5, Claude Sonnet 5');
+    // the local model that reads each question first: a choice of Settings and of the menu of Save tokens
+    assert.deepEqual(await page.locator('#saveRouter option').allInnerTexts(), ['local-test-model', 'local-small-model']);
+    await page.selectOption('#saveRouter', 'local-small-model');
+    assert.equal(await foot(), 'Saved: Local model that reads each question first');
+    assert.equal(await S(() => window.__sl.S.saveLocal), 'local-small-model');
+    await plus('Save tokens');
+    assert.equal(await lineOf('local-small-model').getAttribute('aria-checked'), 'true');
+    assert.equal(await lineOf('local-test-model').getAttribute('aria-checked'), 'false');
+    // Edit: the words to always hide, one per line; the row counts them
+    await settingsAt('maskWords');
+    assert.equal(await page.locator('#maskWords-d').innerText(), 'None yet');
+    await page.click('#maskWords');
+    await page.fill('#ed-words', 'Acme\n  Project Blue  \n\nZeta');
+    await page.click('#edSave');
+    assert.equal(await foot(), 'Saved: Words to always hide');
+    assert.equal(await page.locator('#maskWords-d').innerText(), '3 words');
+    assert.deepEqual(await S(() => window.__sl.S.mask.words), ['Acme', 'Project Blue', 'Zeta']);
+    await plus('Privacy mask');
+    assert.equal(await lineOf('Words to always hide').locator('.menu-sub').innerText(), 'Acme, Project Blue, Zeta');
+    await closeAll();
+  } finally { await page.unroute(/\/local\/v1\/models$/); }
+  // Connect: without a local model, Save tokens and the reading for names lead to the field of its address
+  await fresh();
+  const toLocal = async id => {
+    await page.click('#' + id);
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'fLocal');
+    assert.equal(await page.locator('#fLocal').isVisible(), true, id);
+  };
+  await settingsAt('saveConnect');
+  await toLocal('saveConnect');
+  await settingsAt('maskOn');
+  assert.equal(await page.isDisabled('#maskConnect'), true);                         // while the mask is off
+  await page.check('#maskOn');
+  await toLocal('maskConnect');
+  await closeAll();
+});
+
 test('the pills of Compare and Work plan are greyed out, and say why, while they do nothing for the next message', async () => {
   await fresh();
   const set = v => S(v => {
@@ -178,12 +244,40 @@ test('the pills of Compare and Work plan are greyed out, and say why, while they
   await settingsAt('cmpWith1');
   assert.equal(await page.locator('#cmpIdle').innerText(), 'Paused while Privacy mask is on: only models of the same service or your local model are asked');
   await closeAll();
+  // a model is picked, but its service is not set up: that is what the pill, Settings and the menu say
+  await set({ compare: { models: ['openai::gpt-6-sol'] }, openai: false, mask: false });
+  const notSetUp = 'The model you picked cannot answer now: OpenAI is not set up in Settings';
+  assert.deepEqual(await pills(), ['(off) Compare — ' + notSetUp]);
+  await settingsAt('cmpWith1');
+  assert.equal(await page.locator('#cmpIdle').innerText(), notSetUp);
+  assert.equal(await page.locator('#cmpWith1 option:checked').innerText(), 'gpt-6-sol · not available now');
+  await plus('Compare models');
+  assert.equal((await menuLines())[0], '! ' + notSetUp);
+  await closeAll();
+  await set({ compare: { models: ['openai::gpt-6-sol', 'local::local-test-model'] } });
+  assert.deepEqual(await pills(), ['(off) Compare — The models you picked cannot answer now: OpenAI and your local model are not set up in Settings']);
   await set({ compare: { on: false, models: [] }, openai: false, mask: false, plan: true });
   assert.deepEqual(await pills(), ['Work plan — Your request is turned into a plan of steps that are done one by one']);
   await page.click('#privBtn');
   assert.deepEqual(await pills(), ['(off) Work plan — A private chat is answered without a work plan']);
   await page.click('#privBtn');
   assert.deepEqual(await pills(), ['Work plan — Your request is turned into a plan of steps that are done one by one']);
+});
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+test('the Compare pill says so when the model picked cannot read the picture in the chat', async () => {
+  await fresh({ set: { keys: { deepseek: 'sk-test-deepseek' } } });
+  await page.setInputFiles('#file', { name: 'photo.png', mimeType: 'image/png', buffer: PNG });
+  await page.locator('#chips .chip', { hasText: 'photo.png' }).waitFor();
+  await ui.say('What is on the photo?');
+  await ui.reply();
+  await S(() => {
+    const sl = window.__sl; Object.assign(sl.S.compare, { on: true, models: ['deepseek::deepseek-flash'] }); sl.saveSettings(); sl.renderModes();
+  });
+  assert.deepEqual(await pills(), ['(off) Compare — The model you picked cannot answer now: DeepSeek cannot read the pictures or PDFs in this chat']);
+  // in a chat without a picture it answers
+  await page.click('#newChat');
+  assert.deepEqual(await pills(), ['Compare — Other models answer too, side by side']);
 });
 
 test('Compare models without a model says what to do at the top of its menu', async () => {
@@ -222,6 +316,7 @@ test("Compare shows under the reply's buttons with its own Copy", async () => {
   const card = page.getByRole('group', { name: 'Claude Haiku 5.5' });
   assert.equal(await card.locator('.cmp-body').innerText(), 'Haiku says B.');
   assert.deepEqual(await card.getByRole('button').allInnerTexts(), ['Use this answer', 'Copy']);
+  assert.deepEqual(await heights(card), [30, 30]);                                       // with a mouse
   // its Copy copies its own answer, as written; the Copy of the reply copies the reply
   await S(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
   await card.getByRole('button', { name: 'Copy' }).click();
@@ -249,6 +344,8 @@ test('the work plan button reads Work plan 3/5 and is named Show the work plan',
   const btn = page.getByRole('button', { name: 'Show the work plan' });
   assert.equal(await btn.innerText(), 'Work plan 3/5');
   assert.equal(await page.locator('#planBtn').getAttribute('aria-label'), 'Show the work plan');
+  // a screen reader says the count too, as what describes the button
+  assert.equal(await description(btn), 'Work plan 3/5');
   await btn.click();
   assert.equal(await page.locator('#planPanel').isVisible(), true);
   assert.equal(await page.locator('#planBtn').isHidden(), true);
@@ -258,11 +355,17 @@ test('the work plan button reads Work plan 3/5 and is named Show the work plan',
   await page.locator('#planPanel .plan-actions button', { hasText: 'Stop plan' }).click();
 });
 
+// The phone: a page of its own with a touch screen, opened by the first test that needs it.
+async function onPhone() {
+  if (!phone) {
+    phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+    await phone.ctx.addInitScript(background); await phone.sl(background);
+    await phone.use('anthropic', 'claude-sonnet-5');
+  }
+  return phone.page;
+}
 test('on a phone the work plan is a fold that does not cover the chat', async () => {
-  phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
-  await phone.ctx.addInitScript(background); await phone.sl(background);
-  const p = phone.page;
-  await phone.use('anthropic', 'claude-sonnet-5');
+  const p = await onPhone();
   await phone.sl(() => { const s = window.__sl.S; s.planMode = true; s.planReview = true; s.autoTitle = false; window.__sl.saveSettings(); window.__sl.renderModes(); });
   await phone.sl(() => window.__sl.newChat());                                          // the button for it is in the sidebar, closed on a phone
   app.model.script(planner());
@@ -296,6 +399,18 @@ test('on a phone the work plan is a fold that does not cover the chat', async ()
   await p.waitForFunction(() => /5 of 5 done/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''), null, { timeout: 30000 });
   assert.equal(await fold.innerText(), 'Work plan · 5 of 5 done');
   await p.unroute(/\/(messages|chat\/completions|responses)$/);
+});
+
+test('on a phone the buttons under the answer of another model are as tall as a finger needs', async () => {
+  const p = await onPhone();
+  await phone.sl(() => { const s = window.__sl.S; s.planMode = false; s.autoTitle = false; s.compare = { on: true, models: ['anthropic::claude-haiku-5-5'] };
+    window.__sl.saveSettings(); window.__sl.renderModes(); window.__sl.newChat(); });
+  app.model.script(twice);
+  await phone.say('Which is better, A or B?');
+  await phone.reply(/Haiku says B\./);
+  const card = p.getByRole('group', { name: 'Claude Haiku 5.5' });
+  assert.deepEqual(await card.getByRole('button').allInnerTexts(), ['Use this answer', 'Copy']);
+  assert.deepEqual(await heights(card), [40, 40]);
 });
 
 test('the pages logged no errors', () => {

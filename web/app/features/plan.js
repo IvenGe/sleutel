@@ -108,13 +108,13 @@ export function settleStep(chatId) {
   return !why;
 }
 // Asks step i. When the chat ends with the question of this step already, unanswered or with a reply that did not finish
-// it (an earlier try), that question is asked again, so that no request holds two questions in a row: a reply that came
-// to nothing (an error, stopped, empty) goes, and one with text of its own (cut off, declined) or with versions stays
-// as an earlier version, as Retry keeps it. A question of the plan that came to nothing and is no longer asked (its
-// step was changed) goes too.
+// it (an earlier try), that question is asked again, so that no request holds two questions in a row: a reply without
+// a word of its own (it failed, or was stopped, before any text came) goes, and one with text (cut off, declined, or
+// stopped or failed halfway) or with versions stays as an earlier version, as Retry keeps it. A question of the plan
+// that came to nothing and is no longer asked (its step was changed) goes too.
 async function askStep(c, i) {
   const p = c.plan, st = p.steps[i], text = `Step ${i + 1} of ${p.steps.length}: ${st.title}${st.detail ? '\n' + st.detail : ''}`;
-  const at = stepAtEnd(c), r = at && at.reply, open = !!at && !!unfinished(r), gone = open && (!r || (!r.versions && (!!r.error || !!r.stopped || !answerOf(r).trim())));
+  const at = stepAtEnd(c), r = at && at.reply, open = !!at && !!unfinished(r), gone = open && (!r || (!r.versions && !answerOf(r).trim()));
   if (open && at.q.planStep === i + 1 && plainText(at.q) === text) {
     saveChats(); paintPlan();
     if (!gone) return retry(c);
@@ -185,7 +185,10 @@ export function paintPlan() {
   }
   const show = !!(p && !p.hidden);
   box.hidden = !show; btn.hidden = !(p && p.hidden); $('main').classList.toggle('has-plan', show);
-  if (p && p.hidden) { const d = p.steps.filter(s => s.status === 'done').length; btn.innerHTML = I.list + `<span>Work plan ${d}/${p.steps.length}</span>`; }
+  if (p && p.hidden) {
+    const d = p.steps.filter(s => s.status === 'done').length;
+    btn.innerHTML = I.list + `<span id="planBtnCount">Work plan ${d}/${p.steps.length}</span>`;
+  }
   if (!show) return;
   const had = document.activeElement, refold = box.contains(had) && had.classList.contains('plan-fold');
   box.textContent = '';
@@ -231,9 +234,9 @@ export function paintPlan() {
   if (refold) fold.focus();
 }
 // The button that shows how far a plan is while its panel is put away brings the panel back. Its name says what it does;
-// its text says how far the plan is.
+// its text says how far the plan is, and a screen reader reads that text too, as its description.
 export function wirePlanButton() {
-  const b = $('planBtn'); b.setAttribute('aria-label', 'Show the work plan');
+  const b = $('planBtn'); b.setAttribute('aria-label', 'Show the work plan'); b.setAttribute('aria-describedby', 'planBtnCount');
   b.addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } });
 }
 // The line of the + menu that opens the menu of Work plan.

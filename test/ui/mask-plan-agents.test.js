@@ -1015,6 +1015,35 @@ test('stopping the reply of a step pauses the plan with that step still to do, a
   assert.equal(await ui.sl(() => 'plan' in window.__sl.current()), false);
 });
 
+test('a step stopped after some of its text came keeps that text as an earlier version when Continue asks for it again', async () => {
+  await fresh({ set: { planMode: true } });
+  // the first answer to step 2 comes a word at a time, so that it can be stopped halfway
+  const slow = { text: 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.', slow: true };
+  let first = true;
+  app.model.script(planner(r => stepOf(r) === 2 && r.stream && first ? (first = false, slow) : null));
+  await ui.say('Write a book in three chapters.');
+  await ui.page.waitForFunction(() => /gamma delta epsilon/.test(document.querySelector('#thread').innerText));
+  await ui.page.click('#send');
+  await planIs(/1 of 3 done · paused$/);
+  assert.equal(await panel().locator('.plan-why').innerText(), 'Step 2 was stopped. Continue asks for it again.');
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 2', 'step 3']);
+  // the step was asked once more, and what came before the stop is the first version of its reply
+  assert.equal(await ui.page.locator('.msg-user.is-step').count(), 3);
+  const theirs = await stored(c => c.plan && c.plan.state === 'done');
+  const reply = theirs.messages[theirs.messages.findIndex(m => m.planStep === 2) + 1];
+  const texts = reply.versions.map(v => textOf(v[0].content));
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /^Alpha beta gamma delta epsilon/);
+  assert.equal(texts[1], 'Result of step 2.');
+  assert.equal(reply.versions[0][0].stopped, true);
+  for (const r of sent('chat')) {
+    const roles = r.body.messages.map(m => m.role);
+    assert.ok(roles.every((x, i) => i === 0 || x !== roles[i - 1]), `step ${stepOf(r)}: ${roles.join(', ')}`);
+  }
+});
+
 test('a paused plan is kept: it is on the server, and still there when the page is loaded again', async () => {
   await fresh({ set: { planMode: true } });
   let broken = true;

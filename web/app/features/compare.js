@@ -26,10 +26,22 @@ const cmpKey = k => { const c = k.indexOf('::'); return { prov: k.slice(0, c), m
 // pill and the menu go by this one list.
 const usable = (prov, model, chat, masked = S.mask.on) => (S.compare.models || []).map(cmpKey).filter(x => ALL.includes(x.prov) && ready(x.prov)
   && !(x.prov === prov && x.model === model) && (!masked || x.prov === prov || x.prov === 'local') && canRead(x.prov, chat));
-// Why Compare models, switched on, asks no other model in chat: '' when it does.
-const idleWhy = chat => usable(S.provider, S.model, chat).length ? ''
-  : usable(S.provider, S.model, chat, false).length ? 'Paused while Privacy mask is on: only models of the same service or your local model are asked'
-    : 'Pick one or two models to compare with';
+// Why Compare models, switched on, asks no other model in chat: '' when it does. A model that is picked but cannot answer
+// says why: its service is not set up (no key, no local model), or it cannot read what the chat holds.
+const and = l => l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}` : l[0];
+function idleWhy(chat) {
+  if (usable(S.provider, S.model, chat).length) return '';
+  if (usable(S.provider, S.model, chat, false).length) return 'Paused while Privacy mask is on: only models of the same service or your local model are asked';
+  const picked = (S.compare.models || []).map(cmpKey).filter(x => !(x.prov === S.provider && x.model === S.model));
+  if (!picked.length) return 'Pick one or two models to compare with';
+  const names = l => [...new Set(l.map(x => PROVIDERS[x.prov].onDevice ? 'your local model' : PROVIDERS[x.prov].name))];
+  const off = names(picked.filter(x => ALL.includes(x.prov) && !ready(x.prov)));
+  const blind = names(picked.filter(x => ALL.includes(x.prov) && ready(x.prov) && !canRead(x.prov, chat)));
+  const why = [off.length ? `${and(off)} ${off.length > 1 ? 'are' : 'is'} not set up in Settings` : '',
+    picked.some(x => !ALL.includes(x.prov)) ? 'an AI service was removed from Settings' : '',
+    blind.length ? `${and(blind)} cannot read the pictures or PDFs in this chat` : ''].filter(Boolean);
+  return `The model${picked.length > 1 ? 's' : ''} you picked cannot answer now: ${why.join(', and ')}`;
+}
 
 // The answers being written on this page now, by the id of their card. A card that says it is being written and is not
 // among them was cut off: the page was loaded again, or another device wrote it.

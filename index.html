@@ -1047,11 +1047,12 @@ body:has(.vis.is-max) .toast{z-index:61}
 #setKeys .kbd-note{margin:12px 0 0}
 
 /* ==== modes ==== */
-/* Compare models: after the buttons of the reply, a quiet heading and a card per model, with buttons of its own. */
+/* Compare models: after the buttons of the reply, a quiet heading and a card per model, with buttons of its own: small
+   ones, which are as tall as a finger needs on a touch screen (--h-s). */
 .cmp{margin-top:12px}
 .cmp-head{font-size:12.5px;color:var(--muted);margin-bottom:8px}
 .cmp-actions{display:flex;flex-wrap:wrap;gap:6px}
-.cmp-actions .btn{height:30px;padding:0 10px;font-size:13px;font-weight:400}
+.cmp-actions .btn{height:var(--h-s);padding:0 10px;font-size:13px;font-weight:400}
 .cmp-actions .btn svg{flex:none}
 /* The work plan: why a plan paused, under its line. On a computer the panel stands at the right and the fold line is
    not needed; on a phone the panel is a line under the top bar that unfolds, and pushes the chat down instead of lying
