@@ -6,9 +6,13 @@
 //   node --test api/test/sync-v1.test.js
 //
 // Every test starts an API of its own on a data folder of its own (test/helpers/api-proc.js), signed in as one
-// person. Today's page is test/helpers/p0-model.mjs: the decisions of web/app/core/sync.js at ed2a796, copied, so
-// the API is driven the way the browsers out there drive it. The page of Release 1 is written here as the requests
-// it sends (p1() below); its rules come with step 2.
+// person. Today's page comes as two models, each the decisions of web/app/core/sync.js copied, so the API is driven
+// the way the browsers out there drive it: test/helpers/p0-model.mjs, the page of ed2a796 (it stands for tabs left
+// open since then, and for main's page, which decides the same but counts a readable chat pulled under a lock as
+// sent), and test/helpers/p0-today.mjs, the page of bae6b0b (solid: what a browser loads today; its unit test,
+// test/unit/p0-today.test.js, holds it to that page). Each test of today's page runs once with each model, the page
+// in its name ([page ed2a796], [page bae6b0b]); where the two decide differently, the test says what each does. The
+// page of Release 1 is written here as the requests it sends (p1() below); its rules come with step 2.
 //
 // How the file is laid out:
 //   1. Today's answers. They pass today. Step 1 of the specification changes each of them on purpose; the test
@@ -27,6 +31,8 @@
 // runs for main and for solid), 0 skipped, 0 fail, and node exits 0; no today test needed a change. Before, the
 // SYNC_OLD=closed todo left three requests running past its end, and node exited 1 with 0 fail. Without git, or
 // without the commits of old-server.js, the rollback tests are skipped.
+// Run on bae6b0b with both models of today's page, 10 December 2026: 72 tests, 30 pass, 42 todo, 0 skipped, 0 fail,
+// and node exits 0. Every todo fails for the reason its mark names. Without test/helpers/p0-today.mjs the 30 fail.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -38,12 +44,28 @@ const mock = require('../../test/mock/server');
 
 const MB = 1024 * 1024;
 const STEP1 = 'step 1 of the specification';
-let P0, tmp;      // P0: the model of today's page (an ES module, loaded before the tests)
+// The pages of today that the API of Release 1 must serve, each as a model of its core/sync.js (ES modules, loaded
+// before the tests): the page of ed2a796 (the base of the sync package; it stands for main's page and for tabs left
+// open since then), and the page of bae6b0b (solid, the page a browser loads today). Every test of today's page and
+// every Release 1 test of what it sends runs once with each: pages() below.
+const MODELS = [
+  { page: 'ed2a796', file: 'p0-model.mjs' },
+  { page: 'bae6b0b', file: 'p0-today.mjs' },
+];
+const PASS = 'correct horse battery';
+let P0, tmp;      // P0: the model of ed2a796, for the chats and seals of the tests that send their requests by hand
 
 before(async () => {
-  P0 = await import(pathToFileURL(path.join(__dirname, '..', '..', 'test', 'helpers', 'p0-model.mjs')).href);
+  for (const m of MODELS) m.M = await import(pathToFileURL(path.join(__dirname, '..', '..', 'test', 'helpers', m.file)).href);
+  P0 = MODELS[0].M;
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-sync-v1-'));
 });
+// One test for each model of today's page, its page in the name. name: a text, or a function of the model when the
+// pages differ. fn(t, M, m): M is the model's module, m.page the commit of its page.
+function pages(name, opts, fn) {
+  if (typeof opts === 'function') [opts, fn] = [{}, opts];
+  for (const m of MODELS) test(`${typeof name === 'function' ? name(m) : name} [page ${m.page}]`, opts, t => fn(t, m.M, m));
+}
 after(() => { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
 
 /* ---------------- an API, and the two pages that talk to it ---------------- */
@@ -72,16 +94,36 @@ const p1 = (api, tab = 'tab-1') => ({ tab,
 });
 // One chat put by a P1 tab on the base it gives (0: new). Gives its revision.
 const p1put = async (tab, c, base = 0) => { const r = await ok(tab.batch({ put: [c], base: { [c.id]: base } })); assert.ok(r.revs[c.id], 'stored: ' + JSON.stringify(r)); return r.revs[c.id]; };
-// Today's page on this API, in a browser that holds the data of this account already.
-const device = (api, more = {}) => new P0.P0Device({ url: api.url, account: EMAIL, ...more });
+// Today's page (model M) on this API, in a browser that holds the data of this account already.
+const device = (M, api, more = {}) => new M.P0Device({ url: api.url, account: EMAIL, ...more });
 const disk = api => folder.read(api.user);
 // The records of an account: what no proposal and no old page may change.
 const records = api => { const d = disk(api); return { chats: d.chats, live: d.index && d.index.chats, deleted: d.index && d.index.deleted, settings: d.settings, projects: d.projects }; };
 const texts = c => c.messages.map(m => m.content.map(b => b.text || '').join('')).join(' / ');
-// The localStorage of today's page that synced these chats (and its settings and projects as a new browser has them)
-// at cursor since; held: the chats its store still holds (default: the same).
-const storeOf = (synced, since, held = synced) => new P0.Store({ 'sleutel.account': EMAIL, [`sleutel.u.${EMAIL}.chats.v1`]: JSON.stringify(held),
-  [`sleutel.u.${EMAIL}.sync.v1`]: JSON.stringify({ since, sig: Object.fromEntries(synced.map(c => [c.id, P0.signature('', c)])), set: P0.signature('', P0.syncedSettings(P0.DEFAULT_SETTINGS())), proj: P0.signature('', []) }) });
+// The localStorage of today's page (model M) that synced these chats (and its settings and projects as a new browser
+// has them) at cursor since; held: the chats its store still holds (default: the same).
+const storeOf = (M, synced, since, held = synced) => new M.Store({ 'sleutel.account': EMAIL, [`sleutel.u.${EMAIL}.chats.v1`]: JSON.stringify(held),
+  [`sleutel.u.${EMAIL}.sync.v1`]: JSON.stringify({ since, sig: Object.fromEntries(synced.map(c => [c.id, M.signature('', c)])), set: M.signature('', M.syncedSettings(M.DEFAULT_SETTINGS())), proj: M.signature('', []) }) });
+// Today's page (model M) that synced these chats at cursor since under the lock of key, unlocked with PASS: its
+// settings with the lock, its vault with the chats, and notes that know each chat and the settings as sent.
+async function lockedPage(M, api, { key, lock }, synced, since) {
+  const vault = JSON.stringify(await M.seal({ chats: synced, projects: [], keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } }, key));
+  const store = new M.Store({ 'sleutel.account': EMAIL, [`sleutel.u.${EMAIL}.settings.v1`]: JSON.stringify({ ...M.DEFAULT_SETTINGS(), lock }), [`sleutel.u.${EMAIL}.vault.v1`]: vault });
+  const dev = device(M, api, { store });
+  await dev.unlock(PASS);
+  Object.assign(dev.meta, { since, sig: Object.fromEntries(synced.map(c => [c.id, dev.sigOf(c)])), set: dev.setSig(), proj: dev.projSig(), lockSeen: lock.salt });
+  dev.saveMeta();
+  return dev;
+}
+// A data folder of the version before whose account is locked (it was locked before the update): settings with the
+// lock and the vault, and these chats sealed. Gives the folder and the revision of its newest record.
+async function lockedFolder({ key, lock }, chats) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), rev = 1764000000000 + chats.length + 1;
+  folder.today(dir, { chats: await Promise.all(chats.map(async (c, i) => ({ rev: 1764000000001 + i, data: { id: c.id, updatedAt: c.updatedAt, enc: await P0.seal(c, key) } }))),
+    settings: { rev, data: { theme: 'dark', lock, vault: await P0.seal({ keys: {} }, key), keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } } } });
+  return { dir, rev };
+}
+const vaultOf = async (dev, M) => M.unseal(JSON.parse(dev.store.getItem(`sleutel.u.${EMAIL}.vault.v1`)), dev.vaultKey);
 
 // An upload whose body is held back: the API has the request line and the headers and waits for the body until
 // release() is called. continued: the API asked for the body (it read the headers and opened the account).
@@ -110,8 +152,8 @@ async function lockFor(pass, salt = P0.b64(crypto.getRandomValues(new Uint8Array
 /* 1. Today's answers, and what step 1 makes of each                                                        */
 /* ======================================================================================================== */
 
-test('today: an unlabelled pull gets every chat, tombstone, setting and project that changed after since', async t => {
-  const api = await apiFor(t), A = device(api), B = device(api);
+pages('today: an unlabelled pull gets every chat, tombstone, setting and project that changed after since', async (t, M) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api);
   await A.init();
   A.addChat(chat('chat-keep')); A.addChat(chat('chat-gone')); A.changeSettings(S => { S.theme = 'light'; }); A.changeProjects(p => p.push({ id: 'proj-1', name: 'Garden' }));
   await A.flush(); A.remove('chat-gone'); await A.flush();
@@ -122,14 +164,14 @@ test('today: an unlabelled pull gets every chat, tombstone, setting and project 
   assert.deepEqual(B.chats.map(c => c.id), ['chat-keep']); assert.equal(B.S.theme, 'light'); assert.deepEqual(B.projects, [{ id: 'proj-1', name: 'Garden' }]);
 });
 
-test('Release 1: an unlabelled pull gets "nothing new": no record, no tombstone, no settings and no projects (3.5)', { todo: STEP1 + ': today it gets every record' }, async t => {
+pages('Release 1: an unlabelled pull gets "nothing new": no record, no tombstone, no settings and no projects (3.5)', { todo: STEP1 + ': today it gets every record' }, async (t, M) => {
   const api = await apiFor(t), tab = p1(api);
   const r = await p1put(tab, chat('chat-p1-gone'));
   await ok(tab.batch({ del: ['chat-p1-gone'], base: { 'chat-p1-gone': r } }));
   await p1put(tab, chat('chat-p1-keep'));
   await ok(tab.settings({ base: 0, data: { theme: 'light' } })); await ok(tab.projects({ base: 0, data: [{ id: 'proj-1', name: 'Garden' }] }));
   for (const since of [0, 12345]) assert.deepEqual(await ok(p0(api).pull(since)), { now: since, chats: [], deleted: [] });
-  const B = device(api); await B.init();      // so today's page never takes a copy over its own work, and never sees a lock change
+  const B = device(M, api); await B.init();      // so today's page never takes a copy over its own work, and never sees a lock change
   assert.deepEqual(B.chats, []); assert.equal(B.S.theme, 'dark'); assert.equal(B.state, 'ok');
   assert.ok((await ok(tab.pull(0))).oldSeen > 0, 'the newer page hears that an old page was here');
 });
@@ -201,8 +243,8 @@ test('Release 1: unlabelled settings and projects become proposals, answered wit
   assert.deepEqual(disk(api).legacy.find(p => p.kind === 'projects').data, [{ id: 'proj-2', name: 'Kitchen' }]);
 });
 
-test('today: of two pages that change the same chat, the one that uploads last replaces the other', async t => {
-  const api = await apiFor(t), A = device(api), B = device(api);
+pages('today: of two pages that change the same chat, the one that uploads last replaces the other', async (t, M) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api);
   await A.init(); A.addChat(chat('chat-1', ['q', 'a'])); await A.flush(); await B.init(); await B.flush();
   A.say('chat-1', 'written on the laptop'); await A.flush();
   B.say('chat-1', 'written on the phone'); await B.flush();      // the phone pushes before it pulls: it sends its own copy
@@ -210,10 +252,10 @@ test('today: of two pages that change the same chat, the one that uploads last r
   assert.equal(texts(s.chats[0].data), 'q / a / written on the phone');
 });
 
-test('Release 1: two old pages that change the same chat both become proposals; the record keeps what it had (chat-overwrite-two-devices)', { todo: STEP1 + ': today the last upload replaces the other' }, async t => {
+pages('Release 1: two old pages that change the same chat both become proposals; the record keeps what it had (chat-overwrite-two-devices)', { todo: STEP1 + ': today the last upload replaces the other' }, async (t, M) => {
   const api = await apiFor(t), tab = p1(api), base = chat('chat-1', ['q', 'a']);
   const r = await p1put(tab, base);
-  const A = device(api, { store: storeOf([base], r) }), B = device(api, { store: storeOf([base], r) });      // both had chat-1 as the server has it
+  const A = device(M, api, { store: storeOf(M, [base], r) }), B = device(M, api, { store: storeOf(M, [base], r) });      // both had chat-1 as the server has it
   await A.init(); await B.init();
   A.say('chat-1', 'written on the laptop'); await A.flush();
   B.say('chat-1', 'written on the phone'); await B.flush();
@@ -259,24 +301,128 @@ test('Release 1: GET /api/me also says which sync, the limits, the lock and the 
 });
 
 /* ---- the lock, with today's page ---- */
-test('today: a page that turns encryption on sets the account\'s lock, and a page without it drops its copy and asks for the passphrase', async t => {
-  const api = await apiFor(t), A = device(api), B = device(api);
+pages('today: a page that turns encryption on sets the account\'s lock, and a page without it drops its copy and asks for the passphrase', async (t, M) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api);
   await A.init(); A.addChat(chat('chat-1')); await A.flush(); await B.init(); await B.flush();
-  await A.lockOn('correct horse battery'); await A.flush();
+  await A.lockOn(PASS); await A.flush();
   assert.equal(disk(api).settings.data.lock.salt, A.S.lock.salt);
   assert.ok(disk(api).chats['chat-1'].data.enc, 'the chat is stored sealed');
   await B.round();
   assert.deepEqual(B.chats, []); assert.equal(B.state, 'locked'); assert.ok(B.events.includes('passphrase-needed'));
 });
 
-test('today: a page that did not see the lock uploads its settings and chats readable, and the account\'s lock is gone (lock-dropped-by-stale-device)', async t => {
-  const api = await apiFor(t), A = device(api), B = device(api);
+pages(m => m.page === 'ed2a796'
+  ? 'today: a page that did not see the lock uploads its changed settings and its chats readable, and the account\'s lock is gone (lock-dropped-by-stale-device)'
+  : 'today: a page that did not see the lock takes it before it sends its changed settings, asks for the passphrase, and what it changed offline is gone (lock-dropped-by-stale-device)', async (t, M, m) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api);
   await A.init(); A.addChat(chat('chat-1')); await A.flush(); await B.init(); await B.flush();
   B.changeSettings(S => { S.theme = 'light'; }); B.say('chat-1', 'written offline');      // B is offline: its push waits
-  await A.lockOn('correct horse battery'); await A.flush();
+  await A.lockOn(PASS); await A.flush();
+  const sent = B.log.length;
   await B.flush();                                                                           // B is back and pushes first
-  assert.equal(disk(api).settings.data.lock, undefined, 'the lock is gone from the account');
-  assert.equal(texts(disk(api).chats['chat-1'].data), 'Hello / Hi there / written offline', 'and the chat is readable on the server');
+  if (m.page === 'ed2a796') {
+    assert.equal(disk(api).settings.data.lock, undefined, 'the lock is gone from the account');
+    assert.equal(texts(disk(api).chats['chat-1'].data), 'Hello / Hi there / written offline', 'and the chat is readable on the server');
+    return;
+  }
+  // bae6b0b: a push of changed settings takes the news first (core/sync.js push); the lock moved, so the page relocks.
+  assert.deepEqual(B.log.slice(sent).map(l => l.method + ' ' + l.path.split('?')[0]), ['GET /sync'], 'B sent nothing');
+  assert.equal(disk(api).settings.data.lock.salt, A.S.lock.salt, 'the lock stays on the account');
+  assert.ok(disk(api).chats['chat-1'].data.enc, 'and the chat stays sealed');
+  assert.equal(B.state, 'locked'); assert.deepEqual(B.chats, []); assert.ok(B.events.includes('passphrase-needed'));
+  await B.unlock(PASS); await B.flush();
+  assert.equal(B.state, 'ok');
+  assert.equal(texts(B.chat('chat-1')), 'Hello / Hi there', 'the line written offline is gone');
+  assert.equal(B.S.theme, 'dark', 'and so is the theme chosen offline');
+});
+
+pages('today: a page that did not see the lock and changed only a chat uploads that chat readable under the lock; a page with the lock seals it again when it pulls it (lock-dropped-by-stale-device)', async (t, M) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api);
+  await A.init(); A.addChat(chat('chat-1')); await A.flush(); await B.init(); await B.flush();
+  B.say('chat-1', 'written offline');                                                        // B is offline: its push waits
+  await A.lockOn(PASS); await A.flush();
+  await B.flush();                                                                           // its settings did not change: no news first
+  assert.equal(disk(api).settings.data.lock.salt, A.S.lock.salt, 'the lock stays on the account');
+  assert.equal(texts(disk(api).chats['chat-1'].data), 'Hello / Hi there / written offline', 'but the chat is readable on the server');
+  await B.round();
+  assert.equal(B.state, 'locked'); assert.deepEqual(B.chats, []);
+  await A.round();                                                                           // a readable chat under the lock is not counted as sent
+  assert.equal(texts(await M.unseal(disk(api).chats['chat-1'].data.enc, A.vaultKey)), 'Hello / Hi there / written offline');
+});
+
+pages('today: under a lock, the page uploads each chat as { id, updatedAt, enc }, its projects as { enc }, and its settings with the lock, the vault and no secret readable', async (t, M, m) => {
+  const api = await apiFor(t), A = device(M, api);
+  await A.init(); A.addChat(chat('chat-1')); await A.flush();
+  await A.lockOn(PASS); await A.flush();
+  A.changeSettings(S => { S.keys = { openai: 'sk-pretend-for-tests' }; S.localKey = 'pretend-local-key'; });
+  A.say('chat-1', 'written under the lock'); A.addChat(chat('chat-2')); await A.flush();
+  assert.equal(A.state, 'ok');
+  const d = disk(api), s = d.settings.data;
+  for (const id of ['chat-1', 'chat-2']) assert.deepEqual(Object.keys(d.chats[id].data), ['id', 'updatedAt', 'enc'], id + ': no k, the page of today sends none');
+  assert.equal(texts(await M.unseal(d.chats['chat-1'].data.enc, A.vaultKey)), 'Hello / Hi there / written under the lock');
+  assert.deepEqual(Object.keys(d.projects.data), ['enc']);
+  assert.equal(s.lock.salt, A.S.lock.salt); assert.deepEqual(s.keys, {}); assert.equal(s.localKey, '');
+  assert.ok(!JSON.stringify(d).includes('sk-pretend-for-tests') && !JSON.stringify(d).includes('pretend-local-key'), 'no secret readable on the server');
+  const vault = await M.unseal(s.vault, A.vaultKey);
+  assert.deepEqual(vault.keys, { openai: 'sk-pretend-for-tests' }); assert.equal(vault.localKey, 'pretend-local-key');
+  // bae6b0b also seals the address of the local model, and the names of the mask, the saved passwords and the added
+  // AIs when the settings have them (core/secrets.js secretsIn); a new browser's settings have none of those three.
+  assert.deepEqual(Object.keys(vault).sort(), { ed2a796: ['connectors', 'keys', 'localKey', 'memory'],
+    bae6b0b: ['connectors', 'keys', 'localKey', 'localUrl', 'memory'] }[m.page], 'what the vault of the settings holds');
+});
+
+pages(m => m.page === 'ed2a796'
+  ? 'today: under a lock, a chat of 300 KB cannot be sealed: the page says Offline, tries again every 20 seconds, and the chat never goes up'
+  : 'today: under a lock, a chat of 300 KB goes up sealed', async (t, M, m) => {
+  const api = await apiFor(t), A = device(M, api), big = chat('chat-big', ['x'.repeat(300 * 1024)]);
+  await A.init(); await A.lockOn(PASS); await A.flush();
+  // The page of ed2a796 turns bytes into base64 with String.fromCharCode(...bytes), which throws for more than about
+  // 125 KB. Its saveVault catches that and says storage is full (core/vault.js); its model does not catch it, so the
+  // chat goes into the list here as it stands after that notice, and the push is asked for.
+  if (m.page === 'ed2a796') { A.chats.unshift(big); A.schedule(); } else A.addChat(big);
+  await A.flush();
+  if (m.page === 'ed2a796') {
+    for (let i = 0; i < 2; i++) {
+      assert.equal(A.state, 'offline'); assert.equal(A.due.ms, 20000); assert.match(String(A.error), /RangeError/);
+      await A.flush();
+    }
+    assert.equal(disk(api).chats['chat-big'], undefined);
+    return;
+  }
+  assert.equal(A.state, 'ok');
+  assert.deepEqual(await M.unseal(disk(api).chats['chat-big'].data.enc, A.vaultKey), big);
+});
+
+pages(m => `today: told that encryption went off elsewhere, a page with the lock follows; one whose settings changed meanwhile ${m.page === 'ed2a796'
+  ? 'keeps them and puts its lock back on the account, and the pages that followed drop their copy and ask for the passphrase'
+  : 'follows too, and what it changed is lost'}`, async (t, M, m) => {
+  const api = await apiFor(t), A = device(M, api), B = device(M, api), C = device(M, api);
+  await A.init(); A.addChat(chat('chat-1')); await A.flush();
+  await A.lockOn(PASS); await A.flush();
+  const salt = A.S.lock.salt;
+  for (const d of [B, C]) {
+    await d.init(); assert.equal(d.state, 'locked');
+    await d.unlock(PASS); await d.flush();
+    assert.deepEqual(d.chats.map(c => c.id), ['chat-1']); assert.equal(d.state, 'ok');
+  }
+  C.changeSettings(S => { S.theme = 'light'; });                                             // C is offline: its push waits
+  A.lockOff(); await A.flush();
+  assert.equal(disk(api).settings.data.lock, undefined, 'encryption is off');
+  await B.round();                                                                           // B changed nothing: it follows
+  assert.equal(B.S.lock, undefined); assert.equal(B.vaultKey, null); assert.deepEqual(B.chats.map(c => c.id), ['chat-1']);
+  assert.deepEqual(JSON.parse(B.store.getItem(`sleutel.u.${EMAIL}.chats.v1`)).map(c => c.id), ['chat-1'], 'its chats are kept readable');
+  await C.flush();                                                                           // C is back and pushes
+  if (m.page === 'ed2a796') {
+    assert.equal(disk(api).settings.data.lock.salt, salt, 'the lock is back on the account');
+    assert.equal(disk(api).settings.data.theme, 'light');
+    for (const d of [A, B]) { await d.round(); assert.equal(d.state, 'locked'); assert.deepEqual(d.chats, []); }
+    return;
+  }
+  // bae6b0b: a push of changed settings takes the news first; the lock moved, so the verdict is mix, not keep.
+  assert.equal(disk(api).settings.data.lock, undefined, 'the account stays without a lock');
+  assert.equal(C.S.lock, undefined); assert.ok(C.events.includes('encryption-off-elsewhere'));
+  assert.equal(C.S.theme, 'dark', 'the theme changed here is lost'); assert.equal(disk(api).settings.data.theme, 'dark');
+  assert.equal(texts(disk(api).chats['chat-1'].data), 'Hello / Hi there', 'the chat is readable on the server');
 });
 
 test('Release 1: under a lock, an unlabelled lock change, plain settings or a plain chat get 401 and change nothing (3.3 lockGuardP0, envelopeOk)', { todo: STEP1 + ': today all of it is stored' }, async t => {
@@ -303,11 +449,59 @@ test('Release 1: under a lock, an unlabelled lock change, plain settings or a pl
   assert.equal(props.find(p => p.kind === 'chat').k, fp, 'a sealed upload of an old page carries the lock it was sealed under');
 });
 
+pages('Release 1: under a lock, the sealed chats a page of today sends as { id, updatedAt, enc } pass envelopeOk and become proposals with k, the lock they were sealed under; the record does not change (3.3, 3.5)', { todo: STEP1 + ': today the sealed chat is written into the record' }, async (t, M) => {
+  const sealedUnder = await lockFor(PASS), c = chat('chat-1'), { dir, rev } = await lockedFolder(sealedUnder, [c]);
+  const api = await apiFor(t, { dir }), before = records(api);
+  const dev = await lockedPage(M, api, sealedUnder, [c], rev);
+  await dev.init();
+  dev.say('chat-1', 'written under the lock'); dev.addChat(chat('chat-2')); await dev.flush();
+  assert.equal(dev.state, 'ok');
+  assert.deepEqual(records(api), before, 'the record does not change');
+  const props = disk(api).legacy.sort((a, b) => a.id < b.id ? -1 : 1);
+  assert.deepEqual(props.map(p => [p.kind, p.id, p.k]), [['chat', 'chat-1', sealedUnder.fp], ['chat', 'chat-2', sealedUnder.fp]]);
+  assert.deepEqual(props.map(p => Object.keys(p.data)), [['id', 'updatedAt', 'enc'], ['id', 'updatedAt', 'enc']]);
+  assert.equal(texts(await M.unseal(props[0].data.enc, sealedUnder.key)), 'Hello / Hi there / written under the lock');
+});
+
+pages('Release 1: a page of today that turns encryption on gets 401: it says the session ended, tries nothing again, and keeps every chat in its vault, also after a reload (3.3 lockGuardP0)', { todo: STEP1 + ': today the lock is taken' }, async (t, M, m) => {
+  const api = await apiFor(t), tab = p1(api), c = chat('chat-1'), r = await p1put(tab, c);
+  const B = device(M, api, { store: storeOf(M, [c], r) });
+  await B.init(); B.addChat(chat('chat-2'));                                                 // written here, not sent yet
+  const before = records(api);
+  await B.lockOn(PASS); await B.flush();
+  assert.equal(B.state, 'expired'); assert.equal(B.due, null);
+  if (m.page === 'bae6b0b') assert.equal(B.shown(), 'Your session ended. Reload the page to sign in again.');
+  assert.deepEqual(records(api), before, 'nothing on the server changed'); assert.deepEqual(disk(api).legacy, [], 'and no proposal');
+  assert.ok(B.vaultKey, 'the page stays unlocked');
+  assert.deepEqual(B.chats.map(c => c.id).sort(), ['chat-1', 'chat-2']);
+  assert.deepEqual((await vaultOf(B, M)).chats.map(c => c.id).sort(), ['chat-1', 'chat-2']);
+  const again = B.reload();                                                                  // the person reloads, as the page asks
+  await again.init(); assert.equal(again.state, 'locked');
+  await again.unlock(PASS); await again.flush();
+  assert.deepEqual(again.chats.map(c => c.id).sort(), ['chat-1', 'chat-2']);
+  assert.equal(again.state, 'expired');
+});
+
+pages('Release 1: a page of today that did not see the lock gets 401 for its readable chat and for its settings, says the session ended, and keeps its work (3.3 lockGuardP0, envelopeOk; lock-dropped-by-stale-device)', { todo: STEP1 + ': today its readable upload is stored under the lock' }, async (t, M) => {
+  const c = chat('chat-1'), { dir, rev } = await lockedFolder(await lockFor(PASS), [c]);      // the account was locked before the update
+  const api = await apiFor(t, { dir }), before = records(api);
+  const B = device(M, api, { store: storeOf(M, [c], rev) });                                 // B synced chat-1 before the lock, and never saw it
+  await B.init();
+  assert.equal(B.state, 'ok');
+  B.say('chat-1', 'written offline'); await B.flush();
+  assert.equal(B.state, 'expired'); assert.equal(B.due, null);
+  B.changeSettings(S => { S.theme = 'light'; }); await B.flush();
+  assert.equal(B.state, 'expired'); assert.equal(B.due, null);
+  assert.deepEqual(records(api), before, 'nothing on the server changed'); assert.deepEqual(disk(api).legacy, [], 'and no proposal');
+  assert.equal(texts(B.chat('chat-1')), 'Hello / Hi there / written offline'); assert.equal(B.S.theme, 'light');
+  assert.equal(texts(JSON.parse(B.store.getItem(`sleutel.u.${EMAIL}.chats.v1`))[0]), 'Hello / Hi there / written offline', 'and its store keeps it');
+});
+
 /* ---- a store that failed (stale-cache-deletes and its relatives) ---- */
 // Today's page after its storage was full: the store kept an older list of chats while the notes of sync went on.
 // After a reload it infers deletes from the notes and sends its older copy (fix/SYNC.md stale-cache-deletes).
-async function staleStorePage(api) {
-  const dev = device(api, { store: new P0.Store({ 'sleutel.account': EMAIL }) });
+async function staleStorePage(M, api) {
+  const dev = device(M, api, { store: new M.Store({ 'sleutel.account': EMAIL }) });
   await dev.init(); dev.addChat(chat('chat-old', ['q', 'a'])); await dev.flush();
   dev.store.quota = dev.store.used() + 200;      // other sites and pictures took the rest; a few notes still fit
   for (const id of ['chat-new-1', 'chat-new-2', 'chat-new-3']) dev.addChat(chat(id, ['a new chat ' + 'x'.repeat(400)]));
@@ -317,22 +511,22 @@ async function staleStorePage(api) {
   const again = dev.reload(); await again.init(); await again.flush();
   return { dev, again };
 }
-test('today: a page whose store lost chats deletes them on the server and puts its older copy over the newer one', async t => {
-  const api = await apiFor(t), { again } = await staleStorePage(api);
+pages('today: a page whose store lost chats deletes them on the server and puts its older copy over the newer one', async (t, M) => {
+  const api = await apiFor(t), { again } = await staleStorePage(M, api);
   assert.deepEqual(again.chats.map(c => c.id), ['chat-old'], 'after the reload the store had only the old list');
   const s = await ok(p0(api).pull(0));
   assert.deepEqual(s.chats.map(c => c.data.id), ['chat-old']); assert.deepEqual(s.deleted.sort(), ['chat-new-1', 'chat-new-2', 'chat-new-3']);
   assert.equal(texts(s.chats[0].data), 'q / a', 'the continued chat was put back');
 });
 
-test('Release 1: a page of today whose store lost chats deletes nothing on the server and puts no old copy over a newer one (3.5, H1)', { todo: STEP1 + ': today three chats are deleted and one is put back' }, async t => {
+pages('Release 1: a page of today whose store lost chats deletes nothing on the server and puts no old copy over a newer one (3.5, H1)', { todo: STEP1 + ': today three chats are deleted and one is put back' }, async (t, M) => {
   const api = await apiFor(t), tab = p1(api), old = chat('chat-old', ['q', 'a']), newer = chat('chat-old', ['q', 'a', 'continued']);
   const news = ['chat-new-1', 'chat-new-2', 'chat-new-3'].map(id => chat(id, ['a new chat']));
   const r = await p1put(tab, newer, await p1put(tab, old));
   for (const c of news) await p1put(tab, c);
   const before = records(api);
   // What the reload of that page finds: the old list of chats, and notes that know all four as synced.
-  const dev = device(api, { store: storeOf([newer, ...news], r + 10, [old]) });
+  const dev = device(M, api, { store: storeOf(M, [newer, ...news], r + 10, [old]) });
   await dev.init(); await dev.flush();
   assert.deepEqual(dev.log.filter(l => l.path === '/batch').map(l => l.status), [200], 'it sent its old copy and three deletes, and heard "done"');
   assert.deepEqual(records(api), before, 'nothing deleted, nothing put back');
@@ -558,8 +752,8 @@ async function withTask(t) {
   return { api, model, run, answered };
 }
 
-test('today: an upload that a task\'s run overtook puts the chat back without the task\'s answer (stale-upload-overwrites)', async t => {
-  const { api, run } = await withTask(t), A = device(api);
+pages('today: an upload that a task\'s run overtook puts the chat back without the task\'s answer (stale-upload-overwrites)', async (t, M) => {
+  const { api, run } = await withTask(t), A = device(M, api);
   await A.init(); A.addChat(chat('chat-task', ['q', 'a'])); await A.flush();
   await run();
   A.say('chat-task', 'a follow-up from the phone'); await A.flush();      // the phone sends its older copy
@@ -703,11 +897,13 @@ function release1Folder() {
   });
   return { dir, user };
 }
-for (const [name, ref] of [['main as it runs today', OLD.main], ['the base of the sync package', OLD.base], ['solid, the base of the server part', OLD.solid]]) {
-  test(`rollback: the API of ${name} (${ref}) serves a Release 1 data folder, and leaves trash/ and legacy/ alone`, { skip: available(ref) || false }, async t => {
+// Each version comes with its page: main and the base of the sync package with the page of ed2a796, solid with bae6b0b's.
+const pageOf = page => MODELS.find(m => m.page === page).M;
+for (const [name, ref, page] of [['main as it runs today', OLD.main, 'ed2a796'], ['the base of the sync package', OLD.base, 'ed2a796'], ['solid, the base of the server part', OLD.solid, 'bae6b0b']]) {
+  test(`rollback: the API of ${name} (${ref}) serves a Release 1 data folder, and leaves trash/ and legacy/ alone [page ${page}]`, { skip: available(ref) || false }, async t => {
     const { dir, user } = release1Folder(), keep = folder.read(user);
     const old = await startOld({ ref, dir }); t.after(() => old.stop());
-    const dev = new P0.P0Device({ url: old.url, account: EMAIL });
+    const dev = new (pageOf(page).P0Device)({ url: old.url, account: EMAIL });
     await dev.init();
     assert.deepEqual(dev.chats.map(c => [c.id, texts(c)]), [['chat-live', 'q / a / more']]);
     assert.equal(dev.S.theme, 'light'); assert.deepEqual(dev.projects, [{ id: 'proj-1', name: 'Garden' }]);
@@ -722,7 +918,7 @@ for (const [name, ref] of [['main as it runs today', OLD.main], ['the base of th
   });
 }
 
-for (const [name, ref] of [['main', OLD.main], ['solid', OLD.solid]]) test(`rollback: a folder that Release 1 wrote is served by the version before (${name}, ${ref}), and Release 1 takes it back with what the old API wrote (7.7)`, { skip: available(ref) || false, todo: STEP1 + ': today the folder is in the layout of the version before' }, async t => {
+for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.solid, 'bae6b0b']]) test(`rollback: a folder that Release 1 wrote is served by the version before (${name}, ${ref}), and Release 1 takes it back with what the old API wrote (7.7) [page ${page}]`, { skip: available(ref) || false, todo: STEP1 + ': today the folder is in the layout of the version before' }, async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   let api = await apiFor(t, { dir }); const tab = p1(api);
   const r = await p1put(tab, chat('chat-live', ['q', 'a']));
@@ -734,7 +930,7 @@ for (const [name, ref] of [['main', OLD.main], ['solid', OLD.solid]]) test(`roll
   await api.stop();
   assert.ok(fs.existsSync(path.join(api.user, 'trash')) && fs.existsSync(path.join(api.user, 'legacy')), 'the folder is in the layout of Release 1');
   const old = await startOld({ ref, dir }); t.after(() => old.stop());
-  const dev = new P0.P0Device({ url: old.url, account: EMAIL });
+  const dev = new (pageOf(page).P0Device)({ url: old.url, account: EMAIL });
   await dev.init();
   assert.deepEqual(dev.chats.map(c => texts(c)), ['q / a / more']);
   dev.addChat(chat('chat-during-rollback')); await dev.flush();

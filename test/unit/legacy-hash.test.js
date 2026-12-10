@@ -28,8 +28,10 @@ test('legacyHash gives today\'s signatures on five fixed strings', async () => {
   for (const [s, out] of PINNED) assert.strictEqual(h(s), out, JSON.stringify(s.slice(0, 40)));
 });
 
-test('the model of today\'s page in the tests signs as today\'s page does', async () => {
-  const { hash, signature } = await import(pathToFileURL(path.join(__dirname, '..', 'helpers', 'p0-model.mjs')).href);
+// Both models of today's page in the tests: p0-model.mjs (the page of ed2a796, and of main) and p0-today.mjs (the page
+// of bae6b0b, which this server ships with).
+for (const model of ['p0-model.mjs', 'p0-today.mjs']) test(`the model of today's page in the tests signs as today's page does (${model})`, async () => {
+  const { hash, signature } = await import(pathToFileURL(path.join(__dirname, '..', 'helpers', model)).href);
   for (const [s, out] of PINNED) assert.strictEqual(hash(s), out);
   assert.strictEqual(signature('c2FsdHNhbHRzYWx0c2FsdA==', { theme: 'dark', keys: {}, memory: { on: true, items: [{ text: 'likes tea' }] } }), PINNED[3][1]);
 });
