@@ -324,6 +324,8 @@ svg{display:block;flex:none}
 .priv-btn:hover{background:var(--surface);color:var(--text)}
 .priv-btn.is-on{background:var(--accent-soft);color:var(--accent)}
 .priv-btn[hidden]{display:none}
+/* On a touch screen Private and Show the work plan are as high as the button of the sidebar and the title next to them. */
+@media (pointer:coarse){.priv-btn{height:40px}}
 .priv-tag{display:none;align-items:center;gap:5px;margin-left:auto;font-size:12px;padding:3px 9px;border-radius:7px;background:var(--accent-soft);color:var(--accent);flex:none;white-space:nowrap}
 .main.is-private .priv-tag{display:inline-flex}
 .home-sub{display:none;margin:12px 0 0;max-width:31rem;color:var(--muted);font-size:14px;line-height:1.5}
