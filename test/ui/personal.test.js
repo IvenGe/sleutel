@@ -475,6 +475,58 @@ test('what a reply remembers or forgets while Settings is open shows in its Memo
   await ui.reply(/ten\./);
 });
 
+// The fact whose Edit or Delete has the focus can go while Settings is open: a reply forgot it (as here), or another
+// device deleted it. The list is drawn anew without it, and the focus goes to + Add, as after Edit of a fact that had
+// gone already; not to the switch at the top of the list, where Space, meant for Edit or Delete, would turn memory off.
+test('a fact that a reply forgets while its Edit or Delete has the focus leaves the focus on + Add, and Space there changes no setting', async () => {
+  for (const verb of ['Edit', 'Delete']) {
+    await setMemory(['The user lives in Ghent', 'The user likes green tea']);
+    await page.click('#newChat');
+    await ui.say('slow: Alright, one two three four five six seven eight nine ten.\n\n```forget\n- The user lives in Ghent\n```');
+    await openPage('personal');
+    await memRow('Ghent').getByRole('button', { name: `${verb} The user lives in Ghent`, exact: true }).focus();
+    await page.waitForFunction(() => window.__sl.S.memory.items.length === 1, null, { timeout: 20000 });
+    await page.waitForFunction(() => document.getElementById('ss-setMemory').textContent === 'Memory (1)', null, { timeout: 2000 });
+    await page.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 2000 });
+    assert.deepEqual((await memRows()).map(r => r[0]), ['The user likes green tea']);
+    assert.equal(await focused(), 'memAdd', `the focus was on ${verb}`);
+    await page.keyboard.press('Space');
+    await page.waitForSelector('#editor[open]');
+    assert.equal(await page.locator('#edTitle').innerText(), 'Add to memory');
+    assert.equal(await ui.sl(() => window.__sl.S.memory.on), true, 'memory is still on');
+    await page.click('#edCancel');
+    await page.waitForFunction(() => !document.getElementById('editor').open);
+    await ui.reply(/ten\./);
+    await closeSettings();
+  }
+});
+
+// From 8 facts on the list has a search. What is typed there stays when a reply changes the list meanwhile: the list is
+// drawn anew once the focus moves on to a row, with the new fact, and with the same search and the rows it finds. The
+// next time Settings opens, the search is empty again.
+test('the search of a long memory list stays when a reply remembers something meanwhile, and is empty when Settings opens again', async () => {
+  const facts = Array.from({ length: 9 }, (_, i) => `The user fact number ${i + 1} ${i === 3 ? 'about tea' : 'about other things'}`);
+  await setMemory(facts);
+  await page.click('#newChat');
+  await ui.say('slow: Noted, one two three four five six seven eight nine ten.\n\n```memory\n- The user likes walking\n```');
+  await openPage('personal');
+  const search = page.getByRole('searchbox', { name: 'Search memory' });
+  await search.fill('tea');
+  assert.deepEqual((await memRows()).map(r => r[0]), [facts[3]]);
+  await page.waitForFunction(() => window.__sl.S.memory.items.length === 10, null, { timeout: 20000 });
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.getElementById('ss-setMemory').textContent === 'Memory (10)', null, { timeout: 5000 });
+  assert.equal(await focused(), 'memEdit-m3');
+  assert.equal(await search.inputValue(), 'tea');
+  assert.deepEqual((await memRows()).map(r => r[0]), [facts[3]]);
+  await search.fill('walking');
+  assert.deepEqual((await memRows()).map(r => r[0]), ['The user likes walking']);
+  await ui.reply(/ten\./);
+  await closeSettings(); await openPage('personal');
+  assert.equal(await search.inputValue(), '');
+  assert.equal((await memRows()).length, 10);
+});
+
 /* ---------------- Voice and the microphone ---------------- */
 
 test('the voice selects have labels, and the voice is kept on this device', async () => {

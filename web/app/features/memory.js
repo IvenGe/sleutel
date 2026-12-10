@@ -218,10 +218,17 @@ const GONE = 'This memory was deleted meanwhile.';
 // A fact as the buttons of its row name it: cut short when it is long.
 const shortFact = t => t.length > 60 ? t.slice(0, 59).trimEnd() + '…' : t;
 
+// What is typed in the search of a long list stays when the list is drawn anew (a reply or another device changed it,
+// or a fact was changed here), as in the other lists of Settings; Settings opens again with an empty search.
+const searchOf = box => box.querySelector('.list-search input');
 export function fillMemory(box) {
-  if (!watching && $('settings')) { watching = true; $('settings').addEventListener('close', () => { said = null; }); }
+  if (!watching && $('settings')) {
+    watching = true;
+    $('settings').addEventListener('close', () => { said = null; const q = memBox() && searchOf(memBox()); if (q) q.value = ''; });
+  }
   // A fact is found by its id (another device may have changed the list meanwhile); one from before ids gets one.
   if (S.memory.items.some(x => !x.id)) { S.memory.items.forEach(x => { if (!x.id) x.id = uid(); }); saveSettings(); }
+  const typed = searchOf(box) ? searchOf(box).value : '';
   box.textContent = '';
   const items = S.memory.items, n = items.length;
   // + Add stays the same button when the list is drawn anew (after a sync too), so that it keeps the focus it has.
@@ -239,6 +246,8 @@ export function fillMemory(box) {
   });
   const list = settingList({ id: 'setMemory', columns: ['Remembered'], rows, empty: EMPTY, search: 'Search memory' });
   list.querySelectorAll('.pn-row').forEach(r => r.classList.add('mem-row'));
+  const search = searchOf(list);
+  if (search && typed) { search.value = typed; search.dispatchEvent(new Event('input')); }
   const line = el('p', 'key-status mem-status'); line.id = 'memStatus'; line.setAttribute('role', 'status');
   box.append(list, line);
   if (n) box.appendChild(settingRow({ name: 'Forget everything', desc: n === 1 ? 'Deletes 1 memory, on every device.' : `Deletes all ${n} memories, on every device.`, danger: true,
