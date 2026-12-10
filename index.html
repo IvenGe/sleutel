@@ -2,6 +2,15 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
+<!-- The page's own security policy, first after the charset so that it covers all that follows. Pictures and media
+     only from Sleutel itself, data: and blob: (img-src, media-src): a picture from elsewhere in a reply would tell that
+     site what is read, so it waits for a click and is then shown as blob:. No form sends the page anywhere (form-action).
+     No <base> can change where its addresses point (base-uri). No plugin (object-src). No frame loads an address
+     (frame-src): previews are srcdoc frames, which take this policy over, so a preview cannot take itself, and what it
+     holds, to another site by script, by a refresh or by a link. No connect-src, because the AI services and local
+     models are called at whatever address the person sets; no default-src, script-src, style-src or font-src, because
+     the start script and the styles are inline and the libraries and fonts come from their CDNs. -->
+<meta http-equiv="Content-Security-Policy" content="img-src 'self' data: blob:; media-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b1a18">
 <script id="startLook">(function(){try{var a=localStorage.getItem('sleutel.account')||'',s=JSON.parse(localStorage.getItem(a?'sleutel.u.'+a+'.settings.v1':'sleutel.settings.v1')||'{}'),l=s.look||{},r=document.documentElement,t=s.theme==='light'||(s.theme==='system'&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';r.dataset.theme=t;if(l.contrast==='more')r.dataset.contrast='more';if(l.motion==='reduce')r.dataset.motion='reduce';document.querySelector('meta[name=theme-color]').content=t==='light'?'#f4f3f0':'#1b1a18';window.sleutelStartSide=!!s.sideClosed}catch(e){}})()</script>
