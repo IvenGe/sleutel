@@ -1,0 +1,306 @@
+'use strict';
+// The canvas next to the chat: what happens when something else is opened in a canvas that holds work, the Canvas button
+// above the conversation that brings the canvas back, Copy, typing that is kept when the page is drawn again and stays in
+// the chat it was typed in, a change that lands in the chat it was asked in, and the tools of code blocks in a narrow
+// conversation. With a Sleutel of its own (see lib.js):
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/canvas.test.js
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+const COMPUTER = { width: 1280, height: 860 }, PHONE = { width: 390, height: 844 };
+// What Copy puts on the clipboard is kept where the tests can read it.
+const clipboard = () => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; };
+let app, ui, page, phone;
+before(async () => {
+  app = await stack(); ui = await open(app, { viewport: COMPUTER }); page = ui.page;
+  await ui.ctx.addInitScript(clipboard); await page.evaluate(clipboard);
+});
+after(async () => { if (phone) await phone.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+const S = (fn, arg, u = ui) => u.sl(fn, arg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const closeAll = async (p = page) => {
+  for (let i = 0; i < 4 && await p.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await p.keyboard.press('Escape');
+};
+// The lines of the menu that is open: '# heading', and 'label · sub' with ' (danger)' for a red one.
+const menuLines = () => page.evaluate(() => [...document.querySelector('.menu').children].map(n => {
+  if (n.classList.contains('menu-head')) return '# ' + n.textContent;
+  const label = n.querySelector('span'), sub = label.querySelector('.menu-sub');
+  return label.childNodes[0].textContent + (sub ? ' · ' + sub.textContent : '') + (n.classList.contains('is-danger') ? ' (danger)' : '');
+}));
+// A new chat with one question and its answer; gives the id of the chat.
+async function chat(text, u = ui) {
+  await closeAll(u.page); await S(() => window.__sl.newChat(), null, u);
+  await u.say(text); await u.reply();
+  return S(() => window.__sl.current().id, null, u);
+}
+// The canvas of a chat as data: its title, kind, which version is shown, the texts and notes of its versions, and whether it is open.
+const canvasOf = (id, u = ui) => S(id => {
+  const c = window.__sl.app.chats.find(x => x.id === id), cv = c && c.canvas;
+  return cv && { title: cv.title, kind: cv.kind, vi: cv.vi, texts: cv.versions.map(v => v.text), notes: cv.versions.map(v => v.note), open: cv.open };
+}, id, u);
+// A canvas "Notes on trees" with three versions in this chat, the last two made by Sleutel, open.
+const TREES = ['Trees grow slowly.', 'Trees grow slowly and live long.', 'Trees grow slowly, live long and give shade.'];
+const NOTES = ['Start', 'Say how long they live', 'Add the shade'];
+const trees = (id, open = true) => S(([id, texts, notes, open]) => {
+  const sl = window.__sl, c = sl.app.chats.find(x => x.id === id), versions = texts.map((text, i) => ({ text, at: Date.now(), note: notes[i] }));
+  c.canvas = { title: 'Notes on trees', kind: 'doc', lang: '', file: '', open, vi: 2, versions };
+  sl.saveChats(); sl.renderAll();
+}, [id, TREES, NOTES, open]);
+// The text of the canvas in its box, to type in (a document opens to be read).
+const editMode = async () => {
+  if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
+  await page.click('#cvText'); await page.keyboard.press('Control+End');
+};
+// A command typed in the message box. The / list closes itself 150 ms after the message box loses the focus: that has
+// to have happened before the command is typed, or it closes the list of this one.
+const run = async (command, p = page) => {
+  await sleep(200); await p.fill('#input', command); await p.waitForSelector('#slash:not([hidden])'); await p.press('#input', 'Enter');
+};
+// The requests to a pretend model.
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+const count = () => page.textContent('#canvas .ver span');
+const lastReply = (p = page) => p.locator('#thread .msg-assistant').last();
+const canvasButton = (p = page) => p.evaluate(() => {
+  const b = document.getElementById('canvasBtn'); return { hidden: b.hidden, text: b.textContent, title: b.title };
+});
+// The shape of an icon of core/icons.js, to compare with what a button shows.
+const iconOf = (name, p = page) => p.evaluate(async n => {
+  const { I } = await import('/app/core/icons.js'), t = document.createElement('template'); t.innerHTML = I[n];
+  return t.content.querySelector('svg').innerHTML;
+}, name);
+
+test('opening something else in a canvas with work asks first, and Add as a new version keeps the old versions', async () => {
+  const id = await chat('say: Trees give shade in summer.');
+  await trees(id);
+  // Open in canvas under the reply: a menu at that button asks what to do.
+  const openIt = lastReply().getByRole('button', { name: 'Open in canvas' });
+  await openIt.click(); await page.waitForSelector('.menu');
+  assert.deepEqual(await menuLines(), ['# The canvas holds “Notes on trees” (3 versions)', 'Add as a new version', 'Show the canvas',
+    'Replace the canvas · Its 3 versions are removed (danger)']);
+  assert.equal(await page.evaluate(() => document.querySelector('.menu')._anchor.getAttribute('aria-label')), 'Open in canvas');
+  assert.deepEqual((await canvasOf(id)).texts, TREES, 'nothing changes before a line is picked');
+  await page.getByRole('menuitem', { name: 'Add as a new version' }).click();
+  const added = { title: 'Notes on trees', kind: 'doc', texts: [...TREES, 'Trees give shade in summer.'], notes: [...NOTES, 'From the reply'], open: true };
+  assert.deepEqual(await canvasOf(id), { ...added, vi: 3 });
+  assert.equal(await count(), '4/4');
+  // On an older version, Show the canvas shows it as it is.
+  await page.click('#canvas [aria-label="Previous version"]');
+  assert.equal(await count(), '3/4');
+  await openIt.click(); await page.getByRole('menuitem', { name: 'Show the canvas' }).click();
+  assert.deepEqual(await canvasOf(id), { ...added, vi: 2 });
+  // The same text as the canvas shows opens without a question.
+  await page.click('#canvas [aria-label="Next version"]');
+  await openIt.click();
+  assert.equal(await page.locator('.menu').count(), 0);
+  // Code in a canvas with a document: no new version of the document, only Show and Replace.
+  await ui.say('say: Here it is.\n\n```python\nprint("trees")\n```'); await ui.reply(/Here it is/);
+  await lastReply().getByRole('button', { name: 'Canvas', exact: true }).click(); await page.waitForSelector('.menu');
+  assert.deepEqual(await menuLines(), ['# The canvas holds “Notes on trees” (4 versions)', 'Show the canvas',
+    'Replace the canvas · Its 4 versions are removed (danger)']);
+  await page.keyboard.press('Escape');
+  assert.equal((await canvasOf(id)).texts.length, 4);
+});
+
+test('Replace the canvas removes its versions', async () => {
+  const id = await chat('say: Here is the code.\n\n```python\nprint("oaks")\n```');
+  await trees(id);
+  await lastReply().getByRole('button', { name: 'Canvas', exact: true }).click(); await page.waitForSelector('.menu');
+  await page.getByRole('menuitem', { name: 'Replace the canvas' }).click();
+  const cv = await canvasOf(id);
+  assert.deepEqual({ ...cv, title: undefined }, { title: undefined, kind: 'code', vi: 0, texts: ['print("oaks")'], notes: ['Start'], open: true });
+  assert.match(cv.title, /\.py$/);
+  assert.equal(await count(), '1/1');
+  assert.equal(await page.inputValue('#cvText'), 'print("oaks")');
+  // A canvas with only the version it started with holds no work: something else takes its place without a question.
+  await page.locator('#thread .msg-assistant').last().getByRole('button', { name: 'Open in canvas' }).click();
+  assert.equal(await page.locator('.menu').count(), 0);
+  assert.deepEqual((await canvasOf(id)).notes, ['Start']);
+  assert.equal((await canvasOf(id)).kind, 'doc');
+});
+
+test('the Canvas button brings the canvas back', async () => {
+  const id = await chat('say: A chat with notes.');
+  await trees(id);
+  assert.equal((await canvasButton()).hidden, true, 'no button while the canvas is in view');
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  assert.equal(await page.isHidden('#canvas'), true);
+  assert.deepEqual(await canvasButton(), { hidden: false, text: 'Canvas', title: 'Show the canvas: Notes on trees, 3 versions' });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'canvasBtn', 'Close gives the focus to the button that brings the canvas back');
+  assert.equal(await page.evaluate(() => document.getElementById('canvasBtn').previousElementSibling.id), 'planBtn');
+  await page.click('#canvasBtn');
+  assert.equal(await page.isVisible('#canvas'), true);
+  assert.equal((await canvasButton()).hidden, true);
+  assert.equal((await canvasOf(id)).open, true);
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('#canvas')), true, 'the focus goes into the canvas');
+  // Another chat without a canvas has no button; back in this chat with its canvas out of view, it is there again.
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  const other = await chat('say: No canvas here.');
+  assert.equal((await canvasButton()).hidden, true);
+  await S(id => window.__sl.openChat(id), id);
+  assert.equal((await canvasButton()).hidden, false);
+  // The Canvas button does what /canvas does.
+  await S(id => window.__sl.openChat(id), other);
+  await run('/canvas');
+  assert.equal(await page.isVisible('#canvas'), true);
+  assert.deepEqual(await canvasOf(other), { title: 'Untitled', kind: 'doc', vi: 0, texts: [''], notes: ['Start'], open: true });
+  await page.click('#canvas [aria-label="Close the canvas"]');
+});
+
+test('Copy in the canvas shows a check mark', async () => {
+  const id = await chat('say: Copy this canvas.');
+  await trees(id);
+  const copy = page.locator('#canvas [aria-label="Copy"]');
+  await copy.click();
+  assert.equal(await copy.locator('svg').innerHTML(), await iconOf('check'));
+  assert.equal(await page.evaluate(() => window.__copied.at(-1)), TREES[2]);
+  // The check mark goes back to the icon of Copy after a while.
+  await page.waitForFunction(icon => document.querySelector('#canvas [aria-label="Copy"] svg').innerHTML === icon, await iconOf('copy'));
+  // Right after typing, Copy copies what was typed.
+  await editMode(); await page.keyboard.type(' Typed just now.');
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.__copied.at(-1)), TREES[2] + ' Typed just now.');
+});
+
+test('typing in the canvas is kept, with the cursor, when the page is drawn again at once', async () => {
+  const id = await chat('say: Type in the canvas.');
+  await trees(id);
+  await editMode(); await page.keyboard.type(' More.');
+  await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
+  await S(() => window.__sl.renderAll());
+  const box = () => page.evaluate(() => {
+    const t = document.getElementById('cvText'); return { value: t.value, focus: document.activeElement === t, caret: [t.selectionStart, t.selectionEnd] };
+  });
+  const typed = text => ({ title: 'Notes on trees', kind: 'doc', vi: 3, texts: [...TREES, text], notes: [...NOTES, 'Your edit'], open: true });
+  const end = (TREES[2] + ' More.').length;
+  assert.deepEqual(await box(), { value: TREES[2] + ' More.', focus: true, caret: [end - 2, end - 2] });
+  assert.deepEqual(await canvasOf(id), typed(TREES[2] + ' More.'), 'saved at once');
+  assert.equal(await count(), '4/4');
+  // Typing goes on in the same place, into the same version.
+  await page.keyboard.type('!');
+  await S(() => window.__sl.renderAll());
+  assert.deepEqual(await box(), { value: TREES[2] + ' Mor!e.', focus: true, caret: [end - 1, end - 1] });
+  assert.deepEqual(await canvasOf(id), typed(TREES[2] + ' Mor!e.'));
+  // A change request that is being typed stays as well.
+  await page.fill('#canvas [aria-label="Change request"]', 'Make it short');
+  await S(() => { const sl = window.__sl; sl.current().canvas.title = 'Notes on old trees'; sl.saveChats(); sl.renderAll(); });
+  assert.equal(await page.inputValue('#canvas [aria-label="Change request"]'), 'Make it short');
+  assert.equal(await page.textContent('#canvas .cv-title'), 'Notes on old trees');
+});
+
+test('typing in one chat and opening another within the pause keeps the text in the first chat', async () => {
+  const a = await chat('say: The first chat.'), b = await chat('say: The second chat.');
+  await trees(b);
+  await S(id => window.__sl.openChat(id), a); await trees(a);
+  await editMode(); await page.keyboard.type(' Only in the first chat.');
+  await S(id => window.__sl.openChat(id), b);
+  assert.equal((await canvasOf(a)).texts.at(-1), TREES[2] + ' Only in the first chat.');
+  assert.deepEqual((await canvasOf(b)).texts, TREES);
+  await sleep(900);                                                  // past the pause after which typing is saved
+  assert.deepEqual((await canvasOf(b)).texts, TREES);
+  assert.equal((await canvasOf(a)).texts.length, 4);
+});
+
+test('a change asked in one chat lands in that chat when another chat is open by then', async () => {
+  const a = await chat('say: The chat that asks.'), b = await chat('say: The chat opened meanwhile.');
+  await trees(b);
+  await S(id => window.__sl.openChat(id), a); await trees(a);
+  const asks = r => /You edit a document/.test(JSON.stringify(r.body));
+  let go; const gate = new Promise(r => { go = r; });
+  const held = async route => { if (/You edit a document/.test(route.request().postData() || '')) await gate; await route.fallback(); };
+  await page.route(MODEL, held);
+  app.model.script(r => asks(r) ? { text: 'Trees are tall.' } : null);
+  try {
+    await page.fill('#canvas [aria-label="Change request"]', 'Say it in three words');
+    await page.press('#canvas [aria-label="Change request"]', 'Enter');
+    await page.waitForSelector('#canvas .cv-busy');
+    assert.equal(await page.inputValue('#canvas [aria-label="Change request"]'), '', 'the request is on its way');
+    await S(id => window.__sl.openChat(id), b);
+    assert.equal(await page.locator('#canvas .cv-busy').count(), 0, 'the canvas of the other chat is not busy');
+    go();
+    await page.waitForFunction(id => window.__sl.app.chats.find(c => c.id === id).canvas.versions.length === 4, a);
+    assert.deepEqual((await canvasOf(a)).texts, [...TREES, 'Trees are tall.']);
+    assert.equal((await canvasOf(a)).notes.at(-1), 'Say it in three words');
+    assert.deepEqual((await canvasOf(b)).texts, TREES);
+    assert.equal(await count(), '3/3', 'the canvas on screen is the one of the chat that is open');
+  } finally { go(); app.model.script(null); await page.unroute(MODEL, held); }
+});
+
+test('narrow code headers keep their labels on one line', async () => {
+  const blocks = 'say: The files.\n\n```python\nprint("a rather long line of code")\n```\n\n```docx\n# A letter about trees\n\nDear reader.\n```\n\n'
+    + '```js src/a-folder-with-a-long-name/trees-and-their-leaves.js\nconsole.log(1)\n```\n\nThat is all.';
+  // The tools of each block in the thread: whether each fits on one line, whether its words are in sight, and its name.
+  const heads = (p = page) => p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head')].map(h => ({
+    name: (n => ({ text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 }))(h.querySelector('.code-name')),
+    tools: [...h.querySelectorAll('.code-tools button')].map(b => {
+      const s = b.querySelector('span'), r = s.getBoundingClientRect(), lines = s.getClientRects().length;
+      return `${s.textContent}${r.width > 2 ? '' : ' (icon)'}${lines > 1 || b.scrollHeight > b.clientHeight + 1 ? ' (broken)' : ''}`;
+    }),
+  })));
+  // A phone: the secondary tools are icons, the main Download keeps its words, nothing breaks inside a word.
+  phone = await open(app, { viewport: PHONE });
+  await chat(blocks, phone);
+  assert.deepEqual(await heads(phone.page), [
+    { name: { text: 'python', whole: true }, tools: ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Canvas (icon)'] },
+    { name: { text: 'document.docx', whole: true }, tools: ['Copy (icon)', 'Download Word file', 'Canvas (icon)'] },
+    { name: { text: 'src/a-folder-with-a-long-name/trees-and-their-leaves.js', whole: true }, tools: ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'] },
+  ]);
+  // The icons keep their names for screen readers.
+  const names = await phone.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head .code-copy')]
+    .slice(0, 4).map(b => b.innerText.trim() || b.textContent));
+  assert.deepEqual(names, ['Run', 'Copy', 'Download', 'Canvas']);
+  // The Canvas button is an icon on a phone, with its name.
+  await S(() => {
+    const sl = window.__sl, c = sl.current();
+    c.canvas = { title: 'Notes', kind: 'doc', lang: '', file: '', open: false, vi: 0, versions: [{ text: 'x', at: Date.now(), note: 'Start' }] };
+    sl.saveChats(); sl.renderAll();
+  }, null, phone);
+  assert.deepEqual(await phone.page.evaluate(() => {
+    const b = document.getElementById('canvasBtn');
+    return { name: b.textContent, wide: b.querySelector('span').getBoundingClientRect().width > 2, shown: b.getBoundingClientRect().width > 0 };
+  }), { name: 'Canvas', wide: false, shown: true });
+  // A computer: the same blocks with their words; next to the open canvas, the thread is narrow and shows icons.
+  await chat(blocks);
+  const wide = await heads();
+  assert.deepEqual(wide.map(h => h.tools), [['Run', 'Copy', 'Download', 'Canvas'], ['Copy', 'Download Word file', 'Canvas'], ['Copy', 'Download', 'Canvas']]);
+  await run('/canvas');
+  await page.waitForSelector('#canvas:not([hidden])');
+  assert.ok(await page.evaluate(() => document.getElementById('thread').getBoundingClientRect().width < 520));
+  assert.deepEqual((await heads()).map(h => h.tools), [
+    ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Canvas (icon)'],
+    ['Copy (icon)', 'Download Word file', 'Canvas (icon)'],
+    ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'],
+  ]);
+  assert.ok((await heads()).every(h => h.name.whole));
+  // The row under the reply wraps there: each of its buttons, Retry too, and the line about the model are in sight.
+  assert.deepEqual(await page.evaluate(() => {
+    const th = document.getElementById('thread').getBoundingClientRect();
+    return [...document.querySelectorAll('#thread .msg-assistant:last-child .msg-actions > *')]
+      .filter(b => b.getBoundingClientRect().right > th.right + 1).map(b => b.getAttribute('aria-label') || b.textContent);
+  }), []);
+  assert.equal(await page.locator('#thread .msg-assistant:last-child .msg-actions').getByRole('button', { name: 'Retry' }).count(), 1);
+  await page.click('#canvas [aria-label="Close the canvas"]');
+});
+
+test('the canvas on a phone has its title on a line of its own and its tools as icons', async () => {
+  const p = phone.page;
+  await S(() => {
+    const sl = window.__sl; sl.current().canvas.title = 'A canvas with a rather long title about trees'; sl.saveChats(); sl.renderAll();
+  }, null, phone);
+  await p.click('#canvasBtn');
+  await p.waitForSelector('#canvas:not([hidden])');
+  const head = await p.evaluate(() => {
+    const t = document.querySelector('#canvas .cv-title').getBoundingClientRect(), bs = [...document.querySelectorAll('#canvas .cv-head button')];
+    const icon = b => !b.querySelector('span') || b.querySelector('span').getBoundingClientRect().width <= 2;
+    return { below: bs.every(b => b.getBoundingClientRect().top >= t.bottom - 1), icons: bs.every(icon), names: bs.map(b => b.getAttribute('aria-label')) };
+  });
+  // The canvas opens the way it was last shown on this page: as the edit box, so its switch reads Preview.
+  assert.deepEqual(head, { below: true, icons: true, names: ['Previous version', 'Next version', 'Preview', 'Copy', 'Download', 'Close the canvas'] });
+  await p.click('#canvas [aria-label="Close the canvas"]');
+});
+
+test('the page logged no errors', () => {
+  assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+});

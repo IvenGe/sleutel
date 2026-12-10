@@ -33,12 +33,17 @@ export function editMessage(chat, i, box) {
   const row = el('div', 'btn-row'), cancel = el('button', 'btn'), send = el('button', 'btn btn-primary');
   cancel.type = send.type = 'button'; cancel.textContent = 'Cancel'; send.textContent = 'Send';
   row.append(cancel, send); wrap.append(ta, row); box.replaceWith(wrap); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
-  cancel.addEventListener('click', () => renderThread());
+  // The thread keeps this box while it is drawn again (ui/thread.js), also when a newer copy of the chat came from the
+  // server: the box is taken out when it is done, and the chat is found again by its id when the question is sent.
+  const close = () => { wrap.remove(); renderThread(); };
+  cancel.addEventListener('click', close);
   const go = async () => {
     const text = ta.value.trim(); if (!text) return;
-    branchAt(chat, i, [editedQuestion(m, text)]); chat.updatedAt = Date.now(); saveChats();
-    await runAssistant(chat);
+    if (app.streaming) { toast('Wait until the reply is finished'); return; }
+    const c = app.chats.find(x => x.id === chat.id); if (!c || !c.messages[i]) return;
+    branchAt(c, i, [editedQuestion(c.messages[i], text)]); c.updatedAt = Date.now(); saveChats(); close();
+    await runAssistant(c);
   };
   send.addEventListener('click', go);
-  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } if (e.key === 'Escape') renderThread(); });
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } if (e.key === 'Escape') close(); });
 }
