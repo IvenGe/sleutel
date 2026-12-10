@@ -315,6 +315,15 @@ test('another CSV with a column mapping', async () => {
   const given = await read(unknown, { mapping: { name: 0, url: 1, user: 2, pass: 3 } });
   assert.deepStrictEqual(given.items, [{ kind: 'login', name: 'Example', url: 'https://example.com', user: 'alice', pass: 'fake-pass' }]);
 
+  // No column with a name, a website, a user name or a password: a file that is no export of passwords (a bank
+  // statement). Its rows are notes, and the reading says that it found no such column (mapped), until a mapping names one.
+  assert.strictEqual(r.mapped, true);
+  const bank = text('date,amount,description\n2026-01-01,12.50,coffee\n2026-01-02,30.00,books\n');
+  const statement = await read(bank);
+  assert.deepStrictEqual([statement.format, statement.mapped, statement.items.map(x => x.kind)], ['other-csv', false, ['note', 'note']]);
+  assert.deepStrictEqual([(await read(bank, { mapping: { note: 2 } })).mapped, (await read(bank, { mapping: { pass: 1 } })).mapped], [false, true]);
+  assert.deepStrictEqual([plain.mapped, given.mapped], [false, true]);
+
   // A known export, read as another CSV when the person picks that; and a spreadsheet's file that is not UTF-8.
   const chrome = await read('chrome.csv', { as: 'other' });
   assert.deepStrictEqual([chrome.format, chrome.mapping], ['other-csv', { name: 0, url: 1, user: 2, pass: 3, note: 4, totp: -1 }]);
@@ -394,7 +403,7 @@ test('AI keys are recognised by pattern and host', async () => {
 });
 
 test('an export read back gives the same items', async () => {
-  const { toBitwardenJson, toBitwardenCsv, toBrowserCsv, exportName } = await formats();
+  const { toBitwardenJson, toBitwardenCsv, toBrowserCsv, exportName, matchItems } = await formats();
   const key = 'sk-or-v1-' + 'f'.repeat(64);
   const items = [
     { kind: 'login', name: 'Example', url: 'https://example.com/login', user: 'alice', pass: ' fake, "quoted"\tPassw0rd ', note: 'Line one\nLine two', totp: 'JBSWY3DPEHPK3PXP' },
@@ -403,12 +412,22 @@ test('an export read back gives the same items', async () => {
     { kind: 'secret', name: 'EXAMPLE_TOKEN', pass: 'fake-token-1', env: 'work' },
     { kind: 'secret', name: 'EVERY_TOKEN', pass: 'fake-token-2', env: '*' },
     { kind: 'secret', name: 'NEW_TOKEN', pass: 'fake-token-3' },
+    { kind: 'note', note: 'A note without a name' },
+    { kind: 'login', user: 'bob', pass: 'fake-bob' },
   ];
-  const keys = [{ service: 'openrouter', name: 'OpenRouter', key, url: 'https://openrouter.ai/keys' }];
-  const withKey = [...items, { kind: 'login', name: 'OpenRouter API key', url: 'https://openrouter.ai/keys', pass: key, key: 'openrouter' }];
+  // The keys Sleutel uses: of an AI service (marked, so that the import offers it as that service's key again), of the
+  // local model and of a connector, each a login named as Passwords & keys names it.
+  const keys = [{ service: 'openrouter', name: 'OpenRouter', key, url: 'https://openrouter.ai/keys' },
+    { service: 'local', title: 'Local model key', key: 'fake-local-key', url: 'http://localhost:11434/v1' },
+    { service: 'connector', title: 'Example connector token', key: 'fake-connector-token', url: 'https://mcp.example.com/' }];
+  // Read back, an item without a name has the one the export gave it, for the managers that need one.
+  const named = items.map(x => x.name ? x : { ...x, name: x.kind === 'note' ? 'Untitled note' : 'Untitled' });
+  const withKey = [...named, { kind: 'login', name: 'OpenRouter API key', url: 'https://openrouter.ai/keys', pass: key, key: 'openrouter' },
+    { kind: 'login', name: 'Local model key', url: 'http://localhost:11434/v1', pass: 'fake-local-key', key: 'local' },
+    { kind: 'login', name: 'Example connector token', url: 'https://mcp.example.com/', pass: 'fake-connector-token', key: 'connector' }];
 
   const json = toBitwardenJson(items, keys), doc = JSON.parse(json);
-  assert.deepStrictEqual([doc.encrypted, doc.folders, doc.items.length], [false, [], 7]);
+  assert.deepStrictEqual([doc.encrypted, doc.folders, doc.items.length], [false, [], 11]);
   assert.deepStrictEqual(Object.keys(doc.items[0]), ['type', 'name', 'notes', 'favorite', 'reprompt', 'folderId', 'organizationId', 'collectionIds', 'fields', 'login'],
     'the keys of an item, as Bitwarden reads them');
   assert.deepStrictEqual(doc.items[2].secureNote, { type: 0 });
@@ -416,14 +435,28 @@ test('an export read back gives the same items', async () => {
   const csv = toBitwardenCsv(items, keys);
   assert.ok(csv.startsWith('folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\r\n'), 'Bitwarden’s header');
   assert.ok(!csv.endsWith('\r\n'), 'no line break after the last row, as Bitwarden writes it');
+  // Next to the items it was made of, everything it read back is the same item (Already here in the import), those
+  // without a name too; the keys are not kept as items.
+  const kept = items.map((x, i) => ({ id: 'id' + i, ...x }));
   for (const file of [json, csv]) {
     const back = await read(text(file));
     assert.deepStrictEqual([back.source, back.items, back.skipped], ['bitwarden', withKey, []], file.slice(0, 20));
+    assert.deepStrictEqual(matchItems(back.items, kept).map(r => [r.state, r.was && r.was.id]),
+      [...kept.map(x => ['here', x.id]), ['new', null], ['new', null], ['new', null]], file.slice(0, 20));
   }
+
+  // A sandbox secret whose name or value a sandbox cannot take (Letters, digits and _, not starting with a digit; at
+  // most 8000 characters) stays a login, which is said.
+  const mark = [{ name: 'sleutel:kind', value: 'secret', type: 0 }, { name: 'sleutel:env', value: '*', type: 0 }];
+  const odd = await read(text(JSON.stringify({ encrypted: false, items: [{ type: 1, name: 'my token=1 2', fields: mark, login: { password: 'fake-token' } },
+    { type: 1, name: 'LONG_TOKEN', fields: mark, login: { password: 'v'.repeat(8001) } }, { type: 1, name: '1ST_TOKEN', fields: mark, login: { password: 'fake-1' } },
+    { type: 1, name: 'GOOD_TOKEN', fields: mark, login: { password: 'v'.repeat(8000) } }] })));
+  assert.deepStrictEqual(odd.items.map(x => `${x.kind}: ${x.name}`), ['login: my token=1 2', 'login: LONG_TOKEN', 'login: 1ST_TOKEN', 'secret: GOOD_TOKEN']);
+  assert.deepStrictEqual(odd.said, { notSecret: 3 });
 
   // A browser takes only logins with a website, and its one-time code as an address.
   const browser = toBrowserCsv(items);
-  assert.deepStrictEqual([browser.files.length, browser.left, browser.cut], [1, 4, 0], 'a note and the secrets are no logins');
+  assert.deepStrictEqual([browser.files.length, browser.left, browser.cut], [1, 6, 0], 'a note and the secrets are no logins, nor a login without a website');
   assert.ok(browser.files[0].startsWith('Title,URL,Username,Password,Notes,OTPAuth\n'));
   const back = await read(text(browser.files[0]));
   assert.deepStrictEqual([back.format, back.items], ['apple-csv', [
@@ -436,8 +469,54 @@ test('an export read back gives the same items', async () => {
   assert.deepStrictEqual([big.files.length, big.left, big.cut], [2, 1, 1]);
   assert.deepStrictEqual(big.files.map(f => f.trimEnd().split('\n').length - 1), [3000, 2]);
   assert.strictEqual((await read(text(big.files[1]))).items[1].note, 'é'.repeat(500), 'cut at 1000 bytes, never inside a character');
+  // A character of three bytes is not cut in two either, and a long note is cut at once: the browser's file of a vault
+  // with a note of 200,000 characters is made in a moment (a cut that took a character at a time took seconds).
+  const euro = toBrowserCsv([{ kind: 'login', url: 'https://euro.example.com/', pass: 'fake-pass', note: '€'.repeat(400) }]);
+  assert.deepStrictEqual([euro.cut, (await read(text(euro.files[0]))).items[0].note], [1, '€'.repeat(333)]);
+  const started = Date.now();
+  const long = toBrowserCsv([{ kind: 'login', url: 'https://long.example.com/', pass: 'fake-pass', note: 'n'.repeat(200000) }]);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  assert.strictEqual(long.cut, 1);
+  // Whether an item goes into a browser's file, as the export decides it, without making the file.
+  const { forBrowser } = await formats();
+  assert.deepStrictEqual([...items, ...many.slice(0, 1)].map(forBrowser), [true, true, false, false, false, false, false, false, true]);
 
   assert.strictEqual(exportName('bitwarden-json', new Date(2026, 11, 9, 23, 30)), 'sleutel-passwords-2026-12-09.json');
   assert.strictEqual(exportName('browser-csv', new Date(2026, 0, 5)), 'sleutel-passwords-2026-01-05.csv');
   assert.strictEqual(exportName('bitwarden-csv', new Date(2026, 0, 5), 2), 'sleutel-passwords-2026-01-05-2.csv');
+});
+
+test('the items of a file are matched with the kept ones, each kept one once', async () => {
+  const { matchItems } = await formats();
+  const kept = [
+    { id: 'a', kind: 'login', name: 'Example', url: 'https://example.com', user: 'alice', pass: 'fake-current', totp: 'JBSWY3DPEHPK3PXP' },
+    { id: 'n', kind: 'note', note: 'Recovery codes' },
+    { id: 'm', kind: 'note', name: 'Shopping', note: 'Milk' },
+    { id: 'r', kind: 'login', name: 'Router', user: 'admin', pass: 'fake-router' },
+  ];
+  const states = rows => rows.map(r => [r.state, r.was ? r.was.id : null, r.changes.join()]);
+  const login = (name, url, pass, more) => ({ kind: 'login', name, url, user: 'alice', pass, ...more });
+  // Two entries of a file for one website and user name: the one that holds what Sleutel keeps is Already here, and
+  // the other one is the same login twice in the file, also when it comes first. It never takes the place of the kept
+  // login.
+  assert.deepStrictEqual(states(matchItems([login('Example admin', 'https://example.com/admin', 'fake-admin'), login('Example', 'https://example.com/', 'fake-current')], kept)),
+    [['twice', null, ''], ['here', 'a', '']]);
+  // Without one that holds the same, the first is Changed (only in what the file has a value for: a one-time code
+  // written as an address is the same code) and the next one is there twice.
+  assert.deepStrictEqual(states(matchItems([login('Example', 'https://example.com', 'fake-new', { totp: 'otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example' }),
+    login('Example old', 'https://example.com/old', 'fake-old')], kept)), [['changed', 'a', 'pass'], ['twice', null, '']]);
+  // A login Sleutel does not keep, twice in the file: the first is new, the second is there twice.
+  assert.deepStrictEqual(states(matchItems([login('Forum', 'https://forum.example.org', 'fake-1'), login('Forum', 'https://forum.example.org/login', 'fake-2')], kept)),
+    [['new', null, ''], ['twice', null, '']]);
+  // The same entry twice is Already here twice.
+  assert.deepStrictEqual(states(matchItems([login('Example', 'https://example.com', 'fake-current'), login('Example', 'https://example.com', 'fake-current')], kept)),
+    [['here', 'a', ''], ['here', 'a', '']]);
+  // A note without a name is the same as a kept one only when it holds the same text: another text is a new note, never
+  // one that replaces the text of a note without a name. The names the export gives an item without one (Untitled note,
+  // Untitled) stand for no name.
+  assert.deepStrictEqual(states(matchItems([{ kind: 'note', name: 'Untitled note', note: 'Recovery codes' }, { kind: 'note', note: 'Other text' },
+    { kind: 'note', name: 'Shopping', note: 'Bread' }, { kind: 'login', name: 'Untitled', user: 'bob', pass: 'fake-bob' }], kept)),
+    [['here', 'n', ''], ['new', null, ''], ['changed', 'm', 'note'], ['new', null, '']]);
+  // A login without a website is the same one by its name and user name.
+  assert.deepStrictEqual(states(matchItems([{ kind: 'login', name: 'router', user: 'Admin', pass: 'fake-router-2' }], kept)), [['changed', 'r', 'pass']]);
 });

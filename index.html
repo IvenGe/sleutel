@@ -1183,6 +1183,8 @@ body:has(.vis.is-max) .toast{z-index:61}
 .vm-item{padding:9px 12px;border-bottom:1px solid var(--line-soft)}
 .vm-item:last-child{border-bottom:0}
 .vm-line{display:flex;align-items:center;gap:10px;cursor:pointer}
+.vm-line:has(> input:disabled),.vm-all:has(> input:disabled){cursor:default}
+.vm-line > input:disabled,.vm-all > input:disabled{opacity:.4}
 .vm-line > input,.vm-key input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
 .vm-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .vm-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

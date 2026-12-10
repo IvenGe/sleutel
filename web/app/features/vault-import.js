@@ -14,8 +14,8 @@ import { openEditor } from '../ui/editor.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { afterPaint, checkKey } from '../ui/settings.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
-import { exportName, hostOf, isZip, keysIn, MAPPED, MAX_BYTES, readExport, SOURCES, together, toBitwardenCsv, toBitwardenJson, toBrowserCsv }
-  from './vault-formats.js';
+import { changesOf, exportName, hostOf, isZip, keysIn, MAPPED, matchItems, MAX_BYTES, readExport, SOURCES, together, toBitwardenCsv, toBitwardenJson,
+  toBrowserCsv } from './vault-formats.js';
 
 // The files the picker offers: the exports, and the files that are refused with what to do instead (an encrypted
 // export, a database), which would otherwise never reach their message.
@@ -63,15 +63,23 @@ function summary(r) {
   if (!left.length) return head;
   return `${head} Skipped ${listed(left)}${[...why.keys()].some(k => KIND_REASONS.includes(k)) ? ': Sleutel keeps logins, notes and keys.' : '.'}`;
 }
+// Another CSV without a column for a name, a website, a user name or a password: likely no export of passwords (a bank
+// statement), so its rows are not checked until such a column is picked.
+const loose = r => r.format === 'other-csv' && r.mapped === false;
 // What the file could not give, said once.
 function remarks(r, from) {
   const s = r.said, out = [];
   if (from !== 'other' && r.source && r.source !== 'other' && r.source !== from && LABEL[r.source]) out.push(`This looks like a ${LABEL[r.source]} export.`);
+  if (loose(r)) out.push('No column of this file is a password, a username or a website. Pick the columns, or choose the export file of your password manager.');
   if (s.deletedUnknown) out.push('This kind of file does not say which items were deleted, so deleted ones may be among these.');
   if (s.attachments) out.push(`${count(s.attachments, 'attachment was', 'attachments were')} not imported: Sleutel keeps no files.`);
   if (s.passkeys) out.push(`${count(s.passkeys, 'passkey', 'passkeys')} cannot be moved to another password manager. Make new ones on those websites.`);
   if (s.unreadable) out.push(`${count(s.unreadable, 'value was', 'values were')} left encrypted by the export and could not be read.`);
-  if (s.ansi) out.push('The file is not UTF-8, so it was read as Windows text. Check the names for odd characters.');
+  if (s.notSecret) {
+    out.push(s.notSecret === 1 ? '1 sandbox secret has a name or a value that a sandbox cannot take: it is read as a login.'
+      : `${s.notSecret} sandbox secrets have names or values that a sandbox cannot take: they are read as logins.`);
+  }
+  if (s.ansi) out.push('The file is not UTF-8, so it was read as Windows text. Check the names and passwords for odd characters.');
   return out;
 }
 const nameOf = x => x.name || hostOf(x.url) || x.url || (x.kind === 'note' ? 'Untitled note' : 'Untitled');
@@ -95,16 +103,23 @@ export const vaultMoveSettings = { box: 'setVaultMove', holds: ['vaultImport', '
 /* ---------------- encryption first ---------------- */
 
 // Passwords are only kept encrypted (core/passwords.js), so without encryption the dialog asks for it first. The button
-// of the Encryption row (ui/lock.js) is the one way to turn it on: this presses it, and its passphrase form takes the
-// place of this one. then: what comes once encryption is on.
-function needEncryption(title, text, then) {
+// of the Encryption row (ui/lock.js) is the one way to turn it on: once this form has closed (encrypt), this presses
+// it, and its passphrase form opens from the button this began with, where Cancel and Esc bring the focus back. home:
+// the id of that button (Import… or Export…); then: what comes once encryption is on.
+function needEncryption(title, text, home, then) {
   openEditor({ title, size: 'l', saveLabel: 'Encrypt with a passphrase', fields: [{ id: 'vmLock', type: 'note', label: text }],
-    onSave: () => {
-      const b = document.querySelector('#lockRow[data-lock="off"] button.btn-primary');
-      if (!b) { afterPaint(() => openSettingsAt('lockRow')); return; }
-      if (then) whenEncrypted(then);
-      b.click();
-    } });
+    onSave: () => { afterPaint(() => encrypt(home, then)); } });
+}
+function encrypt(home, then) {
+  if (!quiet()) return;                    // closed meanwhile, or something else opened first
+  const b = document.querySelector('#lockRow[data-lock="off"] button.btn-primary');
+  if (!b) { openSettingsAt('lockRow'); return; }
+  // The passphrase form goes back to what has the focus: the button this began with, or the one Settings drew in its
+  // place. Only when the focus is lost does home take it, so that the form has a way back.
+  const a = document.activeElement, at = $(home);
+  if ((!a || a === document.body || !usable(a)) && usable(at)) at.focus({ preventScroll: true });
+  if (then) whenEncrypted(then);
+  b.click();
 }
 // Waits for the Encryption row to say that encryption is on, then goes on (once). It stops waiting when the passphrase
 // form closes without being sent, and 15 seconds after it was sent (encryption takes a moment to turn on).
@@ -128,7 +143,7 @@ const usable = n => !!n && n.isConnected && n.getClientRects().length > 0;
 export function openImport(opener) {
   if (!S.lock) {
     needEncryption('Import passwords', 'Sleutel keeps passwords only encrypted, with a passphrase that only you know. Turn encryption on first; then choose the file to import.',
-      () => { if (quiet() && canKeep()) importDialog(usable($('vaultImport')) ? $('vaultImport') : undefined); });
+      'vaultImport', () => { if (quiet() && canKeep()) importDialog(usable($('vaultImport')) ? $('vaultImport') : undefined); });
     return;
   }
   if (!canKeep()) { toast('Unlock Sleutel first.'); return; }
@@ -214,46 +229,26 @@ async function parse(st, run) {
   st.rows = st.reading.refused ? [] : rowsOf(st.reading);
 }
 
-// Each item of the file next to what Sleutel keeps already: the same one (Already here: not checked), the same login,
-// note or secret with another password, one-time code or text (Changed: not checked either, as the saved one may be the
-// newer), or a new one (checked). A login is the same by its website and username, a note by its name, a sandbox secret
-// by its name and environment. Only what the file has a value for is compared, and a checked item that Sleutel has
-// takes only the values that differ (keep): a browser's file, without one-time codes, leaves the code of a saved login
-// as it is, and the name stays.
-const lower = s => String(s || '').trim().toLowerCase();
-const identity = x => x.kind === 'note' ? 'note|' + lower(x.name) : x.kind === 'secret' ? `secret|${x.name}|${x.env || ''}`
-  : `login|${hostOf(x.url) || lower(x.url) || 'name:' + lower(x.name)}|${lower(x.user)}`;
-const CONTENT = { login: ['pass', 'totp', 'note'], note: ['note'], secret: ['pass', 'note'] };
-const contentOf = x => CONTENT[x.kind] || CONTENT.login;
-// A one-time code as what makes it, whether it is written as an otpauth:// address or as its bare secret.
-function codeOf(t) {
-  const s = String(t || '').trim(), bare = v => v.replace(/[\s=]/g, '').toUpperCase();
-  if (!/^otpauth:\/\//i.test(s)) return `totp|${bare(s)}|SHA1|6|30`;
-  try {
-    const u = new URL(s), q = u.searchParams;
-    return `${u.host.toLowerCase()}|${bare(q.get('secret') || '')}|${(q.get('algorithm') || 'SHA1').toUpperCase()}|${q.get('digits') || 6}|${q.get('period') || 30}`;
-  } catch { return s; }
-}
-const same = (k, a, b) => k === 'totp' ? codeOf(a) === codeOf(b) : a === (b || '');
-const sameAs = (file, kept) => contentOf(file).every(k => !file[k] || same(k, file[k], kept[k]));
-// What a Changed item has other than the saved one, in words.
-const differs = r => contentOf(r.item).filter(k => r.item[k] && !same(k, r.item[k], r.was[k]))
-  .map(k => k === 'pass' ? (r.item.kind === 'secret' ? 'value' : 'password') : k === 'totp' ? 'one-time code' : 'note');
-const keep = r => r.was ? { ...r.was, ...Object.fromEntries(contentOf(r.item).filter(k => r.item[k] && !same(k, r.item[k], r.was[k])).map(k => [k, r.item[k]])),
-  id: r.was.id } : { ...r.item };
+// Each item of the file next to what Sleutel keeps already (matchItems): the same one (Already here: there is nothing to
+// import), the same login, note or secret with another password, one-time code or text (Changed: not checked, as the
+// saved one may be the newer), another entry of the file for the same one (Twice in the file: not checked either), or
+// a new one (checked, unless the file is likely no export of passwords). A saved item is the match of one entry only.
 function rowsOf(r) {
-  const kept = new Map();
-  listItems().forEach(x => { const k = identity(x); kept.set(k, [...(kept.get(k) || []), x]); });
-  return r.items.map(item => {
-    const same = kept.get(identity(item)) || [], equal = same.find(y => sameAs(item, y)), was = equal || same[0] || null;
-    const state = equal ? 'here' : was ? 'changed' : 'new';
+  const unsure = loose(r);
+  return matchItems(r.items, listItems()).map(row => {
+    const item = row.item;
     // A key the file holds, for a service Sleutel has built in. A key Sleutel's own export marked is offered checked,
     // as long as Sleutel has none for that service; its item is then not checked (it is the key, not a password).
     const offers = keysIn(item).filter(k => builtIn(k.service)).map(k => ({ p: k.service, key: k.key, admin: k.admin, maybe: k.maybe,
       on: !!item.key && !k.admin && !(S.keys && S.keys[k.service]) }));
-    return { item, was, state, on: state === 'new' && !item.key, offers };
+    return { ...row, on: row.state === 'new' && !item.key && !unsure, offers };
   });
 }
+// What a Changed item has other than the saved one, in words.
+const WORDS = { pass: 'password', totp: 'one-time code', note: 'note' };
+const differs = r => r.changes.map(k => k === 'pass' && r.item.kind === 'secret' ? 'value' : WORDS[k]);
+// The rows whose box can be checked: all but those that are here already.
+const free = st => st.rows.filter(r => r.state !== 'here');
 
 /* ---- the preview ---- */
 
@@ -267,6 +262,7 @@ function paint(st) {
   if (r && !r.refused && !st.busy) {
     const notes = remarks(r, $('ed-from').value);
     if (st.rows.some(x => x.state === 'changed')) notes.push('Items marked Changed differ from the ones Sleutel keeps: check them to replace those.');
+    if (st.rows.some(x => x.state === 'twice')) notes.push('Items marked Twice in the file have another entry in it for the same item: check them to keep them as items of their own.');
     if (notes.length) { const ul = el('ul', 'vm-notes'); notes.forEach(t => { const li = el('li'); li.textContent = t; ul.appendChild(li); }); body.appendChild(ul); }
     if (r.format === 'other-csv' && r.columns) body.appendChild(mapping(st));
     if (st.rows.length) body.append(allLine(st), itemList(st));
@@ -297,8 +293,8 @@ function allLine(st) {
   const lab = el('label', 'checkline vm-all'), box = el('input');
   box.type = 'checkbox'; box.id = 'vmAll';
   box.addEventListener('change', () => {
-    st.rows.forEach(r => { r.on = box.checked; });
-    $('vmList').querySelectorAll('.vm-line > input').forEach(c => { c.checked = box.checked; });
+    free(st).forEach(r => { r.on = box.checked; });
+    $('vmList').querySelectorAll('.vm-line > input:not(:disabled)').forEach(c => { c.checked = box.checked; });
     counted(st);
   });
   lab.append(box, ' All items');
@@ -308,13 +304,14 @@ function itemList(st) {
   const ul = el('ul', 'vm-list'); ul.id = 'vmList'; ul.setAttribute('aria-label', 'Items in the file');
   st.rows.forEach((row, i) => {
     const li = el('li', 'vm-item'), lab = el('label', 'vm-line'), box = el('input'), text = el('span', 'vm-text'), name = el('span', 'vm-name'), info = el('span', 'vm-info');
-    box.type = 'checkbox'; box.checked = row.on; box.id = 'vmItem-' + i;
+    box.type = 'checkbox'; box.checked = row.on; box.id = 'vmItem-' + i; box.disabled = row.state === 'here';
     box.addEventListener('change', () => { row.on = box.checked; counted(st); });
     name.textContent = nameOf(row.item); info.textContent = detailOf(row.item) + (row.state === 'changed' ? ` · other ${listed(differs(row))}` : '');
     text.append(name, info);
     lab.append(box, text);
     if (row.state === 'here') lab.appendChild(badge('Already here'));
     else if (row.state === 'changed') lab.appendChild(badge('Changed', 'warn'));
+    else if (row.state === 'twice') lab.appendChild(badge('Twice in the file'));
     li.appendChild(lab);
     row.offers.forEach(o => li.appendChild(offer(st, o)));
     ul.appendChild(li);
@@ -323,9 +320,10 @@ function itemList(st) {
 }
 // 'Use as <service> key' for a key the item holds: it is checked and kept the way a key typed in Models & keys is
 // (useKeys). One key per service: checking one unchecks the others.
+const pickable = o => !o.admin && !(S.keys && S.keys[o.p] === o.key);
 function offer(st, o) {
   const name = PROVIDERS[o.p].name, short = shortKey(o.key);
-  if (o.admin || (S.keys && S.keys[o.p] === o.key)) {
+  if (!pickable(o)) {
     const p = el('p', 'vm-key vm-info');
     p.textContent = o.admin ? `${short} is an admin key, which cannot be used for chatting.` : `Sleutel uses this ${name} key already (${short}).`;
     return p;
@@ -341,10 +339,11 @@ function offer(st, o) {
   lab.append(box, ` Use as ${name} key`, info);
   return lab;
 }
-// The Import button says how many items it keeps; All items shows whether all, some or none are checked.
+// The Import button says how many items it keeps; All items shows whether all, some or none of those that can be
+// checked are, and cannot be checked itself when every item is here already.
 function counted(st) {
-  const n = st.rows.filter(r => r.on).length, all = $('vmAll'), save = $('edSave');
-  if (all) { all.checked = n > 0 && n === st.rows.length; all.indeterminate = n > 0 && n < st.rows.length; }
+  const can = free(st), n = can.filter(r => r.on).length, all = $('vmAll'), save = $('edSave');
+  if (all) { all.disabled = !can.length; all.checked = n > 0 && n === can.length; all.indeterminate = n > 0 && n < can.length; }
   if (save && save.getAttribute('aria-disabled') !== 'true') save.textContent = n ? `Import ${count(n, 'item', 'items')}` : 'Import';
 }
 
@@ -355,26 +354,42 @@ async function importItems(st) {
   if (st.busy) return 'Wait a moment: the file is being read.';
   const refused = st.problem || (st.reading ? st.reading.refused : 'Choose the export file of your password manager.');
   if (refused) { $('vmErr').textContent = ''; return ['file', refused]; }      // said once: under the file field
-  const items = st.rows.filter(r => r.on).map(keep);
+  const picked = free(st).filter(r => r.on);
   let keys = st.rows.flatMap(r => r.offers.filter(o => o.on));
-  if (!items.length && !keys.length) return 'Check the items to import.';
+  if (!picked.length && !keys.length) {
+    return !st.rows.length || free(st).length || st.rows.some(r => r.offers.some(pickable)) ? 'Check the items to import.' : 'Every item in this file is here already.';
+  }
   if (!canKeep()) return 'It could not be saved: encryption is off or Sleutel is locked.';
   for (const k of keys.filter(x => S.keys && S.keys[x.p] && S.keys[x.p] !== x.key)) {
     const name = PROVIDERS[k.p].name;
     const yes = await confirmDialog(`Replace the ${name} key?`, `Sleutel already keeps a key for ${name}. The key from the file is checked, then takes its place.`, 'Replace key');
     if (!yes) keys = keys.filter(x => x !== k);
   }
-  const kept = items.length ? putItems(items) : [];
+  // The message counts what was kept: a checked item whose values are all here by now writes nothing.
+  const writes = writesOf(picked), kept = writes.length ? putItems(writes) : [];
   if (kept === false) return 'It could not be saved: encryption is off or Sleutel is locked.';
   const pw = kept.filter(x => x.kind !== 'note').length, notes = kept.length - pw;
-  const said = !kept.length ? '' : !notes ? `Imported ${count(pw, 'password', 'passwords')}.` : !pw ? `Imported ${count(notes, 'note', 'notes')}.`
-    : `Imported ${kept.length} passwords and notes.`;
+  const said = !kept.length ? (picked.length ? 'Nothing changed: the checked items are here already.' : '')
+    : !notes ? `Imported ${count(pw, 'password', 'passwords')}.` : !pw ? `Imported ${count(notes, 'note', 'notes')}.` : `Imported ${kept.length} passwords and notes.`;
   if (said) toast(said);
   // The reminder comes last, once the other messages had their time: the one of the import, and those of the check of
   // the keys (a service that a key adds says so).
   const remind = () => toast('Delete the export file now: it is not encrypted.');
   if (keys.length) afterPaint(() => useKeys(keys).then(() => setTimeout(remind, 4600)));
   else setTimeout(remind, said ? 3400 : 0);
+}
+// What the checked rows write, against the items as Sleutel keeps them now, not as they were when the file was read:
+// the Passwords page or another device may have changed or deleted one meanwhile. A new row (and one there twice) adds
+// its item. A Changed row writes only the values of the file that still differ, onto the saved item as it is now (none
+// left: nothing), and adds its item as the file has it when the saved one is gone.
+function writesOf(rows) {
+  const now = new Map(listItems().map(x => [x.id, x]));
+  return rows.flatMap(r => {
+    const cur = r.was && now.get(r.was.id);
+    if (!cur) return [{ ...r.item }];
+    const differ = changesOf(r.item, cur);
+    return differ.length ? [{ ...cur, ...Object.fromEntries(differ.map(k => [k, r.item[k]])) }] : [];
+  });
 }
 // A key from the file goes where a typed key goes: into its field in Models & keys, which checks it with the service and
 // keeps it when it works (ui/settings.js checkKey), or offers Save anyway. Ends when the checks have ended, or after 15
@@ -396,21 +411,44 @@ async function useKeys(keys) {
 /* ---------------- export ---------------- */
 
 const FORMATS = [['bitwarden-json', 'Bitwarden (.json)'], ['bitwarden-csv', 'Bitwarden (.csv)'], ['browser-csv', 'Browser (.csv): Chrome, Edge, Firefox, Safari']];
-// The keys of the AI services, as the export writes them: the name of the service and where its keys are made.
-const keysToExport = () => PIDS.filter(p => S.keys && S.keys[p] && PROVIDERS[p])
-  .map(p => ({ service: p, name: PROVIDERS[p].name, key: S.keys[p], url: PROVIDERS[p].keyUrl || PROVIDERS[p].base || '' }));
+// The keys Sleutel uses, as the export writes them and as Passwords & keys names them: those of the AI services (named
+// after the service, with where its keys are made), the key of the local model and the tokens of the connectors (with
+// where they are used).
+function keysToExport() {
+  const ai = PIDS.filter(p => S.keys && typeof S.keys[p] === 'string' && S.keys[p] && PROVIDERS[p])
+    .map(p => ({ service: p, name: PROVIDERS[p].name, key: S.keys[p], url: PROVIDERS[p].keyUrl || PROVIDERS[p].base || '' }));
+  const local = typeof S.localKey === 'string' && S.localKey ? [{ service: 'local', title: 'Local model key', key: S.localKey, url: S.localUrl || '' }] : [];
+  const tokens = (Array.isArray(S.connectors) ? S.connectors : []).filter(c => c && typeof c.token === 'string' && c.token)
+    .map(c => ({ service: 'connector', title: `${c.name} connector token`, key: c.token, url: c.url || '' }));
+  return [...ai, ...local, ...tokens];
+}
 const browser = v => v.format === 'browser-csv';
+// What a browser's file of the items holds: how many passwords, how many of their notes are cut, and in how many files.
+// The line under Format follows every key typed in the form, so this is counted again only when the items changed
+// (their ids and times of change); it keeps the counts, never the file.
+let seen = { sig: null };
+function browserCounts(items) {
+  const sig = items.map(x => `${x.id}:${x.updatedAt}`).join('|');
+  if (seen.sig !== sig) {
+    const logins = items.filter(x => x.kind === 'login'), { files, left, cut } = toBrowserCsv(logins);
+    seen = { sig, web: logins.length - left, cut, files: files.length };
+  }
+  return seen;
+}
 // What the file will hold, as the choices stand.
 function whatGoes(v) {
   const items = listItems(), n = kind => items.filter(x => x.kind === kind).length;
   if (browser(v)) {
-    const logins = items.filter(x => x.kind === 'login'), web = logins.length - toBrowserCsv(logins).left;
-    return web ? `It holds the ${count(web, 'password', 'passwords')} with a website. Notes, sandbox secrets and keys are left out.`
-      : 'There are no passwords with a website to export.';
+    const { web, cut, files } = browserCounts(items);
+    if (!web) return 'There are no passwords with a website to export.';
+    return [`It holds the ${count(web, 'password', 'passwords')} with a website. Notes, sandbox secrets and keys are left out.`,
+      cut ? `${cut === 1 ? 'The note of 1 password is' : `The notes of ${cut} passwords are`} cut to 1000 bytes, the most a browser takes.` : '',
+      files > 1 ? `It is saved as ${files} files: a browser takes at most 3000 passwords, or about 1 MB, per file.` : ''].filter(Boolean).join(' ');
   }
   const parts = [count(n('login'), 'password', 'passwords'), count(n('note'), 'note', 'notes')].filter(t => !t.startsWith('0 '));
+  const keys = v.keys ? keysToExport().length : 0;
   if (v.secrets && n('secret')) parts.push(count(n('secret'), 'sandbox secret', 'sandbox secrets'));
-  if (v.keys && keysToExport().length) parts.push(count(keysToExport().length, 'key', 'keys'));
+  if (keys) parts.push(count(keys, 'key', 'keys'));
   return parts.length ? `It holds ${listed(parts)}.` : 'There is nothing to export yet.';
 }
 // The passphrase is checked as the unlock of ui/lock.js checks it: the key it makes opens the lock's check.
@@ -421,7 +459,8 @@ async function opens(pass) {
 
 export function openExport() {
   if (!S.lock) {
-    needEncryption('Export passwords', 'Sleutel keeps passwords only encrypted, so without encryption it has none to export. Turn encryption on, save or import your passwords, then export them.');
+    needEncryption('Export passwords', 'Sleutel keeps passwords only encrypted, so without encryption it has none to export. Turn encryption on, save or import your passwords, then export them.',
+      'vaultExport');
     return;
   }
   if (!canKeep()) { toast('Unlock Sleutel first.'); return; }
@@ -435,29 +474,34 @@ export function openExport() {
     ],
     onSave: v => exportFile(v) });
 }
+// The keys that go along, as the choices stand.
+const keysFor = v => v.keys && !browser(v) ? keysToExport() : [];
+// How many items and keys the file would hold, counted without writing it.
+const exportCount = v => browser(v) ? browserCounts(listItems()).web : listItems().filter(x => x.kind !== 'secret' || v.secrets).length + keysFor(v).length;
 // The files of the export as the choices stand: the items are read through core/passwords.js, the keys from Settings.
 function exportFiles(v) {
-  const items = listItems().filter(x => x.kind !== 'secret' || (v.secrets && !browser(v))), keys = v.keys && !browser(v) ? keysToExport() : [];
-  if (!browser(v) && !items.length && !keys.length) return { files: [], keys };
-  const files = v.format === 'bitwarden-json' ? [toBitwardenJson(items, keys)] : v.format === 'bitwarden-csv' ? [toBitwardenCsv(items, keys)]
-    : toBrowserCsv(items).files.filter(f => f.trimEnd().includes('\n'));
-  return { files, keys };
+  const items = listItems().filter(x => x.kind !== 'secret' || (v.secrets && !browser(v))), keys = keysFor(v);
+  if (browser(v)) return toBrowserCsv(items).files.filter(f => f.trimEnd().includes('\n'));
+  if (!items.length && !keys.length) return [];
+  return [v.format === 'bitwarden-json' ? toBitwardenJson(items, keys) : toBitwardenCsv(items, keys)];
 }
 async function exportFile(v) {
-  if (!exportFiles(v).files.length) return 'There is nothing to export.';
+  if (!exportCount(v)) return 'There is nothing to export.';
   const pass = $('ed-pass').value;          // as typed: a passphrase may start or end with a space, which the form trims
   if (!pass) return ['pass', 'Type your passphrase to export.'];
   if (!(await opens(pass))) return ['pass', 'That passphrase does not unlock the vault.'];
-  const what = exportFiles(v).keys.length ? 'password and key' : 'password';
+  const what = keysFor(v).length ? 'password and key' : 'password';
   if (!(await confirmDialog('Save an unencrypted file?', `Anyone who gets this file can read every ${what} in it. Import it right away, then delete it.`, 'Save file',
     { danger: true }))) return 'The file was not saved.';
-  // Read again after the question: Sleutel may have been locked meanwhile, and then it writes nothing.
-  const { files } = canKeep() ? exportFiles(v) : { files: [] };
-  if (!files.length) return 'The file was not saved: Sleutel is locked.';
+  // Written once, after the question, from what Sleutel keeps then: it may have been locked meanwhile, and then it
+  // writes nothing.
+  if (!canKeep()) return 'The file was not saved: Sleutel is locked.';
+  const files = exportFiles(v);
+  if (!files.length) return 'There is nothing to export.';
   const type = v.format === 'bitwarden-json' ? 'application/json' : 'text/csv;charset=utf-8', now = new Date();
   for (const [i, text] of files.entries()) {
     if (i) await new Promise(r => setTimeout(r, 250));      // a browser may stop downloads that come all at once
     saveFile(exportName(v.format, now, files.length > 1 ? i + 1 : 0), text, type);
   }
-  toast('Passwords exported. Delete the file after importing it.');
+  toast(files.length > 1 ? `Passwords exported as ${files.length} files. Delete them after importing them.` : 'Passwords exported. Delete the file after importing it.');
 }
