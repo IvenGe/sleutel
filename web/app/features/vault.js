@@ -14,11 +14,11 @@ import { ACCT } from '../core/storage.js';
 import { PIDS, PROVIDERS } from '../core/providers.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { deriveKey, unseal } from '../core/vault.js';
 import { canKeep, dropItem, listItems, putItem } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { showModal } from '../ui/dialog.js';
 import { openEditor } from '../ui/editor.js';
+import { keyFor } from '../ui/lock.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
@@ -49,20 +49,18 @@ const SETTING = Object.fromEntries([
 /* ---------------- the passphrase, before a password shows ---------------- */
 
 // The passphrase is asked before a saved password is shown, copied or edited when that is switched on (and only while
-// encryption is on). It is checked as the unlock of ui/lock.js checks it: the key it makes opens the lock's check. Once
-// it was typed it is not asked again for 5 minutes, as long as the app is not locked in between (a new key then).
+// encryption is on). It is checked as the unlock of ui/lock.js checks it (as typed, and else without the spaces at its
+// ends): the key it makes opens the lock's check. Once it was typed it is not asked again for 5 minutes, as long as the
+// app is not locked in between (a new key then).
 let trusted = { until: 0, key: null };
-async function opens(pass) {
-  if (!S.lock || !pass) return false;
-  try { await unseal(S.lock.check, await deriveKey(pass, S.lock.salt)); return true; } catch { return false; }
-}
+async function opens(pass) { return !!S.lock && !!pass && !!(await keyFor(pass, S.lock)); }
 function askFirst(verb) {
   if (!opt('askPassphrase') || !S.lock) return Promise.resolve(true);
   if (Date.now() < trusted.until && trusted.key === app.vaultKey) return Promise.resolve(true);
   return askPassphrase(verb);
 }
 // The dialog that asks for it, over Settings. Its button says what comes after (Show, Copy, Edit). Gives whether the
-// passphrase was right; Cancel and Esc give false.
+// passphrase was right; Cancel and Esc give false, and so does a close from elsewhere (the lock closes every dialog).
 function checkDialog() {
   let d = $('vaultCheck'); if (d) return d;
   d = el('dialog'); d.id = 'vaultCheck'; d.setAttribute('aria-labelledby', 'vaultCheckTitle'); d.style.width = 'min(420px,calc(100vw - 32px))';
@@ -80,7 +78,7 @@ function askPassphrase(verb) {
   inp.value = ''; err.textContent = ''; go.textContent = verb; go.disabled = false;
   asking = new Promise(resolve => {
     const end = ok => {
-      form.onsubmit = null; $('vaultCheckNo').onclick = null; d.oncancel = null;
+      form.onsubmit = null; $('vaultCheckNo').onclick = null; d.oncancel = null; d.onclose = null;
       inp.value = ''; asking = null; if (d.open) d.close(); resolve(ok);
     };
     form.onsubmit = async e => {
@@ -94,6 +92,8 @@ function askPassphrase(verb) {
     };
     $('vaultCheckNo').onclick = () => end(false);
     d.oncancel = e => { e.preventDefault(); end(false); };
+    // The browser sends the close a moment later: a close of an earlier question that comes once this one is open is left out.
+    d.onclose = () => { if (!d.open) end(false); };
     showModal(d);
     inp.focus();
   });

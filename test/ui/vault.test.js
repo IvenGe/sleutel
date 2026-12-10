@@ -511,7 +511,8 @@ test('turning encryption off with saved passwords says how many go, and deletes 
   await S(() => window.__sl.openSettingsTab('security'));
   await page.getByRole('button', { name: 'Turn encryption off', exact: true }).click();
   assert.deepEqual(await question(), ['Turn encryption off?',
-    'Your 2 saved passwords are deleted on all your devices, because they are only kept encrypted. Your chats and keys will be stored readable again on this device.']);
+    'Your 2 saved passwords are deleted on all your devices, because they are only kept encrypted. Export them first if you want a copy. '
+    + 'Your chats, projects and keys will be stored readable again, on this device and on your Sleutel server.']);
   assert.equal(await page.textContent('#cfYes'), 'Delete passwords and turn off');
   await toastAfter('Encryption is off', () => page.click('#cfYes'));
   // Gone at once, from memory and from this browser.
