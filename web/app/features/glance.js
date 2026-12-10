@@ -6,6 +6,7 @@ import { SYNC } from '../core/sync.js';
 import { settingRow } from '../ui/controls.js';
 import { openSettingsTab } from '../ui/settings-pages.js';
 import { envById, envName } from '../sandbox/envs.js';
+import { LOCAL_MAX, localSize, sizeOf } from './storage-page.js';
 
 // A button to a page of Settings.
 const go = (label, page, id) => ({ label, id, run: () => openSettingsTab(page) });
@@ -36,18 +37,11 @@ function computer() {
   const env = envById(sb.env || ''), ask = (env && env.approve) || sb.approve || 'never';
   return `On · new chats use “${envName(env)}” · ${ask === 'always' ? 'asks before every command' : ask === 'risky' ? 'asks before risky commands' : 'runs commands without asking'}`;
 }
-// What this browser keeps for Sleutel in its local storage (about a byte a character), against the 5 MB most browsers
-// allow a site there: the line turns to the warning colour from 80%.
-const MB = 1024 * 1024, LOCAL_MAX = 5 * MB;
-function localSize() {
-  let n = 0;
-  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + (localStorage.getItem(k) || '').length; } } catch {}
-  return n;
-}
-const sizeOf = n => n >= MB / 10 ? `${(n / MB).toFixed(1)} MB` : `${n > 0 ? Math.max(1, Math.round(n / 1024)) : 0} KB`;
 
 function fillGlance(box) {
   box.textContent = '';
+  // What this browser keeps for Sleutel in its local storage, counted as the Storage page counts it, against the 5 MB
+  // most browsers allow a site there: the line turns to the warning colour from 80%.
   const svc = services(), on = switchedOn(), used = localSize();
   const storage = settingRow({ name: 'Storage', desc: `${sizeOf(used)} of about 5 MB used in this browser`, control: go('Storage', 'storage', 'glanceStorage') });
   if (used >= 0.8 * LOCAL_MAX) storage.row.querySelector('.set-row-desc').classList.add('is-warn');

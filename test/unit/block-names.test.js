@@ -87,3 +87,16 @@ test('fileOf does not write down the name: that is for the caller', async () => 
   fileOf({ lang: 'js', hint: 'a.js', raw: '' }, 0, used, DOCS);
   assert.strictEqual(used.size, 0);
 });
+
+// The language after the three backticks is the reply's own word: a word that every object knows (constructor,
+// __proto__, toString, hasOwnProperty) is a language like any other unknown one, and never makes the block a document.
+test('fileOf: a language named like a member of every object is an unknown language', async () => {
+  const { fileOf } = await load();
+  for (const lang of ['constructor', '__proto__', 'toString', 'tostring', 'hasOwnProperty', 'valueOf', 'prototype']) {
+    assert.deepStrictEqual(fileOf({ lang, raw: 'x' }, 0, new Set(), DOCS), { file: 'file-1.txt', named: false, doc: undefined }, lang);
+  }
+  // A file name whose extension is such a word is kept as it is.
+  assert.deepStrictEqual(fileOf({ lang: 'js', hint: 'app.constructor', raw: 'x' }, 0, new Set(), DOCS), { file: 'app.constructor', named: true, doc: undefined });
+  assert.deepStrictEqual(fileOf({ lang: '__proto__', hint: 'notes.toString', raw: 'x' }, 2, new Set(['notes.toString']), DOCS),
+    { file: 'notes-3.toString', named: true, doc: undefined });
+});

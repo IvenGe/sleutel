@@ -24,6 +24,8 @@
 //   think: <text>              thinks first ("Thinking it over."), then answers with that text
 //   search: <query>            searches the web (when the request offers web search) and answers with two sources
 //   fail: <status> <message>   answers with that HTTP error
+//   answer: <json>             answers with that answer, as script(fn) returns one (below): a tool call's input goes to
+//                              the page as it is given, a field such as computer included
 //   anything else              a short fixed answer
 // After a tool result it answers "Result: <start of the result>". A request that is not streamed (the name of a
 // chat, a summary, a scheduled task) gets "Test chat" unless it says one of the things above.
@@ -65,9 +67,10 @@ function decide(req, state) {
   const own = state.script && state.script(req);
   if (own) return own;
   if (req.results.length) return { text: 'Result: ' + req.results.join('\n=====\n').slice(0, 1500) };
-  const m = /^\s*(run2?|say|slow|think|search|fail):\s*([\s\S]*)$/.exec(req.said);
+  const m = /^\s*(run2?|say|slow|think|search|fail|answer):\s*([\s\S]*)$/.exec(req.said);
   if (!m) return { text: req.stream ? 'Say "run: <command>" and I will run it.' : 'Test chat' };
   const [, what, rest] = m;
+  if (what === 'answer') return JSON.parse(rest);
   if (what === 'say' || what === 'slow') return { text: rest, slow: what === 'slow' };
   if (what === 'think') return { think: 'Thinking it over.', text: rest };
   if (what === 'search') return req.web ? { search: { query: rest.trim(), results: FOUND }, text: `Found it: the answer about ${rest.trim()}.` } : { text: 'I have no web search in this chat.' };

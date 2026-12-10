@@ -11,7 +11,8 @@
 //   await ui.close(); await app.stop(); await done();
 //
 // A second open(app) is a second device of the same person. Tests that need the sandbox computer get it when
-// SLEUTEL_RUNNER_URL and SLEUTEL_RUNNER_TOKEN point at a running sandbox runner.
+// SLEUTEL_RUNNER_URL and SLEUTEL_RUNNER_TOKEN point at a running sandbox runner. With SLEUTEL_NO_CDN=1 the script
+// libraries of the CDN are not loaded at all (a machine without a connection): the page goes on without them.
 const { spawn } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), http = require('http');
 const { chromium } = require('playwright');
@@ -63,6 +64,7 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
 // time, so that a slow or missing connection does not fail a test.
 const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
 async function cdn(route) {
+  if (process.env.SLEUTEL_NO_CDN === '1') return route.abort().catch(() => {});
   const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
   try {
     if (fs.existsSync(file)) return await route.fulfill({ body: fs.readFileSync(file), contentType: /\.css(\?|$)/.test(url) ? 'text/css' : 'text/javascript' });
@@ -74,10 +76,11 @@ async function cdn(route) {
 
 let browser = null;
 // A tab on the page of app. Options: viewport ({ width, height }), and context: more options for the browser
-// context (permissions, for example).
+// context (permissions, for example). The page speaks American English, as dates and numbers do on the machine of
+// whoever runs the tests otherwise; a test that wants another language asks for it with context.locale.
 async function open(app, { viewport = { width: 1280, height: 900 }, context = {} } = {}) {
   if (!browser) browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...context });
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'en-US', ...context });
   await ctx.route(/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdn);
   // OpenAI, DeepSeek, Gemini and OpenRouter are called at their own address; here those calls go to the pretend models.
   const AWAY = { 'api.openai.com': 'openai', 'api.deepseek.com': 'deepseek', 'generativelanguage.googleapis.com': 'gemini', 'openrouter.ai': 'openrouter' };
@@ -140,4 +143,4 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
 // Closes the browser; call it once, when a test file is done.
 async function done() { if (browser) { await browser.close(); browser = null; } }
 
-module.exports = { stack, open, done, sleep, ROOT };
+module.exports = { stack, open, done, sleep, post, freePort, ROOT };

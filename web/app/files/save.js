@@ -14,11 +14,14 @@ import { mdToHtml } from '../ui/markdown.js';
 
 /* ---- Markdown -> standalone web page ---- */
 export const mdToPage = (md, title) => `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title || 'Document')}</title><style>body{font:16px/1.6 Georgia,serif;max-width:46rem;margin:3rem auto;padding:0 1.25rem;color:#222}h1,h2,h3,h4{font-family:system-ui,sans-serif;line-height:1.25;color:#1f3864}pre{background:#f2f2f2;padding:.8rem 1rem;border-radius:8px;overflow-x:auto}code{font:.85em ui-monospace,Consolas,monospace;background:#f2f2f2;padding:.1em .3em;border-radius:4px}pre code{padding:0}table{border-collapse:collapse}th,td{border:1px solid #bfbfbf;padding:.35rem .7rem;text-align:left}th{background:#ededed}blockquote{border-left:3px solid #bfbfbf;margin-left:0;padding-left:1rem;color:#595959}a{color:#0563c1}</style></head><body>\n${mdToHtml(md)}\n</body></html>\n`;
-export const KINDS = {
+// Both are looked up with words from a reply (the language of a block of code): without a prototype, a word such as
+// constructor or toString finds nothing in them.
+export const KINDS = Object.assign(Object.create(null), {
   docx: { label: 'Word', make: mdToDocx }, pdf: { label: 'PDF', make: mdToPdf },
   pptx: { label: 'PowerPoint', make: mdToPptx }, xlsx: { label: 'Excel', make: toXlsx },
-};
-export const KIND_OF = { docx: 'docx', doc: 'docx', word: 'docx', pdf: 'pdf', pptx: 'pptx', ppt: 'pptx', powerpoint: 'pptx', xlsx: 'xlsx', xls: 'xlsx', excel: 'xlsx' };
+});
+export const KIND_OF = Object.assign(Object.create(null),
+  { docx: 'docx', doc: 'docx', word: 'docx', pdf: 'pdf', pptx: 'pptx', ppt: 'pptx', powerpoint: 'pptx', xlsx: 'xlsx', xls: 'xlsx', excel: 'xlsx' });
 export async function saveAs(kind, name, text, title, lang) {
   if (!canDocx()) { toast('The file converter could not load. Connect to the internet, reload this page and try again.'); return; }
   name = name.replace(/\.[A-Za-z0-9]{1,8}$/, '') + '.' + kind;
@@ -55,11 +58,18 @@ export function chatToMarkdown(c) {
   });
   return out.join('\n');
 }
+// The name a Copy button had before it said Copied, for a button that is named by aria-label (an icon without words).
+const named = new WeakMap();
 export async function copyText(text, btn, label) {
   try { await navigator.clipboard.writeText(text); }
   catch { const ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch {} ta.remove(); }
   if (!btn) return;
-  const span = btn.querySelector('span'); const svgEl = btn.querySelector('svg');
+  // The check mark is said too: a button named by aria-label is called Copied for as long as it shows the check mark.
+  const span = btn.querySelector('span'), svgEl = btn.querySelector('svg'), aria = btn.getAttribute('aria-label');
   svgEl.outerHTML = I.check; if (span) span.textContent = 'Copied';
-  setTimeout(() => { btn.querySelector('svg').outerHTML = I.copy; if (span) span.textContent = label; }, 1500);
+  if (aria) { if (!named.has(btn)) named.set(btn, aria); btn.setAttribute('aria-label', 'Copied'); }
+  setTimeout(() => {
+    btn.querySelector('svg').outerHTML = I.copy; if (span) span.textContent = label;
+    if (named.has(btn)) { btn.setAttribute('aria-label', named.get(btn)); named.delete(btn); }
+  }, 1500);
 }

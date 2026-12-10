@@ -38,9 +38,21 @@ const background = () => {
   Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
   document.addEventListener('blur', e => { if (e.target.id === 'input') window.inputLeft = performance.now(); }, true);   // for command(), below
 };
+// Every toast the page shows, in order, also the same words twice: each one puts its words into #toast anew. toast()
+// below takes only one shown after the toast it took last, so that a step which does the same thing twice (Delete,
+// then Delete) waits for its own toast, not for the one still showing from the step before.
+const watchToasts = () => {
+  const start = () => {
+    const t = document.getElementById('toast'); if (!t || window.__toasts) return;
+    window.__toasts = []; window.__toastsTaken = 0;
+    new MutationObserver(rs => { if (rs.some(r => r.type === 'childList')) window.__toasts.push(t.textContent); }).observe(t, { childList: true });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+};
 async function tab(options) {
   const u = await open(app, options);
   await u.ctx.addInitScript(background); await u.page.evaluate(background);
+  await u.ctx.addInitScript(watchToasts); await u.page.evaluate(watchToasts);
   return u;
 }
 // A second device of the same person.
@@ -118,7 +130,11 @@ async function menu(name, entry, u = ui) {
   await r.hover(); await r.locator('.chat-more').click(); await u.page.waitForSelector('.menu');
   if (entry) await choose(entry, u);
 }
-const toast = (re, u = ui) => seen(u, `the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags]);
+const toast = (re, u = ui) => seen(u, `the message ${re}`, ([s, f]) => {
+  const at = window.__toasts.findIndex((words, i) => i >= window.__toastsTaken && new RegExp(s, f).test(words));
+  if (at < 0) return false;
+  window.__toastsTaken = at + 1; return true;
+}, [re.source, re.flags]);
 // The question the page asks before it throws something away: title, text and the button that goes ahead.
 async function question(u = ui) {
   await u.page.waitForSelector('#confirm[open]');
@@ -1182,13 +1198,27 @@ test('a branch is still called a branch after the conversation went on in it', a
 
 /* ================= with the server, and with other devices ================= */
 
-test('labels typed in a dialog that was open while news came in from the server are kept', { todo: 'the page swaps its chats for the copies from the server and draws the list again; the dialog still writes to the old chat' }, async () => {
+test('labels typed in a dialog that was open while news came in from the server are kept', async () => {
   await chat('Yarrow');
   await sent(s => s.chats.some(c => c.title === 'Yarrow'), 'the chat');
   await menu('Yarrow', 'Labels');
   await news();                                                     // what a page in view does by itself every half minute
   await ui.page.fill('#ed-labels', 'meadow'); await ui.page.click('#edSave');
   assert.deepEqual(await link('Yarrow').locator('.chat-tags').allInnerTexts(), ['#meadow']);
+  await stored(s => s.chats.some(c => c.title === 'Yarrow' && (c.labels || []).join() === 'meadow'), 'the labels');
+});
+
+test('labels saved for a chat that another device deleted meanwhile do not bring it back', async () => {
+  await chat('Zinnia');
+  const id = (await sent(s => s.chats.some(c => c.title === 'Zinnia'), 'the chat')).chats.find(c => c.title === 'Zinnia').id;
+  await menu('Zinnia', 'Labels');
+  await api('POST', '/batch', { del: [id] }); await news();
+  await ui.page.fill('#ed-labels', 'garden'); await ui.page.click('#edSave');
+  await toast(/^This chat was deleted meanwhile$/);
+  assert.equal(await row('Zinnia').count(), 0);
+  assert.equal(await ui.sl(id => window.__sl.chats.some(c => c.id === id), id), false);
+  const s = await stored(s => s.deleted.includes(id), 'the chat deleted');
+  assert.equal(s.chats.some(c => c.id === id), false);
 });
 
 test('after the page is loaded again the sidebar is as it was, hidden when it was hidden, and without the private chat', async () => {

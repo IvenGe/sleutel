@@ -1206,6 +1206,30 @@ p.vm-key{line-height:1.45}
 /* On a touch screen that fold is as high as the other touch targets of Settings. */
 @media (pointer:coarse){ [data-part=lockRow] .set-more > summary{display:flex;align-items:center;min-height:40px} }
 
+
+/* ==== sweep ==== */
+/* The foot of the sidebar: the name and what is set up below it, each on a line of its own that ends in … when it is
+   too long, so that the gear stays in sight. */
+.user-name,.user-state{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The greeting of a new chat says the user's name: a word too long for the screen breaks, so the greeting stays on it. */
+#greetText{min-width:0;overflow-wrap:anywhere}
+/* On a phone the closed sidebar lies just left of the screen: it casts no shadow there, once it has slid out. */
+@media (max-width:820px){ .app.side-closed .side{box-shadow:none;transition:transform .22s ease,box-shadow 0s linear .22s} }
+/* The status line for screen readers sits in the top corner, so that it never makes the page longer than the screen. */
+#replyNews{top:0;left:0}
+/* Stop of a discussion is a button beside the line above its steps (ui/steps.js): it lies over the right end of that
+   line, where it stood when it was in it, and the words of the line keep clear of it. On a touch screen it is a 40px
+   target over the whole line, which is at least as high then. */
+.steps-wrap{position:relative}
+.steps-wrap > .step-stop{position:absolute;top:1px;right:15px;height:39px;padding:0 4px;font-size:13px}
+.steps-wrap:has(> .step-stop) > .steps > .steps-head{padding-right:58px}
+@media (pointer:coarse){
+  .steps-wrap > .step-stop{height:40px;padding:0 12px}
+  .steps-wrap:has(> .step-stop) > .steps > .steps-head{min-height:40px;padding-right:74px}
+}
+/* What is left of a message that could not be drawn (ui/thread.js): its text as it was written. */
+.msg.is-raw .bubble,.msg.is-raw .prose{white-space:pre-wrap;overflow-wrap:anywhere}
+
 </style>
 </head>
 <body>
@@ -1221,9 +1245,9 @@ p.vm-key{line-height:1.45}
       <label class="nav-search"><span id="icoSearch"></span><span class="sr">Search chats</span><input id="search" type="search" placeholder="Search chats" autocomplete="off"></label>
     </div>
     <div class="side-scroll" id="chatList"></div>
-    <button class="side-user" id="openSettings">
+    <button class="side-user" id="openSettings" aria-describedby="userState">
       <span class="avatar" id="avatar"></span>
-      <span class="user-meta"><span class="user-name" id="userName"></span><br><span class="user-state" id="userState"></span></span>
+      <span class="user-meta"><span class="user-name" id="userName"></span><span class="user-state" id="userState"></span></span>
       <span id="icoGear"></span>
     </button>
   </aside>

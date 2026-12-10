@@ -289,6 +289,46 @@ test('on a phone Esc closes the sidebar', async () => {
   } finally { await p.close(); }
 });
 
+// A closed sidebar is out of sight, and out of reach of the keyboard and of a screen reader as well: Tab and Shift+Tab
+// go round the rest of the page. The focus that was in it when it closed goes to Show sidebar.
+test('a closed sidebar is out of reach of Tab, on a computer and on a phone', async () => {
+  // Where the focus lands on each of n presses of key: in the sidebar or not, and on what.
+  const walk = async (p, key, n = 50) => {
+    const seen = [];
+    for (let i = 0; i < n; i++) { await p.keyboard.press(key); seen.push(await p.evaluate(() => { const a = document.activeElement; return [!!a.closest('#side'), a.id || a.dataset.key || a.getAttribute('aria-label') || a.tagName]; })); }
+    return seen;
+  };
+  const inSide = list => list.filter(([there]) => there).map(([, what]) => what);
+  const first = page.locator('#chatList .chat-link').first();
+  const reopen = () => page.evaluate(() => { if (document.getElementById('app').classList.contains('side-closed')) document.getElementById('openSide').click(); });
+  try { await sidebarReach(first, walk, inSide); } finally { await reopen(); }
+});
+// The steps of the test above, which opens the sidebar again whatever happens in them.
+async function sidebarReach(first, walk, inSide) {
+  await first.focus();
+  await page.keyboard.press('Control+b'); await side('closed');
+  assert.equal(await focused(), 'openSide', 'the focus that was in the list');
+  assert.equal(await page.evaluate(() => document.getElementById('side').inert), true);
+  assert.deepEqual(inSide([...await walk(page, 'Tab'), ...await walk(page, 'Shift+Tab')]), []);
+  // Hide sidebar, pressed with a key, gives its focus to Show sidebar too
+  await page.click('#openSide'); await side('open');
+  assert.equal(await page.evaluate(() => document.getElementById('side').inert), false);
+  await page.focus('#closeSide'); await page.keyboard.press('Enter'); await side('closed');
+  assert.equal(await focused(), 'openSide');
+  // open again, the list is in reach once more
+  await page.keyboard.press('Enter'); await side('open');
+  await first.focus(); assert.equal(await page.evaluate(() => !!document.activeElement.closest('#side')), true);
+  // a phone starts with the sidebar closed
+  const p = await open(app, { viewport: { width: 390, height: 844 } });
+  try {
+    await side('closed', p);
+    assert.deepEqual(inSide([...await walk(p.page, 'Tab', 30), ...await walk(p.page, 'Shift+Tab', 30)]), []);
+    await p.page.click('#openSide'); await side('open', p);
+    await link('Quince', p).focus(); assert.equal(await p.page.evaluate(() => !!document.activeElement.closest('#side')), true);
+    assert.deepEqual(p.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await p.close(); }
+}
+
 // What the page asks of the sandbox on the server, answered here: a question needs no runner, and nothing runs.
 const SANDBOX = { images: [{ key: 'base', title: 'Base' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], features: ['packages', 'workdir'], defaults: {}, limits: {}, sandboxes: [] };
 test('Settings opened from a question gives the focus back to the question when it closes', async () => {
