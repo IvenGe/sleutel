@@ -1,4 +1,4 @@
-// Keyboard shortcuts, and the list that shows them.
+// Keyboard shortcuts, and the lists that show them: the panel of Ctrl+/ and ?, and Settings › Prompts & commands.
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { answerOf, current } from '../core/chats.js';
@@ -10,29 +10,48 @@ import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
 import { toBottom } from './thread.js';
 import { newChat } from './navigation.js';
+import { openSettings } from './settings.js';
+import { settingRow } from './controls.js';
 
 /* ---- keyboard shortcuts ---- */
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-export const kb = s => IS_MAC ? s.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥') : s;
+// On a Mac the keys are written as a Mac writes them, in its order: ⌥ before ⇧ before ⌘ (Ctrl+Shift+O is ⇧⌘O).
+const MAC = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
+export const kb = s => IS_MAC ? s.replace(/(?:(?:Ctrl|Shift|Alt)\+)+/g, m => MAC.filter(([k]) => m.includes(k + '+')).map(([, c]) => c).join('')) : s;
+// What a shortcut does, and its keys: a key stands in brackets, the words around it say where or which other key.
 const SHORTCUTS = [
-  ['Ctrl+Shift+O', 'New chat'],
-  ['Ctrl+K', 'Search chats'],
-  ['Ctrl+B', 'Show or hide the sidebar'],
-  ['Ctrl+U', 'Attach files'],
-  ['Ctrl+Shift+;', 'Copy the last reply'],
-  ['Ctrl+Shift+E', 'Edit your last message'],
-  ['Ctrl+End', 'Jump to the latest message'],
-  ['Esc', 'Stop the reply that is being written (in the message box)'],
-  ['Enter', 'Send'],
-  ['Shift+Enter', 'New line'],
-  ['/', 'Prompts and commands (at the start of the message box)'],
-  ['Ctrl+/  or  ?', 'This list'],
+  ['New chat', '[Ctrl+Shift+O]'],
+  ['Search chats', '[Ctrl+K]'],
+  ['Show or hide the sidebar', '[Ctrl+B]'],
+  ['Attach files', '[Ctrl+U]'],
+  ['Copy the last reply', '[Ctrl+Shift+;]'],
+  ['Edit your last message', '[Ctrl+Shift+E]'],
+  ['Jump to the latest message', '[Ctrl+End]'],
+  ['Stop the reply that is being written', '[Esc] (in the message box)'],
+  ['Send', '[Enter]'],
+  ['New line', '[Shift+Enter]'],
+  ['Prompts and commands', '[/] at the start of the message box'],
+  ['This list', '[Ctrl+/] or [?]'],
+  ['Open Settings', '[Ctrl+,]'],
+  ['Open the menu of a chat or project', '[Shift+F10] or the [Menu] key'],
 ];
+function keysEl(keys) {
+  const s = el('span', 'kbd-keys');
+  keys.split(/(\[[^\]]+\])/).filter(Boolean).forEach(p => {
+    if (p[0] !== '[') { s.append(p); return; }
+    const k = el('kbd'); k.textContent = kb(p.slice(1, -1)); s.appendChild(k);
+  });
+  return s;
+}
+// Under the list: the buttons under a message. Only a pointer that can hover shows them by pointing at a message; on a
+// touch screen they are always there.
+const note = () => 'The buttons under a message copy, edit, branch into a new chat, save as a / prompt, read aloud and download.'
+  + (matchMedia('(hover:hover)').matches ? ' Point at a message to see them.' : '');
 export function openShortcuts() {
   openPanel('Keyboard shortcuts', body => {
     const g = el('div', 'kbd-list');
-    SHORTCUTS.forEach(([k, what]) => { const a = el('kbd'); a.textContent = kb(k); const b = el('span'); b.textContent = what; g.append(a, b); });
-    const p = el('p', 'help'); p.textContent = 'Hover over the buttons under a message for more: copy, edit, branch into a new chat, save as a / prompt, read aloud and download.';
+    SHORTCUTS.forEach(([what, keys]) => { const b = el('span'); b.textContent = what; g.append(keysEl(keys), b); });
+    const p = el('p', 'help'); p.textContent = note();
     body.append(g, p);
   });
 }
@@ -42,9 +61,12 @@ const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.tes
 const isStop = t => !!t && !!t.classList && t.classList.contains('step-stop');
 // Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
 let listOpen = () => false;
+// A dialog that is open keeps the keys that would act behind it: a new chat would leave its form, or the file it is
+// about, behind. Those keys then do nothing, also not what the browser would do with them.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
-  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); newChat(); }
+  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
+  else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) openSettings(); }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
   else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }
@@ -65,6 +87,11 @@ function onKey(e) {
   }
 }
 export function wireShortcuts(isListOpen = listOpen) { listOpen = isListOpen; document.addEventListener('keydown', onKey); }
-// Its part of Settings (Prompts & commands › Keyboard shortcuts). What it shows comes later; until then its section
-// is left out.
-export const shortcutsSettings = { box: 'setKeys' };
+// Its part of Settings (Prompts & commands › Keyboard shortcuts): a row for each shortcut, with the same words and keys
+// as the panel, and the same note under them.
+function fillKeys(box) {
+  box.textContent = '';
+  SHORTCUTS.forEach(([what, keys]) => box.appendChild(settingRow({ name: what, control: keysEl(keys) }).row));
+  const p = el('p', 'set-section-desc kbd-note'); p.textContent = note(); box.appendChild(p);
+}
+export const shortcutsSettings = { box: 'setKeys', fill: fillKeys };

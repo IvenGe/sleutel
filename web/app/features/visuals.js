@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { $, el, esc } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
+import { answerOf } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { closeMenu } from '../ui/menu.js';
@@ -14,6 +15,9 @@ import { autosize } from '../ui/composer.js';
 import { cameMasked, maskOn, maskText, readForNames } from './mask.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { openKeyFor } from '../ui/settings.js';
+import { selectEl, setStatus, settingRow } from '../ui/controls.js';
+import { refreshPart } from '../ui/settings-pages.js';
+import { saveSetting } from '../ui/settings-save.js';
 
 export const VISUAL_HINT = `This app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:
 - Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with \`\`\`html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.
@@ -34,11 +38,17 @@ window.addEventListener('message', e => {
 const strHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
 const blobOf = u => { const [h, d] = u.split(','), b = atob(d), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return new Blob([a], { type: h.slice(5).split(';')[0] }); };
 // Runs inside the preview: reports its height and number of slides, and turns the page or each slide into PNG on request.
+// The height is that of what the page draws: the box of its root (the body with its margins) or a part of the body
+// that reaches lower, which does not follow the frame; the height of the page in the frame (scrollHeight) is never
+// less than the frame, which grew with every report. A page that does follow its frame (a body of 100vh with a margin)
+// grows by about as much as the frame did (the frame grows in steps, and a step can end on part of a pixel): such a
+// height is not sent again, nor one that did not change.
 function visHelper(id) {
   return `<script>(function(){var ID=${JSON.stringify(id)};
-function H(){var d=document.documentElement,b=document.body;return Math.ceil(Math.max(d.scrollHeight,b?b.scrollHeight:0))}
-function send(){if(busy)return;parent.postMessage({sleutelFrame:ID,h:Z<0.999?Math.ceil(NH*Z):H(),slides:document.querySelectorAll('section.slide').length},'*')}
-var Z=1,NH=0,busy=0;function fit(){var b=document.body;if(!b)return;busy=1;b.style.zoom='';var nat=Math.max(document.documentElement.scrollWidth,b.scrollWidth);NH=H();Z=Math.min(1,(innerWidth-2)/nat);if(Z<0.999)b.style.zoom=Z;else Z=1;busy=0;send()}
+function H(){var b=document.body,h=document.documentElement.getBoundingClientRect().height;if(b)for(var c=b.firstElementChild;c;c=c.nextElementSibling)h=Math.max(h,c.getBoundingClientRect().bottom+scrollY);return Math.ceil(h)}
+function send(){if(busy)return;var h=Z<0.999?Math.ceil(NH*Z):H(),i=innerHeight,s=document.querySelectorAll('section.slide').length;
+var same=LH>=0&&s===LS&&(i===LI?h===LH:Math.abs(h-LH-(i-LI))<=2);LI=i;LH=h;LS=s;if(!same)parent.postMessage({sleutelFrame:ID,h:h,slides:s},'*')}
+var Z=1,NH=0,busy=0,LH=-1,LI=0,LS=0;function fit(){var b=document.body;if(!b)return;busy=1;b.style.zoom='';var nat=Math.max(document.documentElement.scrollWidth,b.scrollWidth);NH=H();Z=Math.min(1,(innerWidth-2)/nat);if(Z<0.999)b.style.zoom=Z;else Z=1;busy=0;send()}
 addEventListener('load',function(){fit();setTimeout(fit,400);setTimeout(fit,1500)});addEventListener('resize',fit);
 var raf=0;try{new ResizeObserver(function(){if(!busy&&!raf)raf=requestAnimationFrame(function(){raf=0;fit()})}).observe(document.body||document.documentElement)}catch(e){}
 function clear(c){return !c||c==='transparent'||/rgba\\(\\s*0,\\s*0,\\s*0,\\s*0\\s*\\)/.test(c)}
@@ -52,17 +62,16 @@ addEventListener('message',function(e){var d=e.data;if(d&&d.refit===ID)return fi
 var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';s.onload=function(){shoot(d)};
 s.onerror=function(){parent.postMessage({sleutelFrame:ID,error:'the picture tool could not be loaded'},'*')};document.head.appendChild(s)})})();<\/script>`;
 }
-// The page shown in the preview. Our security policy comes first, so the page can't load anything from other sites
-// (except the allowed script and font hosts) or send data anywhere. The frame is sandboxed without same-origin access.
+// The page shown in the preview. Our security policy comes first, before anything of the page, so the page can't load
+// anything from other sites (except the allowed script and font hosts) or send data anywhere; and the doctype before
+// it puts the page in standards mode, whatever it starts with. The frame is sandboxed without same-origin access.
 function visDoc(kind, raw, id) {
   const meta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${VIS_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1">`, helper = visHelper(id);
   const dark = document.documentElement.dataset.theme === 'dark';
   if (kind === 'svg') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:transparent}body{display:flex;justify-content:center;padding:8px}svg{max-width:100%;height:auto}</style></head><body>${raw}${helper}</body></html>`;
   if (kind === 'mermaid') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:${dark ? '#1b1a18' : '#ffffff'}}body{padding:18px;display:flex;justify-content:center;font-family:system-ui,sans-serif;color:${dark ? '#ece8df' : '#222'}}</style></head><body><pre class="mermaid">${esc(raw)}</pre>`
     + `<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"><\/script><script>try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
-  let doc = /<html[\s>]/i.test(raw) ? raw : `<!doctype html><html><head></head><body>${raw}</body></html>`;
-  if (/<head[^>]*>/i.test(doc)) doc = doc.replace(/<head[^>]*>/i, m => m + meta); else doc = doc.replace(/<html[^>]*>/i, m => m + '<head>' + meta + '</head>');
-  const at = doc.toLowerCase().lastIndexOf('</body>');
+  const doc = '<!doctype html>' + meta + raw, at = doc.toLowerCase().lastIndexOf('</body>');
   return at >= 0 ? doc.slice(0, at) + helper + doc.slice(at) : doc + helper;
 }
 async function pngsToPptx(pngs, name) {
@@ -87,7 +96,8 @@ export function visualCard(raw, kind, file, codeWrap) {
   for (const [k, v] of visFrames) if (v.seen && !v.frame.isConnected) visFrames.delete(k);
   const rec = { frame, seen: false, on: d => {
     rec.seen = true;
-    if (d.h && !card.classList.contains('is-max')) frame.style.height = Math.min(Math.max(d.h + 2, 80), 1500) + 'px';
+    // A change of 2 px or less is left alone, so that the frame does not creep.
+    if (d.h && !card.classList.contains('is-max')) { const h = Math.min(Math.max(d.h + 2, 80), 1500); if (Math.abs(h - (parseFloat(frame.style.height) || 0)) > 2) frame.style.height = h + 'px'; }
     if (typeof d.slides === 'number' && d.slides !== slides) { slides = d.slides; paint(); }
     if (d.png || d.error) { const p = pending; pending = null; if (p) p(d); }
   } };
@@ -147,11 +157,24 @@ function parseImageBlock(raw) {
   const sm = prompt.match(/^size:\s*([a-z]+)\s*(?:\n|$)/i); if (sm) { size = sm[1].toLowerCase(); prompt = prompt.slice(sm[0].length).trim(); }
   return { size, prompt, key: 'i' + strHash(size + '|' + prompt) };
 }
+const NEED_KEY = 'Creating pictures needs an OpenAI key. Add one in Settings › Models & keys.';
+// The ```image blocks of a message, by their key.
+const IMAGE_BLOCK = /```(?:image|imagine|picture)[^\n]*\n([\s\S]*?)```/g;
+const holds = (m, key) => !!m && m.role === 'assistant' && [...answerOf(m).matchAll(IMAGE_BLOCK)].some(x => parseImageBlock(x[1]).key === key);
+// The chat and the message of a picture as they are kept now. A sync pull can put new copies of them in their place
+// while the picture is made, or before a click: the chat is found again by its id, and the message at its place in
+// it, or else the one that holds the block.
+function whereNow(chat, m, key) {
+  const c = app.chats.find(x => x.id === chat.id) || chat, i = chat.messages.indexOf(m);
+  if (c.messages[i] === m || holds(c.messages[i], key)) return { chat: c, m: c.messages[i] };
+  const found = [...c.messages].reverse().find(x => holds(x, key));
+  return found ? { chat: c, m: found } : { chat, m };
+}
 async function makeImage(chat, m, key, prompt, size) {
   if (imgBusy.has(key)) return; imgBusy.add(key);
-  m.images = m.images || {};
+  let out;
   try {
-    if (!ready('openai')) throw Object.assign(new Error('Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'), { needKey: true });
+    if (!ready('openai')) throw Object.assign(new Error(NEED_KEY), { needKey: true });
     const model = await imageModel(), dalle = /^dall-e/i.test(model);
     const sz = /wide|landscape/.test(size) ? (dalle ? '1792x1024' : '1536x1024') : /tall|portrait/.test(size) ? (dalle ? '1024x1792' : '1024x1536') : '1024x1024';
     // Under the privacy mask the local model reads the description for names first: a reply written on this computer
@@ -165,11 +188,15 @@ async function makeImage(chat, m, key, prompt, size) {
     if (!res.ok) throw await apiError(res, 'openai');
     const j = await res.json(), d = j.data && j.data[0];
     if (!d || !d.b64_json) throw new Error('The image service sent no picture.');
-    m.images[key] = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
-  } catch (e) { m.images[key] = { error: e.needKey ? e.message : explain(e, 'openai'), needKey: !!e.needKey, at: Date.now() }; }
+    out = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
+  } catch (e) { out = { error: e.needKey ? e.message : explain(e, 'openai'), needKey: !!e.needKey, at: Date.now() }; }
   finally {
+    // Into the message as it is kept now: a picture written into a copy that a pull replaced would be lost, and its
+    // block would start a second request.
+    const at = whereNow(chat, m, key);
+    at.m.images = { ...(at.m.images || {}), [key]: out };
     imgBusy.delete(key); saveChats();
-    if (app.currentId === chat.id && !app.streaming) { const s = $('scroll'), top = s.scrollTop; renderThread(); s.scrollTop = top; }
+    if (app.currentId === at.chat.id && !app.streaming) { const s = $('scroll'), top = s.scrollTop; renderThread(); s.scrollTop = top; }
   }
 }
 // ctx is { chat, m }, the chat and the message the block is in; without it the picture is not made.
@@ -181,24 +208,32 @@ export function imageCard(raw, final, ctx = null) {
   const btn = (label, icon, fn) => { const b = el('button', 'code-copy', icon + `<span>${label}</span>`); b.type = 'button'; b.addEventListener('click', fn); tools.appendChild(b); return b; };
   btn('Description', I.doc, () => { pr.hidden = !pr.hidden; });
   const res = ctx && ctx.m.images && ctx.m.images[key];
-  const start = () => { if (!ctx) return; delete ctx.m.images[key]; makeImage(ctx.chat, ctx.m, key, prompt, size); renderThread(); };
+  // A new request, for the message as it is kept now; what it held for this block goes (a copy of its pictures, which a
+  // branch may share).
+  const start = () => {
+    if (!ctx) return;
+    const at = whereNow(ctx.chat, ctx.m, key); at.m.images = { ...(at.m.images || {}) }; delete at.m.images[key];
+    makeImage(at.chat, at.m, key, prompt, size); renderThread();
+  };
   if (!final || !ctx) body.innerHTML = '<div class="vis-wait">Writing the description…</div>';
   else if (res && res.data) {
     const img = el('img', 'vis-img'); img.src = `data:${res.mime || 'image/png'};base64,${res.data}`; img.alt = prompt.slice(0, 200); body.appendChild(img);
     nt.textContent = `Image · ${res.model}${res.masked ? ' · private values hidden' : ''}`;
     btn('PNG', I.down, () => { saveFile(`image-${key.slice(1, 7)}.png`, blobOf(img.src)); toast('Image downloaded'); });
-    btn('New version', I.retry, () => { ctx.m.images = { ...ctx.m.images }; start(); });
+    btn('New version', I.retry, start);
   } else if (res && res.error) {
     const er = el('div', 'vis-err'); er.textContent = res.error; body.appendChild(er);
     if (res.needKey) { const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => openKeyFor('openai')); er.appendChild(b); }
     btn('Try again', I.retry, start);
   } else {
-    const fresh = Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;          // old messages wait for a click, so a second device doesn't pay twice
+    // Only a picture of the last reply, written in the last 15 minutes, is made by itself; older ones wait for a click,
+    // so that a second device, or the reply before it, does not pay twice.
+    const last = ctx.chat.messages[ctx.chat.messages.length - 1] === ctx.m, fresh = last && Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;
     if (imgBusy.has(key) || (fresh && ready('openai'))) {
       body.innerHTML = `<div class="vis-wait"><span class="live-dot"></span>Creating the picture${S.imageModel ? ` with ${esc(S.imageModel)}` : ''}…</div>`;
       if (!imgBusy.has(key)) setTimeout(() => makeImage(ctx.chat, ctx.m, key, prompt, size));
     } else if (!ready('openai')) {
-      const er = el('div', 'vis-err'); er.textContent = 'Creating pictures needs an OpenAI key. Add one in Settings, under API keys.'; const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => openKeyFor('openai')); er.appendChild(b); body.appendChild(er);
+      const er = el('div', 'vis-err'); er.textContent = NEED_KEY; const b = el('button', 'btn btn-small'); b.textContent = 'Open settings'; b.addEventListener('click', () => openKeyFor('openai')); er.appendChild(b); body.appendChild(er);
     } else { const w = el('div', 'vis-wait'), b = el('button', 'btn btn-small btn-primary'); b.textContent = 'Create this picture'; b.addEventListener('click', start); w.appendChild(b); body.appendChild(w); }
   }
   card.append(body, pr);
@@ -241,6 +276,28 @@ async function openImageModelMenu() {
   subMenu((S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
     { note: 'The best model is picked automatically when you add a key.', pick: true }, openCreateMenu);
 }
-// Its part of Settings (Tools › Pictures: the image model). What it shows comes later; until then its section is left
-// out.
-export const picturesSettings = { box: 'setPictures' };
+
+/* ---- Settings › Tools › Pictures: the image model, the same as + › Create › Image model ---- */
+const MODEL = { label: 'Image model', el: { id: 'picModel' }, get: () => S.imageModel || '', set: v => { S.imageModel = v; } };
+const PICTURES = 'Draws the pictures of + › Create › Image or photo. Needs an OpenAI key.';
+// Without an OpenAI key, the way to add one. With one, the image models of that account, which are asked for once per
+// key: asked: { key (a hash of it), error }, and what went wrong stays under the select.
+let asked = null;
+function fillPictures(box) {
+  box.textContent = '';
+  if (!ready('openai')) { box.appendChild(settingRow({ name: 'Image model', desc: PICTURES, control: { label: 'Add OpenAI key', id: 'picKey', run: () => openKeyFor('openai') } }).row); return; }
+  const known = Array.isArray(S.imageModels) && S.imageModels.length > 0, ids = known ? S.imageModels : S.imageModel ? [S.imageModel] : [];
+  const pick = selectEl({ id: 'picModel', value: S.imageModel || '', options: ids.length ? ids : [['', 'Automatic']], onChange: v => saveSetting(MODEL, v) });
+  const { row, status } = settingRow({ name: 'Image model', desc: PICTURES, control: pick, status: 'picStatus' });
+  box.appendChild(row);
+  if (known) return;
+  const key = strHash(String(keyOf('openai') || ''));
+  if (asked && asked.key === key) { if (asked.error) setStatus(status, 'warn', asked.error); return; }
+  const now = asked = { key, error: '' };
+  imageModel(true).then(() => refreshPart('setPictures'), e => {
+    now.error = e.message || 'The image models of your OpenAI account could not be listed.';
+    const st = $('picStatus'); if (st && asked === now) setStatus(st, 'warn', now.error);
+  });
+}
+// Its part of Settings (Tools › Pictures: the image model).
+export const picturesSettings = { box: 'setPictures', holds: ['picModel', 'picKey'], fill: fillPictures };

@@ -1029,7 +1029,17 @@ body:has(.vis.is-max) .toast{z-index:61}
 
 
 /* ==== tools-prompts ==== */
-
+/* The / list opens below the message box where there is more room there (features/prompts.js). */
+.slash.is-below{bottom:auto;top:calc(100% + 6px)}
+/* Keys, in the panel of Ctrl+/ and in Settings › Prompts & commands: words between keys (or, in the message box) wrap,
+   and the column of keys in the panel takes at most half of it. */
+.kbd-list{grid-template-columns:fit-content(50%) 1fr}
+.kbd-keys{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 6px;color:var(--muted);font-size:13px}
+.kbd-keys kbd{font:500 12px var(--sans);padding:3px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface);color:var(--text);white-space:nowrap}
+#setKeys .set-row{min-height:0;padding:8px 0}
+#setKeys .set-row-text{flex:1 1 160px}
+#setKeys .set-row-ctl{flex:0 1 auto;margin-left:auto;justify-content:flex-end}
+#setKeys .kbd-note{margin:12px 0 0}
 
 /* ==== modes ==== */
 

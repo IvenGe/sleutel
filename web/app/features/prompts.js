@@ -1,15 +1,21 @@
 // The / prompts: saved texts and commands that start with a slash.
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
+import { ACCT } from '../core/storage.js';
 import { S } from '../core/settings.js';
+import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
-import { toast } from '../ui/toast.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { nowOpen } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
 import { openEditor } from '../ui/editor.js';
 import { actButton } from '../ui/message.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { kb } from '../ui/shortcuts.js';
+import { sectionHead, settingList } from '../ui/controls.js';
+import { closeSettingsDialog } from '../ui/settings.js';
+import { refreshPart } from '../ui/settings-pages.js';
+import { dropUndo, noteKept } from '../ui/settings-save.js';
 
 if (!Array.isArray(S.prompts)) S.prompts = [
   { id: uid(), name: 'summarize', text: 'Summarize the following text in at most 5 clear points:\n\n{{text}}' },
@@ -24,31 +30,61 @@ if (!Array.isArray(S.prompts)) S.prompts = [
 // is open now. Picked in the / list it finds the message box emptied; picked in + › Prompts and commands, as it was.
 let commands = [];
 export function setSlashCommands(list) { commands = list; }
-let slashSel = 0, slashItems = [];
-// While the list is open, the message box is a combobox that controls it: aria-activedescendant names the chosen line.
-// A list that opens again starts on its first line; a closed one keeps no lines.
+// A sync pull gives the settings new objects (core/sync.js), so a menu, a row or an editor that is open across one finds
+// its prompt again by its id, as the settings hold it now. Gone: deleted meanwhile, on another device.
+const same = p => x => x === p || (!!p.id && x.id === p.id);
+const find = p => S.prompts.find(same(p));
+const GONE = 'This prompt was deleted meanwhile.';
+const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
+// slashQ: the word the lines were found for; another word starts on its first line, and the arrows keep the word.
+let slashSel = 0, slashItems = [], slashQ = null;
+// While the list is open, the message box is a combobox that controls it: aria-activedescendant names the chosen line,
+// or the note that nothing was found. A list that opens again starts on its first line; a closed one keeps no lines.
 const COMBO = ['role', 'aria-expanded', 'aria-controls', 'aria-autocomplete', 'aria-activedescendant'];
-function slashClose() { const box = $('slash'); box.hidden = true; box.textContent = ''; slashItems = []; slashSel = 0; COMBO.forEach(a => $('input').removeAttribute(a)); }
+function slashClose() {
+  const box = $('slash'); box.hidden = true; box.textContent = '';
+  slashItems = []; slashSel = 0; slashQ = null; COMBO.forEach(a => $('input').removeAttribute(a));
+}
+// The list opens above the message box, as high as there is room for. On the start screen the box stands mid-page, and in
+// a low window the room above it is small: where there is more room below the box, the list opens there.
+function slashPlace() {
+  const box = $('slash'), r = $('composer').getBoundingClientRect(), most = Math.min(340, innerHeight * .46);
+  const above = r.top - 12, below = innerHeight - r.bottom - 12, down = above < 200 && below > above;
+  box.classList.toggle('is-below', down); box.style.maxHeight = Math.max(0, Math.min(most, down ? below : above)) + 'px';
+}
 function slashShow() {
-  const inp = $('input'); $('slash').hidden = false;
+  const inp = $('input'); $('slash').hidden = false; slashPlace();
   inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-expanded', 'true'); inp.setAttribute('aria-controls', 'slash'); inp.setAttribute('aria-autocomplete', 'list');
-  if (slashItems.length) inp.setAttribute('aria-activedescendant', 'slash-' + slashSel); else inp.removeAttribute('aria-activedescendant');
+  inp.setAttribute('aria-activedescendant', slashItems.length ? 'slash-' + slashSel : 'slash-none');
+}
+// Scrolls the list just as far as a line needs to be seen (as ui/menu.js does in a menu).
+function inSight(m, b) {
+  if (!b) return;
+  if (b.offsetTop < m.scrollTop) m.scrollTop = b.offsetTop;
+  else if (b.offsetTop + b.offsetHeight > m.scrollTop + m.clientHeight) m.scrollTop = b.offsetTop + b.offsetHeight - m.clientHeight;
 }
 // Whether the list is open, for the shortcut that stops a reply with Esc: that key belongs to the list while it is open.
 export const slashOpen = () => !$('slash').hidden;
-// A text on one line. In the menus below it is cut at n characters with an ellipsis; the / list keeps its plain cut.
+// A text on one line, cut at n characters with an ellipsis.
 const oneLine = text => text.replace(/\s+/g, ' ');
 const excerpt = (text, n) => { const t = oneLine(text).trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
 // The lines of the list are all { name, note, pick }: the saved prompts of the user first, then the commands.
-const promptLine = p => ({ name: p.name, note: oneLine(p.text).slice(0, 80), pick: () => usePrompt(p) });
+const promptLine = p => ({ name: p.name, note: excerpt(p.text, 80), pick: () => usePrompt(p) });
 const commandLine = c => ({ name: c.name, note: c.note, pick: () => { const inp = $('input'); inp.value = ''; autosize(); c.run(nowOpen()); } });
+const NONE = 'No prompt or command with that name. Add your own under + › Prompts and commands.';
 function slashUpdate() {
   const v = $('input').value, m = v.match(/^\/([\p{L}\p{N}_-]*)$/u);
   if (!m) { slashClose(); return; }
-  const q = m[1].toLowerCase();
+  const q = m[1].toLowerCase(), box = $('slash'), top = q === slashQ ? box.scrollTop : 0;
+  if (q !== slashQ) { slashQ = q; slashSel = 0; }
   slashItems = [...S.prompts.map(promptLine), ...commands.map(commandLine)].filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
-  const box = $('slash'); box.textContent = '';
-  if (!slashItems.length) { const n = el('div', 'slash-note'); n.textContent = 'No prompt or command with that name. Add your own under + › Prompts and commands.'; box.appendChild(n); slashShow(); return; }
+  box.textContent = '';
+  // Nothing found: the note is the one line of the list, which cannot be chosen; the message box names it, so that a
+  // screen reader reads it out.
+  if (!slashItems.length) {
+    const n = el('div', 'slash-note'); n.id = 'slash-none'; n.setAttribute('role', 'option'); n.setAttribute('aria-disabled', 'true'); n.textContent = NONE;
+    box.appendChild(n); slashShow(); return;
+  }
   slashSel = Math.min(slashSel, slashItems.length - 1);
   slashItems.forEach((x, k) => {
     const b = el('button'); b.type = 'button'; b.id = 'slash-' + k; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(k === slashSel)); if (k === slashSel) b.classList.add('is-sel');
@@ -56,14 +92,18 @@ function slashUpdate() {
     b.addEventListener('mousedown', e => { e.preventDefault(); slashPick(x); }); box.appendChild(b);
   });
   slashShow();
+  // The list keeps its scroll, and scrolls only as far as the chosen line needs to be seen: that is the line Enter runs.
+  box.scrollTop = top; inSight(box, box.children[slashSel]);
 }
 // Esc closes the list, also the one that found nothing, and goes no further: a reply that is being written goes on.
+// Enter and Tab run the chosen line; Shift+Enter is a new line, Shift+Tab goes back, and the Enter that ends a
+// composition (an input method) only ends it.
 function slashKey(e) {
   if ($('slash').hidden) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashClose(); return; }
   if (!slashItems.length) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); slashSel = (slashSel + (e.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length; slashUpdate(); }
-  else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); slashPick(slashItems[slashSel]); }
+  else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); slashPick(slashItems[slashSel]); }
 }
 function slashPick(x) { slashClose(); x.pick(); }
 // A saved prompt goes into the message box. Words in double braces are asked for first; the box stays as it was when that
@@ -96,13 +136,35 @@ export function wireSlash() {
   const fine = matchMedia('(hover:hover) and (pointer:fine)');
   paintStartHint(fine); fine.addEventListener('change', () => paintStartHint(fine));
 }
+// After a prompt was made, changed or deleted. In Settings, as in every list there, that is saved as it is, without Undo,
+// and an Undo still offered for an earlier change goes (it may be about this prompt); the list is drawn anew.
+function changed() {
+  if (!$('settings').open) { saveSettings(); return Promise.resolve(); }
+  dropUndo(); noteKept(saveSettings());
+  return refreshPart('setPrompts');
+}
 export function editPrompt(p, init) {
   openEditor({ title: p ? 'Edit prompt' : 'New prompt', saveLabel: p ? 'Save prompt' : 'Add prompt', values: p || init || {},
     fields: [{ id: 'name', label: 'Command', placeholder: 'summarize', help: 'You start it by typing / and this word.' },
       { id: 'text', label: 'Text', type: 'textarea', placeholder: 'Summarize in 5 points:\n\n{{text}}', help: 'Words in {{double braces}} become boxes to fill in when you use the prompt.' }],
-    onDelete: p ? () => { S.prompts = S.prompts.filter(x => x !== p); saveSettings(); toast('Prompt deleted'); } : null,
-    onSave: v => { v.name = v.name.replace(/^\//, '').trim().toLowerCase().replace(/\s+/g, '-'); if (!v.name) return 'Give the prompt a command word.'; if (!v.text) return 'Write the text of the prompt.';
-      if (S.prompts.some(x => x !== p && x.name === v.name)) return 'Another prompt already uses that word.'; if (p) Object.assign(p, v); else S.prompts.push({ id: uid(), ...v }); saveSettings(); toast('Prompt saved'); } });
+    onDelete: p ? () => deletePrompt(p) : null,
+    onSave: v => {
+      v.name = v.name.replace(/^\//, '').trim().toLowerCase().replace(/\s+/g, '-'); if (!v.name) return 'Give the prompt a command word.'; if (!v.text) return 'Write the text of the prompt.';
+      const now = p && find(p); if (p && !now) return GONE;
+      if (S.prompts.some(x => x !== now && x.name === v.name)) return 'Another prompt already uses that word.';
+      if (now) Object.assign(now, v); else S.prompts.push({ id: uid(), ...v });
+      changed(); toast('Prompt saved');
+    } });
+}
+// Delete asks first. No keeps the prompt, and the editor it was asked from stays open with what was typed in it. In
+// Settings the focus then goes to the prompt that takes its place in the list, or the one before, or else to New prompt.
+async function deletePrompt(p) {
+  const x = find(p); if (!x) { refreshPart('setPrompts'); return GONE; }
+  if (!(await confirmDialog('Delete this prompt?', `“/${x.name}” is deleted${everywhere()}.`, 'Delete prompt'))) return false;
+  const at = S.prompts.findIndex(same(p)); if (at < 0) return GONE;
+  S.prompts.splice(at, 1);
+  if ($('settings').open) keepFocus(homeOf(S.prompts[at] || S.prompts[at - 1]));
+  changed(); toast('Prompt deleted');
 }
 // The line of the + menu that opens Prompts and commands, and the / command that does the same.
 export const promptsCommand = { name: 'prompts', note: 'manage your saved prompts', run: () => openPromptsMenu() };
@@ -111,11 +173,13 @@ export const promptsEntry = () => ({ label: 'Prompts and commands', sub: 'Use on
 // The command word proposed is made of its first two words.
 export const promptButton = ({ text }) => text && actButton({ icon: I.slashIco, title: 'Save as a / prompt', label: 'Save as prompt',
   run: () => editPrompt(null, { name: (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || ['prompt']).slice(0, 2).join('-').slice(0, 24), text }) });
+// A prompt of a menu or a row as the settings hold it now; one deleted meanwhile says so.
+const withPrompt = (p, then, back) => () => { const x = find(p); if (x) then(x); else { toast(GONE); back(); } };
 // The same lines as the / list, made from the same lists, so that the menu cannot fall behind: a prompt is used as the
 // list uses it, a command runs. Under them, the prompts are made and edited.
 export function openPromptsMenu() {
   subMenu([
-    ...(S.prompts.length ? [{ heading: 'Your prompts' }, ...S.prompts.map(p => ({ label: '/' + p.name, sub: excerpt(p.text, 60), run: () => usePrompt(p) }))] : []),
+    ...(S.prompts.length ? [{ heading: 'Your prompts' }, ...S.prompts.map(p => ({ label: '/' + p.name, sub: excerpt(p.text, 60), run: withPrompt(p, usePrompt, openPromptsMenu) }))] : []),
     ...(commands.length ? [{ heading: 'Commands' }, ...commands.map(c => ({ label: '/' + c.name, sub: c.note, run: () => c.run(nowOpen()) }))] : []),
     { heading: 'Manage' },
     { label: 'New prompt', icon: I.plus, dialog: true, run: () => editPrompt(null) },
@@ -123,9 +187,67 @@ export function openPromptsMenu() {
   ], { note: 'Type / at the start of the message box for this list.' });
 }
 function openEditPromptsMenu() {
-  subMenu(S.prompts.map(p => ({ label: '/' + p.name, sub: excerpt(p.text, 60), icon: I.pen, dialog: true, run: () => editPrompt(p) })), {}, openPromptsMenu);
+  subMenu(S.prompts.map(p => ({ label: '/' + p.name, sub: excerpt(p.text, 60), icon: I.pen, dialog: true, run: withPrompt(p, editPrompt, openPromptsMenu) })), {}, openPromptsMenu);
 }
-// Its parts of Settings (Prompts & commands › Your prompts, and › Commands). What they show comes later; until then
-// their sections are left out.
-export const promptsSettings = { box: 'setPrompts' };
-export const commandsSettings = { box: 'setCommands' };
+
+/* ---- Settings › Prompts & commands ---- */
+// The ⋯ of a prompt's row, found again by its id once the list is drawn anew; its Use has an id of its own as well.
+// Where the focus goes when a row goes: the ⋯ of the prompt next to it, or else New prompt.
+const NEW = 'promptNew';
+const homeOf = next => next ? 'promptMenu-' + next.id : NEW;
+// The list is drawn anew after a change, and once more when an editor that was open over Settings closes. What was
+// typed in its search stays, and so does the focus: on the control with the same id, or for a moment after a delete on
+// the one that takes the place of the row that went (keepFocus).
+let want = null;
+const keepFocus = id => { want = { id, until: Date.now() + 3000 }; };
+function redraw(box, draw) {
+  const a = document.activeElement, old = box.querySelector('.list-search input'), query = old ? old.value : '';
+  const had = box.contains(a) ? a.id : '', caret = old && old === a ? [old.selectionStart, old.selectionEnd] : null;
+  draw();
+  const search = box.querySelector('.list-search input');
+  if (search && query) { search.value = query; search.dispatchEvent(new Event('input')); }
+  if (search && caret) { search.focus(); search.setSelectionRange(...caret); return; }
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const ids = [want && Date.now() < want.until ? want.id : '', had].filter(Boolean); want = null;
+  const to = ids.length ? [...ids, NEW].map(id => $(id)).find(n => n && n.getClientRects().length > 0) : null;
+  if (to) to.focus();
+}
+// Use and Run close Settings first, as a prompt goes into the message box and a command works on the chat that is open.
+// They run once Settings has given the focus back (ui/dialog.js), so that the focus goes where they put it. Settings
+// stays open when it asks about a key that was typed and not saved, and the answer is Keep editing.
+const fromSettings = run => async () => {
+  const d = $('settings'), closed = new Promise(ok => { d.addEventListener('close', ok, { once: true }); setTimeout(ok, 300); });
+  await closeSettingsDialog();
+  if (d.open) return;
+  await closed; run();
+};
+function promptRow(p, next) {
+  const fresh = () => find(p);
+  // A row that goes while its editor or its question is open gives the focus to the row next to it (ui/dialog.js).
+  return { key: p.id, name: '/' + p.name, detail: excerpt(p.text, 90), data: { home: homeOf(next) },
+    actions: [{ label: 'Use', id: 'promptUse-' + p.id, ariaLabel: `Use /${p.name}`, run: fromSettings(() => { const x = fresh(); if (x) usePrompt(x); else toast(GONE); }) }],
+    menu: [{ label: 'Edit', run: () => { const x = fresh(); if (x) editPrompt(x); else { toast(GONE); refreshPart('setPrompts'); } } },
+      { label: 'Delete', danger: true, run: () => deletePrompt(p) }] };
+}
+function fillPrompts(box) {
+  redraw(box, () => {
+    box.textContent = '';
+    // New prompt is made once, so that it keeps the focus while the list is drawn anew.
+    sectionHead(box, { count: S.prompts.length });
+    if (!$(NEW)) sectionHead(box, { action: { label: '+ New prompt', id: NEW, run: () => editPrompt(null) } });
+    const list = settingList({ id: 'setPrompts', columns: ['Prompt'], search: 'Search prompts', rows: S.prompts.map((p, i, all) => promptRow(p, all[i + 1] || all[i - 1])),
+      empty: 'No prompts yet. A prompt is a text you start by typing / and its word.' });
+    list.querySelectorAll('.pn-row[data-key]').forEach(r => { const b = r.querySelector('.row-menu'); if (b) b.id = 'promptMenu-' + r.dataset.key; });
+    box.appendChild(list);
+  });
+}
+function fillCommands(box) {
+  box.textContent = '';
+  box.appendChild(settingList({ id: 'setCommands', columns: ['Command'], search: false,
+    rows: commands.map(c => ({ key: c.name, name: '/' + c.name, detail: c.note,
+      actions: [{ label: 'Run', id: 'cmdRun-' + c.name, ariaLabel: `Run /${c.name}`, run: fromSettings(() => c.run(nowOpen())) }] })) }));
+}
+// Its parts of Settings (Prompts & commands › Your prompts, and › Commands): the prompts with Use and their ⋯, and the
+// commands of the / list, in its order, each with Run.
+export const promptsSettings = { box: 'setPrompts', holds: [/^prompt(Use|Menu)-/, NEW], fill: fillPrompts };
+export const commandsSettings = { box: 'setCommands', holds: [/^cmdRun-/], fill: fillCommands };

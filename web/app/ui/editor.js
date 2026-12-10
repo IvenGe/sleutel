@@ -17,7 +17,8 @@ import { confirmDialog } from './toast.js';
 // field when it is [fieldId, text], in the line under the form when it is a text. It may give a promise of that, for a
 // save the server has to take: the editor stays open, and busy (Save says Saving…), until it is kept, and with its
 // message when it was not; that promise should end, also when the server does not answer. onDelete may ask first: the
-// editor waits for it, stays open when it gives false, and shows a message it gives. actions: [label, fn(close,
+// editor waits for it, stays open when it gives false, and shows a message it gives. deleteLabel names its button: Remove
+// for what was added rather than made (a connector). actions: [label, fn(close,
 // editor)] are extra buttons under the fields, or under the title with actionsAt 'top'; editor.changed() tells whether
 // anything was changed since the editor opened, and editor.say(text) shows a message in the line. size: 's', 'm' (the
 // default) or 'l'; the width of before (a number) still works: 660 and wider is 'l'.
@@ -29,7 +30,7 @@ let cur = null;          // the editor that is open: its fields, its callbacks a
 let follow = null;       // for a moment after an editor closed: { address, stop }, see followUp
 let wired = false;
 
-export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onSave, onDelete, actions, actionsAt, size, width, opener = openerNow() }) {
+export function openEditor({ title, fields, values = {}, saveLabel = 'Save', deleteLabel = 'Delete', onSave, onDelete, actions, actionsAt, size, width, opener = openerNow() }) {
   const d = $('editor'), body = $('edBody'), save = $('edSave');
   // A form that opens right after another one closed (From a Git repository, then the environment) goes back to what
   // opened the first one.
@@ -63,7 +64,7 @@ export function openEditor({ title, fields, values = {}, saveLabel = 'Save', onS
   form.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); form.requestSubmit(save); } });
   form.addEventListener('input', e => unmark(e.target));            // a message under a field goes once the field is changed
   form.addEventListener('focusin', e => { ed.last = e.target; });
-  $('edDelete').hidden = !onDelete;
+  $('edDelete').hidden = !onDelete; $('edDelete').textContent = deleteLabel;
   save.type = 'submit'; save.setAttribute('form', form.id);
   showModal(d, opener);
   wire(d);
