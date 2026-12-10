@@ -6,7 +6,7 @@ import { S } from '../core/settings.js';
 import { answerOf, current, plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
-import { runAssistant } from '../chat/send.js';
+import { retry, runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
@@ -14,6 +14,8 @@ import { askOnce } from './council.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
+import { settingRow, switchEl } from '../ui/controls.js';
+import { saveSetting } from '../ui/settings-save.js';
 
 const PLAN_PROMPT = `You plan work for a chat assistant. The assistant will carry out your plan itself, one step per reply, and sees the whole conversation (including earlier steps) at every step.
 Turn the user's latest request into a work plan. Use as few steps as possible, but split big or repetitive work into steps that each fit comfortably in one reply, for example batches of about 10 items, one chapter, one file or one section. Give 2 to 20 steps. If the request is small enough for one good reply, give exactly 1 step.
@@ -70,24 +72,78 @@ export async function makePlan(chat) {
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
   if (plan.state !== 'draft') await runPlan(chat);
 }
+// What keeps the reply to a step from finishing it, or '' when it does: it holds an answer, without an error, and was
+// not stopped, cut off at the length limit, declined by the model or paused halfway.
+const SHORT = { max_tokens: 'reached the length limit and was cut off', refusal: 'was declined by the model', pause_turn: 'was not finished' };
+function unfinished(m) {
+  if (!m || m.role !== 'assistant' || m.pending) return 'got no reply';
+  return m.error ? 'failed' : m.stopped ? 'was stopped' : SHORT[m.stopReason] || (answerOf(m).trim() ? '' : 'came back empty');
+}
+// The chat with this id while it has a plan. A sync may have put a new copy of a chat in place of the one a step was
+// asked in, so a chat is looked up by its id each time, and never kept.
+const planChat = id => { const c = app.chats.find(x => x.id === id); return c && c.plan ? c : null; };
+// The question of a step when it ends the chat, alone or with the reply to it.
+function stepAtEnd(c) {
+  const n = c.messages.length, last = c.messages[n - 1], q = last && last.role === 'assistant' ? c.messages[n - 2] : last;
+  return q && q.role === 'user' && q.planStep ? { q, reply: q === last ? null : last } : null;
+}
+// After the reply to a step (runPlan, and Retry under the reply of a step: main.js calls this whenever a reply is done):
+// the step is done when its reply finished it, and that is saved at once, so that loading the page again during the
+// next step does not do it again. Otherwise the step is to do again (failed, after an error), the plan pauses and its
+// panel says why. Says whether the step is done.
+export function settleStep(chatId) {
+  const c = planChat(chatId), at = c && stepAtEnd(c), p = c && c.plan, st = at && p.steps[at.q.planStep - 1];
+  if (!st) return false;
+  const why = unfinished(at.reply), n = at.q.planStep;
+  if (why) {
+    st.status = at.reply && at.reply.error ? 'failed' : 'todo';
+    p.why = { step: n, text: `Step ${n} ${why}. Continue asks for it again.` };
+    if (p.state === 'running' || p.state === 'done') p.state = 'paused';
+  } else {
+    st.status = 'done'; st.at = Date.now();
+    if (p.why && p.why.step === n) delete p.why;
+    if (planRunning !== c.id && p.steps.every(s => s.status === 'done')) p.state = 'done';     // Retry finished the last open step
+  }
+  saveChats(); paintPlan();
+  return !why;
+}
+// Asks step i. When the chat ends with the question of this step already, unanswered or with a reply that did not finish
+// it (an earlier try), that question is asked again, so that no request holds two questions in a row: a reply that came
+// to nothing (an error, stopped, empty) goes, and one with text of its own (cut off, declined) or with versions stays
+// as an earlier version, as Retry keeps it. A question of the plan that came to nothing and is no longer asked (its
+// step was changed) goes too.
+async function askStep(c, i) {
+  const p = c.plan, st = p.steps[i], text = `Step ${i + 1} of ${p.steps.length}: ${st.title}${st.detail ? '\n' + st.detail : ''}`;
+  const at = stepAtEnd(c), r = at && at.reply, open = !!at && !!unfinished(r), gone = open && (!r || (!r.versions && (!!r.error || !!r.stopped || !answerOf(r).trim())));
+  if (open && at.q.planStep === i + 1 && plainText(at.q) === text) {
+    saveChats(); paintPlan();
+    if (!gone) return retry(c);
+    if (r) c.messages.pop();
+  } else {
+    if (gone) c.messages.splice(c.messages.lastIndexOf(at.q));
+    const q = { role: 'user', planStep: i + 1, content: [{ type: 'text', text }] };
+    c.messages.push(st.masked ? markRead(q) : q);                    // a step the service wrote under the mask is not read for names (makePlan)
+  }
+  saveChats(); paintPlan();
+  return runAssistant(c, { planNote: planNote(p, i) });
+}
 async function runPlan(chat) {
-  const p = chat.plan; if (!p || planRunning || app.streaming) return;
-  p.state = 'running'; p.hidden = false; planRunning = chat.id; saveChats(); paintPlan();
+  const id = chat.id;
+  let c = planChat(id); if (!c || planRunning || app.streaming) return;
+  c.plan.state = 'running'; c.plan.hidden = false; delete c.plan.why; planRunning = id; saveChats(); paintPlan();
   try {
-    for (let i = 0; i < p.steps.length; i++) {
-      const st = p.steps[i];
-      if (st.status === 'done') continue;
-      if (p.state !== 'running' || !app.chats.includes(chat)) break;
-      st.status = 'running'; paintPlan();
-      const q = { role: 'user', planStep: i + 1, content: [{ type: 'text', text: `Step ${i + 1} of ${p.steps.length}: ${st.title}${st.detail ? '\n' + st.detail : ''}` }] };
-      chat.messages.push(st.masked ? markRead(q) : q);                    // a step the service wrote under the mask is not read for names (makePlan)
-      await runAssistant(chat, { planNote: planNote(p, i) });
-      const last = chat.messages[chat.messages.length - 1];
-      if (!last || last.role !== 'assistant' || last.stopped || last.error || !answerOf(last).trim()) { st.status = last && last.error ? 'failed' : 'todo'; if (p.state === 'running') p.state = 'paused'; break; }
-      st.status = 'done'; st.at = Date.now();
+    for (;;) {
+      c = planChat(id);
+      const p = c && c.plan, i = p && p.state === 'running' ? p.steps.findIndex(s => s.status !== 'done') : -1;
+      if (i < 0) break;
+      p.steps[i].status = 'running';
+      await askStep(c, i);
+      if (!settleStep(id)) break;
     }
-    if (p.steps.every(s => s.status === 'done')) { p.state = 'done'; toast(`Work plan finished: ${p.steps.length} steps`); }
-    else if (p.state === 'running') p.state = 'paused';
+    c = planChat(id);
+    const p = c && c.plan;
+    if (p && p.steps.every(s => s.status === 'done')) { p.state = 'done'; delete p.why; toast(`Work plan finished: ${p.steps.length} steps`); }
+    else if (p && p.state === 'running') p.state = 'paused';
   } finally { planRunning = null; saveChats(); renderAll(); }
 }
 // For the questions on screen (lists that main.js gives to ui/message.js): the question of a step is marked as one,
@@ -95,71 +151,118 @@ async function runPlan(chat) {
 // it gets no Edit button.
 export const planStepClass = m => m.planStep && 'is-step';
 export const unlessPlanStep = entry => ctx => !ctx.m.planStep && entry(ctx);
+// The editor of the steps. What it saves goes into the plan of the chat as it is then: a sync may have put a new copy of
+// the chat in place while the editor was open.
 function editPlan(chat) {
-  const p = chat.plan;
-  openEditor({ title: 'Edit work plan', saveLabel: 'Save plan', values: { title: p.title, steps: p.steps.map(s => s.title + (s.detail ? ' — ' + s.detail : '')).join('\n') },
+  const id = chat.id, p0 = chat.plan, line = s => s.title + (s.detail ? ' — ' + s.detail : '');
+  openEditor({ title: 'Edit work plan', saveLabel: 'Save plan', values: { title: p0.title, steps: p0.steps.map(line).join('\n') },
     fields: [{ id: 'title', label: 'Name of the job' }, { id: 'steps', label: 'Steps, one per line', type: 'textarea', help: 'Write "title — what to produce" to add detail. Steps that are already done stay done when you keep their line.' }],
     onSave: v => {
+      const c = planChat(id), p = c && c.plan;
+      if (!p) return 'This plan is gone.';
       const lines = v.steps.split('\n').map(x => x.trim()).filter(Boolean);
       if (!lines.length) return 'Give at least one step.';
-      const old = new Map(p.steps.map(s => [s.title + (s.detail ? ' — ' + s.detail : ''), s]));
+      const old = new Map(p.steps.map(s => [line(s), s]));
       p.steps = lines.slice(0, 40).map(l => old.get(l) || (([t, ...d]) => ({ title: t.trim(), detail: d.join(' — ').trim(), status: 'todo' }))(l.split(' — ')));
       p.title = v.title || p.title;
       if (p.state === 'done' && p.steps.some(s => s.status !== 'done')) p.state = 'paused';
+      if (p.why && !p.steps[p.why.step - 1]) delete p.why;
       // the plan in the chat follows the edit; under the mask it is read for names again, as it holds your words now
-      const pm = [...chat.messages].reverse().find(m => m.planMsg); if (pm) { pm.content[0].text = planText(p); pm.masked = false; }
+      const pm = [...c.messages].reverse().find(m => m.planMsg); if (pm) { pm.content[0].text = planText(p); pm.masked = false; }
       saveChats(); renderAll();
     } });
 }
+// The panel of the plan of the open chat, or the button in the top bar that brings it back. On a phone the panel is one
+// line under the top bar, which unfolds on a tap and pushes the chat down instead of lying over it (index.html: modes);
+// it opens folded. unfolded: the chat whose panel is unfolded there.
+let unfolded = null;
+const stateWords = (p, mine) => p.state === 'paused' ? (mine ? ' · pausing after this step' : ' · paused') : p.state === 'draft' ? ' · not started' : '';
 export function paintPlan() {
-  const box = $('planPanel'), btn = $('planBtn'), c = current(), p = c && c.plan;
-  if (p && p.state === 'running' && planRunning !== c.id) p.state = 'paused';      // after a reload or on another device
+  const box = $('planPanel'), btn = $('planBtn'), c = current(), p = c && c.plan, mine = !!c && planRunning === c.id;
+  if (p && !mine) {                                                           // after a reload or on another device
+    if (p.state === 'running') p.state = 'paused';
+    p.steps.forEach(s => { if (s.status === 'running') s.status = 'todo'; });
+  }
   const show = !!(p && !p.hidden);
   box.hidden = !show; btn.hidden = !(p && p.hidden); $('main').classList.toggle('has-plan', show);
-  if (p && p.hidden) { const d = p.steps.filter(s => s.status === 'done').length; btn.innerHTML = I.list + `<span>Progress ${d}/${p.steps.length}</span>`; }
+  if (p && p.hidden) { const d = p.steps.filter(s => s.status === 'done').length; btn.innerHTML = I.list + `<span>Work plan ${d}/${p.steps.length}</span>`; }
   if (!show) return;
+  const had = document.activeElement, refold = box.contains(had) && had.classList.contains('plan-fold');
   box.textContent = '';
-  const done = p.steps.filter(s => s.status === 'done').length;
-  const head = el('div', 'plan-head'), h = el('h3'); h.textContent = 'Progress'; h.title = p.title;
-  const x = el('button', 'icon-btn', I.x); x.setAttribute('aria-label', 'Hide the work plan'); x.addEventListener('click', () => { p.hidden = true; saveChats(); paintPlan(); });
-  head.append(h, x); box.appendChild(head);
-  const sub = el('p', 'plan-sub'); sub.textContent = `${p.title} · ${done} of ${p.steps.length} done${p.state === 'paused' ? (planRunning === c.id ? ' · pausing after this step' : ' · paused') : p.state === 'draft' ? ' · not started' : ''}`; box.appendChild(sub);
+  // The plan as it is when a button is used: a sync may have put a new copy of the chat in place meanwhile.
+  const now = () => (planChat(c.id) || c).plan || p, again = fn => () => { const q = now(); fn(q); saveChats(); paintPlan(); };
+  const done = p.steps.filter(s => s.status === 'done').length, n = p.steps.length, at = mine ? p.steps.findIndex(s => s.status === 'running') : -1, open = unfolded === c.id;
+  box.classList.toggle('is-open', open);
+  const fold = el('button', 'plan-fold'), words = el('span');
+  fold.type = 'button'; fold.setAttribute('aria-expanded', String(open)); fold.setAttribute('aria-controls', 'planBody');
+  words.textContent = at >= 0 ? `Work plan · step ${at + 1} of ${n}: ${p.steps[at].title}` : `Work plan · ${done} of ${n} done${stateWords(p, mine)}`;
+  fold.append(words); fold.insertAdjacentHTML('beforeend', I.chev);
+  fold.addEventListener('click', () => { unfolded = unfolded === c.id ? null : c.id; paintPlan(); });
+  const body = el('div', 'plan-body'); body.id = 'planBody';
+  const head = el('div', 'plan-head'), h = el('h3'); h.textContent = 'Work plan'; h.title = p.title;
+  const x = el('button', 'icon-btn', I.x); x.setAttribute('aria-label', 'Hide the work plan'); x.addEventListener('click', again(q => { q.hidden = true; }));
+  head.append(h, x); body.appendChild(head);
+  const sub = el('p', 'plan-sub'); sub.textContent = `${p.title} · ${done} of ${n} done${stateWords(p, mine)}`; body.appendChild(sub);
+  if (p.why && p.state === 'paused' && !mine) { const why = el('p', 'plan-why'); why.textContent = p.why.text; body.appendChild(why); }
   const ul = el('ul', 'plan-steps');
   let first = 0;
   const lastDone = p.steps.map(s => s.status).lastIndexOf('done');
   if (!p.showAll && lastDone > 2) first = lastDone - 1;                    // keep the list short: older finished steps fold away
-  if (first > 0) { const more = el('button', 'plan-more'); more.textContent = `${first} earlier step${first === 1 ? '' : 's'}`; more.addEventListener('click', () => { p.showAll = true; paintPlan(); }); ul.appendChild(more); }
+  if (first > 0) { const more = el('button', 'plan-more'); more.textContent = `${first} earlier step${first === 1 ? '' : 's'}`; more.addEventListener('click', again(q => { q.showAll = true; })); ul.appendChild(more); }
   p.steps.slice(first).forEach(s => {
     const li = el('li', 'plan-step ' + s.status), dot = el('span', 'dot', s.status === 'done' ? I.check : s.status === 'running' ? '<span class="live-dot"></span>' : '');
     const t = el('span'); t.textContent = s.title; if (s.detail) t.title = s.detail;
     li.append(dot, t); ul.appendChild(li);
   });
-  if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.textContent = 'Fold finished steps'; less.addEventListener('click', () => { p.showAll = false; paintPlan(); }); ul.appendChild(less); }
-  box.appendChild(ul);
+  if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.textContent = 'Fold finished steps'; less.addEventListener('click', again(q => { q.showAll = false; })); ul.appendChild(less); }
+  body.appendChild(ul);
   const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); };
-  if (planRunning === c.id) {
-    if (p.state === 'running') b('Pause after this step', '', () => { p.state = 'paused'; saveChats(); paintPlan(); toast('The plan pauses when this step is finished'); });
-    else b('Keep going', 'btn-primary', () => { p.state = 'running'; saveChats(); paintPlan(); });
+  const drop = () => { const cc = planChat(c.id) || c; delete cc.plan; saveChats(); renderAll(); };
+  if (mine) {
+    if (p.state === 'running') b('Pause after this step', '', () => { again(q => { q.state = 'paused'; })(); toast('The plan pauses when this step is finished'); });
+    else b('Keep going', 'btn-primary', again(q => { q.state = 'running'; }));
   } else if (p.state !== 'done') {
     b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
-    b('Edit steps', '', () => editPlan(c));
-    b(p.state === 'draft' ? 'Cancel' : 'Stop plan', '', () => { delete c.plan; saveChats(); renderAll(); });
-  } else b('Remove plan', '', () => { delete c.plan; saveChats(); renderAll(); });
-  box.appendChild(acts);
+    b('Edit steps', '', () => editPlan(planChat(c.id) || c));
+    b(p.state === 'draft' ? 'Cancel' : 'Stop plan', '', drop);
+  } else b('Remove plan', '', drop);
+  body.appendChild(acts);
+  box.append(fold, body);
+  if (refold) fold.focus();
 }
-// The button that shows how far a plan is while its panel is put away brings the panel back.
-export function wirePlanButton() { $('planBtn').addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } }); }
+// The button that shows how far a plan is while its panel is put away brings the panel back. Its name says what it does;
+// its text says how far the plan is.
+export function wirePlanButton() {
+  const b = $('planBtn'); b.setAttribute('aria-label', 'Show the work plan');
+  b.addEventListener('click', () => { const c = current(); if (c && c.plan) { c.plan.hidden = false; saveChats(); paintPlan(); } });
+}
 // The line of the + menu that opens the menu of Work plan.
 export const planEntry = () => ({ label: 'Work plan', sub: 'Big tasks are split into steps and done one by one', icon: I.list, right: S.planMode ? 'On' : '', menu: true, run: openPlanMenu });
-// Work plan as a pill above the message box.
-export const planPill = () => S.planMode && { text: 'Work plan', title: 'Your request is turned into a plan of steps that are done one by one', remove() { S.planMode = false; saveSettings(); renderModes(); } };
+// Work plan as a pill above the message box. A private chat is answered without a plan (chat/send.js): there the pill is
+// greyed out and says so.
+export const planPill = ({ chat }) => {
+  if (!S.planMode) return null;
+  const priv = chat ? !!chat.private : !!app.privateNext;
+  return { text: 'Work plan', off: priv,
+    title: priv ? 'A private chat is answered without a work plan' : 'Your request is turned into a plan of steps that are done one by one',
+    remove() { S.planMode = false; saveSettings(); renderModes(); } };
+};
 // The / command that switches Work plan.
 export const planCommand = { name: 'plan', note: 'turn Work plan on or off', run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); toast(S.planMode ? 'Work plan on' : 'Work plan off'); } };
 export function openPlanMenu() {
   subMenu([
-    { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, checked: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },
-    { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, checked: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
+    { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, on: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },
+    { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, on: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
   ], { note: 'Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about 11 requests. Small requests are simply answered.' });
 }
-// Its part of Settings (Modes › Work plan). What it shows comes later; until then its section is left out.
-export const planSettings = { box: 'setPlan' };
+// Its part of Settings (Modes › Work plan): the same two switches as its menu.
+const PLAN_ON = { label: 'Work plan', el: { id: 'planOn' }, get: () => !!S.planMode, set: v => { S.planMode = !!v; renderModes(); } };
+const PLAN_REVIEW = { label: 'Let me check the plan first', el: { id: 'planReview' }, get: () => !!S.planReview, set: v => { S.planReview = !!v; } };
+function fillPlan(box) {
+  box.textContent = '';
+  const on = switchEl({ id: 'planOn', checked: !!S.planMode, onChange: v => saveSetting(PLAN_ON, v) });
+  box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. About 11 requests for 10 steps.', control: on }).row);
+  box.appendChild(settingRow({ name: 'Let me check the plan first', desc: 'You start the steps yourself, after editing them if you like.', sub: on,
+    control: switchEl({ id: 'planReview', checked: !!S.planReview, onChange: v => saveSetting(PLAN_REVIEW, v) }) }).row);
+}
+export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview'], fill: fillPlan };

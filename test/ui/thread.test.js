@@ -133,7 +133,8 @@ test('what stands under a reply, top to bottom, and the switch between versions'
   await ui.page.waitForFunction(() => document.querySelectorAll('#thread .msg').length === 6, null, { timeout: 15000 });
   const [q1, r1, , r3, q2, r2] = await ui.page.locator('#thread .msg').all();
 
-  assert.deepEqual((await contents(r1)).map(x => x.split(' | ')[0]), ['div', 'div.prose', 'div.sources', 'div.msg-error', 'div.msg-note', 'div.msg-note', 'div.sbx-files', 'div.cmp', 'div.msg-actions']);
+  // The answers of other models (Compare models) come after the row of buttons of the reply: they have buttons of their own.
+  assert.deepEqual((await contents(r1)).map(x => x.split(' | ')[0]), ['div', 'div.prose', 'div.sources', 'div.msg-error', 'div.msg-note', 'div.msg-note', 'div.sbx-files', 'div.msg-actions', 'div.cmp']);
   assert.deepEqual(await r1.locator(':scope > .msg-note').allInnerTexts(), ['You stopped this reply.',
     'This reply reached the length limit and was cut off. Raise “Longest Claude reply” in Settings to allow more.']);
   assert.deepEqual(await r1.locator('.sources a').allInnerTexts(), ['A source', 'example.org']);
