@@ -108,8 +108,10 @@ const setMemory = texts => ui.sl(texts => {
   const S = window.__sl.S, now = Date.now();
   S.memory.on = true; S.memory.items = texts.map((text, i) => ({ id: 'm' + i, text, at: now - (texts.length - i) * 60e3 })); window.__sl.saveSettings();
 }, texts);
-// The rows of the list that show, from the top: the fact, and the day it was remembered.
-const memRows = () => page.locator('#setMemory .mem-row').evaluateAll(rows => rows.filter(r => r.getClientRects().length > 0)
+// The rows of the list that show, from the top: the fact, and the day it was remembered. They are found and read in one
+// go: a locator's evaluateAll finds them first and reads them a step later, and when the list is drawn anew in between
+// (the editor's close fills the page again) it reads rows that are no longer there, which show nothing.
+const memRows = () => page.evaluate(() => [...document.querySelectorAll('#setMemory .mem-row')].filter(r => r.getClientRects().length > 0)
   .map(r => [r.querySelector('.pn-main b').textContent, (r.querySelector('.pn-main span') || {}).textContent || '']));
 const memRow = text => page.locator('#setMemory .mem-row', { hasText: text });
 const today = () => page.evaluate(() => new Date().toLocaleDateString([], { day: 'numeric', month: 'long' }));
