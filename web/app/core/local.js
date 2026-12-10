@@ -16,9 +16,12 @@ export function writeSettingsLocal() {
   return true;
 }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
-// A chat with a line of text in place of each attached image or document, marked as shortened (_slim).
+// A chat with a line of text in place of each attached image or document, and without the bytes a file the services
+// cannot read keeps for the sandbox (its line stays), marked as shortened (_slim).
+const withoutBytes = ({ source, ...b }) => b;
 const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
-  (b.type === 'image' || b.type === 'document') ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) });
+  (b.type === 'image' || b.type === 'document') ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true }
+    : b.type === 'text' && b.source ? withoutBytes(b) : b) })) });
 // Says how much of the chats could be kept: 'all', 'text' (the attached files were left out) or 'nothing'.
 export function writeChatsLocal() {
   if (S.lock) { saveVault(); return 'all'; }

@@ -657,14 +657,14 @@ test('news from another device leaves the focus on the control that has it, also
   // What a screen reader says of the control with the focus: its name and, in a row, the name of that row.
   const onto = () => page.evaluate(() => {
     const a = document.activeElement; if (!a || a === document.body) return 'nothing';
-    const words = n => [...n.childNodes].filter(x => x.nodeType === 3).map(x => x.textContent).join('').trim(), label = a.closest('label');
+    const words = n => [...n.childNodes].filter(x => x.nodeType === 3).map(x => x.textContent).join('').trim(), label = a.closest('label') || (a.labels && a.labels[0]);
     const row = a.closest('.mem-row, .set-row'), of = row && row.querySelector('.set-row-name, b');
-    return (a.getAttribute('aria-label') || (label ? words(label) : a.textContent.trim())) + (of ? ' · ' + of.textContent : '');
+    return (a.getAttribute('aria-label') || (label ? words(label) : a.textContent.trim())) + (of && of !== label ? ' · ' + of.textContent : '');
   });
   try {
     // Voice: the focus on Reading speed, while B makes reading faster. A sees it once the focus has left the part.
     await openPage('voice');
-    const speed = page.locator('#setVoice label', { hasText: 'Reading speed' }).locator('select');
+    const speed = page.locator('#voiceRate');
     await speed.focus();
     await news(() => { window.__sl.S.voice.rate = 1.3; });
     assert.equal(await onto(), 'Reading speed');

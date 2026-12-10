@@ -11,6 +11,7 @@ import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { maskCount, maskOn, maskText, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, runFiles } from '../features/python.js';
+import { notifyWaiting } from '../features/notify.js';
 import { envById, envGone, envName, envNet, envOfChat, envPkgs, envSpec, NET_TEXT, PKG_KINDS } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
@@ -136,6 +137,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
     // other end of the reply take the mark away again.
     st.ask = why; uiOf(st).env = e || null; app.waiting.add(chat.id); queue(); renderList();
+    notifyWaiting(chat.id);            // a notification, when the person allowed those and Sleutel is in the background
     let answer;
     try {
       answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
@@ -146,19 +148,24 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
   }
-  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again.
-  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat), sig = f => f.name + ':' + f.bytes.length;
-  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0 };
+  // Attached files go along once; the server says when the sandbox they went to is gone, and then they go again. Under
+  // the privacy mask what it holds back from the service stays out of the sandbox too (features/python.js runFiles):
+  // the model is told which files, once for every change of that list, leaving out those already there before.
+  const key = chat.id + '|' + (e ? e.id : ''), all = runFiles(chat, maskOn(chat, prov) ? t => maskText(chat, t) : null), sig = f => f.name + ':' + f.bytes.length;
+  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0, held: '' };
   if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
+  const held = (all.held || []).filter(f => !known.sigs.has(sig(f))).map(f => f.name);
   const before = { gen: known.gen, up: known.up }, t0 = Date.now();
-  let r;
+  let r, inFlight = false;
   try {
     for (let again = 0, building = false; ; ) {
       // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
       // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
       let total = 0; const send = building ? [] : all.filter(f => !known.sigs.has(sig(f)) && (total += f.bytes.length) <= 20e6);
+      inFlight = true;
       r = await sbxCall('run', { session: chat.id, command, timeout: Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...(e ? { env: envSpec(e) } : {}),
         files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal);
+      inFlight = false;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
       // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
@@ -172,7 +179,9 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
       if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
     }
   } catch (err) {
-    if (err.name === 'AbortError') throw err;
+    // Stopped while the command was on its way to the sandbox or running there: it may have run in part, and its step
+    // says that it was stopped (ui/steps.js). Stopped before (a question, the setup of the environment): it never ran.
+    if (err.name === 'AbortError') { delete st.wait; if (inFlight) st.stopped = true; throw err; }
     delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; st.done = true; queue();
     return `The sandbox could not run the command: ${err.message}`;
   }
@@ -194,8 +203,13 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
   if (r.setup === 'failed' && r.step === 'image') {
+    // The server tries a list again after an hour, or after two minutes when it only had no room for it: its log then
+    // ends with what it said about that (runner/lib/software.js).
+    const noRoom = /(^|\n)== (The server keeps at most|The disk of the server is nearly full)/.test(String(r.log || ''));
     Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), done: true }); queue();
-    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer. The server tries again by itself after a few minutes.`);
+    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. ${noRoom
+      ? 'Tell the user what the log says: the server had no room for them, so the list itself may be fine. The server tries again with the first command that comes two minutes or more after this one.'
+      : 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer, and a corrected list is installed with the next command. The server tries the same list again only after an hour.'}`);
   }
   if (r.setup === 'failed') {
     Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
@@ -203,7 +217,8 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   }
   const d = r.disk || null, killed = d ? d.killed : '', notes = [];
   if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
-  else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox was restarted since your last command. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
+  // Only a workspace on disk keeps its files when its sandbox stops: one in memory comes back as a fresh sandbox (above).
+  else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox had stopped since your last command, and was started again: a restart of the server stops it, and so does a command that stops every process in it. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
   if (killed) notes.push(`Note: the sandbox was stopped, with everything running in it, because ${killed === 'server' ? 'the disk of the server is nearly full' : `its workspace went over the disk limit of ${d.quotaMb} MB`}. The files are kept (${d.usedMb} MB now). Remove what is not needed before you write more.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
@@ -213,9 +228,12 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
+  const heldNote = held.length && held.join('\n') !== known.held ? `Not in the sandbox because of the privacy mask: ${held.join(', ')}` : '';
+  if (heldNote) notes.push(`Note: ${held.join(', ')} ${held.length === 1 ? 'is not in /workspace/data. It is' : 'are not in /workspace/data. They are'} not in the sandbox because of the privacy mask, which cannot mask pictures, PDFs without readable text or files that are not text.`);
+  known.held = held.join('\n');
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said].filter(Boolean).join(' · ') });
+    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, heldNote].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);

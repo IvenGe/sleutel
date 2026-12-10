@@ -36,7 +36,6 @@ const finds = (...names) => r => ({ text: JSON.stringify(names.filter(n => r.sai
 /* ---- the screen ---- */
 const answer = () => ui.page.locator('.msg-assistant').last();
 const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
-async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
 const until = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
 const toast = () => ui.page.locator('#toast').textContent();
 // A request to the local model that asks for names. hold(pick) keeps the requests to a model whose body fits pick in
@@ -148,11 +147,13 @@ test('a remembered fact that is forgotten or changed takes the names found in it
   assert.equal(await kept('Tom Maes'), false, 'forgotten at the request of the reply');
   await ui.sl(() => window.__sl.openSettingsAt('setMemory'));
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[0] }).getByRole('button', { name: 'Delete' }).click();
+  await ui.page.click('#cfYes');                                // Delete asks first
   await until(() => ui.sl(() => window.__sl.S.memory.items.length === 3), 'the fact deleted');
   assert.equal(await kept('Els Peeters'), false, 'deleted in Settings › Memory');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[2] }).getByRole('button', { name: 'Edit' }).click();
   await ui.page.waitForSelector('#editor[open]');
   await ui.page.click('#edDelete');
+  await ui.page.click('#cfYes');
   await ui.page.waitForFunction(() => !document.getElementById('editor').open);
   assert.equal(await kept('Jan Claes'), false, 'deleted in its editor');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[3] }).getByRole('button', { name: 'Edit' }).click();
@@ -315,17 +316,12 @@ test('when the local model could not read the description of a picture, the scre
   assert.equal(await toast(), 'Privacy mask: your local model gave an error, so only the built-in patterns were used.');
 });
 
-// A PNG with a text chunk in it, as a camera or a photo editor writes one ("Comment", "Author").
-const chunk = (type, data) => { const t = Buffer.from(type, 'latin1'), len = Buffer.alloc(4), crc = Buffer.alloc(4); len.writeUInt32BE(data.length); crc.writeUInt32BE(require('zlib').crc32(Buffer.concat([t, data]))); return Buffer.concat([len, t, data, crc]); };
-const withText = (png, key, text) => Buffer.concat([png.subarray(0, png.length - 12), chunk('tEXt', Buffer.from(key + '\0' + text, 'latin1')), png.subarray(png.length - 12)]);
-
 test('what a command prints is read for names before it goes to the service', { skip: process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner' }, async () => {
   await fresh({ sandbox: { on: true, approve: 'never' } });
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
-  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-  // the picture is held back from the service by the mask, but the sandbox has it, and a command reads what is in it
-  await attach('garden.png', 'image/png', withText(PNG, 'Comment', 'Photo by Sofie Janssens, Gent'));
-  await ui.say("run: tr -c '[:print:]' '\\n' < /workspace/data/garden.png | grep 'Photo by'");
+  // The name is in no message: the command makes it, so only what it prints holds it. (A picture with the name in it
+  // no longer reaches the sandbox under the mask: test/ui/sandbox-mask.test.js.)
+  await ui.say('run: echo "Photo by $(echo U29maWUgSmFuc3NlbnM= | base64 -d), Gent"');
   await ui.reply(/Result:/, 90000);
   const [, after] = sent('chat');
   assert.match(raw(after), /Photo by ⟦NAME-1⟧, Gent/);

@@ -136,3 +136,18 @@ self.addEventListener('fetch', e => {
   if (/^\/(icons\/|app\/|manifest\.webmanifest$)/.test(u.pathname)) return serverFirst(e, cache => cache.match(r, { ignoreVary: true }), whole, (cache, res) => cache.put(r, res), () => Response.error());
   if (r.mode === 'navigate') serverFirst(e, keptPage, res => whole(res) && isHtml(res), keepPage, noConnection);
 });
+
+// A click on a notification of Sleutel (web/app/features/notify.js) opens the chat it is about: in a window of Sleutel
+// that is open, which comes to the front and is told which chat ({ type: 'open-chat', id }), or else in a new window
+// whose address names the chat (web/app/ui/install.js opens it).
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const id = String((e.notification.data || {}).chat || '');
+  e.waitUntil((async () => {
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(c => new URL(c.url).origin === location.origin);
+    const win = open.find(c => c.focused) || open[0];
+    if (!win) { await self.clients.openWindow(id ? '/?chat=' + encodeURIComponent(id) : '/'); return; }
+    try { await win.focus(); } catch { /* the browser may refuse; the chat opens all the same */ }
+    if (id) win.postMessage({ type: 'open-chat', id });
+  })());
+});
