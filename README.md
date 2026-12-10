@@ -316,6 +316,22 @@ After the first time the tag can be left out:
 bash install.sh
 ```
 
+To update a server that runs Sleutel to the newest version on GitHub, as root, in the folder of its clone (to find
+it: `find / -xdev -maxdepth 4 -name install.sh -path '*sleutel*'`):
+
+```bash
+git pull origin main
+```
+
+```bash
+bash install.sh
+```
+
+The last line is `Done.` when the update worked. When it says FAILED, what ran before keeps running and the lines
+above it say what went wrong. When git answers `detected dubious ownership` (the clone belongs to another user than
+root), tell git once that the folder is yours with `git config --global --add safe.directory "$(pwd)"`, and pull
+again.
+
 The script does the following, in this order. No container that runs is touched before step 6, and a step that
 fails stops the run and says what was wrong.
 
