@@ -176,7 +176,7 @@ test('Settings: the pages in their groups and what stands on each', async () => 
   const foot = 'Done — Changes are saved as you make them.';
   assert.deepEqual(pages, [
     ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## At a glance: #setGlance',
-      '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## This app: #setInstall', foot],
+      '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## This app: #setInstall, #setVersion', foot],
     ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .set-row is-stacked #fName-n #fName-d, .set-row is-stacked #fSystem-n #fSystem-d', '## Memory: #setMemory', foot],
     ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook',
       '## Accessibility: #setAccess', foot],
