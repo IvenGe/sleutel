@@ -392,13 +392,16 @@ update() {
     # The last number counts how often the way back was started.
     put "$UPD/back" "$BASE $PAGE $LATEST 1"
     if install_version "$BASE" "$PAGE"; then
+      rm -f "$UPD/back"
       back="The version before, $(short "$BASE"), was installed again and runs."
       [ "$INSTALLED" = "$BASE" ] || back="The version before, $(short "$BASE"), was installed again and runs, without the local changes that were on top of it."
     else
+      # Kept, marked as failed: the version that failed may run now, and the next run must not call it up to date.
+      # install.sh run by hand removes the file.
+      put "$UPD/back" "$BASE $PAGE $LATEST failed"
       back="Installing the version before, $(short "$BASE"), again failed too ($WENT): run bash install.sh by hand."
       again=$'\n'"What install.sh said last when the version before was installed again:"$'\n'"$SAID"
     fi
-    rm -f "$UPD/back"
   fi
   way=$([ "$PAGE" = 1 ] && echo "the page only" || echo "everything")
   finish failed "The update to $(short "$LATEST") ($way) failed: $went. $back $(short "$LATEST") is not tried again; a newer version on $BRANCH is."$'\n'"What install.sh said last:"$'\n'"$said$again"$'\n'"(All of it: $LOG)" 1
@@ -413,6 +416,10 @@ back_again() {
   read -r back page from tries < "$UPD/back" || true
   if ! [[ $back =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $from =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then rm -f "$UPD/back"; return 0; fi
   [ "$page" = 1 ] || page=0
+  # A way back that failed: every run says so and installs nothing, until install.sh run by hand removes the file.
+  if [ "$tries" = failed ]; then
+    finish failed "The update to $(short "$from") failed. Installing the version before, $(short "$back"), again failed too: run bash install.sh by hand." 1
+  fi
   # The run that wrote the file started the way back once.
   [[ $tries =~ ^[0-9]+$ ]] || tries=1
   # A way back whose install was stopped twice (one that hangs) is not started a third time, as a new version is not
@@ -439,7 +446,7 @@ back_again() {
     rm -rf "$SRC"
     finish error "$(short "$back") could not be checked out in $SRC, so nothing was installed and the version before was not put back yet. The clone was removed; the next run makes it again and tries again." 1
   fi
-  rm -f "$UPD/back"
+  put "$UPD/back" "$back $page $from failed"
   finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. Installing the version before, $(short "$back"), again failed too ($WENT): run bash install.sh by hand."$'\n'"What install.sh said last:"$'\n'"$SAID"$'\n'"(All of it: $LOG)" 1
 }
 

@@ -717,9 +717,44 @@ test('when the way back that a stopped run left fails too, the next run says so'
   assert.equal(s.result, 'failed');
   assert.equal(s.failed, bad);
   assert.match(s.message, new RegExp(`^The update to ${bad.slice(0, 7)} failed, and the run that put the version before back was stopped\\. Installing the version before, ${w.first.slice(0, 7)}, again failed too \\(install\\.sh stopped with exit status 1\\): run bash install\\.sh by hand\\.\nWhat install\\.sh said last:\n(.*\n){4}The image sleutel-api could not be built`));
-  // It is not tried again and again.
-  assert.equal(w.run().code, 0);
+  // It is not tried again and again, and the next run does not call the version that failed up to date.
+  const again = w.run();
+  assert.equal(again.code, 1, again.out);
   assert.equal(w.installs().length, 3);
+  assert.equal(w.status().result, 'failed');
+  assert.equal(w.status().failed, bad);
+  assert.match(w.status().message, /again failed too/);
+});
+
+test('when the version before fails too on the way back, the runs after it keep saying so until install.sh is run by hand: never up to date', async () => {
+  const w = server();
+  const bad = w.push({ behaviour: 'fail-check\n', 'api/server.js': '// api 2\n' });
+  // The new version fails a check after it was installed, so it runs; installing the version before fails quickly.
+  w.breaks(w.first);
+  let r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first]);
+  assert.equal(w.installed(), bad, 'the version that failed its checks runs');
+  assert.match(w.status().message, /again failed too/);
+  const b = bad.slice(0, 7), f = w.first.slice(0, 7);
+  for (const args of [[], [], ['--check']]) {
+    r = w.run(args);
+    assert.equal(r.code, 1, `${args}: ${r.out}`);
+    assert.equal(w.installs().length, 2, `${args}: nothing is started`);
+    const s = w.status();
+    assert.equal(s.result, 'failed', `${args}: ${s.message}`);
+    assert.equal(s.failed, bad, String(args));
+    assert.match(s.message, new RegExp(`^The update to ${b} failed\\. Installing the version before, ${f}, again failed too: run bash install\\.sh by hand\\.$`), String(args));
+    assert.doesNotMatch(s.message, /Up to date/);
+  }
+  // install.sh by hand chooses what runs and removes what the way back left (see installer.test.js); from then on
+  // the updates come again.
+  fs.rmSync(path.join(w.upd, 'back'));
+  const fixed = w.push({ behaviour: 'ok\n', 'api/server.js': '// api 3\n' }, 'the fix');
+  r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.equal(w.installed(), fixed);
+  assert.equal(w.status().result, 'updated');
 });
 
 test('a way back that hangs is started twice at most, as a new version is: after that every run installs nothing, says to run install.sh by hand and frees the lock at once', async () => {
