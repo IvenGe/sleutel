@@ -495,7 +495,9 @@ timer `sleutel-update.timer` runs `/usr/local/sbin/sleutel-update`, which `insta
    (`--no-dev`). That is the same install as by hand, with its backup, the containers that are only replaced when
    the new ones answer, and its checks;
 4. when that install does not end with `Done.`, goes back: the commit that ran before is installed again the same
-   way, and the commit that failed is not tried again. A newer commit on `main` is.
+   way, and the commit that failed is not tried again. A newer commit on `main` is. A run that is stopped or killed
+   on that way back leaves it to the next run, which finishes it first. A commit whose install was stopped twice
+   before it ended (an install that hangs: systemd stops a run after an hour) is not tried again either.
 
 `install.sh` writes down at its end which commit runs, in `/var/lib/sleutel/update/installed` (with `+local` when the
 checkout it ran from has changes of its own in what it installs). A server that was installed from a copy without
@@ -528,7 +530,7 @@ One `NAME=value` per line; what is missing is the default:
 | `REMOTE` | `https://github.com/IvenGe/sleutel.git` | the repository |
 | `BRANCH` | `main` | its branch |
 | `WHEN` | `hourly` | `hourly`, `daily` (at about 04:00) or `off` |
-| `INSTALL_ARGS` | (none) | the options of a full install, `--no-dev` or none; every run of `install.sh` sets it |
+| `INSTALL_ARGS` | (none) | the options of a full install, `--no-dev` or none (anything else stops the updates, and the status says so); every run of `install.sh` sets it |
 | `VERIFY` | `0` | `1`: only a commit with a signature that `git verify-commit` accepts with the keys of root is installed |
 | `HTML` | | the folder nginx serves, for `update.json`; every run of `install.sh` sets it |
 

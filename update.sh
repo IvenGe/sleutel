@@ -12,14 +12,16 @@
 # push on GitHub nothing is installed: run bash install.sh by hand in the checkout you choose. A version is installed
 # by the install.sh of that version: with --page when only the page changed (web/ and index.html), and otherwise
 # with the options of INSTALL_ARGS. When install.sh does not end with "Done.", the version that ran before is
-# installed again the same way, and the version that failed is not tried again; a newer one is.
+# installed again the same way (by the next run, when this one is stopped on that way back), and the version that
+# failed is not tried again; a newer one is. A version whose install was stopped twice before it ended is not tried
+# again either.
 #
 # Settings, one NAME=value per line, in /etc/sleutel/update.env (install.sh writes it; only root may change it).
 # What is not there is what is in brackets here.
 #   REMOTE        the repository (https://github.com/IvenGe/sleutel.git)
 #   BRANCH        its branch (main)
 #   WHEN          hourly, daily or off (hourly). Off: nothing is fetched or installed. install.sh sets the timer.
-#   INSTALL_ARGS  the options install.sh gets for a full install, such as --no-dev (none)
+#   INSTALL_ARGS  the options install.sh gets for a full install: --no-dev, or none (none). Anything else stops the run.
 #   VERIFY        1: only a version whose signature git verify-commit accepts, with the keys of root, is installed (0)
 #   HTML          the folder nginx serves; the state of the updates goes to sleutel/update.json in it, for the page
 #
@@ -61,8 +63,13 @@ LOG=""; LOCKED=0; STATUSED=0; LATEST=""; WRONG=""
 say() { [ -z "$LOG" ] || printf '%s\n' "$*" >> "$LOG"; printf '%s\n' "$*" 2>/dev/null || true; }
 # The first line of a file without spaces, or nothing when it is not there.
 first_line() { [ ! -f "$1" ] || head -n 1 "$1" | tr -d '[:space:]'; }
-# A file of the updater, replaced in one step: a run that stops half-way never leaves half a file.
-put() { local tmp; tmp=$(mktemp "$1.XXXXXX"); printf '%s\n' "$2" > "$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$1"; }
+# A file of the updater, replaced in one step: a run that stops half-way, or a disk that is full, never leaves half a
+# file. False when it could not be written; the file is then as it was.
+put() {
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  { printf '%s\n' "$2" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$1"; } 2>/dev/null || { rm -f "$tmp"; return 1; }
+}
 # The first seven characters of a commit, and what follows it (+local).
 short() { local c=${1%%+*}; printf '%s' "${c:0:7}"; [[ $1 != *+* ]] || printf '+%s' "${1#*+}"; }
 # The address of the repository without a name and password in it, if it has those.
@@ -88,14 +95,12 @@ seen() {
 #   result   up-to-date | updated | failed | refused | skipped (a newer version was not installed: it failed before,
 #            or only --check ran) | error (GitHub could not be asked, or the settings are wrong) | off
 write_status() {
-  local result=$1 message=$2 now updated latest tmp
+  local result=$1 message=$2 now updated latest tmp text
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   updated=$(sed -n 's/^  "updatedAt": "\([0-9TZ:-]*\)",\{0,1\}$/\1/p' "$UPD/status.json" 2>/dev/null | head -n 1 || true)
   [ "$result" != updated ] || updated=$now
   latest=${LATEST:-$(seen)}
-  mkdir -p "$UPD"
-  tmp=$(mktemp "$UPD/.status.json.XXXXXX")
-  {
+  text=$(
     echo "{"
     echo "  \"auto\": $([ "$WHEN" = off ] && echo false || echo true),"
     echo "  \"when\": $(json "$WHEN"),"
@@ -109,8 +114,15 @@ write_status() {
     echo "  \"message\": $(json "$message"),"
     echo "  \"failed\": $(json "$(first_line "$UPD/failed")")"
     echo "}"
-  } > "$tmp"
-  chmod 644 "$tmp"; mv -f "$tmp" "$UPD/status.json"
+  )
+  # Written whole or not at all: on a full disk the status of the run before stays, and so does the page's copy.
+  tmp=""
+  if ! { mkdir -p "$UPD" && tmp=$(mktemp "$UPD/.status.json.XXXXXX") && printf '%s\n' "$text" > "$tmp" && chmod 644 "$tmp" &&
+         mv -f "$tmp" "$UPD/status.json"; } 2>/dev/null; then
+    [ -z "$tmp" ] || rm -f "$tmp"
+    printf '%s\n' "!! $UPD/status.json could not be written (is the disk full?): it still says what an earlier run found." >&2
+    return 1
+  fi
   STATUSED=1
   [ -n "$HTML" ] || return 0
   if [ ! -d "$HTML/sleutel" ]; then say "!! There is no $HTML/sleutel (HTML in $ENVF), so the page cannot show the state of the updates."; return 0; fi
@@ -181,7 +193,7 @@ if [ $MODE = status ]; then show_status; exit 0; fi
 REMOTE=https://github.com/IvenGe/sleutel.git; BRANCH=main; WHEN=hourly; INSTALL_ARGS=""; VERIFY=0; HTML=""
 # The file is read, never run. It decides what runs as root, so one that others may change is not used at all.
 read_settings() {
-  local line name value
+  local line name value words word
   [ -e "$ENVF" ] || return 0
   if [ -n "$(find "$ENVF" -maxdepth 0 -perm /022 2>/dev/null)" ] || { [ -z "$ROOT" ] && [ "$(stat -c %u "$ENVF")" != 0 ]; }; then
     WRONG="$ENVF may be changed by others than root, and it decides what runs as root, so it is not used and nothing was fetched or installed. Make it root's alone: chown root:root $ENVF; chmod 644 $ENVF"
@@ -200,6 +212,13 @@ read_settings() {
   { [[ $BRANCH != -* ]] && git check-ref-format --branch "$BRANCH" >/dev/null 2>&1; } \
     || WRONG=${WRONG:-"BRANCH=$BRANCH in $ENVF is not the name of a branch. Nothing was fetched or installed."}
   [[ $REMOTE != -* ]] || WRONG=${WRONG:-"REMOTE=$REMOTE in $ENVF is not the address of a repository. Nothing was fetched or installed."}
+  # Each word goes to install.sh as it is (never as shell code). install.sh takes a word that is no option for the AUD
+  # tag of the sign-in, and --page, --nginx or --help would make every update something else than a full install:
+  # --no-dev is the one option a full install gets.
+  read -r -a words <<<"$INSTALL_ARGS"
+  for word in ${words[@]+"${words[@]}"}; do
+    [ "$word" = --no-dev ] || WRONG=${WRONG:-"INSTALL_ARGS=$INSTALL_ARGS in $ENVF may hold --no-dev and nothing else. Nothing was fetched or installed."}
+  done
 }
 
 # ------------------------------------------------------------------------------------------- GitHub and the clone
@@ -208,6 +227,11 @@ read_settings() {
 get_clone() {
   local why rc=0
   if [ -d "$SRC/.git" ] && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+    # Root's alone: REMOTE may hold a name and password, and .git/config has it.
+    chmod 700 "$SRC"
+    # A run that was killed (SIGKILL, a power cut) can leave the lock files of git behind, and git then refuses every
+    # fetch and checkout after it. Only this script uses the clone, and this run holds the lock: none is in use.
+    find "$SRC/.git" -name '*.lock' -type f -delete 2>/dev/null || true
     [ "$(git -C "$SRC" remote get-url origin 2>/dev/null || true)" != "$REMOTE" ] || return 0
     say "the clone now fetches from $(remote)"
     git -C "$SRC" remote set-url origin "$REMOTE" 2>/dev/null || git -C "$SRC" remote add origin "$REMOTE"
@@ -215,16 +239,17 @@ get_clone() {
   fi
   rm -rf "$SRC" "$SRC.new"
   say "making a clone of $(remote) in $SRC (only sleutel-update uses it)"
-  why=$(timeout 300 git clone --quiet --no-checkout -- "$REMOTE" "$SRC.new" 2>&1) || rc=$?
+  # A git that does not stop when it is told to is killed 30 seconds after that.
+  why=$(timeout -k 30 300 git clone --quiet --no-checkout -- "$REMOTE" "$SRC.new" 2>&1) || rc=$?
   [ -z "$why" ] || shown <<<"$why" >> "$LOG"
-  if [ $rc = 0 ]; then mv "$SRC.new" "$SRC"; return 0; fi
+  if [ $rc = 0 ]; then chmod 700 "$SRC.new"; mv "$SRC.new" "$SRC"; return 0; fi
   rm -rf "$SRC.new"
   unreachable $rc "$why"
 }
 
 fetch_branch() {
   local why rc=0
-  why=$(timeout 300 git -C "$SRC" fetch --quiet --no-tags origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>&1) || rc=$?
+  why=$(timeout -k 30 300 git -C "$SRC" fetch --quiet --no-tags origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>&1) || rc=$?
   [ -z "$why" ] || shown <<<"$why" >> "$LOG"
   [ $rc = 0 ] || unreachable $rc "$why"
   LATEST=$(git -C "$SRC" rev-parse --verify "refs/remotes/origin/$BRANCH^{commit}")
@@ -233,7 +258,7 @@ fetch_branch() {
 unreachable() {
   local line
   line=$(last_line "$2" | shown)
-  [ "$1" != 124 ] || line="it did not answer within 5 minutes"
+  case "$1" in 124|137) line="it did not answer within 5 minutes" ;; esac
   finish error "$(remote) could not be reached, or has no branch $BRANCH (git: ${line:-no answer}). Nothing was installed; the next run tries again." 1
 }
 
@@ -300,14 +325,15 @@ how() { [ "$1" = 1 ] && echo "the page only, install.sh --page" || echo "everyth
 # ---------------------------------------------------------------------------------------------------- installing
 
 # Installs a version with its own install.sh, the way $2 says (1: the page only). True when install.sh ended with
-# status 0 and "Done."; SAID then holds its last 5 lines, and WENT what went wrong.
+# status 0 and "Done."; SAID then holds its last 5 lines, and WENT what went wrong. NOCO is 1 when the version could
+# not even be checked out in the clone: install.sh did not run, and nothing changed on the server.
 install_version() {
   local commit=$1 args=() start
-  SAID=""; WENT=""
+  SAID=""; WENT=""; NOCO=0
   if [ "$2" = 1 ]; then args=(--page); else read -r -a args <<<"$INSTALL_ARGS"; fi
   if ! { git -C "$SRC" -c advice.detachedHead=false checkout --quiet --force --detach "$commit" &&
          git -C "$SRC" reset --quiet --hard "$commit" && git -C "$SRC" clean -ffdxq; } >>"$LOG" 2>&1; then
-    WENT="it could not be checked out in $SRC"; return 1
+    WENT="it could not be checked out in $SRC"; NOCO=1; return 1
   fi
   say "== $(short "$commit"): install.sh${args[*]:+ ${args[*]}} runs now; what it says goes to $LOG"
   start=$(stat -c %s "$LOG")
@@ -333,11 +359,26 @@ install_version() {
 }
 
 update() {
-  local said went back way again=""
+  local said went back way again="" tries
+  # A run that is stopped while install.sh runs (the timer stops a run after an hour) is no failure of the version,
+  # but a version whose install was stopped twice (one that hangs) is not started a third time.
+  tries=$(sed -n "s/^$LATEST \([0-9]\{1,\}\)$/\1/p" "$UPD/trying" 2>/dev/null | head -n 1 || true)
+  tries=$(( ${tries:-0} + 1 ))
+  if [ "$tries" -gt 2 ]; then
+    put "$UPD/failed" "$LATEST"; rm -f "$UPD/trying"
+    finish failed "Installing $(short "$LATEST") was stopped twice before install.sh ended (a run may take an hour at most), so it is not tried again; a newer version on $BRANCH is. What install.sh said is in $RUNS." 1
+  fi
+  put "$UPD/trying" "$LATEST $tries"
   if install_version "$LATEST" "$PAGE"; then
-    rm -f "$UPD/failed"
+    rm -f "$UPD/failed" "$UPD/trying"
     if [ -n "$BASE" ]; then finish updated "Updated from $(short "$INSTALLED") to $(short "$LATEST") ($(how "$PAGE"))." 0
     else finish updated "Installed $(short "$LATEST"), the newest version on $BRANCH ($(how "$PAGE")). Which version ran before was not known." 0; fi
+  fi
+  rm -f "$UPD/trying"
+  # Not checked out: install.sh did not run, so the version did not fail. The clone is made anew the next time.
+  if [ "$NOCO" = 1 ]; then
+    rm -rf "$SRC"
+    finish error "$(short "$LATEST") could not be checked out in $SRC, so nothing was installed. The clone was removed; the next run makes it again and tries again." 1
   fi
   # Written down first: a run that stops on the way back does not try this version again either.
   put "$UPD/failed" "$LATEST"
@@ -346,6 +387,8 @@ update() {
     back="Which version ran before was not known, so there is no version to put back; install.sh puts back the containers it could not replace by itself."
   else
     say "== the way back: the version before, $(short "$BASE"), is installed again the same way"
+    # Written down as well: a run that is stopped or killed on the way back leaves it to the next run (back_again).
+    put "$UPD/back" "$BASE $PAGE $LATEST"
     if install_version "$BASE" "$PAGE"; then
       back="The version before, $(short "$BASE"), was installed again and runs."
       [ "$INSTALLED" = "$BASE" ] || back="The version before, $(short "$BASE"), was installed again and runs, without the local changes that were on top of it."
@@ -353,9 +396,32 @@ update() {
       back="Installing the version before, $(short "$BASE"), again failed too ($WENT): run bash install.sh by hand."
       again=$'\n'"What install.sh said last when the version before was installed again:"$'\n'"$SAID"
     fi
+    rm -f "$UPD/back"
   fi
   way=$([ "$PAGE" = 1 ] && echo "the page only" || echo "everything")
   finish failed "The update to $(short "$LATEST") ($way) failed: $went. $back $(short "$LATEST") is not tried again; a newer version on $BRANCH is."$'\n'"What install.sh said last:"$'\n'"$said$again"$'\n'"(All of it: $LOG)" 1
+}
+
+# A way back that a run did not finish (it was stopped or killed while it put the version before back): the version
+# that failed may run now, so the version before is installed again first. A run by hand of install.sh removes the
+# file: what it installed runs, and stays.
+back_again() {
+  local back page from
+  [ -f "$UPD/back" ] || return 0
+  read -r back page from < "$UPD/back" || true
+  if ! [[ $back =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $from =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then rm -f "$UPD/back"; return 0; fi
+  [ "$page" = 1 ] || page=0
+  if [ $MODE = check ]; then
+    finish skipped "Checked only: the update to $(short "$from") failed, and the run that put the version before, $(short "$back"), back was stopped. The next update installs $(short "$back") again." 0
+  fi
+  say "== the way back from $(short "$from") to $(short "$back") was not finished; it is done now"
+  put "$UPD/failed" "$from"
+  if install_version "$back" "$page"; then
+    rm -f "$UPD/back"
+    finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. $(short "$back") was installed again now and runs. $(short "$from") is not tried again; a newer version on $BRANCH is."$'\n'"(All of it: $LOG)" 1
+  fi
+  rm -f "$UPD/back"
+  finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. Installing the version before, $(short "$back"), again failed too ($WENT): run bash install.sh by hand."$'\n'"What install.sh said last:"$'\n'"$SAID"$'\n'"(All of it: $LOG)" 1
 }
 
 # ------------------------------------------------------------------------------------------------------ a run
@@ -385,6 +451,7 @@ ls -1 "$RUNS" | grep -E '^[0-9]{8}-[0-9]{6}-[0-9]+\.log$' | LC_ALL=C sort -r | t
 say "== $(date -u '+%Y-%m-%d %H:%M:%S UTC'): sleutel-update$([ $MODE = check ] && echo ' --check' || true), from $(remote), branch $BRANCH"
 
 get_clone
+back_again
 fetch_branch
 decide
 if [ "$WHAT" != install ]; then finish "$WHAT" "$WHY" 0; fi

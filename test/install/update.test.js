@@ -17,7 +17,9 @@ const LOCK = 'run/sleutel-update.lock', UPD = 'var/lib/sleutel/update';
 // behaviour (web/behaviour when that is there, for a version that changes only the page): slow (waits half a
 // minute first), ok (installs and says Done.), quiet (the same, but does not write down what it installed), fail-early
 // (stops before it installs anything, as when an image does not build), fail-check (installs, then a check fails:
-// that version runs now), no-done (ends with status 0, but its last line is not "Done.").
+// that version runs now), no-done (ends with status 0, but its last line is not "Done."). Besides, an install of a
+// version hangs while the file <FAKE_INSTALLS>.hang-<its commit> is there (see hang()), and fails early once the file
+// <FAKE_INSTALLS>.breaks-<its commit> is there (see breaks()), whatever its behaviour.
 const STAND_IN = `#!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +27,9 @@ ROOT=\${SLEUTEL_TEST_ROOT:-}
 commit=$(git -C "$HERE" rev-parse HEAD)
 if flock -n "$ROOT/${LOCK}" true; then lock=free; else lock=held; fi
 printf '{"commit":"%s","args":"%s","held":"%s","lock":"%s"}\\n' "$commit" "$*" "\${SLEUTEL_UPDATE_HELD:-}" "$lock" >> "$FAKE_INSTALLS"
+[ ! -e "$FAKE_INSTALLS.hang-$commit" ] || sleep 30
 b=$(cat "$HERE/web/behaviour" 2>/dev/null || cat "$HERE/behaviour")
+[ ! -e "$FAKE_INSTALLS.breaks-$commit" ] || b=fail-early
 echo "stand-in install.sh of $commit: $b"
 [ "$b" != slow ] || sleep 30
 if [ "$b" = fail-early ]; then
@@ -88,6 +92,18 @@ function server({ installed = true, settings = {} } = {}) {
       const r = spawnSync('bash', [UPDATER, ...args], { env: { ...env, ...more }, encoding: 'utf8', timeout: 60000 });
       return { code: r.status, out: r.stdout + r.stderr };
     },
+    // A run in the background, as the timer starts one; stop(signal) sends the signal to all of it (the run,
+    // install.sh and what that started), as systemd and Ctrl-C do, and gives how it ended.
+    start() {
+      const child = spawn('bash', [UPDATER], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
+      const ended = new Promise(r => child.on('close', (c, sig) => r(c ?? sig)));
+      return { out: () => out, stop: async signal => { process.kill(-child.pid, signal); return ended; } };
+    },
+    // While it is on, an install of that version hangs (see STAND_IN).
+    hang(commit, on = true) { const f = `${installs}.hang-${commit}`; if (on) fs.writeFileSync(f, ''); else fs.rmSync(f, { force: true }); },
+    // From now on an install of that version fails early, as when the server no longer builds it.
+    breaks(commit) { fs.writeFileSync(`${installs}.breaks-${commit}`, ''); },
     // How install.sh was run, one entry per run: { commit, args, held (SLEUTEL_UPDATE_HELD), lock (free/held) }.
     installs: () => fs.readFileSync(installs, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)),
     installed: () => { try { return fs.readFileSync(path.join(w.upd, 'installed'), 'utf8').trim(); } catch { return null; } },
@@ -553,4 +569,214 @@ test('install.sh --page does not write down what runs (beside the page, what ran
   assert.equal(w.installed(), page);
   assert.match(r.out, new RegExp(`only the page changed, so all of ${page.slice(0, 7)} runs now; sleutel-update wrote that down`));
   assert.doesNotMatch(r.out, /did not write down/);
+});
+
+/* ---------------- what wrong settings, killed runs and a full disk leave behind ---------------- */
+
+test('INSTALL_ARGS may hold --no-dev and nothing else: another word stops the run before GitHub is asked, and is never run as shell code', async () => {
+  for (const args of ['--page', 'not-an-option', '--nginx', '--help', '--no-dev --page', '--no-dev; touch PWNED', '$(touch PWNED)', '`touch PWNED`']) {
+    const w = server({ settings: { INSTALL_ARGS: args.replace('PWNED', path.join(os.tmpdir(), 'sleutel-update-pwned')) } });
+    w.push({ 'api/server.js': '// api 2\n' });
+    const r = w.run();
+    assert.equal(r.code, 1, `${args}: ${r.out}`);
+    const s = w.status();
+    assert.equal(s.result, 'error', args);
+    assert.match(s.message, /^INSTALL_ARGS=.* may hold --no-dev and nothing else\. Nothing was fetched or installed\./, args);
+    assert.deepEqual(w.installs(), [], `${args}: install.sh was not run`);
+    assert.ok(!w.exists(`${UPD}/src`), `${args}: GitHub was not asked`);
+    assert.equal(w.installed(), w.first);
+  }
+  assert.ok(!fs.existsSync(path.join(os.tmpdir(), 'sleutel-update-pwned')), 'nothing of it ran');
+  // --no-dev, or none, is a full install as before.
+  for (const args of ['--no-dev', '', '  --no-dev  ']) {
+    const w = server({ settings: { INSTALL_ARGS: args } });
+    const next = w.push({ 'api/server.js': '// api 2\n' });
+    assert.equal(w.run().code, 0, args);
+    assert.deepEqual(w.installs().map(i => [i.commit, i.args]), [[next, args.trim()]], args);
+  }
+});
+
+test('the lock files of git that a killed run left in the clone do not stop the updates after it', async () => {
+  for (const lock of ['refs/remotes/origin/main.lock', 'index.lock', 'HEAD.lock']) {
+    const w = server();
+    assert.equal(w.run().code, 0);
+    // A run killed (SIGKILL, a power cut) while git fetched or checked out leaves the file git locks with.
+    fs.mkdirSync(path.dirname(path.join(w.upd, 'src', '.git', lock)), { recursive: true });
+    fs.writeFileSync(path.join(w.upd, 'src', '.git', lock), '');
+    const next = w.push({ 'api/server.js': '// api 2\n' });
+    const r = w.run();
+    assert.equal(r.code, 0, `${lock}: ${r.out}`);
+    assert.deepEqual(w.installs().map(i => i.commit), [next], lock);
+    assert.equal(w.installed(), next, lock);
+    assert.equal(w.status().result, 'updated', lock);
+    assert.equal(w.failed(), null, lock);
+  }
+});
+
+test('a version that cannot be checked out in the clone does not count as one that failed: the clone is made again, and the next run installs it', async () => {
+  const w = server();
+  assert.equal(w.run().code, 0);
+  // Something in the clone that git cannot get past (here a folder where git puts a lock file while it checks out).
+  fs.mkdirSync(path.join(w.upd, 'src', '.git', 'HEAD.lock'));
+  const next = w.push({ 'api/server.js': '// api 2\n' });
+  let r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(w.installs(), [], 'install.sh did not run: nothing changed on the server');
+  const s = w.status();
+  assert.equal(s.result, 'error');
+  assert.match(s.message, new RegExp(`^${next.slice(0, 7)} could not be checked out in .*, so nothing was installed\\. The clone was removed; the next run makes it again and tries again\\.`));
+  assert.equal(s.failed, null);
+  assert.equal(w.failed(), null);
+  assert.equal(w.installed(), w.first);
+  assert.ok(!w.exists(`${UPD}/src`));
+  r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(w.installs().map(i => i.commit), [next]);
+  assert.equal(w.installed(), next);
+  assert.equal(w.status().result, 'updated');
+});
+
+test('a version whose install was stopped twice before install.sh ended (an install that hangs) is not started a third time', async () => {
+  const w = server();
+  const slow = w.push({ behaviour: 'slow\n', 'api/server.js': '// api 2\n' });
+  for (let i = 1; i <= 2; i++) {
+    const run = w.start();
+    for (let j = 0; j < 200 && w.installs().length < i; j++) await sleep(50);
+    assert.equal(w.installs().length, i, run.out());
+    assert.equal(await run.stop('SIGTERM'), 143, run.out());      // the timer stops a run after an hour
+    assert.equal(w.status().result, 'error');
+    assert.equal(w.failed(), null, 'a stop is no failure');
+  }
+  let r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.equal(w.installs().length, 2, 'not started a third time');
+  const s = w.status();
+  assert.equal(s.result, 'failed');
+  assert.equal(s.failed, slow);
+  assert.match(s.message, new RegExp(`^Installing ${slow.slice(0, 7)} was stopped twice before install\\.sh ended .*, so it is not tried again; a newer version on main is\\.`));
+  assert.equal(w.installed(), w.first);
+  r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.equal(w.status().result, 'skipped');
+  assert.equal(w.installs().length, 2);
+  // A newer version is installed, and gets two tries of its own.
+  const fixed = w.push({ behaviour: 'ok\n' }, 'the fix');
+  assert.equal(w.run().code, 0);
+  assert.deepEqual(w.installs().slice(2).map(i => i.commit), [fixed]);
+  assert.ok(!fs.existsSync(path.join(w.upd, 'trying')), 'nothing is left of the count');
+});
+
+test('a run that is stopped or killed while it puts the version before back leaves that to the next run, which finishes it', async () => {
+  for (const signal of ['SIGKILL', 'SIGTERM']) {
+    const w = server();
+    // The new version is installed and fails a check (install.sh writes it down: it runs now); putting the version
+    // before back hangs, and the run is stopped there.
+    const bad = w.push({ behaviour: 'fail-check\n', 'api/server.js': '// api 2\n' });
+    w.hang(w.first);
+    const run = w.start();
+    for (let j = 0; j < 200 && w.installs().length < 2; j++) await sleep(50);
+    assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first], `${signal}: ${run.out()}`);
+    await run.stop(signal);
+    assert.equal(w.installed(), bad, `${signal}: the version that failed runs`);
+    w.hang(w.first, false);
+    // --check says so, and leaves it to the next update.
+    const c = w.run(['--check']);
+    assert.equal(c.code, 0, `${signal}: ${c.out}`);
+    assert.equal(w.status().result, 'skipped', signal);
+    assert.match(w.status().message, new RegExp(`^Checked only: the update to ${bad.slice(0, 7)} failed, and the run that put the version before, ${w.first.slice(0, 7)}, back was stopped\\. The next update installs ${w.first.slice(0, 7)} again\\.`), signal);
+    assert.equal(w.installs().length, 2, signal);
+    const r = w.run();
+    assert.equal(r.code, 1, `${signal}: ${r.out}`);
+    assert.deepEqual(w.installs().map(i => [i.commit, i.args]), [[bad, '--no-dev'], [w.first, '--no-dev'], [w.first, '--no-dev']], signal);
+    assert.equal(w.installed(), w.first, `${signal}: the version before runs again`);
+    const s = w.status();
+    assert.equal(s.result, 'failed', signal);
+    assert.equal(s.failed, bad, signal);
+    assert.match(s.message, new RegExp(`^The update to ${bad.slice(0, 7)} failed, and the run that put the version before back was stopped\\. ${w.first.slice(0, 7)} was installed again now and runs\\. ${bad.slice(0, 7)} is not tried again; a newer version on main is\\.`), signal);
+    // And that is done: the next run does not try the version that failed again.
+    assert.equal(w.run().code, 0, signal);
+    assert.equal(w.status().result, 'skipped', signal);
+    assert.equal(w.installs().length, 3, signal);
+  }
+});
+
+test('when the way back that a stopped run left fails too, the next run says so', async () => {
+  const w = server();
+  const bad = w.push({ behaviour: 'fail-check\n', 'api/server.js': '// api 2\n' });
+  w.hang(w.first);
+  const run = w.start();
+  for (let j = 0; j < 200 && w.installs().length < 2; j++) await sleep(50);
+  await run.stop('SIGKILL');
+  w.hang(w.first, false);
+  // Meanwhile the install of the version before no longer works on this server.
+  w.breaks(w.first);
+  const r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first, w.first]);
+  const s = w.status();
+  assert.equal(s.result, 'failed');
+  assert.equal(s.failed, bad);
+  assert.match(s.message, new RegExp(`^The update to ${bad.slice(0, 7)} failed, and the run that put the version before back was stopped\\. Installing the version before, ${w.first.slice(0, 7)}, again failed too \\(install\\.sh stopped with exit status 1\\): run bash install\\.sh by hand\\.\nWhat install\\.sh said last:\n(.*\n){4}The image sleutel-api could not be built`));
+  // It is not tried again and again.
+  assert.equal(w.run().code, 0);
+  assert.equal(w.installs().length, 3);
+});
+
+test('on a disk that takes no more data the status of the run before stays whole, for --status and for the page', async () => {
+  const w = server();
+  assert.equal(w.run().code, 0);
+  const own = fs.readFileSync(path.join(w.upd, 'status.json'), 'utf8'), copy = fs.readFileSync(path.join(w.html, 'sleutel', 'update.json'), 'utf8');
+  JSON.parse(own);
+  w.push({ 'api/server.js': '// api 2\n' });
+  // No write to a file gets through (a limit on the size of files stands in for a full disk; its signal is left
+  // aside, so a write fails as on a full disk).
+  const r = spawnSync('bash', ['-c', 'trap "" XFSZ; ulimit -f 0; exec bash "$@"', '_', UPDATER], { env: w.env, encoding: 'utf8', timeout: 60000 });
+  const out = r.stdout + r.stderr;
+  assert.equal(r.status, 1, out);
+  assert.equal(fs.readFileSync(path.join(w.upd, 'status.json'), 'utf8'), own, 'status.json is the one of the run before');
+  assert.equal(fs.readFileSync(path.join(w.html, 'sleutel', 'update.json'), 'utf8'), copy, 'and so is the page\'s copy');
+  assert.match(out, /status\.json could not be written \(is the disk full\?\)/);
+  assert.deepEqual(fs.readdirSync(w.upd).filter(f => f.startsWith('.')), [], 'no half file is left behind');
+  assert.deepEqual(fs.readdirSync(path.join(w.html, 'sleutel')).filter(f => f.startsWith('.')), []);
+  assert.deepEqual(w.installs(), []);
+  // With room again, the update comes.
+  assert.equal(w.run().code, 0);
+  assert.equal(w.status().result, 'updated');
+});
+
+test('a git that goes on after its 5 minutes, deaf to being stopped, is killed: the run gives up within seconds and frees the lock', async () => {
+  const w = server();
+  assert.equal(w.run().code, 0);      // the clone is there
+  w.push({ 'api/server.js': '// api 2\n' });
+  const which = c => spawnSync('bash', ['-c', `command -v ${c}`], { encoding: 'utf8' }).stdout.trim();
+  // Here 5 minutes last 2 seconds, and 30 seconds 1; a fetch hangs and does not stop when it is asked to.
+  fs.writeFileSync(path.join(w.dir, 'bin', 'timeout'), `#!/usr/bin/env bash
+k=(); if [ "$1" = -k ]; then k=(-k "$(( $2 / 30 ))"); shift 2; fi
+d=$1; shift
+exec ${which('timeout')} "\${k[@]}" "$(( d == 300 ? 2 : d ))" "$@"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(w.dir, 'bin', 'git'), `#!/usr/bin/env bash
+case " $* " in *" fetch "*) trap '' TERM; sleep 20; exit 0 ;; esac
+exec ${which('git')} "$@"
+`, { mode: 0o755 });
+  const t = Date.now(), r = w.run();
+  const took = Date.now() - t;
+  assert.equal(r.code, 1, r.out);
+  assert.ok(took < 12000, `the run took ${took} ms`);
+  const s = w.status();
+  assert.equal(s.result, 'error');
+  assert.match(s.message, /could not be reached, or has no branch main \(git: it did not answer within 5 minutes\)/);
+  assert.deepEqual(w.installs(), []);
+  assert.equal(spawnSync('flock', ['-n', path.join(w.root, LOCK), 'true']).status, 0, 'the lock is free again');
+});
+
+test('the clone is root\'s alone: an address with a name and password in it (REMOTE) cannot be read from it by others', async () => {
+  const w = server({ installed: false });
+  assert.equal(w.run().code, 0);
+  const mode = () => fs.statSync(path.join(w.upd, 'src')).mode & 0o777;
+  assert.equal(mode(), 0o700);
+  // A clone made by an earlier sleutel-update is made root's alone too.
+  fs.chmodSync(path.join(w.upd, 'src'), 0o755);
+  assert.equal(w.run().code, 0);
+  assert.equal(mode(), 0o700);
 });
