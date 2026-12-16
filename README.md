@@ -37,6 +37,9 @@ vaak.
 - Privacymasker (562beab): er gaat niets naar een dienst als het lokale model niet alles kon nakijken (te traag,
   onbereikbaar, fout of geen bruikbaar antwoord); het antwoord zegt waarom, met Retry. Het lokale model krijgt standaard
   3 minuten, instelbaar in Instellingen › Modes › Privacy mask (1 minuut, 3 minuten, 10 minuten, zo lang als nodig).
+- Te grote berichten (ab2c50a): een bericht dat niet in één verzoek past, gaat toch. Eerst gaan de bijlagen van eerdere
+  berichten niet opnieuw mee, dan gaat een PDF als zijn tekst, en wat dan nog te groot is gaat in delen (begin en einde).
+  Met de computer aan staat het hele bestand in /workspace/data en leest het model het daar stuk voor stuk.
 
 Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, installatie 71, browser 985 van 987
 (de twee andere slagen apart telkens), sync-simulaties 81 en sync-v1 32 zonder fouten (de rest staat als todo).

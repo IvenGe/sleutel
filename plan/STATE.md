@@ -956,3 +956,11 @@ Thu Dec  3 16:34:14 UTC 2026
   []; other unusable answers asked once more at once, then hold (tries/givenUp removed). Mock answers names with [].
   Checks: lint 0e/4w, arch 10, unit 308, api 617, runner 445, install 71, ui 987/2 flaky (security, notify pass alone).
   The 5 new tests failed on the old code. Recurring batch task trig_016owg5PaqpHajaNc7v1vfRq (Wed+Sat 10:17 UTC).
+- TOO LARGE (user: "fix 'The message is too large' ... he should go in any case, break it down, upload to the container
+  first"): ab2c50a on main + branch. web/app/sandbox/fit.js fitRequest (re-exported by sandbox/tool.js; FIT.limit 30e6,
+  window.__sl.FIT in tests): earlier attachments left out first, PDF -> text read on device, text cut (start+end), with the
+  computer on the whole file is at /workspace/data/<runName> (features/python.js runName). send.js: proactive fit before
+  council/compare; on 413 in the first round refit to half (fitSize > 2e4), once. explain(413) reworded.
+  test/ui/fit.test.js 6 tests (all 6 failed on the old code). Checks: lint 0e/4w, arch 10, unit 308, api 617, runner 445,
+  install 71, ui 994 / 1 flaky (tools-page Skills: 24/24 alone twice).
+- Scheduled batch of Sat 12 Dec reached the session only on Wed 16 Dec (mask item was already done). Next batch: auto-update.
