@@ -7,7 +7,7 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/version.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), vm = require('vm');
 const { stack, open, done, sleep, ROOT } = require('./lib');
 
 const COMPUTER = { width: 1280, height: 860 }, PHONE = { width: 390, height: 844 };
@@ -89,7 +89,7 @@ async function until(what, fn, ms = 20000) {
 const real = errors => errors.filter(e => !/Failed to load resource/.test(e));
 const when = (u, at) => u.page.evaluate(t => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), at);
 
-test('a page without a version of its own (served from the repository) asks the server for nothing, and nothing of this shows', async () => {
+test('a page without a version of its own (served from the repository) asks the server for nothing, and nothing of this shows; the same page from a version folder does ask', async () => {
   files.version = ver(); files.update = await status(ui);
   const u = await tab({ version: null });
   await shownAgain(u); await sleep(500);
@@ -99,6 +99,13 @@ test('a page without a version of its own (served from the repository) asks the 
   assert.deepEqual(await thisApp(u), ['This app', INSTALL_ROW]);
   assert.equal((await notice(u)).words, null);
   assert.deepEqual(real(u.errors), []);
+  // The same files and the same page, with its scripts under /app/<version>/ as install.sh puts them: it asks.
+  const w = await tab();
+  await shownAgain(w);
+  await until('the server was asked', () => w.asked.version > 0);
+  await openGeneral(w); await refill(w);
+  assert.deepEqual((await rows(w)).map(r => r[0]), ['Version', 'Updates']);
+  assert.deepEqual(real(w.errors), []);
 });
 
 test('without the two files nothing of this shows and nothing fails: not when they are missing, nor when nginx answers with the page', async () => {
@@ -140,8 +147,12 @@ test('Version: the commit, when it was installed, and a link to it on GitHub', a
   // The link follows the repository the server updates from, when that is on GitHub; none for another one.
   files.version = ver(); files.update = await status(u, { remote: 'https://github.com/someone/fork.git' }); await refill(u);
   assert.equal(await u.page.locator('#setVersion a').getAttribute('href'), 'https://github.com/someone/fork/commit/' + C1);
-  files.update = await status(u, { remote: 'https://git.example.com/sleutel.git' }); await refill(u);
-  assert.equal(await u.page.locator('#setVersion a').count(), 0);
+  files.update = await status(u, { remote: 'git@github.com:someone/fork.git' }); await refill(u);
+  assert.equal(await u.page.locator('#setVersion a').getAttribute('href'), 'https://github.com/someone/fork/commit/' + C1, 'GitHub over ssh');
+  for (const remote of ['https://git.example.com/sleutel.git', 'file:///srv/git/sleutel.git', '/srv/git/sleutel.git']) {
+    files.update = await status(u, { remote }); await refill(u);
+    assert.equal(await u.page.locator('#setVersion a').count(), 0, remote);
+  }
   // No controls: the page never starts an update.
   assert.equal(await u.page.locator('#setVersion button, #setVersion input, #setVersion select').count(), 0);
   assert.deepEqual(real(u.errors), []);
@@ -158,6 +169,9 @@ test('Updates: what the last run of the updater found and did, in plain words', 
     ['daily', { when: 'daily' }, { checked: 60 * 3 }, 'Automatic, daily at about 4:00 server time, from GitHub. Last checked 3 hours ago: up to date.'],
     ['another branch', { branch: 'next' }, {}, `Automatic, every hour, from GitHub (branch next). Last checked 12 minutes ago: up to date.`],
     ['another server', { remote: 'https://git.example.com/sleutel.git' }, {}, 'Automatic, every hour, from git.example.com. Last checked 12 minutes ago: up to date.'],
+    ['GitHub over ssh', { remote: 'git@github.com:IvenGe/sleutel.git' }, {}, `${H} Last checked 12 minutes ago: up to date.`],
+    ['a folder on the server', { remote: 'file:///srv/git/sleutel.git' }, {}, 'Automatic, every hour, from /srv/git/sleutel.git. Last checked 12 minutes ago: up to date.'],
+    ['a folder on the server, as a path', { remote: '/srv/git/sleutel.git' }, {}, 'Automatic, every hour, from /srv/git/sleutel.git. Last checked 12 minutes ago: up to date.'],
     ['updated', { result: 'updated', installed: C2, latest: C2, message: 'Updated from 1a2b3c4 to 2b3c4d5 (everything, install.sh).' }, { checked: 120, updated: 120 }, `${H} Updated to 2b3c4d5 2 hours ago.`],
     ['updated just now', { result: 'updated', installed: C2, latest: C2 }, { checked: 0, updated: 0 }, `${H} Updated to 2b3c4d5 just now.`],
     ['failed, the version before runs', { result: 'failed', latest: C3, failed: C3,
@@ -166,6 +180,10 @@ test('Updates: what the last run of the updater found and did, in plain words', 
     ['failed, and the way back too', { result: 'failed', installed: C3, latest: C3, failed: C3,
       message: 'The update to 3c4d5e6 (everything) failed: install.sh stopped with exit status 1. Installing the version before, 1a2b3c4, again failed too (install.sh stopped with exit status 1): run bash install.sh by hand.' }, { checked: 180 },
     `${H} The update to 3c4d5e6 failed 3 hours ago, and putting the version before it back failed too: run install.sh on the server.`],
+    // What install.sh said last comes after update.sh's own first line, and is not taken for it.
+    ['failed, with lines of install.sh that read like the way back', { result: 'failed', latest: C3, failed: C3,
+      message: 'The update to 3c4d5e6 (everything) failed: install.sh stopped with exit status 1. The version before, 1a2b3c4, was installed again and runs. 3c4d5e6 is not tried again; a newer version on main is.\nWhat install.sh said last:\n  FAILED  health: the API failed too\nWhich version ran before was not known to the check\n(All of it: /var/lib/sleutel/update/runs/x.log)' }, { checked: 180 },
+    `${H} The update to 3c4d5e6 failed 3 hours ago; the version before it runs. It will not be tried again; a newer one will.`],
     ['failed, nothing known of what ran before', { result: 'failed', installed: null, latest: C3, failed: C3,
       message: 'The update to 3c4d5e6 (everything) failed: install.sh stopped with exit status 1. Which version ran before was not known, so there is no version to put back; install.sh puts back the containers it could not replace by itself.' }, { checked: 180 },
     `${H} The update to 3c4d5e6 failed 3 hours ago. Which version ran before is not known: run install.sh on the server.`],
@@ -193,6 +211,12 @@ test('Updates: what the last run of the updater found and did, in plain words', 
     files.update = await status(u, o, times); await refill(u);
     assert.deepEqual(await rows(u), [['Updates', want]], name);
   }
+  // The page tells the kinds of a refusal and an error apart by the words sleutel-update writes (update.sh), as in
+  // the messages above. Those words are still there.
+  const updater = fs.readFileSync(path.join(ROOT, 'update.sh'), 'utf8');
+  for (const words of ['was set back on GitHub to', 'the history on GitHub was rewritten', ') is not on $BRANCH of ', 'has no signature that git verify-commit accepts',
+    'could not be reached, or has no branch', '"sleutel-update stopped before it was done', 'again failed too', 'Which version ran before was not known, so there is no version to put back', '"What install.sh said last:"'])
+    assert.ok(updater.includes(words), `update.sh no longer says: ${words}`);
   // Both rows, the version above.
   files.version = ver(); files.update = await status(u); await refill(u);
   assert.deepEqual((await rows(u)).map(r => r[0]), ['Version', 'Updates']);
@@ -297,10 +321,49 @@ test('no notice while the server has the page that is open', async () => {
   }
 });
 
+test('under a dialog the notice waits until the dialog is closed, and does not come when the server has this page again by then', async () => {
+  files.version = ver(); files.update = null;
+  const u = await tab();
+  // Settings, a modal dialog, makes the rest of the page inert: words that came there would not be read out.
+  await openGeneral(u);
+  await shownAgain(u);
+  await until('the server was asked', () => u.asked.version > 0);
+  await sleep(400);
+  assert.equal((await notice(u)).words, null, 'not while Settings is open');
+  await closeSettings(u);
+  await until('the notice, once Settings is closed', async () => (await notice(u)).words === 'Sleutel was updated on the server.');
+  assert.deepEqual(real(u.errors), []);
+  // A still newer version that the server takes back while Settings is open: nothing comes once it is closed.
+  files.version = ver({ app: 'aaaaaaaaaaaa' });
+  await openGeneral(u);
+  let n = u.asked.version; await shownAgain(u); await until('asked', () => u.asked.version > n);
+  files.version = ver({ app: V });
+  n = u.asked.version; await shownAgain(u); await until('asked again', () => u.asked.version > n);
+  await sleep(300);
+  await closeSettings(u);
+  await sleep(600);
+  assert.equal((await notice(u)).words, null, 'the server has this page again');
+  assert.deepEqual(real(u.errors), []);
+});
+
+test('the service worker leaves the two files to the server: a look is never answered from what it keeps', () => {
+  // web/sw.js in a context of its own (as test/unit/sw-click.test.js runs it): a fetch it does not answer goes to the
+  // server as the page asked it, with cache: 'no-store'.
+  const SITE = 'https://sleutel.example', on = {};
+  const self = { addEventListener: (type, fn) => { on[type] = fn; }, skipWaiting() {}, clients: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'web', 'sw.js'), 'utf8'), { self, location: new URL(SITE + '/sw.js'), URL, setTimeout, clearTimeout, Promise, console,
+    caches: { open: async () => ({ match: async () => new Response('{"app":"000000000000"}') }) }, fetch: async () => { throw new Error('no network here'); } });
+  for (const file of ['/version.json', '/update.json']) for (const mode of ['cors', 'same-origin']) {
+    let answered = false;
+    on.fetch({ request: { method: 'GET', url: SITE + file, mode, destination: '' }, respondWith: () => { answered = true; }, waitUntil() {} });
+    assert.equal(answered, false, `${file} (${mode})`);
+  }
+});
+
 test('Reload waits for the reply that is being written, says so, and then reloads with the reply kept', async () => {
   files.version = ver();
   const u = await tab(), page = u.page;
-  const words = Array.from({ length: 40 }, (_, i) => 'word' + i).join(' ');
+  const words = Array.from({ length: 80 }, (_, i) => 'word' + i).join(' ');
   await u.say('slow: ' + words);
   await page.waitForSelector('#send[aria-label="Stop reply"]');
   await shownAgain(u);
@@ -308,13 +371,20 @@ test('Reload waits for the reply that is being written, says so, and then reload
   await page.evaluate(() => { window.__same = 1; });
   const loaded = page.waitForEvent('load', { timeout: 60000 });
   await page.getByRole('button', { name: 'Reload', exact: true }).click();
-  assert.equal((await notice(u)).words, 'Sleutel was updated on the server. It reloads once the reply that is being written is done.');
-  await sleep(1200);
+  const WAITS = 'Sleutel was updated on the server. It reloads once the reply that is being written is done.';
+  assert.equal((await notice(u)).words, WAITS);
+  assert.equal(await page.locator('#verNote .ver-reload').getAttribute('aria-disabled'), 'true');
+  // A still newer page on the server meanwhile: the Reload goes on waiting, and then loads that one.
+  files.version = ver({ app: 'cccccccccccc' });
+  const n = u.asked.version; await shownAgain(u); await until('asked again', () => u.asked.version > n);
+  await sleep(300);
+  assert.equal((await notice(u)).words, WAITS);
+  await sleep(600);
   assert.equal(await page.evaluate(() => window.__same), 1, 'not reloaded while the reply is written');
   assert.equal(await page.locator('#send[aria-label="Stop reply"]').count(), 1);
   await loaded; await u.ready();
   assert.equal(await page.evaluate(() => window.__same), undefined);
-  const kept = await u.sl(w => window.__sl.chats.some(c => c.messages.some(m => m.role === 'assistant' && !m.stopped && JSON.stringify(m.content).includes(w))), 'word39');
+  const kept = await u.sl(w => window.__sl.chats.some(c => c.messages.some(m => m.role === 'assistant' && !m.stopped && JSON.stringify(m.content).includes(w))), 'word79');
   assert.equal(kept, true, 'the whole reply is kept');
   // Closed while it waits, it does not reload.
   await u.say('slow: ' + words);
@@ -324,7 +394,7 @@ test('Reload waits for the reply that is being written, says so, and then reload
   await page.evaluate(() => { window.__same = 2; });
   await page.getByRole('button', { name: 'Reload', exact: true }).click();
   await page.getByRole('button', { name: 'Close message' }).click();
-  await u.reply(/word39/);
+  await u.reply(/word79/);
   await sleep(2500);
   assert.equal(await page.evaluate(() => window.__same), 2);
   assert.deepEqual(real(u.errors), []);

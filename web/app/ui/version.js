@@ -46,14 +46,18 @@ function ago(at, now = Date.now()) {
   return m < 1 ? 'just now' : m < 60 ? n(m, 'minute') : h < 48 ? n(h, 'hour') : n(d, 'day');
 }
 const day = at => { const t = Date.parse(str(at)); return Number.isFinite(t) ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''; };
-// The repository the server updates from, as a name ("GitHub", or the name of the server it is on), and its address
-// on GitHub (null when it is not on GitHub).
+// The repository the server updates from (REMOTE in update.env, without a name and password), as a name: "GitHub",
+// the name of the server it is on, or the folder on this server; and its address on GitHub (null when it is not on
+// GitHub). git takes an address (https://, ssh://, file://), git@host:owner/repo, and a folder.
 function source(remote) {
   const r = str(remote).trim();
-  let u = null; try { u = new URL(r); } catch {}
-  if (!u) return { name: r || 'GitHub', web: r ? null : REPO };
-  const gh = u.hostname.toLowerCase() === 'github.com', path = u.pathname.replace(/\.git$/, '').replace(/\/+$/, '');
-  return { name: gh ? 'GitHub' : u.hostname, web: gh && /^\/[^/]+\/[^/]+$/.test(path) ? 'https://github.com' + path : null };
+  if (!r) return { name: 'GitHub', web: REPO };
+  let host = '', path = '';
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(r);
+  if (scp) { host = scp[1]; path = '/' + scp[2]; }
+  else try { const u = new URL(r); host = u.hostname; path = decodeURIComponent(u.pathname); } catch {}
+  const gh = host.toLowerCase() === 'github.com', repo = path.replace(/\/+$/, '').replace(/\.git$/, '');
+  return { name: gh ? 'GitHub' : host || path || r, web: gh && /^\/[^/]+\/[^/]+$/.test(repo) ? 'https://github.com' + repo : null };
 }
 
 // The line of the Version row: the commit, when it was installed, and a link to it on GitHub when GitHub has it.
@@ -72,7 +76,9 @@ function versionLine(v, u) {
 // The line of the Updates row: how the server updates, and what its last look found, in plain words.
 function updatesLine(u, now = Date.now()) {
   if (!u.auto || u.result === 'off') return 'Off. Updates come when install.sh is run on the server.';
-  const src = source(u.remote), branch = str(u.branch) || 'main', msg = str(u.message), checked = ago(u.checkedAt, now);
+  // What kind of refusal or error it was is in the words of sleutel-update (update.sh): its first line. What install.sh
+  // said last comes on the lines after it, and is not read for that.
+  const src = source(u.remote), branch = str(u.branch) || 'main', msg = str(u.message).split('\n')[0], checked = ago(u.checkedAt, now);
   const how = u.when === 'daily' ? 'daily at about 4:00 server time, ' : u.when === 'hourly' ? 'every hour, ' : '';
   const head = `Automatic, ${how}from ${src.name}${branch === 'main' ? '' : ` (branch ${branch})`}.`;
   const last = `Last checked${checked ? ' ' + checked : ''}:`, when = checked ? ` (${checked})` : '';
@@ -83,8 +89,8 @@ function updatesLine(u, now = Date.now()) {
     case 'updated': { const upd = ago(u.updatedAt || u.checkedAt, now); state = `Updated to ${latest}${upd ? ' ' + upd : ''}.`; break; }
     case 'failed': {
       const at = checked ? ' ' + checked : '';
-      if (/was not known/.test(msg)) state = `The update to ${failed} failed${at}. Which version ran before is not known: run install.sh on the server.`;
-      else if (/failed too/.test(msg) || (u.failed && base(u.installed) === base(u.failed))) state = `The update to ${failed} failed${at}, and putting the version before it back failed too: run install.sh on the server.`;
+      if (/ran before was not known/.test(msg)) state = `The update to ${failed} failed${at}. Which version ran before is not known: run install.sh on the server.`;
+      else if (/again failed too/.test(msg)) state = `The update to ${failed} failed${at}, and putting the version before it back failed too: run install.sh on the server.`;
       else state = `The update to ${failed} failed${at}; the version before it runs. It will not be tried again; a newer one will.`;
       break;
     }
@@ -93,16 +99,16 @@ function updatesLine(u, now = Date.now()) {
         : `${last} ${latest} is newer and comes with the next update.`;
       break;
     case 'refused':
-      if (/signature/.test(msg)) state = `Not updated: ${latest} has no signature that the server accepts.`;
+      if (/has no signature that git verify-commit accepts/.test(msg)) state = `Not updated: ${latest} has no signature that the server accepts.`;
       else {
-        const why = /set back/.test(msg) ? `${branch} on ${src.name} was set back to an older version` : /rewritten/.test(msg) ? `${src.name}'s history no longer builds on this version`
-          : /is not on/.test(msg) ? `the version that runs is not on ${branch} on ${src.name}` : '';
+        const why = / was set back on /.test(msg) ? `${branch} on ${src.name} was set back to an older version` : /the history on GitHub was rewritten/.test(msg) ? `${src.name}'s history no longer builds on this version`
+          : /\) is not on /.test(msg) ? `the version that runs is not on ${branch} on ${src.name}` : '';
         state = why ? `Not updated: ${why}. Run install.sh on the server to choose.` : 'Not updated: sleutel-update --status on the server says why.';
       }
       break;
     default:      // error
-      state = /could not be reached/.test(msg) ? `Could not reach ${src.name} at the last check${when}.`
-        : /stopped before it was done/.test(msg) ? `The last update was stopped before it was done${when}; the next one tries again.`
+      state = /could not be reached, or has no branch/.test(msg) ? `Could not reach ${src.name} at the last check${when}.`
+        : /^sleutel-update stopped before it was done/.test(msg) ? `The last update was stopped before it was done${when}; the next one tries again.`
           : `The settings of the updates on the server are wrong, so nothing was checked${when}. sleutel-update --status on the server says why.`;
   }
   return `${head} ${state}`;
@@ -133,8 +139,8 @@ const modalOpen = () => [...document.querySelectorAll('dialog[open]')].some(d =>
 
 function paint() {
   const n = note(); if (!n) return;
-  const said = n.querySelector('.ver-text'), on = !!shownFor;
-  said.textContent = on ? NEWS + (waiting ? WAITS : '') : '';
+  const said = n.querySelector('.ver-text'), on = !!shownFor, words = on ? NEWS + (waiting ? WAITS : '') : '';
+  if (said.textContent !== words) said.textContent = words;      // the same words again are not read out again
   n.classList.toggle('is-on', on);
   if (!on) { n.querySelectorAll('button').forEach(b => b.remove()); return; }
   if (n.querySelector('button')) { n.querySelector('.ver-reload').setAttribute('aria-disabled', String(waiting)); return; }
@@ -144,14 +150,16 @@ function paint() {
   reload.addEventListener('click', askReload); x.addEventListener('click', close);
   n.append(reload, x);
 }
-// What the server has: a notice once it has another page than this one, and none once it has this one again.
+// What the server has: a notice once it has another page than this one, and none once it has this one again. A Reload
+// that waits for a reply goes on waiting when the server has a still newer page meanwhile: that page is loaded then.
 function heard(theirs) {
   if (!MINE || !theirs) return;
+  // Under a modal dialog the rest of the page is inert, and words that came there would not be read out: what the
+  // server said last counts once the dialog is closed.
+  if (modalOpen()) { held = theirs; document.addEventListener('close', afterDialog, true); return; }
   if (theirs === MINE) { if (shownFor) { shownFor = ''; waiting = false; paint(); } return; }
   if (theirs === shownFor || theirs === closedFor) return;
-  // Under a modal dialog the rest of the page is inert, and its words would not be read out: it comes once that closes.
-  if (modalOpen()) { if (!held) document.addEventListener('close', afterDialog, true); held = theirs; return; }
-  shownFor = theirs; waiting = false; paint();
+  shownFor = theirs; paint();
 }
 function afterDialog() {
   if (modalOpen()) return;
