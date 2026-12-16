@@ -1,0 +1,137 @@
+'use strict';
+// A message too large for one request to the service still goes (web/app/sandbox/fit.js): what came with earlier
+// messages is left out first, a PDF goes as the text read from it, what is still too large goes in part, and with the
+// computer on the whole file is there for the model to read in parts. The limit is made small here (window.__sl.FIT).
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, start;
+const CDN = /^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdnDown = [];
+before(async () => {
+  app = await stack(); ui = await open(app);
+  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  ui.page.on('requestfailed', r => { if (CDN.test(r.url())) cdnDown.push(r.url()); });
+  await ui.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+  await ui.use('anthropic', 'claude-sonnet-5');
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+const LIMIT = 200000;
+async function fresh(set = {}, limit = LIMIT) {
+  app.model.script(null);
+  await ui.page.keyboard.press('Escape');
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(([was, more, limit]) => {
+    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+    window.__sl.saveSettings(); window.__sl.FIT.limit = limit;
+  }, [start, set, limit]);
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+}
+after(async () => { if (ui) await ui.sl(() => { window.__sl.FIT.limit = 30e6; }).catch(() => {}); });
+
+const chats = () => app.model.requests.filter(r => r.body.stream);
+// The blocks of the last message of the user in a request to the service.
+const lastBlocks = r => { const m = r.body.messages.filter(x => x.role === 'user').pop(); return Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content }]; };
+const allText = r => JSON.stringify(r.body.messages);
+const answer = () => ui.page.locator('.msg-assistant').last();
+const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
+const lines = (word, n) => Array.from({ length: n }, (_, i) => `${word} line ${String(i).padStart(6, '0')} of the file.`).join('\n');
+function pdf(textLines) {
+  const stream = 'BT /F1 12 Tf 50 750 Td 14 TL ' + textLines.map(l => `(${l.replace(/[\\()]/g, '\\$&')}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n'; const at = [];
+  objs.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  // padding that makes the PDF large while its text stays short (a scan or pictures do that in a real one)
+  out += `% ${'x'.repeat(250000)}\n`;
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+test('a message too large for one request goes all the same: the files of earlier messages are left out first, and the chat keeps them', async () => {
+  await fresh();
+  await attach('first.txt', 'text/plain', Buffer.from(lines('First', 3000)));           // about 100 kB
+  await ui.say('say: Keep the first file.');
+  await ui.reply(/Keep the first file/);
+  assert.ok(allText(chats()[0]).includes('First line 002999'), 'it fitted: it went whole');
+  await attach('second.txt', 'text/plain', Buffer.from(lines('Second', 4000)));         // about 150 kB: both no longer fit
+  await ui.say('say: And the second one.');
+  await ui.reply(/And the second one/);
+  const r = chats()[1];
+  assert.ok(allText(r).length < LIMIT, 'the request fits');
+  assert.ok(!allText(r).includes('First line 002999'), 'the first file is left out');
+  assert.match(allText(r), /first\.txt \(\d+ kB\), attached to an earlier message, is left out of this request to keep it small enough to send\./);
+  assert.ok(allText(r).includes('Second line 003999'), 'the file of this message goes whole');
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | 1 file of earlier messages left out']);
+  // the chat still holds the first file as it was attached
+  assert.ok(await ui.sl(() => JSON.stringify(window.__sl.current().messages[0]).includes('First line 002999')));
+});
+
+test('a text file too large on its own goes in part, its start and its end, and the model is told', async () => {
+  await fresh();
+  await attach('big.txt', 'text/plain', Buffer.from(lines('Big', 9000)));                 // about 320 kB
+  await ui.say('say: What is in it?');
+  await ui.reply(/What is in it/);
+  const [r] = chats(), text = lastBlocks(r).map(b => b.text || '').join('\n');
+  assert.ok(allText(r).length < LIMIT, 'the request fits');
+  assert.ok(text.includes('Big line 000000') && text.includes('Big line 008999'), 'its start and its end');
+  assert.match(text, /characters left out here: the message was too large to send whole\. Tell the user that only the start and the end of the file were sent\./);
+  assert.match(text, /note="only part of the file: it was too large to send whole"/);
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | big.txt sent in part, its start and end']);
+});
+
+test('a PDF too large to send goes as the text read from it on this device', async t => {
+  await fresh();
+  await attach('report.pdf', 'application/pdf', pdf(['Quarterly report: the hedge budget is 400 euro.']));
+  await ui.say('say: Summarise the report.');
+  await ui.reply(/Summarise the report/);
+  if (cdnDown.length) return t.skip('the PDF reader could not be fetched from its CDN: ' + cdnDown[0]);
+  const [r] = chats(), blocks = lastBlocks(r);
+  assert.deepEqual(blocks.filter(b => b.type === 'document'), [], 'the PDF itself did not go');
+  assert.match(blocks.map(b => b.text || '').join('\n'), /note="text read from the PDF on this device: the PDF itself was too large to send"[\s\S]*the hedge budget is 400 euro/);
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | report.pdf sent as the text read from it']);
+});
+
+test('when the service still says the message is too large, it is sent once more at half the size', async () => {
+  await fresh({}, 30e6);                                                                   // the limit of the page is not reached
+  // a service, or a site on the way, that takes at most 100 kB
+  app.model.script(r => r.body.stream && JSON.stringify(r.body).length > 100000 ? { error: { status: 413, message: 'request_too_large' } } : null);
+  await attach('notes.txt', 'text/plain', Buffer.from(lines('Notes', 4000)));             // about 150 kB
+  await ui.say('say: Read my notes.');
+  await ui.reply(/Read my notes/);
+  const [first, second] = chats();
+  assert.ok(JSON.stringify(first.body).length > 100000 && JSON.stringify(second.body).length <= 100000, 'the second request is smaller');
+  const t2 = allText(second);
+  assert.ok(t2.includes('Notes line 000000') && t2.includes('characters left out here') && t2.includes('Notes line 003999'), 'its start and its end');
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | notes.txt sent in part, its start and end']);
+  assert.equal(await answer().locator('.msg-error').count(), 0);
+});
+
+test('when nothing can be left out, the error says what can still be done', async () => {
+  await fresh({}, 30e6);
+  app.model.script(r => r.body.stream ? { error: { status: 413, message: 'request_too_large' } } : null);
+  await ui.say('say: A short question.');
+  await ui.reply();
+  assert.equal(await answer().locator('.msg-error').innerText(), 'The message is still too large for Anthropic, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.');
+});
+
+test('with the computer on, a file too large to send is put there, and the model reads it there', { skip: process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner' }, async () => {
+  await fresh({ sandbox: { on: true, approve: 'never' } });
+  await attach('big.txt', 'text/plain', Buffer.from(lines('Big', 9000)));
+  await ui.say('run: wc -l /workspace/data/big.txt && tail -n 1 /workspace/data/big.txt');
+  await ui.reply(/Result:/, 120000);
+  const [r] = chats(), text = lastBlocks(r).map(b => b.text || '').join('\n');
+  assert.match(text, /The whole file is on the computer at \/workspace\/data\/big\.txt: read the rest there with commands\./);
+  assert.match(text, /note="only part of the file: the whole file is on the computer"/);
+  // the whole file reached the computer: the command saw all of its lines, also the last one
+  assert.match(await answer().innerText(), /8999 \/workspace\/data\/big\.txt[\s\S]*Big line 008999 of the file\./);
+  assert.equal((await steps())[0], 'Made smaller to send it in one request | big.txt on the computer, with its start and end in the message');
+});

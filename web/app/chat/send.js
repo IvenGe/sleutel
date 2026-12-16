@@ -33,7 +33,7 @@ import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
-import { RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
+import { fitRequest, RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -215,6 +215,16 @@ export async function runAssistant(chat, opts = {}) {
         conns.length ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
       st.done = true; queue();
     }
+    // A message too large for one request still goes (sandbox/fit.js): what came with earlier messages is left out first,
+    // a PDF goes as the text read from it, and a file that is too large goes in part, the whole of it on the computer
+    // when the model can run commands. A step says what was changed. A local model on this computer is not asked this.
+    const computer = sandboxReady(chat, prov) && !opts.noTools, masking = maskOn(chat, prov);
+    let fitSize = 0, fitSt = null;
+    const fitSay = note => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSt.reason = [fitSt.reason, note].filter(Boolean).join(', '); fitSt.done = true; queue(); };
+    if (!PROVIDERS[prov].onDevice) {
+      const f = await fitRequest(sendChat, { computer, masked: masking });
+      fitSize = f.size; if (f.note) { sendChat = f.chat; fitSay(f.note); }
+    }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
     let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
     if (councilNote) sys = [sys, councilNote].filter(Boolean).join('\n\n');
@@ -224,7 +234,7 @@ export async function runAssistant(chat, opts = {}) {
     if (S.memory.on && !chat.private && !opts.planNote) sys = [sys, MEMORY_HINT].join('\n\n');
     if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
     if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
-    const sbx = sandboxReady(chat, prov) && !opts.noTools;
+    const sbx = computer;
     if (sbx) {
       // The hint names what the server offers; wait for that the first time, but never long.
       if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
@@ -239,16 +249,25 @@ export async function runAssistant(chat, opts = {}) {
     const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
     await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
-    const wire = format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
+    const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
       mask: part => maskMessages(chat, prov, part), unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+    let wire = startWire();
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
-    const tries = wire.variants(effort), okKey = `${format.id}:${model}:${effort}`;
-    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1);
+    let tries = wire.variants(effort);
+    const okKey = `${format.id}:${model}:${effort}`;
+    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true;
     const open = async () => {
       for (;; vi++) {
         const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal: controller.signal });
         if (res.ok) return res;
         const err = await apiError(res, prov);
+        // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
+        // before the reply starts. When nothing more can be left out, the error stands.
+        if (err.status === 413 && firstRound && fitSize > 2e4) {
+          const f = await fitRequest(sendChat, { limit: Math.floor(fitSize / 2), computer, masked: masking });
+          fitSize = f.size > fitSize / 2 ? 0 : f.size;
+          if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.note); vi--; continue; }
+        }
         if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !/effort|think|reason|output_config|max_tokens|param|support|unknown|unrecognized|extra|invalid|summary/i.test(err.message)) throw err;
       }
     };
@@ -259,7 +278,7 @@ export async function runAssistant(chat, opts = {}) {
       const textBefore = msg.content[0].text, stepsBefore = msg.steps.length, t0 = Date.now();
       let started = false;                                  // whether this request reached the service at all
       try {
-        const res = await open(); started = true;
+        const res = await open(); started = true; firstRound = false;
         if (round === 0) {
           if (S.effortOk[okKey] !== vi) { S.effortOk[okKey] = vi; saveSettings(); }
           msg.effort = tries[vi].effort;

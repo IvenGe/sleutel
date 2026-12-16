@@ -50,7 +50,7 @@ export function explain(e, p) {
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
-  if (e.status === 413) return 'The message is too large. Remove an attachment or start a new chat.';
+  if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;

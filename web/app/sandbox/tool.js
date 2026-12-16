@@ -15,6 +15,7 @@ import { notifyWaiting } from '../features/notify.js';
 import { allSecrets, envById, envGone, envName, envNet, envOfChat, envPkgs, hideSecrets, NET_TEXT, PKG_KINDS, runEnv, secretNames } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
+export { FIT, fitRequest } from './fit.js';            // send.js makes a message that is too large fit with it
 
 export const SANDBOX_MAX_ROUNDS = 30;
 export const RUN_TOOL = { name: 'run_command', description: 'Run a bash command in your isolated Linux sandbox and get back stdout, stderr and the exit code. The sandbox keeps its files between commands (working folder /workspace).',

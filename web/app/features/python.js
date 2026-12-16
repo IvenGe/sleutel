@@ -71,16 +71,20 @@ const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;
 // are listed in held ({ name, size }). A PDF whose text was read on this device goes as "<name>.txt", listed in asText:
 // its text as it is, as a text file goes. The mask read it for names before it went to the service, and what a command
 // prints is read and masked again (sandbox/tool.js), while the commands themselves come with the real values.
+// The name a file attached to a message has on the computer and in Python (/workspace/data/<name>): a text taken from a
+// Word, Excel or PowerPoint file is "<name>.txt".
+export const runName = b => { const name = String(b.fileName || '').split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
+  return b.type === 'text' && /^<file [^>]*note="text extracted/.test(b.text || '') ? name + '.txt' : name; };
 export function runFiles(chat, masked = false) {
   const map = new Map(), enc = new TextEncoder(), held = new Map(), missing = new Set(), asText = new Set();
   chat.messages.forEach(m => m.role === 'user' && (m.content || []).forEach(b => {
     if (!b.fileName || b.web) return;
-    const name = b.fileName.split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
+    const name = runName({ fileName: b.fileName });
     if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
       const bytes = b.dropped ? null : keptBytes(b.fileRef), sig = bytes && sigOf(b, name, bytes.length, bytes);
       if (!bytes) missing.add(name); else if (masked) held.set(name, { name, size: bytes.length, sig }); else map.set(name, lazyFile(name, bytes.length, sig, () => bytes));
     } else if (b.type === 'text') {
-      const extracted = /^<file [^>]*note="text extracted/.test(b.text), as = extracted ? name + '.txt' : name;
+      const as = runName(b);
       const text = () => b.text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, ''), bytes = () => enc.encode(text());
       map.set(as, lazyFile(as, undefined, sigOf(b, as, b.text.length, b.text), bytes));
     } else if (!b.source || typeof b.source.data !== 'string') return;

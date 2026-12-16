@@ -1,0 +1,78 @@
+// A message that is too large for one request to the service is made smaller, so that it goes all the same, instead of
+// failing with "too large": what was attached to earlier messages is left out first, then a PDF of this message goes as
+// the text read from it on this device, and what is still too large goes in part. When the model can run commands, the
+// files are on the computer (/workspace/data, sandbox/tool.js puts them there with the first command), and the model is
+// told to read them there in parts. Only what is sent changes: the chat keeps every file as it was attached.
+import { pdfText } from '../features/mask.js';
+import { runName } from '../features/python.js';
+
+// The most one request may hold, in characters of its JSON (Anthropic takes 32 MB; a site in between may take less, and
+// its "413" asks for half of what was sent: chat/send.js). Tests set a smaller limit.
+export const FIT = { limit: 30e6 };
+const ON_COMPUTER = 20e6;                 // the largest file a command puts on the computer (sandbox/tool.js FILES_MAX)
+const sizeOf = v => JSON.stringify(v).length;
+const bytesOf = b => b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
+const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
+const inner = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
+const fileText = (name, note, text) => `<file name="${name}" note="${note}">\n${text}\n</file>`;
+// The start and the end of a text, as much as keep characters, with a line in between that says what was left out.
+function cut(text, keep, rest) {
+  if (text.length <= keep) return text;
+  const head = Math.floor(keep * 0.6), tail = Math.max(0, keep - head);
+  return `${text.slice(0, head)}\n\n[… ${(text.length - keep).toLocaleString('en')} characters left out here: the message was too large to send whole. ${rest}]\n\n${tail ? text.slice(-tail) : ''}`;
+}
+const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+
+// sendChat: { messages } as it would be sent. computer: the model can run commands on the computer, where the attached
+// files are. masked: the privacy mask is on (a picture or a PDF that was not read as text does not go to the computer).
+// Gives { chat, size, note }: the messages to send, the size of their JSON, and what was changed, in words ('' when it
+// fitted as it was).
+export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false } = {}) {
+  const msgs = sendChat.messages.map(m => Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
+  let size = sizeOf(msgs);
+  if (size <= limit) return { chat: sendChat, size, note: '' };
+  const last = msgs.map(m => m.role).lastIndexOf('user'), items = [];
+  msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
+    if (b && b.fileName && !b.web) items.push({ mi, bi, b, size: sizeOf(b), old: mi !== last });
+  }));
+  // What came with earlier messages first, then what comes with this one; the largest first.
+  items.sort((x, y) => (y.old - x.old) || (y.size - x.size));
+  const said = { old: [], text: [], computer: [], part: [], out: [] };
+  const put = (it, block) => { msgs[it.mi].content[it.bi] = block; size += sizeOf(block) - it.size; it.size = sizeOf(block); };
+  for (const it of items) {
+    if (size <= limit) break;
+    const b = it.b, name = b.fileName, pdf = b.type === 'document';
+    let text = b.type === 'text' ? inner(b.text) : '';
+    if (pdf) { try { text = await pdfText(b); } catch { text = ''; } }
+    text = text && text.replace(/--- page \d+ ---/g, '').trim() ? text : '';
+    // Where the file is on the computer, when it is: a PDF read as text goes there as "<name>.txt" under the mask.
+    const there = computer && bytesOf(b) <= ON_COMPUTER && (b.type === 'text' || !masked || (pdf && text))
+      ? '/workspace/data/' + runName(pdf && masked ? { fileName: name + '.txt' } : b) : '';
+    const atComputer = there ? ` The whole file is on the computer at ${there}: read it there in parts with commands (for example wc, head, sed -n '200,400p' or grep).` : '';
+    if (it.old) {
+      put(it, { type: 'text', fileName: name, text: `[${name} (${mb(bytesOf(b))}), attached to an earlier message, is left out of this request to keep it small enough to send.${atComputer}]` });
+      said.old.push(name); continue;
+    }
+    if (pdf && text) {
+      put(it, { type: 'text', fileName: name, text: fileText(name, 'text read from the PDF on this device: the PDF itself was too large to send', text) });
+      said.text.push(name);
+      if (size <= limit) continue;
+    }
+    if (text) {
+      // As much of the text as still fits next to the rest of the message, its start and its end. In the JSON of the
+      // request a text takes more room than its characters (a line break is two), so the room is in characters of it.
+      const grows = sizeOf(text) / Math.max(1, text.length), room = Math.max(2000, Math.floor((limit - (size - it.size) - 4000) / grows));
+      put(it, { type: 'text', fileName: name, text: fileText(name, there ? 'only part of the file: the whole file is on the computer' : 'only part of the file: it was too large to send whole',
+        cut(text, room, there ? `The whole file is on the computer at ${there}: read the rest there with commands.` : 'Tell the user that only the start and the end of the file were sent.')) });
+      (there ? said.computer : said.part).push(name); continue;
+    }
+    put(it, { type: 'text', fileName: name, text: `[${b.type === 'image' ? 'The picture' : 'The file'} ${name} (${mb(bytesOf(b))}) is left out: the message was too large to send with it.${atComputer}]` });
+    said.out.push(name);
+  }
+  const note = [said.old.length ? `${said.old.length} file${said.old.length === 1 ? '' : 's'} of earlier messages left out` : '',
+    said.text.length ? `${join(said.text)} sent as the text read from ${said.text.length === 1 ? 'it' : 'them'}` : '',
+    said.computer.length ? `${join(said.computer)} on the computer, with ${said.computer.length === 1 ? 'its' : 'their'} start and end in the message` : '',
+    said.part.length ? `${join(said.part)} sent in part, ${said.part.length === 1 ? 'its' : 'their'} start and end` : '',
+    said.out.length ? `${join(said.out)} left out` : ''].filter(Boolean).join(', ');
+  return { chat: { ...sendChat, messages: msgs }, size, note };
+}
