@@ -19,7 +19,8 @@ before(async () => { app = await stack(); ui = await open(app, { viewport: COMPU
 after(async () => { for (const u of extra) await u.close().catch(() => {}); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 // What the server has: an object (served as JSON), 'page' (what nginx answers for a file it does not have: the page
-// itself, from try_files) or null (404, as the test server answers).
+// itself, from try_files), 'hang' (no answer comes, and the request does not fail either) or null (404, as the test
+// server answers).
 const files = { version: null, update: null };
 const INDEX = fs.readFileSync(path.join(ROOT, 'index.html'));
 // The two files for the tabs of a context; asked counts how often each was asked for.
@@ -28,6 +29,7 @@ async function serveFiles(ctx) {
   await ctx.route(u => /^\/(version|update)\.json$/.test(new URL(u).pathname), async route => {
     const name = new URL(route.request().url()).pathname.slice(1, -5), f = files[name];
     asked[name]++;
+    if (f === 'hang') return;
     if (f === 'page') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: INDEX });
     if (f == null) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(f) });
@@ -128,8 +130,9 @@ test('without the two files nothing of this shows and nothing fails: not when th
 
 test('Version: the commit, when it was installed, and a link to it on GitHub', async () => {
   const u = await tab();
+  const mine = (o = {}) => ver({ app: V, ...o });      // the server has the page of this window
   files.update = null;
-  files.version = ver();
+  files.version = mine();
   await openGeneral(u); await refill(u);
   assert.deepEqual(await rows(u), [['Version', `1a2b3c4, installed ${await when(u, '2026-12-09T14:05:00Z')}. See on GitHub`]]);
   const link = await u.page.locator('#setVersion a').evaluate(a => [a.textContent, a.href, a.target, a.rel]);
@@ -137,15 +140,15 @@ test('Version: the commit, when it was installed, and a link to it on GitHub', a
   // The section is the one it always was: This app, with the install row above.
   assert.deepEqual((await thisApp(u)).slice(0, 2), ['This app', INSTALL_ROW]);
   // Changes made on the server on top of the commit: no link, as GitHub does not have that version.
-  files.version = ver({ commit: C1 + '+local' }); await refill(u);
+  files.version = mine({ commit: C1 + '+local' }); await refill(u);
   assert.deepEqual(await rows(u), [['Version', `1a2b3c4 with changes made on the server, installed ${await when(u, '2026-12-09T14:05:00Z')}.`]]);
   assert.equal(await u.page.locator('#setVersion a').count(), 0);
   // Installed from a copy without git.
-  files.version = ver({ commit: null }); await refill(u);
+  files.version = mine({ commit: null }); await refill(u);
   assert.deepEqual(await rows(u), [['Version', `This server's own copy, installed ${await when(u, '2026-12-09T14:05:00Z')}.`]]);
   assert.equal(await u.page.locator('#setVersion a').count(), 0);
   // The link follows the repository the server updates from, when that is on GitHub; none for another one.
-  files.version = ver(); files.update = await status(u, { remote: 'https://github.com/someone/fork.git' }); await refill(u);
+  files.version = mine(); files.update = await status(u, { remote: 'https://github.com/someone/fork.git' }); await refill(u);
   assert.equal(await u.page.locator('#setVersion a').getAttribute('href'), 'https://github.com/someone/fork/commit/' + C1);
   files.update = await status(u, { remote: 'git@github.com:someone/fork.git' }); await refill(u);
   assert.equal(await u.page.locator('#setVersion a').getAttribute('href'), 'https://github.com/someone/fork/commit/' + C1, 'GitHub over ssh');
@@ -153,6 +156,9 @@ test('Version: the commit, when it was installed, and a link to it on GitHub', a
     files.update = await status(u, { remote }); await refill(u);
     assert.equal(await u.page.locator('#setVersion a').count(), 0, remote);
   }
+  // A window that still runs another page than the server has (the notice was closed, or not seen) says so.
+  files.version = ver(); files.update = null; await refill(u);
+  assert.deepEqual(await rows(u), [['Version', `1a2b3c4, installed ${await when(u, '2026-12-09T14:05:00Z')}. This window still runs another version: reload it to use this one. See on GitHub`]]);
   // No controls: the page never starts an update.
   assert.equal(await u.page.locator('#setVersion button, #setVersion input, #setVersion select').count(), 0);
   assert.deepEqual(real(u.errors), []);
@@ -184,6 +190,12 @@ test('Updates: what the last run of the updater found and did, in plain words', 
     ['failed, with lines of install.sh that read like the way back', { result: 'failed', latest: C3, failed: C3,
       message: 'The update to 3c4d5e6 (everything) failed: install.sh stopped with exit status 1. The version before, 1a2b3c4, was installed again and runs. 3c4d5e6 is not tried again; a newer version on main is.\nWhat install.sh said last:\n  FAILED  health: the API failed too\nWhich version ran before was not known to the check\n(All of it: /var/lib/sleutel/update/runs/x.log)' }, { checked: 180 },
     `${H} The update to 3c4d5e6 failed 3 hours ago; the version before it runs. It will not be tried again; a newer one will.`],
+    ['failed, and the run that put the version before back was stopped: the next one did it', { result: 'failed', latest: C3, failed: C3,
+      message: 'The update to 3c4d5e6 failed, and the run that put the version before back was stopped. 1a2b3c4 was installed again now and runs. 3c4d5e6 is not tried again; a newer version on main is.\n(All of it: /var/lib/sleutel/update/runs/x.log)' }, { checked: 180 },
+    `${H} The update to 3c4d5e6 failed 3 hours ago; the version before it runs. It will not be tried again; a newer one will.`],
+    ['failed: stopped twice', { result: 'failed', latest: C3, failed: C3,
+      message: 'Installing 3c4d5e6 was stopped twice before install.sh ended (a run may take an hour at most), so it is not tried again; a newer version on main is. What install.sh said is in /var/lib/sleutel/update/runs.' }, { checked: 180 },
+    `${H} The update to 3c4d5e6 was stopped twice before it was done 3 hours ago, so it will not be tried again; a newer one will.`],
     ['failed, nothing known of what ran before', { result: 'failed', installed: null, latest: C3, failed: C3,
       message: 'The update to 3c4d5e6 (everything) failed: install.sh stopped with exit status 1. Which version ran before was not known, so there is no version to put back; install.sh puts back the containers it could not replace by itself.' }, { checked: 180 },
     `${H} The update to 3c4d5e6 failed 3 hours ago. Which version ran before is not known: run install.sh on the server.`],
@@ -205,6 +217,10 @@ test('Updates: what the last run of the updater found and did, in plain words', 
       `${H} The last update was stopped before it was done (12 minutes ago); the next one tries again.`],
     ['error: the settings', { result: 'error', message: 'WHEN=weekly in /etc/sleutel/update.env must be hourly, daily or off. Nothing was fetched or installed.' }, {},
       `${H} The settings of the updates on the server are wrong, so nothing was checked (12 minutes ago). sleutel-update --status on the server says why.`],
+    ['error: INSTALL_ARGS', { result: 'error', message: 'INSTALL_ARGS=--page in /etc/sleutel/update.env may hold --no-dev and nothing else. Nothing was fetched or installed.' }, {},
+      `${H} The settings of the updates on the server are wrong, so nothing was checked (12 minutes ago). sleutel-update --status on the server says why.`],
+    ['error: not checked out', { result: 'error', message: '2b3c4d5 could not be checked out in /var/lib/sleutel/update/src, so nothing was installed. The clone was removed; the next run makes it again and tries again.' }, {},
+      `${H} The last update could not be made ready on the server (12 minutes ago), so nothing was installed; the next check tries again.`],
     ['off', { auto: false, when: 'off', result: 'off', message: 'Automatic updates are off (WHEN=off in /etc/sleutel/update.env).' }, {}, 'Off. Updates come when install.sh is run on the server.'],
   ];
   for (const [name, o, times, want] of cases) {
@@ -215,11 +231,22 @@ test('Updates: what the last run of the updater found and did, in plain words', 
   // the messages above. Those words are still there.
   const updater = fs.readFileSync(path.join(ROOT, 'update.sh'), 'utf8');
   for (const words of ['was set back on GitHub to', 'the history on GitHub was rewritten', ') is not on $BRANCH of ', 'has no signature that git verify-commit accepts',
-    'could not be reached, or has no branch', '"sleutel-update stopped before it was done', 'again failed too', 'Which version ran before was not known, so there is no version to put back', '"What install.sh said last:"'])
+    'could not be reached, or has no branch', '"sleutel-update stopped before it was done', 'again failed too', 'Which version ran before was not known, so there is no version to put back', '"What install.sh said last:"',
+    'was stopped twice before install.sh ended', 'could not be checked out in $SRC, so nothing was installed'])
     assert.ok(updater.includes(words), `update.sh no longer says: ${words}`);
   // Both rows, the version above.
   files.version = ver(); files.update = await status(u); await refill(u);
   assert.deepEqual((await rows(u)).map(r => r[0]), ['Version', 'Updates']);
+  // install.sh was run by hand after the last check (as a refusal asks): what that check found is no longer so.
+  const now = await u.sl(() => Date.now()), minutes = m => new Date(now - m * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const refused = await status(u, { result: 'refused', latest: C2, message: 'The newest version on main (2b3c4d5) does not follow from the installed one (1a2b3c4): the history on GitHub was rewritten. Nothing was installed.' }, { checked: 30 });
+  files.version = ver({ commit: C2, at: minutes(5) }); files.update = refused; await refill(u);
+  assert.deepEqual((await rows(u))[1], ['Updates', `${H} Another version was installed on the server after the last check (5 minutes ago); the next check says whether there is a newer one.`]);
+  // The same version installed again, or one installed before that check: the check still says what is so.
+  for (const v of [ver({ commit: C1, at: minutes(5) }), ver({ commit: C1 + '+local', at: minutes(5) }), ver({ commit: C2, at: minutes(45) })]) {
+    files.version = v; await refill(u);
+    assert.deepEqual((await rows(u))[1], ['Updates', `${H} Not updated: GitHub's history no longer builds on this version. Run install.sh on the server to choose.`], JSON.stringify(v));
+  }
   // What the server says is shown as text, never as HTML.
   files.update = await status(u, { result: 'refused', branch: '<img src=x onerror="window.__hit=1">', message: '<b>set back</b>' }); await refill(u);
   assert.equal(await u.page.locator('#setVersion img, #setVersion b').count(), 0);
@@ -417,4 +444,63 @@ test('at phone width the notice and the rows fit on the screen, with buttons tha
   const fit = await page.evaluate(() => [...document.querySelectorAll('#setVersion .set-row')].every(r => { const q = r.getBoundingClientRect(); return q.left >= 0 && q.right <= innerWidth; }));
   assert.equal(fit, true);
   assert.deepEqual(real(u.errors), []);
+});
+
+test('an answer that does not come is waited for 8 seconds at most: the looks after it ask again, and General does not wait for it', async () => {
+  files.version = 'hang'; files.update = null;
+  const u = await tab({ clock: true }), page = u.page;
+  await shownAgain(u);
+  await until('the server was asked', () => u.asked.version === 1);
+  await shownAgain(u); await sleep(300);
+  assert.equal(u.asked.version, 1, 'one look at a time');
+  // The network answers again, but that first look still waits.
+  files.version = ver();
+  await page.clock.fastForward(8000); await sleep(300);
+  await shownAgain(u);
+  await until('asked again', () => u.asked.version === 2);
+  await until('the notice', async () => (await notice(u)).words === 'Sleutel was updated on the server.');
+  // A door into General (here the first field there) lands while the update file hangs, once the wait is over.
+  files.update = 'hang';
+  const landed = page.evaluate(() => window.__sl.openSettingsAt('fMax').then(() => document.activeElement && document.activeElement.id));
+  await until('the update file was asked for', () => u.asked.update === 1);
+  await page.clock.fastForward(8000);
+  assert.equal(await Promise.race([landed, sleep(5000).then(() => 'still waiting')]), 'fMax');
+  assert.deepEqual((await rows(u)).map(r => r[0]), ['Version'], 'what came is shown');
+  assert.deepEqual(real(u.errors), []);
+});
+
+test('Reload waits for a message that is being typed, says so, and reloads once it is sent and answered', async () => {
+  files.version = ver(); files.update = null;
+  const u = await tab(), page = u.page;
+  await shownAgain(u);
+  await until('the notice', async () => (await notice(u)).words !== null);
+  await page.locator('#input').fill('say: half a message that I am typing');
+  await page.evaluate(() => { window.__same = 1; });
+  await page.getByRole('button', { name: 'Reload', exact: true }).click();
+  const TYPED = 'Sleutel was updated on the server. It reloads once the message you are typing is sent.';
+  assert.equal((await notice(u)).words, TYPED);
+  assert.equal(await page.locator('#verNote .ver-reload').getAttribute('aria-disabled'), 'true');
+  await sleep(2500);
+  assert.equal(await page.evaluate(() => window.__same), 1, 'not reloaded: the message would be lost');
+  assert.equal(await page.locator('#input').inputValue(), 'say: half a message that I am typing');
+  // Sent: the page waits for the reply, then reloads, with the message and its reply kept.
+  const loaded = page.waitForEvent('load', { timeout: 60000 });
+  await page.click('#send');
+  await loaded; await u.ready();
+  assert.equal(await page.evaluate(() => window.__same), undefined);
+  const kept = await u.sl(() => window.__sl.chats.some(c => c.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('half a message that I am typing'))
+    && c.messages.some(m => m.role === 'assistant')));
+  assert.equal(kept, true, 'the message and its reply are kept');
+  assert.deepEqual(real(u.errors), []);
+});
+
+test('This app has a line between its rows, as the other sections do: under the install row too when the version rows follow it', async () => {
+  const u = await tab();
+  const lines = () => u.page.evaluate(() => [...document.getElementById('setInstall').closest('.set-section').querySelectorAll('.set-row')]
+    .map(r => [r.querySelector('.set-row-name').textContent, getComputedStyle(r).borderBottomWidth]));
+  files.version = ver(); files.update = await status(u);
+  await openGeneral(u); await refill(u);
+  assert.deepEqual(await lines(), [['Install as an app', '1px'], ['Version', '1px'], ['Updates', '0px']]);
+  files.version = null; files.update = null; await refill(u);
+  assert.deepEqual(await lines(), [['Install as an app', '0px']], 'the last row of the section has none');
 });

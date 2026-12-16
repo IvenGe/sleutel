@@ -508,8 +508,9 @@ the updates). Sleutel shows them in Settings › General › This app: the versi
 on GitHub, and what the last look for updates found, in words. The page never starts an update. A page that is open
 asks the server which version it has a minute after it opens, whenever it is shown again, and every half hour; when
 the server has a newer one, a line under the message box says so, with a Reload button. It never reloads by itself,
-and while a reply is being written its Reload waits until that reply is done. A page served straight from the
-repository (not installed by `install.sh`) has no version of its own and shows none of this.
+and while a reply is being written, or a message is being typed, its Reload waits until that reply is done or that
+message is sent. A page served straight from the repository (not installed by `install.sh`) has no version of its
+own and shows none of this.
 
 Three commands, as root:
 

@@ -16,19 +16,22 @@ import { settingRow } from './controls.js';
 const MINE = (/\/app\/([0-9a-f]{12})\/ui\/version\.js$/.exec(new URL(import.meta.url).pathname) || [])[1] || '';
 const REPO = 'https://github.com/IvenGe/sleutel';
 const FIRST = 60000, EVERY = 30 * 60000;           // the first look 60 s after the start, then every half hour while shown
+const WAIT = 8000;                                 // a file that has not come by then is not waited for any longer
 
 // One of the two files, or null when it is not there or is something else: nginx answers a file it does not have with
 // the page itself (try_files), and a server from before these files has neither. Never from a cache: the browser's is
 // passed by, and the service worker leaves these files alone (web/sw.js answers only the page, its scripts and icons).
+// An answer that does not come within WAIT counts as none: the next look asks again, and General is not held up.
 async function read(file) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), WAIT);
   try {
-    const res = await fetch(file, { cache: 'no-store', redirect: 'manual' });
+    const res = await fetch(file, { cache: 'no-store', redirect: 'manual', signal: stop.signal });
     if (!res.ok) return null;
     const text = await res.text();
     if (!/^\s*\{/.test(text)) return null;
     const j = JSON.parse(text);
     return j && typeof j === 'object' && !Array.isArray(j) ? j : null;
-  } catch { return null; }
+  } catch { return null; } finally { clearTimeout(t); }
 }
 const isVersion = v => !!v && typeof v.app === 'string' && /^[0-9a-f]{12}$/.test(v.app);
 const RESULTS = ['up-to-date', 'updated', 'failed', 'refused', 'skipped', 'error', 'off'];
@@ -60,12 +63,14 @@ function source(remote) {
   return { name: gh ? 'GitHub' : host || path || r, web: gh && /^\/[^/]+\/[^/]+$/.test(repo) ? 'https://github.com' + repo : null };
 }
 
-// The line of the Version row: the commit, when it was installed, and a link to it on GitHub when GitHub has it.
+// The line of the Version row: the commit, when it was installed, whether this window runs it yet, and a link to it on
+// GitHub when GitHub has it.
 function versionLine(v, u) {
   const c = str(v.commit), local = c.includes('+'), at = day(v.at);
   const what = c ? (local ? `${short(c)} with changes made on the server` : short(c)) : "This server's own copy";
   const f = document.createDocumentFragment();
   f.append(`${what}${at ? `, installed ${at}` : ''}.`);
+  if (v.app !== MINE) f.append(' This window still runs another version: reload it to use this one.');
   const web = isStatus(u) ? source(u.remote).web : REPO;
   if (c && !local && web && /^[0-9a-f]{7,64}$/.test(c)) {
     const a = el('a'); a.href = `${web}/commit/${c}`; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'See on GitHub';
@@ -73,14 +78,20 @@ function versionLine(v, u) {
   }
   return f;
 }
-// The line of the Updates row: how the server updates, and what its last look found, in plain words.
-function updatesLine(u, now = Date.now()) {
+// The line of the Updates row: how the server updates, and what its last look found, in plain words. v: what runs (the
+// version file), when the server has it.
+function updatesLine(u, now = Date.now(), v = null) {
   if (!u.auto || u.result === 'off') return 'Off. Updates come when install.sh is run on the server.';
   // What kind of refusal or error it was is in the words of sleutel-update (update.sh): its first line. What install.sh
   // said last comes on the lines after it, and is not read for that.
   const src = source(u.remote), branch = str(u.branch) || 'main', msg = str(u.message).split('\n')[0], checked = ago(u.checkedAt, now);
   const how = u.when === 'daily' ? 'daily at about 4:00 server time, ' : u.when === 'hourly' ? 'every hour, ' : '';
   const head = `Automatic, ${how}from ${src.name}${branch === 'main' ? '' : ` (branch ${branch})`}.`;
+  // install.sh was run by hand after the last look (as a refusal or a failure asks): what that look found is old news.
+  if (isVersion(v) && Date.parse(str(v.at)) > Date.parse(str(u.checkedAt)) && base(v.commit) !== base(u.installed)) {
+    const at = ago(v.at, now);
+    return `${head} Another version was installed on the server after the last check${at ? ` (${at})` : ''}; the next check says whether there is a newer one.`;
+  }
   const last = `Last checked${checked ? ' ' + checked : ''}:`, when = checked ? ` (${checked})` : '';
   const latest = short(u.latest), failed = short(u.failed) || latest;
   let state;
@@ -90,6 +101,7 @@ function updatesLine(u, now = Date.now()) {
     case 'failed': {
       const at = checked ? ' ' + checked : '';
       if (/ran before was not known/.test(msg)) state = `The update to ${failed} failed${at}. Which version ran before is not known: run install.sh on the server.`;
+      else if (/was stopped twice before install\.sh ended/.test(msg)) state = `The update to ${failed} was stopped twice before it was done${at}, so it will not be tried again; a newer one will.`;
       else if (/again failed too/.test(msg)) state = `The update to ${failed} failed${at}, and putting the version before it back failed too: run install.sh on the server.`;
       else state = `The update to ${failed} failed${at}; the version before it runs. It will not be tried again; a newer one will.`;
       break;
@@ -109,6 +121,7 @@ function updatesLine(u, now = Date.now()) {
     default:      // error
       state = /could not be reached, or has no branch/.test(msg) ? `Could not reach ${src.name} at the last check${when}.`
         : /^sleutel-update stopped before it was done/.test(msg) ? `The last update was stopped before it was done${when}; the next one tries again.`
+          : / could not be checked out in .*, so nothing was installed/.test(msg) ? `The last update could not be made ready on the server${when}, so nothing was installed; the next check tries again.`
           : `The settings of the updates on the server are wrong, so nothing was checked${when}. sleutel-update --status on the server says why.`;
   }
   return `${head} ${state}`;
@@ -120,7 +133,7 @@ export const versionSettings = { box: 'setVersion', fill: async box => {
   const [v, u] = MINE ? await Promise.all([read('/version.json'), read('/update.json')]) : [null, null];
   const rows = [];
   if (isVersion(v)) rows.push(settingRow({ name: 'Version', desc: versionLine(v, u) }).row);
-  if (isStatus(u)) rows.push(settingRow({ name: 'Updates', desc: updatesLine(u) }).row);
+  if (isStatus(u)) rows.push(settingRow({ name: 'Updates', desc: updatesLine(u, Date.now(), v) }).row);
   box.replaceChildren(...rows);
   if (isVersion(v)) heard(v.app);
 } };
@@ -132,14 +145,18 @@ export const versionSettings = { box: 'setVersion', fill: async box => {
 let shownFor = '', closedFor = '', waiting = false, looking = null, held = '';
 const NEWS = 'Sleutel was updated on the server.';
 const WAITS = ' It reloads once the reply that is being written is done.';
+const TYPED = ' It reloads once the message you are typing is sent.';
 // A reply is being written: the page reloads after it, or the reply would be cut off.
 const writing = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0;
+// A message is being typed: a reload would lose it (it is kept nowhere, and putting it away unsealed is no option).
+const typing = () => { const i = $('input'); return !!i && i.value.trim() !== ''; };
+const busy = () => writing() || typing();
 const note = () => $('verNote');
 const modalOpen = () => [...document.querySelectorAll('dialog[open]')].some(d => { try { return d.matches(':modal'); } catch { return true; } });
 
 function paint() {
   const n = note(); if (!n) return;
-  const said = n.querySelector('.ver-text'), on = !!shownFor, words = on ? NEWS + (waiting ? WAITS : '') : '';
+  const said = n.querySelector('.ver-text'), on = !!shownFor, words = on ? NEWS + (waiting ? (!writing() && typing() ? TYPED : WAITS) : '') : '';
   if (said.textContent !== words) said.textContent = words;      // the same words again are not read out again
   n.classList.toggle('is-on', on);
   if (!on) { n.querySelectorAll('button').forEach(b => b.remove()); return; }
@@ -173,15 +190,17 @@ function close() {
 }
 function askReload() {
   if (waiting) return;
-  if (!writing()) { leave(); return; }
+  if (!busy()) { leave(); return; }
   waiting = true; paint();
-  // Once no reply has been written for a moment (the steps of a work plan, the rounds of agents follow each other
-  // with a short gap), the page reloads; closing the notice meanwhile ends the wait.
+  // Once no reply has been written and no message waits in the box for a moment (the steps of a work plan, the rounds
+  // of agents follow each other with a short gap; a message that is sent gets its reply), the page reloads; closing
+  // the notice meanwhile ends the wait. The words follow what it waits for.
   let quiet = 0;
   const t = setInterval(() => {
     if (!waiting) { clearInterval(t); return; }
-    quiet = writing() ? 0 : quiet + 1;
-    if (quiet >= 3) { clearInterval(t); leave(); }
+    quiet = busy() ? 0 : quiet + 1;
+    if (quiet >= 3) { clearInterval(t); leave(); return; }
+    paint();
   }, 500);
 }
 // Reloads once what was just written is with the server (and the browser's own sealed copy has had its moment).

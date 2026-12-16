@@ -1251,6 +1251,9 @@ p.vm-key{line-height:1.45}
 @media (pointer:coarse){ .ver-note .ver-reload{min-width:40px;min-height:40px;padding:0 6px} .ver-note .ver-x{width:40px;height:40px} }
 /* The link to the commit on GitHub, in the Version row of Settings › General › This app. */
 #setVersion .set-row-desc a{color:var(--accent);text-underline-offset:3px}
+/* The install row is the last of its own box, but not of the section when the Version and Updates rows follow it:
+   then it has the line under it that the rows of a section have. */
+.set-section:has(#setVersion > .set-row) #setInstall > .set-row:last-child{border-bottom:1px solid var(--line-soft)}
 
 </style>
 </head>
