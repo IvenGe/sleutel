@@ -21,9 +21,9 @@ bash install.sh
 De laatste regel moet `Done.` zijn. Bij `FAILED` blijft de vorige versie draaien en zeggen de regels erboven wat er
 misging. De README op `main` (onder Deploy) zegt hetzelfde, met wat te doen bij `dubious ownership`.
 
-Zodra het pakket auto-update af is (zie hieronder), werkt de server zichzelf bij vanaf GitHub. Dat vraagt dan één
-keer `git pull` en `bash install.sh` met de hand. Daarna kiest `bash install.sh --auto-update=hourly|daily|off` hoe
-vaak.
+De auto-update staat op `main` (313280b). Eén keer met de hand `git pull origin main` en `bash install.sh`; daarna
+werkt de server zichzelf elk uur bij vanaf GitHub. `bash install.sh --auto-update=daily` of `=off` kiest anders.
+`sleutel-update --status` zegt wat de laatste keer gebeurde.
 
 ## Wat er op `main` staat (getest)
 
@@ -48,7 +48,7 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 
 | Tak | Wat | Stand |
 |---|---|---|
-| `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | `update.sh` en de installatie zijn klaar en getest (update.test.js 28, installer.test.js 50). De stap voor de pagina (versie in Instellingen › Algemeen › Deze app, Herladen-melding) is geschreven maar niet getest: commit 0e672d5. Daarna nog twee controles (updater-safety, page-and-flow). |
+| `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | Samengevoegd en op `main` (313280b). De tak blijft als geschiedenis. |
 | `claude/wip-security-render` | Antwoorden veilig tonen | Stap 1 (6b69662, getest: een antwoord kan Sleutels eigen velden niet vervangen, prenten wachten op een klik) en stap 2 (ed411e2, pagina-beleid; niet bevestigd dat alle tests liepen). Stappen 3 tot 5 en de controles moeten nog. |
 | `claude/old-fix-small`, `claude/old-solid-send`, `claude/old-fix-sync1` | Oude takken | Het bruikbare deel zit al in `main`; bewaard voor de volledigheid. |
 
@@ -57,7 +57,8 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
 
 1. (Klaar: het privacymasker houdt tegen bij een fout van het lokale model.)
-2. Auto-update afmaken: de pagina-stap testen, de twee controles, samenvoegen, alle tests, naar `main`.
+2. (Klaar, op `main` 313280b: auto-update. Bekend: de test "on a phone, Rename from the title" in topbar.test.js faalt
+   ook al op ab2c50a sinds de herstart van de VM; komt in de volgende batch.)
 2a. Grote bestanden niet in de opslag van de browser bewaren, maar op de server zelf, zolang de chat bestaat (en weg
    met de chat). Nu houdt de pagina de bytes van bestanden die de diensten niet lezen alleen in het geheugen, en gaan
    PDF's en prenten als base64 mee in de chat (browseropslag en sync).

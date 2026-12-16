@@ -968,3 +968,19 @@ Thu Dec  3 16:34:14 UTC 2026
   wf-pkg-auto-update-all.js (page step told about WIP 0e672d5; backup .before-resume.js). Batch trigger prompt now also
   lists 2.a (large files stored on the server per chat, not in browser storage), 8 (Android + Linux/Windows/Mac clients
   that control the device: commands, mouse, keyboard, only with permission), 9 (keep improving). Added to notes README.
+- 2026-12-16 11:43 UTC: wf_af01dbbf-2ea done (9 agents, 0 errors). pkg-auto-update: bd49e28 updater, cdc82f6 install.sh,
+  0e672d5+379d50b page (ui/version.js: Version + Updates rows in Settings > General > This app, Reload notice), bb9fad0
+  d8f1407 d76f613 96173ab repairs (14 confirmed findings from lenses updater-safety + page-and-flow). 1 open "should"
+  (after a way back that FAILED the next run said "Up to date"): fixed by the main session test-first in c4d6454 (back
+  file kept with "failed" marker; back_again finishes failed; 2 tests failed before, update.test.js 40/40 after).
+  Pushed claude/wip-auto-update. Merged into solid: 8c1d839 (no conflicts). VM had restarted: dockerd + runner restarted.
+  Full check (ui) running -> $S/check-logs/auto-update-merge.out. Then: README step 4 line for a failed way back, push
+  main + branch, notes, tell the user the one manual `git pull origin main && bash install.sh` on the server.
+- 2026-12-16 ~13:30 UTC: AUTO-UPDATE ON MAIN: main + claude/eloquent-euler-aqrkrr = 313280b (8c1d839 merge, 156e29f README
+  failed way back, 313280b menus.test.js inventory '## This app: #setInstall, #setVersion'). Full check of 8c1d839:
+  lint 0e/4w, arch 10, unit 308, api 617, runner 445, install 123 (was 71), ui 1005 pass / 4 fail: menus inventory (fixed),
+  tools-page Skills (known flaky), version "under a dialog" (passes alone 2x), topbar "on a phone, Rename from the title"
+  (FAILS ALSO ON ab2c50a alone 2x: focus stays on #topTitleBtn instead of the rename box; was green in the ab2c50a full
+  run before the VM restart -> pre-existing, timing; sidebar.js renameBox focuses in setTimeout; TODO next batch).
+  Scan for e-mail/IP/keys in ab2c50a..313280b: none. Next batch: 2a (large files on the server per chat) + the
+  phone-rename test. User must run once on the server: git pull origin main && bash install.sh.
