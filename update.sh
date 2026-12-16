@@ -14,7 +14,8 @@
 # with the options of INSTALL_ARGS. When install.sh does not end with "Done.", the version that ran before is
 # installed again the same way (by the next run, when this one is stopped on that way back), and the version that
 # failed is not tried again; a newer one is. A version whose install was stopped twice before it ended is not tried
-# again either.
+# again either, and a way back to the version before that was stopped twice is not started again: then nothing is
+# installed until bash install.sh is run by hand.
 #
 # Settings, one NAME=value per line, in /etc/sleutel/update.env (install.sh writes it; only root may change it).
 # What is not there is what is in brackets here.
@@ -388,7 +389,8 @@ update() {
   else
     say "== the way back: the version before, $(short "$BASE"), is installed again the same way"
     # Written down as well: a run that is stopped or killed on the way back leaves it to the next run (back_again).
-    put "$UPD/back" "$BASE $PAGE $LATEST"
+    # The last number counts how often the way back was started.
+    put "$UPD/back" "$BASE $PAGE $LATEST 1"
     if install_version "$BASE" "$PAGE"; then
       back="The version before, $(short "$BASE"), was installed again and runs."
       [ "$INSTALLED" = "$BASE" ] || back="The version before, $(short "$BASE"), was installed again and runs, without the local changes that were on top of it."
@@ -406,19 +408,36 @@ update() {
 # that failed may run now, so the version before is installed again first. A run by hand of install.sh removes the
 # file: what it installed runs, and stays.
 back_again() {
-  local back page from
+  local back page from tries
   [ -f "$UPD/back" ] || return 0
-  read -r back page from < "$UPD/back" || true
+  read -r back page from tries < "$UPD/back" || true
   if ! [[ $back =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $from =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then rm -f "$UPD/back"; return 0; fi
   [ "$page" = 1 ] || page=0
+  # The run that wrote the file started the way back once.
+  [[ $tries =~ ^[0-9]+$ ]] || tries=1
+  # A way back whose install was stopped twice (one that hangs) is not started a third time, as a new version is not
+  # (see update). The file stays: every run says so and installs nothing, until install.sh run by hand, which
+  # chooses what runs, removes it.
+  if [ "$tries" -ge 2 ]; then
+    finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. Installing the version before, $(short "$back"), again failed too (it was stopped both times before install.sh ended): run bash install.sh by hand." 1
+  fi
   if [ $MODE = check ]; then
     finish skipped "Checked only: the update to $(short "$from") failed, and the run that put the version before, $(short "$back"), back was stopped. The next update installs $(short "$back") again." 0
   fi
+  # Counted before it starts: a run that is stopped now leaves the count behind for the next one.
+  put "$UPD/back" "$back $page $from $((tries + 1))"
   say "== the way back from $(short "$from") to $(short "$back") was not finished; it is done now"
   put "$UPD/failed" "$from"
   if install_version "$back" "$page"; then
     rm -f "$UPD/back"
     finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. $(short "$back") was installed again now and runs. $(short "$from") is not tried again; a newer version on $BRANCH is."$'\n'"(All of it: $LOG)" 1
+  fi
+  # Not checked out: install.sh did not run, so nothing changed and this try does not count. The clone is made anew,
+  # and the next run finishes the way back.
+  if [ "$NOCO" = 1 ]; then
+    put "$UPD/back" "$back $page $from $tries"
+    rm -rf "$SRC"
+    finish error "$(short "$back") could not be checked out in $SRC, so nothing was installed and the version before was not put back yet. The clone was removed; the next run makes it again and tries again." 1
   fi
   rm -f "$UPD/back"
   finish failed "The update to $(short "$from") failed, and the run that put the version before back was stopped. Installing the version before, $(short "$back"), again failed too ($WENT): run bash install.sh by hand."$'\n'"What install.sh said last:"$'\n'"$SAID"$'\n'"(All of it: $LOG)" 1

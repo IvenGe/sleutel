@@ -498,7 +498,9 @@ timer `sleutel-update.timer` runs `/usr/local/sbin/sleutel-update`, which `insta
 4. when that install does not end with `Done.`, goes back: the commit that ran before is installed again the same
    way, and the commit that failed is not tried again. A newer commit on `main` is. A run that is stopped or killed
    on that way back leaves it to the next run, which finishes it first. A commit whose install was stopped twice
-   before it ended (an install that hangs: systemd stops a run after an hour) is not tried again either.
+   before it ended (an install that hangs: systemd stops a run after an hour) is not tried again either. When the
+   way back itself was stopped twice, it is not started again: nothing more is installed, and the status says so,
+   until you run `bash install.sh` by hand.
 
 `install.sh` writes down at its end which commit runs, in `/var/lib/sleutel/update/installed` (with `+local` when the
 checkout it ran from has changes of its own in what it installs). A server that was installed from a copy without

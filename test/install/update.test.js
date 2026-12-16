@@ -722,6 +722,87 @@ test('when the way back that a stopped run left fails too, the next run says so'
   assert.equal(w.installs().length, 3);
 });
 
+test('a way back that hangs is started twice at most, as a new version is: after that every run installs nothing, says to run install.sh by hand and frees the lock at once', async () => {
+  const w = server();
+  const bad = w.push({ behaviour: 'fail-check\n', 'api/server.js': '// api 2\n' });
+  w.hang(w.first);      // every install of the version before hangs
+  // The new version fails a check (it runs now); putting the version before back hangs, and the timer stops the run.
+  let run = w.start();
+  for (let j = 0; j < 200 && w.installs().length < 2; j++) await sleep(50);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first], run.out());
+  assert.equal(await run.stop('SIGTERM'), 143, run.out());
+  // Meanwhile a fix comes on GitHub. The next run starts the way back a second time, and it hangs again.
+  const fixed = w.push({ behaviour: 'ok\n', 'api/server.js': '// api 3\n' }, 'the fix');
+  run = w.start();
+  for (let j = 0; j < 200 && w.installs().length < 3; j++) await sleep(50);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first, w.first], run.out());
+  assert.equal(await run.stop('SIGTERM'), 143, run.out());
+  // Not a third time. Every run after it, --check too, says so at once and installs nothing, and the lock is free
+  // between runs (install.sh by hand is not told that an update runs).
+  const b = bad.slice(0, 7), f = w.first.slice(0, 7);
+  for (const args of [[], [], ['--check']]) {
+    const t = Date.now(), r = w.run(args);
+    assert.equal(r.code, 1, `${args}: ${r.out}`);
+    assert.ok(Date.now() - t < 15000, `${args}: the run took ${Date.now() - t} ms`);
+    assert.equal(w.installs().length, 3, `${args}: nothing is started`);
+    const s = w.status();
+    assert.equal(s.result, 'failed', String(args));
+    assert.equal(s.failed, bad, String(args));
+    assert.match(s.message, new RegExp(`^The update to ${b} failed, and the run that put the version before back was stopped\\. Installing the version before, ${f}, again failed too \\(it was stopped both times before install\\.sh ended\\): run bash install\\.sh by hand\\.$`), String(args));
+    assert.doesNotMatch(s.message, /was stopped twice before install\.sh ended/, 'the page reads it as a way back that failed, not as a new version that hangs');
+    assert.match(r.out, /again failed too/);
+    assert.equal(spawnSync('flock', ['-n', path.join(w.root, LOCK), 'true']).status, 0, `${args}: the lock is free`);
+  }
+  assert.equal(w.installed(), bad, 'what runs is left as it is, for whoever runs install.sh by hand');
+  // install.sh by hand chooses what runs (here in a checkout of the version before) and ends the way back that was
+  // left (see installer.test.js); from then on the updates come again, the fix first.
+  w.hang(w.first, false);
+  fs.rmSync(path.join(w.upd, 'back'));
+  fs.writeFileSync(path.join(w.upd, 'installed'), w.first + '\n');
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(w.installs().slice(3).map(i => i.commit), [fixed]);
+  assert.equal(w.installed(), fixed);
+  assert.equal(w.status().result, 'updated');
+});
+
+test('a way back that a stopped run left, whose version cannot be checked out in the clone, is not given up: the clone is made again and the next run puts the version before back', async () => {
+  const w = server();
+  const bad = w.push({ behaviour: 'fail-check\n', 'api/server.js': '// api 2\n' });
+  w.hang(w.first);
+  const run = w.start();
+  for (let j = 0; j < 200 && w.installs().length < 2; j++) await sleep(50);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first], run.out());
+  await run.stop('SIGKILL');
+  w.hang(w.first, false);
+  // Something in the clone that git cannot get past (as in the test of a version that cannot be checked out).
+  fs.mkdirSync(path.join(w.upd, 'src', '.git', 'HEAD.lock'));
+  let r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.equal(w.installs().length, 2, 'install.sh did not run: nothing changed on the server');
+  let s = w.status();
+  assert.equal(s.result, 'error');
+  assert.match(s.message, new RegExp(`^${w.first.slice(0, 7)} could not be checked out in .*, so nothing was installed and the version before was not put back yet\\. The clone was removed; the next run makes it again and tries again\\.`));
+  assert.ok(!w.exists(`${UPD}/src`));
+  assert.ok(w.exists(`${UPD}/back`), 'the way back is still to be done');
+  assert.equal(w.installed(), bad);
+  // The next run makes the clone again and puts the version before back. A try that could not even check it out
+  // does not count as one that was stopped.
+  r = w.run();
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(w.installs().map(i => i.commit), [bad, w.first, w.first]);
+  assert.equal(w.installed(), w.first, 'the version before runs again');
+  s = w.status();
+  assert.equal(s.result, 'failed');
+  assert.equal(s.failed, bad);
+  assert.match(s.message, new RegExp(`^The update to ${bad.slice(0, 7)} failed, and the run that put the version before back was stopped\\. ${w.first.slice(0, 7)} was installed again now and runs\\.`));
+  assert.ok(!w.exists(`${UPD}/back`));
+  // And that is done: the version that failed is not tried again.
+  assert.equal(w.run().code, 0);
+  assert.equal(w.status().result, 'skipped');
+  assert.equal(w.installs().length, 3);
+});
+
 test('on a disk that takes no more data the status of the run before stays whole, for --status and for the page', async () => {
   const w = server();
   assert.equal(w.run().code, 0);
