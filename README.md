@@ -406,8 +406,9 @@ or that it is not.
 ### The page
 
 The page is `index.html` and the scripts under `web/app/`. The installer copies the scripts to a folder
-`app/<version>/` in the web root, where the version is a hash of what is in them, and makes `index.html` load
-them from `/app/<version>/`. A script therefore never changes at its address:
+`app/<version>/` in the web root, where the version is a hash of what is in them and in `index.html` (the CSS of
+the page is there, and a page that is open learns of a new version by its name), and makes `index.html` load them
+from `/app/<version>/`. A script therefore never changes at its address:
 
 - the vhost serves `/app/` with a lifetime of a year (`location /app/`), while `index.html`, `sw.js` and the
   manifest are asked for again on every visit;

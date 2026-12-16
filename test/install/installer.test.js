@@ -795,3 +795,75 @@ test('--page alone writes version.json, and sets up nothing of the automatic upd
     assert.equal(versionJson(w).app, pageVersion(r));
   } finally { c.remove(); fresh.remove(); }
 });
+
+test('an update.sh that bash cannot read is not put in place: the sleutel-update from before stays, and the timer goes on running it', async () => {
+  const copy = changedRepo(), updater = updaterOf(w), fresh = world();
+  try {
+    const before = fs.readFileSync(updater, 'utf8');
+    fs.writeFileSync(path.join(copy, 'update.sh'), before.replace('set -euo pipefail\n', 'set -euo pipefail\nfi\n'), { mode: 0o755 });
+    const n = other(w).length;
+    let r = await w.install([], { from: copy });
+    assert.equal(r.code, 0, r.out);
+    assert.match(lastLine(r), /^Done\./, 'Sleutel itself works');
+    assert.match(r.out, /^!! auto-update: \S*\/usr\/local\/sbin\/sleutel-update was not replaced \(bash cannot read the update\.sh of this version\); the one from before stays and goes on updating this server\.$/m);
+    assert.equal(fs.readFileSync(updater, 'utf8'), before);
+    assert.equal(fs.statSync(updater).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(path.dirname(updater)).filter(f => /sleutel-update/.test(f)), ['sleutel-update'], 'no temporary file is left');
+    assert.match(r.out, /^auto-update: every (hour|day)/m);
+    assert.deepEqual(other(w).slice(n).filter(l => l.startsWith('systemctl ')).slice(-2), ['systemctl daemon-reload', 'systemctl enable --now sleutel-update.timer'], 'the timer is set as before');
+    // A first install with such an update.sh has no sleutel-update to keep: it sets nothing up, and says so.
+    r = await fresh.install(['aud-1'], { from: copy });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /^!! auto-update: \S*\/usr\/local\/sbin\/sleutel-update was not put in place \(bash cannot read the update\.sh of this version\), so the automatic updates were not set up\. To update: sleutel-update, or git pull and bash install\.sh\.$/m);
+    assert.ok(!fs.existsSync(updaterOf(fresh)));
+    assert.deepEqual(systemctl(fresh).filter(l => /sleutel-update/.test(l)), []);
+    assert.match(lastLine(r), /^Done\./);
+  } finally { fs.rmSync(copy, { recursive: true, force: true }); fresh.remove(); }
+});
+
+test('a run of install.sh by hand chose what runs: a way back that sleutel-update left unfinished is not done after it; a run by sleutel-update keeps it', async () => {
+  const back = path.join(w.root, UPDATE, 'back'), line = `${'a'.repeat(40)} 0 ${'b'.repeat(40)}\n`;
+  fs.mkdirSync(path.dirname(back), { recursive: true });
+  fs.writeFileSync(back, line);
+  let r = await w.install([], { env: { SLEUTEL_UPDATE_HELD: '1' } });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(fs.readFileSync(back, 'utf8'), line, 'sleutel-update runs install.sh on that way back itself');
+  r = await w.install([]);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!fs.existsSync(back));
+});
+
+test('a change of index.html alone (where the CSS of the page is) gives the page a new version, so a page that is open hears of it', async () => {
+  const copy = changedRepo();
+  try {
+    let r = await w.install(['--page'], { from: copy });
+    assert.equal(r.code, 0, r.out);
+    const v1 = pageVersion(r);
+    r = await w.install(['--page'], { from: copy });
+    assert.equal(pageVersion(r), v1, 'the same page keeps its version');
+    const index = path.join(copy, 'index.html'), html = fs.readFileSync(index, 'utf8');
+    assert.ok(html.includes('/* ==== version ==== */'));
+    fs.writeFileSync(index, html.replace('/* ==== version ==== */', '/* ==== version ==== */\n.ver-note{letter-spacing:.01em}'));
+    r = await w.install(['--page'], { from: copy });
+    assert.equal(r.code, 0, r.out);
+    const v2 = pageVersion(r);
+    assert.notEqual(v2, v1);
+    assert.equal(versionJson(w).app, v2);
+    assert.ok(fs.existsSync(path.join(w.site, 'app', v2, 'main.js')));
+    assert.match(fs.readFileSync(path.join(w.site, 'index.html'), 'utf8'), new RegExp(`src="/app/${v2}/main\\.js"`));
+    assert.match(fs.readFileSync(path.join(w.site, 'index.html'), 'utf8'), /\.ver-note\{letter-spacing:\.01em\}/);
+  } finally { fs.rmSync(copy, { recursive: true, force: true }); }
+});
+
+test('a page that does not load the scripts is refused before its scripts are copied: no folder of it stays behind', async () => {
+  const copy = changedRepo();
+  try {
+    fs.writeFileSync(path.join(copy, 'index.html'), '<!doctype html><title>old page</title><script>/* one big script */</script>');
+    const before = fs.readdirSync(path.join(w.site, 'app')).sort(), version = fs.readFileSync(path.join(w.site, 'version.json'), 'utf8');
+    const r = await w.install(['--page'], { from: copy });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /The page does not load \/app\/main\.js: .* The old page was left in place\./);
+    assert.deepEqual(fs.readdirSync(path.join(w.site, 'app')).sort(), before);
+    assert.equal(fs.readFileSync(path.join(w.site, 'version.json'), 'utf8'), version, 'version.json still names the page that is there');
+  } finally { fs.rmSync(copy, { recursive: true, force: true }); }
+});

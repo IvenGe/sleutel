@@ -122,12 +122,16 @@ vhost_notes() {
 }
 
 # The page: its scripts, index.html, the icons, the manifest and the service worker.
-# The scripts go to a folder named after what is in them, and the page points at that folder. A browser that is
+# The scripts go to a folder named after what is in them and in index.html (the CSS of the page is there: a page that
+# is open hears of a new version by that name), and the page points at that folder. A browser that is
 # half-way loading the old page keeps finding the old scripts, and no browser mixes two versions.
 install_page() {
   local old
   mkdir -p "$HTML/sleutel/icons" "$HTML/sleutel/app"
-  APPVER=$(cd "$HERE/web/app" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)
+  APPVER=$( { (cd "$HERE/web/app" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum); sha256sum < "$HERE/index.html"; } | sha256sum | cut -c1-12)
+  # A page that does not load the scripts is refused before anything is copied: no folder of it stays behind.
+  sed -E "s#(href|src)=\"/app/#\1=\"/app/$APPVER/#g" "$HERE/index.html" > "$HTML/sleutel/index.html.new"
+  grep -q "src=\"/app/$APPVER/main.js\"" "$HTML/sleutel/index.html.new" || { rm -f "$HTML/sleutel/index.html.new"; echo "The page does not load /app/main.js: is $HERE/index.html the page of this version? The old page was left in place."; exit 1; }
   if [ ! -d "$HTML/sleutel/app/$APPVER" ]; then
     rm -rf "$HTML/sleutel/app/.new"
     cp -R "$HERE/web/app" "$HTML/sleutel/app/.new"
@@ -135,8 +139,6 @@ install_page() {
     mv "$HTML/sleutel/app/.new" "$HTML/sleutel/app/$APPVER"
   fi
   touch "$HTML/sleutel/app/$APPVER"
-  sed -E "s#(href|src)=\"/app/#\1=\"/app/$APPVER/#g" "$HERE/index.html" > "$HTML/sleutel/index.html.new"
-  grep -q "src=\"/app/$APPVER/main.js\"" "$HTML/sleutel/index.html.new" || { rm -f "$HTML/sleutel/index.html.new"; echo "The page does not load /app/main.js: is $HERE/index.html the page of this version? The old page was left in place."; exit 1; }
   chmod 644 "$HTML/sleutel/index.html.new"; mv "$HTML/sleutel/index.html.new" "$HTML/sleutel/index.html"
   # What runs now, for the page (Settings > General > This app): the version of its scripts and the commit.
   printf '{"app": "%s", "commit": %s, "at": "%s"}\n' "$APPVER" "$([ -n "$COMMIT" ] && printf '"%s"' "$COMMIT" || echo null)" \
@@ -237,6 +239,9 @@ JS
 record_installed() {
   local tmp
   mkdir -p "$UPD" || return 1
+  # Run by hand, this run chose what runs: a way back to the version before that sleutel-update did not finish (see
+  # update.sh, back_again) is not done after it.
+  [ "${SLEUTEL_UPDATE_HELD:-}" = 1 ] || rm -f "$UPD/back"
   if [ -z "$COMMIT" ]; then rm -f "$UPD/installed"; return; fi
   tmp=$(mktemp "$UPD/.installed.XXXXXX") || return 1
   { printf '%s\n' "$COMMIT" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$UPD/installed"; } || { rm -f "$tmp"; return 1; }
@@ -809,12 +814,21 @@ write_update_env() {
 # sleutel-update, its settings and its timer. Something here that does not work is said, but is no failed check:
 # Sleutel itself works, it only does not update by itself.
 set_up_updater() {
-  local tmp="" when branch remote units=$ROOT/etc/systemd/system by_hand="To update: sleutel-update, or git pull and bash install.sh."
+  local tmp="" why="" when branch remote units=$ROOT/etc/systemd/system by_hand="To update: sleutel-update, or git pull and bash install.sh."
   write_update_env || { echo "!! auto-update: $ETC/update.env could not be written, so the automatic updates were not set up. $by_hand"; return 0; }
   # Replaced in one step, not changed in place: a sleutel-update that runs this script goes on reading the file it
-  # was started from.
-  { tmp=$(mktemp "${UPDATER%/*}/.sleutel-update.XXXXXX") && cp "$HERE/update.sh" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$UPDATER"; } \
-    || { [ -z "$tmp" ] || rm -f "$tmp"; echo "!! auto-update: $UPDATER could not be put in place, so the automatic updates were not set up. $by_hand"; return 0; }
+  # was started from. One that bash cannot read is not put in place: it would never run again, and nothing but a run
+  # of this script by hand would replace it. The one from before then stays, and the timer goes on running it.
+  tmp=$(mktemp "${UPDATER%/*}/.sleutel-update.XXXXXX" 2>/dev/null) || tmp=""
+  if [ -z "$tmp" ] || ! cp "$HERE/update.sh" "$tmp"; then why="it could not be written"
+  elif ! bash -n "$tmp" 2>/dev/null; then why="bash cannot read the update.sh of this version"
+  elif ! { chmod 755 "$tmp" && mv -f "$tmp" "$UPDATER"; }; then why="it could not be written"
+  fi
+  if [ -n "$why" ]; then
+    [ -z "$tmp" ] || rm -f "$tmp"
+    [ -f "$UPDATER" ] || { echo "!! auto-update: $UPDATER was not put in place ($why), so the automatic updates were not set up. $by_hand"; return 0; }
+    echo "!! auto-update: $UPDATER was not replaced ($why); the one from before stays and goes on updating this server."
+  fi
   when=$(upd_get WHEN); when=${when:-hourly}
   case "$when" in hourly|daily|off) ;; *)
     echo "!! auto-update: WHEN=$when in $ETC/update.env is not hourly, daily or off, so sleutel-update does nothing; the timer was left as it was. bash install.sh --auto-update=hourly sets it."
