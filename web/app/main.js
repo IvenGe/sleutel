@@ -79,6 +79,7 @@ import { passwordsSettings, vaultSettings } from './features/vault.js';
 import { vaultMoveSettings } from './features/vault-import.js';
 import { accessibilitySettings, appearanceSettings } from './ui/appearance.js';
 import { installSettings } from './ui/install.js';
+import { versionSettings, watchVersion } from './ui/version.js';
 import { repaintOpenPage, setSettingsPages } from './ui/settings-pages.js';
 import './ui/editor.js';
 import { setPlusMenu } from './ui/plusmenu.js';
@@ -135,7 +136,7 @@ const APP = 'App', AI = 'AI', AUTO = 'Automation', DATA = 'Data & privacy';
 setSettingsPages([
   { id: 'general', group: APP, label: 'General', icon: I.gear, desc: 'At a glance, replies, install',
     intro: 'What is set up at a glance, how replies are made, and this app.',
-    sections: [{ heading: 'At a glance', parts: [glanceSettings] }, { heading: 'Replies', parts: ['fMax', 'fFiles'] }, { heading: 'This app', parts: [installSettings] }] },
+    sections: [{ heading: 'At a glance', parts: [glanceSettings] }, { heading: 'Replies', parts: ['fMax', 'fFiles'] }, { heading: 'This app', parts: [installSettings, versionSettings] }] },
   { id: 'personal', group: APP, label: 'Personalization', icon: I.brain, desc: 'Your name, instructions, memory',
     intro: 'What Sleutel knows about you: your name, your instructions and what it remembers.',
     sections: [{ heading: 'About you', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem'] }, { heading: 'Memory', parts: [memorySettings] }] },
@@ -245,3 +246,4 @@ renderAll();
 refreshModels();
 if (!isSmall()) input.focus();
 SYNC.init();
+watchVersion();                                 // a notice when the server has a newer page than this one
