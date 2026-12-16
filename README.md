@@ -58,12 +58,19 @@ In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
 
 1. (Klaar: het privacymasker houdt tegen bij een fout van het lokale model.)
 2. Auto-update afmaken: de pagina-stap testen, de twee controles, samenvoegen, alle tests, naar `main`.
+2a. Grote bestanden niet in de opslag van de browser bewaren, maar op de server zelf, zolang de chat bestaat (en weg
+   met de chat). Nu houdt de pagina de bytes van bestanden die de diensten niet lezen alleen in het geheugen, en gaan
+   PDF's en prenten als base64 mee in de chat (browseropslag en sync).
+
 3. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
 4. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).
 5. Updates 5 en 6: MASK-AFTER in twee delen (`tooling/pkg-args/mask-after.checked.json`).
 6. De rest van SYNC: server B en C samen met de sync-pagina. Die moeten samen uitgerold worden, omdat de server vanaf
    stap s1e de huidige pagina anders antwoordt (zie `plan/SYNC-DESIGN.md`, deel 10).
 7. Meerdere computers per chat, het paginagedeelte (vraag #213).
+8. Een app voor Android en clients voor Linux, Windows en Mac waarmee Sleutel je toestel kan bedienen (opdrachten, muis
+   en toetsenbord), alleen MET jouw toestemming.
+9. Sleutel blijven verbeteren: nieuwe mogelijkheden van AI-modellen, GUI-verbeteringen, foutherstel.
 
 Elk stuk wordt apart gebouwd, eerst met tests die falen, dan getest, en pas dan naar `main` geduwd. Zo kan de server
 in kleine stappen bijgewerkt worden.

@@ -964,3 +964,7 @@ Thu Dec  3 16:34:14 UTC 2026
   test/ui/fit.test.js 6 tests (all 6 failed on the old code). Checks: lint 0e/4w, arch 10, unit 308, api 617, runner 445,
   install 71, ui 994 / 1 flaky (tools-page Skills: 24/24 alone twice).
 - Scheduled batch of Sat 12 Dec reached the session only on Wed 16 Dec (mask item was already done). Next batch: auto-update.
+- 2026-12-16: user asked "Doe de volgende update nu al": resumed wf_af01dbbf-2ea (auto-update) with scriptPath
+  wf-pkg-auto-update-all.js (page step told about WIP 0e672d5; backup .before-resume.js). Batch trigger prompt now also
+  lists 2.a (large files stored on the server per chat, not in browser storage), 8 (Android + Linux/Windows/Mac clients
+  that control the device: commands, mouse, keyboard, only with permission), 9 (keep improving). Added to notes README.
