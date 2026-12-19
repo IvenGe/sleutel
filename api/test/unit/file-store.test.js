@@ -195,6 +195,31 @@ test('remove takes the folder, and the chat folder when that is empty then', asy
   assert.equal(fs.existsSync(path.join(dir, 'files')), true, 'files/ itself stays');
 });
 
+test('a removal first renames the folder out of the way: a stop in the middle leaves <name>.<pid>.<ms>.gone, never a file without its meta', async t => {
+  const { store, upload } = setup(t), { w, m } = upload(10, 4);
+  for (let n = 0; n < 3; n++) await send(store, w.up, n, bytes(n < 2 ? 4 : 2, n));
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  // The process stops while the folder is taken away: meta.json went first (the order readdir gives on ext4).
+  t.mock.method(fs, 'rmSync', p => { fs.unlinkSync(path.join(p, 'meta.json')); throw Object.assign(new Error('stopped'), { code: 'EINTR' }); });
+  assert.throws(() => store.remove(w.file), /stopped/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(w.file), false, 'the file is not there under its own name any more');
+  const left = store.list(w.chat);
+  assert.equal(left.length, 1); assert.match(left[0], new RegExp(`^${m.fid}\\.4242\\.\\d+\\.gone$`));
+  assert.equal(store.isGone(left[0]), true);
+  store.removeGone(w.chat, left[0]);
+  assert.deepEqual(store.list(w.chat), []);
+  const up = upload(10, 4, 'chat-1', 'U'.repeat(22));
+  assert.equal(store.remove(up.w.up), true);
+  assert.equal(fs.existsSync(up.w.up), false); assert.equal(fs.existsSync(up.w.chat), false, 'the chat folder goes with its last file, as before');
+});
+
+test('the names a removal cut short are told from files and uploads', t => {
+  const { store } = setup(t), fid = 'F'.repeat(22);
+  for (const name of [fid + '.4242.1700000000000.gone', fid + '.up.1.2.gone']) assert.equal(store.isGone(name), true, name);
+  for (const name of [fid, fid + '.up', fid + '.gone', 'notes.gone', fid + '.1.x.gone', fid + '.1.2.gone.tmp']) assert.equal(store.isGone(name), false, name);
+});
+
 test('leftovers are the temporary files of writes that stopped; a name can be taken away', t => {
   const { store, upload } = setup(t), { w } = upload(10, 4);
   for (const name of ['p0.1.1700000000000.tmp', 'meta.json.77.1700000000001.tmp', 'p1', 'p0.tmp', 'notes']) fs.writeFileSync(path.join(w.up, name), 'x');

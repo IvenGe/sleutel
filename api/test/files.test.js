@@ -172,6 +172,41 @@ test('the server\'s own delete (POST /batch del) with FILES_GRACE_DAYS=0: the fi
   assert.ok(!api.log.join('').includes(api.email) || api.log.join('').split(api.email).length === 2, 'the e-mail address only in the DEV MODE line');
 });
 
+// Loaded into an API (NODE_OPTIONS) to stop it the way kill -9 or a power cut does, in the middle of the first removal
+// of a stored file: its meta.json goes first (the order readdir gives on ext4), then half its parts, then the process.
+const STOP_IN_REMOVAL = `'use strict';
+const fs = require('fs'), path = require('path'), rmSync = fs.rmSync;
+fs.rmSync = function (p, o) {
+  const f = String(p);
+  if (o && o.recursive && f.includes(path.sep + 'files' + path.sep) && fs.existsSync(path.join(f, 'meta.json'))) {
+    fs.unlinkSync(path.join(f, 'meta.json'));
+    const names = fs.readdirSync(f);
+    for (const n of names.slice(0, names.length >> 1)) fs.unlinkSync(path.join(f, n));
+    process.kill(process.pid, 'SIGKILL');
+  }
+  return rmSync.apply(this, arguments);
+};
+`;
+
+test('an API stopped (kill -9) in the middle of a removal leaves nothing that the next start does not remove', async t => {
+  const dir = tmpDir(t, 'kill'), stop = path.join(tmpDir(t, 'preload'), 'stop-in-removal.js');
+  fs.writeFileSync(stop, STOP_IN_REMOVAL);
+  const api = await apiFor(t, { dir, env: { FILES_GRACE_DAYS: '0', NODE_OPTIONS: `--require ${stop}` } });
+  await call(api, 'POST', '/api/batch', { put: [chat('chat-kill')] });
+  await upload(api, 'chat-kill', FID, crypto.randomBytes(40 * K + 1), K);
+  await call(api, 'POST', '/api/batch', { del: ['chat-kill'] }).catch(() => {});      // the answer may be lost: the process stops right after it
+  await api.gone;
+  assert.equal(api.child.signalCode, 'SIGKILL', 'the API stopped in the middle of the removal');
+  const left = fs.readdirSync(filesOf(api, 'chat-kill'));
+  assert.equal(left.length, 1, String(left));
+  assert.equal(fs.existsSync(path.join(filesOf(api, 'chat-kill', left[0]), 'meta.json')), false, 'what is left has lost its meta.json');
+  const again = await apiFor(t, { dir });
+  await until(() => !fs.existsSync(filesOf(again, 'chat-kill')), 'files/chat-kill to go at the start');
+  assert.deepEqual(fs.readdirSync(path.join(again.user, 'files')), []);
+  const l = await listed(again);
+  assert.equal(l.used, 0); assert.equal(l.count, 0);
+});
+
 test('with the default grace a deleted chat\'s files stay 7 days, and are gone after a restart with the clock 8 days on', async t => {
   const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock });
   await call(api, 'POST', '/api/batch', { put: [chat('chat-grace')] });

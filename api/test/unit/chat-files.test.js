@@ -481,6 +481,20 @@ test('the sweep: due files, stale uploads, leftovers, finished uploads; busy fil
   assert.ok(!logged.some(l => l.includes('@')));
 });
 
+test('the sweep removes what a removal cut short left (<name>.<pid>.<ms>.gone) and never takes it for a file', async () => {
+  const s = setup();
+  await s.whole('chat-1', FID, bytes(3));
+  s.files.writeJson('/users/ann/index.json', { chats: { 'chat-1': 1 }, deleted: {} });
+  const gone = `/users/ann/files/chat-1/${FID2}.4242.1700000000000.gone`, goneUp = `/users/ann/files/chat-2/${FID}.up.4242.1700000000001.gone`;
+  for (const f of [gone, goneUp]) s.store.folders.set(f, { meta: null, parts: new Map([[0, Buffer.alloc(3)]]), names: new Set(), changed: 0 });
+  assert.equal((await s.ask('GET', '/files')).body.count, 1, 'not listed and not counted');
+  await s.cf.sweep();
+  assert.equal(s.store.exists(gone), false); assert.equal(s.store.exists(goneUp), false);
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}`), true, 'the file beside it stays');
+  assert.ok(s.logged.some(l => l.includes(FID2 + '.4242.1700000000000.gone') && l.includes('cut short')), s.logged.join('\n'));
+  assert.ok(!s.logged.some(l => l.includes('no file id')), s.logged.join('\n'));
+});
+
 test('the sweep removes the leftovers of an upload that is not busy and keeps the upload', async () => {
   const s = setup();
   await s.create('chat-1', FID, 2 * K, K);

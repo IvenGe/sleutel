@@ -39,15 +39,17 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   const hash = dir => path.basename(dir);      // what the log names an account by: the hash its folder is named after
   const told = new Set();                      // what the log was told once already
   const tellOnce = (dir, what, line) => { const k = path.resolve(dir) + '\n' + what; if (!told.has(k)) { told.add(k); log('files of', hash(dir) + ':', line); } };
-  // The files and uploads in a chat folder ({fid, up, folder}), and the names in it that are neither.
+  // The files and uploads in a chat folder ({fid, up, folder}), what removals cut short left in it (gone), and the
+  // names in it that are none of these.
   function entriesOf(dir, chat) {
-    const w = store.where(dir, chat), items = [], other = [];
+    const w = store.where(dir, chat), items = [], gone = [], other = [];
     for (const name of store.list(w.chat)) {
+      if (store.isGone(name)) { gone.push(name); continue; }
       const up = name.endsWith('.up'), fid = up ? name.slice(0, -3) : name;
       if (isFid(fid)) items.push({ fid, up, folder: up ? store.where(dir, chat, fid).up : store.where(dir, chat, fid).file });
       else other.push(name);
     }
-    return { folder: w.chat, items, other };
+    return { folder: w.chat, items, gone, other };
   }
   // Every file and upload of an account whose meta can be read: what the quota counts. In one synchronous step.
   function filesOf(dir) {
@@ -145,10 +147,11 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   }
 
   // ---- the sweep ----
-  // Every account, one per turn (other requests come in between accounts); per chat in one synchronous step: leftover
-  // temporary files of parts that are not under way, uploads whose meta says done (a crash before the rename: they are
-  // finished), upload folders without meta that were not changed for 24 h, then what is due (settle), then a chat
-  // folder that is empty. Names in files/ that are no ids are left alone and logged once. Gives how many files went.
+  // Every account, one per turn (other requests come in between accounts); per chat in one synchronous step: what
+  // removals cut short left (a stop in the middle of one), leftover temporary files of parts that are not under way,
+  // uploads whose meta says done (a crash before the rename: they are finished), upload folders without meta that were
+  // not changed for 24 h, then what is due (settle), then a chat folder that is empty. Names in files/ that are no ids
+  // are left alone and logged once. Gives how many files went.
   async function sweep() {
     let removed = 0;
     for (const dir of dirs()) {
@@ -164,7 +167,8 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     let removed = 0;
     for (const chat of chats) {
       if (!isId(chat)) { tellOnce(dir, chat, `files/${chat} is no chat id: left alone`); continue; }
-      const { folder, items, other } = entriesOf(dir, chat);
+      const { folder, items, gone, other } = entriesOf(dir, chat);
+      for (const name of gone) { store.removeGone(folder, name); log('files of', hash(dir) + ':', 'removed', name, 'of chat', chat, '(a removal that a stop cut short)'); }
       for (const name of other) tellOnce(dir, chat + '/' + name, `files/${chat}/${name} is no file id: left alone`);
       for (const e of items) {
         if (isBusy(keyOf(dir, chat, e.fid))) continue;

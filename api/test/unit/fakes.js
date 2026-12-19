@@ -101,7 +101,8 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
 // The file store of lib/file-store.js in memory, with the same members. A folder is a path that holds {meta, parts:
 // Map(n -> Buffer), names: Set of other names in it (leftovers), changed: when it was changed}; a chat folder is there
 // while a folder is in it. A part is read from its request chunk by chunk, to its end, as the real one reads it, and
-// counts only when it came whole with its sha; folders are made by makeUpload only. Set store.full to make a part
+// counts only when it came whole with its sha; folders are made by makeUpload only. A name that ends in
+// .<pid>.<ms>.gone is what a removal cut short left (isGone). Set store.full to make a part
 // meet a full disk. store.streams: what was read out ({folder, start, end}); the bytes go to res.end as latin1.
 function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
   const folders = new Map(), streams = [];
@@ -139,6 +140,8 @@ function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
       return 'done';
     },
     remove: f => folders.delete(f),
+    isGone: name => /\.\d+\.\d+\.gone$/.test(name),
+    removeGone: (chat, name) => { folders.delete(`${chat}/${name}`); },
     tidy: () => {},
     leftovers: f => (folders.has(f) ? [...folders.get(f).names].filter(name => /\.\d+\.\d+\.tmp$/.test(name)) : []),
     removeName: (f, name) => { if (folders.has(f)) folders.get(f).names.delete(name); },

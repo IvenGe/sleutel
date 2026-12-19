@@ -6,6 +6,7 @@
 //   files/<chat>/<fid>.up/p<n>                      a part that arrived whole (its length and its sha checked)
 //   files/<chat>/<fid>.up/p<n>.<pid>.<ms>.tmp       a part coming in (the temporary-name pattern of files.js)
 //   files/<chat>/<fid>/meta.json, p0 ... p<last>    a finished file: never written again, only removed
+//   files/<chat>/<name>.<pid>.<ms>.gone             a file or an upload being removed (what a stop in the middle left)
 // meta.json {v: 1, chat, fid, size, part, parts, made, at, done}. The bytes are what the page sent: it encrypts every
 // file with a key of its own that lives only in the chat, so no name, type or key is ever here. Parts stay files of
 // their own: they are never joined (no second big write), and a read of a range goes across them. Folders are for the
@@ -22,6 +23,7 @@ const { partsOf, want: wantOf } = require('./file-rules');
 const NO_FOLDER_SYNC = new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM', 'EBADF']);
 const LEFTOVER = /\.(\d+)\.(\d+)\.tmp$/;           // <name>.<pid>.<ms>.tmp, as files.js names its temporary files
 const PART = /^p(0|[1-9][0-9]{0,3})$/;
+const GONE = /\.(\d+)\.(\d+)\.gone$/;            // <name>.<pid>.<ms>.gone: a folder on its way out (remove)
 const FULL = new Set(['ENOSPC', 'EDQUOT']);        // the disk (or the quota of the server's user) is full
 const CHUNK = 65536;                               // what a read of a part holds at once
 
@@ -167,13 +169,21 @@ module.exports = function createFileStore({ files, now, pid }) {
 
   // ---- removing ----
   // Takes a file's or an upload's folder away with all it holds, then the chat folder when that is empty now. False
-  // when it was not there.
+  // when it was not there. The folder is first renamed out of the way in one step (<name>.<pid>.<ms>.gone, the rename
+  // put on the disk), and only then taken apart: a stop in the middle (kill -9, a power cut, a docker stop) leaves a
+  // .gone folder that the next sweep removes (removeGone), never a file whose meta.json went before its parts, which
+  // nothing would list, count or remove.
   function remove(folder) {
-    if (!fs.existsSync(folder)) return false;
-    fs.rmSync(folder, { recursive: true, force: true });
+    const gone = `${folder}.${pid}.${(stamp = Math.max(stamp + 1, now()))}.gone`;
+    try { fs.renameSync(folder, gone); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+    syncFolder(path.dirname(folder));
+    fs.rmSync(gone, { recursive: true, force: true });
     tidy(path.dirname(folder));
     return true;
   }
+  // Is a name in a chat folder what a removal cut short left? Takes it away (a name in chatFolder, nothing else).
+  const isGone = name => GONE.test(name);
+  function removeGone(chatFolder, name) { fs.rmSync(path.join(chatFolder, path.basename(name)), { recursive: true, force: true }); }
   // A chat folder that holds nothing goes; files/ itself stays.
   function tidy(chatFolder) { try { fs.rmdirSync(chatFolder); } catch { /* not empty, or not there */ } }
   // The temporary files in a folder (of parts or of meta.json) that a write left when it stopped, or that is under way.
@@ -190,5 +200,5 @@ module.exports = function createFileStore({ files, now, pid }) {
     }
   }
 
-  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, stream, remove, tidy, leftovers, removeName, free };
+  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, stream, remove, isGone, removeGone, tidy, leftovers, removeName, free };
 };
