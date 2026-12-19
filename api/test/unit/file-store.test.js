@@ -1,0 +1,213 @@
+'use strict';
+// How the bytes of a stored file lie on disk (lib/file-store.js), in a temporary folder: an upload under way in
+// files/<chat>/<fid>.up with its meta.json and the parts that arrived whole, a finished file in files/<chat>/<fid>.
+// The requests are streams the test writes into; no server runs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
+const { PassThrough, Writable } = require('stream');
+const createFiles = require('../../lib/files');
+const createFileStore = require('../../lib/file-store');
+
+const T0 = Date.UTC(2026, 5, 1, 12);
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+const bytes = (n, seed = 1) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 31 + seed * 7) & 255; return b; };
+const tick = () => new Promise(r => setImmediate(r));
+const modeOf = f => fs.statSync(f).mode & 0o777;
+
+function setup(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-file-store-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'users', 'a'.repeat(32));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let clock = T0;
+  const now = () => clock, files = createFiles({ now, pid: 4242 }), store = createFileStore({ files, now, pid: 4242 });
+  const meta = (size, part, more = {}) => ({ v: 1, chat: 'chat-1', fid: 'F'.repeat(22), size, part, parts: Math.ceil(size / part), made: T0, at: T0, done: 0, ...more });
+  const upload = (size, part, chat = 'chat-1', fid = 'F'.repeat(22)) => { const w = store.where(dir, chat, fid), m = { ...meta(size, part), chat, fid }; store.makeUpload(w.up, m); return { w, m }; };
+  return { root, dir, store, files, meta, upload, setNow: t => { clock = t; } };
+}
+// Sends body into a write of part n, as the chunks of a request; gives what the write came to.
+async function send(store, folder, n, body, { want = body.length, hash = sha(body), chunk = 1000 } = {}) {
+  const req = new PassThrough(), going = store.writePart(folder, n, req, { want, sha: hash });
+  for (let at = 0; at < body.length; at += chunk) { req.write(body.subarray(at, at + chunk)); await tick(); }
+  req.end();
+  return going;
+}
+// An answer that keeps what is written to it; slow makes it take one small piece at a time (backpressure).
+function sink({ slow = false } = {}) {
+  const got = [];
+  const w = new Writable({ highWaterMark: slow ? 1 : 16384, write(c, e, cb) { got.push(Buffer.from(c)); slow ? setImmediate(cb) : cb(); } });
+  w.bytes = () => Buffer.concat(got);
+  w.finished = new Promise(r => w.on('finish', () => r('finish')).on('close', () => r('close')));
+  return w;
+}
+
+test('where a file of a chat is: files/<chat>/<fid>, and its upload beside it as <fid>.up', t => {
+  const { dir, store } = setup(t), fid = 'F'.repeat(22);
+  assert.deepEqual(store.where(dir, 'chat-1', fid), { chat: path.join(dir, 'files', 'chat-1'), up: path.join(dir, 'files', 'chat-1', fid + '.up'), file: path.join(dir, 'files', 'chat-1', fid) });
+});
+
+test('an upload is made with its meta.json; folders are for the server alone (0700), files too (0600)', t => {
+  const { dir, store, upload } = setup(t), { w, m } = upload(10, 4);
+  assert.deepEqual(store.readMeta(w.up), m);
+  for (const f of [path.join(dir, 'files'), w.chat, w.up]) assert.equal(modeOf(f), 0o700, f);
+  assert.equal(modeOf(path.join(w.up, 'meta.json')), 0o600);
+  assert.deepEqual(store.chats(dir), ['chat-1']); assert.deepEqual(store.list(w.chat), [m.fid + '.up']);
+  assert.equal(store.exists(w.up), true); assert.equal(store.exists(w.file), false);
+  assert.deepEqual(store.present(w.up), []);
+});
+
+test('meta.json that is not one of ours reads as nothing', t => {
+  const { store, upload } = setup(t), { w, m } = upload(10, 4);
+  for (const bad of ['{"half":', '[]', 'null', JSON.stringify({ ...m, v: 2 }), JSON.stringify({ ...m, size: 0 }), JSON.stringify({ ...m, parts: 7 }), JSON.stringify({ ...m, at: 'x' }), JSON.stringify({ ...m, done: -1 })]) {
+    fs.writeFileSync(path.join(w.up, 'meta.json'), bad);
+    assert.equal(store.readMeta(w.up), null, bad);
+  }
+  assert.equal(store.readMeta(path.join(w.chat, 'nothing')), null);
+});
+
+test('a part is stored only whole and with the right sha; the time of the upload moves on', async t => {
+  const { store, upload, setNow } = setup(t), { w } = upload(2500, 1000), b = bytes(1000);
+  setNow(T0 + 5000);
+  assert.equal(await send(store, w.up, 0, b, { chunk: 300 }), 'ok');
+  assert.deepEqual(fs.readFileSync(path.join(w.up, 'p0')), b);
+  assert.equal(modeOf(path.join(w.up, 'p0')), 0o600);
+  assert.deepEqual(fs.readdirSync(w.up).sort(), ['meta.json', 'p0'], 'no temporary file stays');
+  assert.equal(store.readMeta(w.up).at, T0 + 5000);
+  assert.deepEqual(store.present(w.up), [0]);
+  assert.equal(await send(store, w.up, 2, bytes(500, 3)), 'ok', 'the last part holds what is left');
+  assert.deepEqual(store.present(w.up), [0, 2]);
+  assert.deepEqual(store.missing(w.up, store.readMeta(w.up)), [1]);
+});
+
+test('while a part comes in it is a temporary file named like those of files.js; the folder is not changed otherwise', async t => {
+  const { store, upload } = setup(t), { w } = upload(2000, 1000), b = bytes(1000), req = new PassThrough();
+  const going = store.writePart(w.up, 1, req, { want: 1000, sha: sha(b) });
+  req.write(b.subarray(0, 400)); await tick();
+  const names = fs.readdirSync(w.up).sort();
+  assert.equal(names.length, 2); assert.match(names[1], /^p1\.4242\.\d+\.tmp$/);
+  assert.deepEqual(store.leftovers(w.up), [names[1]]);
+  req.end(b.subarray(400));
+  assert.equal(await going, 'ok');
+  assert.deepEqual(store.leftovers(w.up), []);
+});
+
+test('a cut-off stream, a short body, a long body and a wrong sha each leave no part and no temporary file', async t => {
+  const { store, upload } = setup(t), { w } = upload(2000, 1000), b = bytes(1000);
+  const cut = new PassThrough(), cutting = store.writePart(w.up, 0, cut, { want: 1000, sha: sha(b) });
+  cut.write(b.subarray(0, 500)); await tick();
+  cut.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
+  assert.equal(await cutting, 'aborted');
+  assert.equal(await send(store, w.up, 0, b.subarray(0, 999), { want: 1000, hash: sha(b) }), 'length', 'short');
+  assert.equal(await send(store, w.up, 0, Buffer.concat([b, Buffer.from('x')]), { want: 1000, hash: sha(b) }), 'length', 'long');
+  assert.equal(await send(store, w.up, 0, Buffer.concat([b, bytes(5000)]), { want: 1000, hash: sha(b) }), 'length', 'much too long: read to its end, not kept');
+  const other = Buffer.from(b); other[10] ^= 1;
+  assert.equal(await send(store, w.up, 0, other, { hash: sha(b) }), 'sha');
+  assert.deepEqual(fs.readdirSync(w.up), ['meta.json']);
+  assert.deepEqual(store.present(w.up), []);
+});
+
+test('a part sent again replaces the one there', async t => {
+  const { store, upload } = setup(t), { w } = upload(2000, 1000);
+  assert.equal(await send(store, w.up, 0, bytes(1000, 1)), 'ok');
+  assert.equal(await send(store, w.up, 0, bytes(1000, 2)), 'ok');
+  assert.deepEqual(fs.readFileSync(path.join(w.up, 'p0')), bytes(1000, 2));
+  assert.deepEqual(fs.readdirSync(w.up).sort(), ['meta.json', 'p0']);
+});
+
+test('a full disk while a part is written: "disk", and the temporary file goes', async t => {
+  const { store, upload } = setup(t), { w } = upload(2000, 1000), real = fs.writeSync;
+  let calls = 0;
+  t.mock.method(fs, 'writeSync', (...a) => { if (++calls === 2) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return real(...a); });
+  assert.equal(await send(store, w.up, 0, bytes(1000), { chunk: 300 }), 'disk');
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(w.up), ['meta.json']);
+});
+
+test('a part never makes a folder: not one that was removed while it came in, and not one that never was', async t => {
+  const { dir, store, upload } = setup(t), { w } = upload(2000, 1000), b = bytes(1000), req = new PassThrough();
+  const going = store.writePart(w.up, 0, req, { want: 1000, sha: sha(b) });
+  req.write(b.subarray(0, 500)); await tick();
+  fs.rmSync(w.chat, { recursive: true });                      // the account's files were removed (by hand, or a delete)
+  req.end(b.subarray(500));
+  assert.equal(await going, 'gone');
+  assert.equal(fs.existsSync(w.chat), false);
+  const never = store.where(dir, 'chat-2', 'G'.repeat(22));
+  assert.equal(await send(store, never.up, 0, b), 'gone');
+  assert.equal(fs.existsSync(never.chat), false);
+  assert.throws(() => store.writeMeta(never.up, { v: 1 }), { code: 'ENOENT' }, 'meta is not written into a folder that is not there');
+  assert.equal(fs.existsSync(never.chat), false);
+});
+
+test('finish renames the upload to the file; it reads back whole and by every range across the part edges', async t => {
+  const { store, upload, setNow } = setup(t), { w, m } = upload(10, 3), all = bytes(10, 9);
+  for (let n = 0; n < 4; n++) assert.equal(await send(store, w.up, n, all.subarray(n * 3, n * 3 + 3)), 'ok');
+  assert.deepEqual(store.missing(w.up, m), []);
+  setNow(T0 + 9000);
+  const done = { ...store.readMeta(w.up), done: T0 + 9000, at: T0 + 9000 };
+  store.finish(w.up, w.file, done);
+  assert.equal(fs.existsSync(w.up), false);
+  assert.deepEqual(store.readMeta(w.file), done);
+  assert.deepEqual(fs.readdirSync(w.file).sort(), ['meta.json', 'p0', 'p1', 'p2', 'p3']);
+  for (let start = 0; start < 10; start++) for (let end = start; end < 10; end++) {
+    const out = sink();
+    assert.equal(await store.stream(w.file, done, start, end, out), 'done');
+    assert.deepEqual(out.bytes(), all.subarray(start, end + 1), `${start}-${end}`);
+  }
+});
+
+test('a file is read part by part, as slowly as the answer takes it', async t => {
+  const { store, upload } = setup(t), size = 300000, part = 65536, { w, m } = upload(size, part), all = bytes(size, 5);
+  for (let n = 0; n < m.parts; n++) assert.equal(await send(store, w.up, n, all.subarray(n * part, (n + 1) * part), { chunk: 65536 }), 'ok');
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  const out = sink({ slow: true });
+  assert.equal(await store.stream(w.file, m, 0, size - 1, out), 'done');
+  assert.equal(await out.finished, 'finish');
+  assert.deepEqual(out.bytes(), all);
+});
+
+test('a part that is gone while the file is read breaks the answer off', async t => {
+  const { store, upload } = setup(t), { w, m } = upload(10, 3), all = bytes(10);
+  for (let n = 0; n < 4; n++) await send(store, w.up, n, all.subarray(n * 3, n * 3 + 3));
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  fs.unlinkSync(path.join(w.file, 'p2'));
+  const out = sink();
+  assert.equal(await store.stream(w.file, m, 0, 9, out), 'broken');
+  assert.equal(out.destroyed, true); assert.equal(out.writableFinished, false);
+});
+
+test('an answer whose caller left is not written on', async t => {
+  const { store, upload } = setup(t), { w, m } = upload(10, 3), all = bytes(10);
+  for (let n = 0; n < 4; n++) await send(store, w.up, n, all.subarray(n * 3, n * 3 + 3));
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  const out = sink(); out.destroy();
+  assert.equal(await store.stream(w.file, m, 0, 9, out), 'left');
+});
+
+test('remove takes the folder, and the chat folder when that is empty then', async t => {
+  const { dir, store, upload } = setup(t), a = upload(10, 4, 'chat-1', 'A'.repeat(22)), b = upload(10, 4, 'chat-1', 'B'.repeat(22));
+  assert.equal(store.remove(a.w.up), true);
+  assert.equal(fs.existsSync(a.w.up), false); assert.equal(fs.existsSync(a.w.chat), true, 'another file is still in the chat');
+  assert.equal(store.remove(a.w.up), false, 'a folder that is not there');
+  assert.equal(store.remove(b.w.up), true);
+  assert.equal(fs.existsSync(b.w.chat), false);
+  assert.deepEqual(store.chats(dir), []);
+  assert.equal(fs.existsSync(path.join(dir, 'files')), true, 'files/ itself stays');
+});
+
+test('leftovers are the temporary files of writes that stopped; a name can be taken away', t => {
+  const { store, upload } = setup(t), { w } = upload(10, 4);
+  for (const name of ['p0.1.1700000000000.tmp', 'meta.json.77.1700000000001.tmp', 'p1', 'p0.tmp', 'notes']) fs.writeFileSync(path.join(w.up, name), 'x');
+  assert.deepEqual(store.leftovers(w.up).sort(), ['meta.json.77.1700000000001.tmp', 'p0.1.1700000000000.tmp']);
+  store.removeName(w.up, 'p0.1.1700000000000.tmp');
+  assert.deepEqual(store.leftovers(w.up), ['meta.json.77.1700000000001.tmp']);
+  assert.ok(store.changed(w.up) > 0);
+  assert.equal(store.changed(path.join(w.chat, 'nothing')), 0);
+});
+
+test('the free space of the data disk is read from the account folder (or the nearest folder that is there)', t => {
+  const { dir, store } = setup(t);
+  const free = store.free(dir);
+  assert.ok(Number.isFinite(free) && free > 0, String(free));
+  assert.ok(Number.isFinite(store.free(path.join(dir, 'not', 'there'))));
+});

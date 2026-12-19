@@ -1,0 +1,441 @@
+'use strict';
+// The files a person keeps on the server, per account and per chat (lib/chat-files.js): the seven routes under
+// /files, settle (the files of one chat that are due go, decided from the state of the chat) and the sweep. The
+// disk is the file store in memory (fakes.js fakeStore), the accounts are fake accounts, the clock is a fake one.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const { PassThrough } = require('stream');
+const createChatFiles = require('../../lib/chat-files');
+const { fakeClock, fakeFiles, fakeAccount, fakeRes, call, fakeStore } = require('./fakes');
+
+const MB = 1024 * 1024, DAY = 86400e3, HOUR = 3600e3, K = 65536;
+const FID = 'Fid0000000000000000001', FID2 = 'Fid0000000000000000002', FID3 = 'Fid0000000000000000003';
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+const bytes = (n, seed = 1) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 13 + seed) & 255; return b; };
+const tick = () => new Promise(r => setImmediate(r));
+
+function setup({ limits = {}, free } = {}) {
+  const clock = fakeClock(), files = fakeFiles(), logged = [], deferred = [];
+  const store = fakeStore({ now: clock.now, free: free || (() => Infinity) });
+  const lim = { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 0, graceMs: 7 * DAY, ...limits };
+  const dirs = ['/users/ann', '/users/bob'];
+  const cf = createChatFiles({ store, files, accountAt: dir => fakeAccount(files, dir), dirs: () => dirs, limits: lim, now: clock.now,
+    log: (...a) => logged.push(a.join(' ')), defer: fn => deferred.push(fn) });
+  const ann = fakeAccount(files, '/users/ann'), bob = fakeAccount(files, '/users/bob');
+  const ask = (method, p, opts = {}) => call(cf, method, p, { account: ann, ...opts });
+  // A part as the page sends it; open: the request stays open until the test ends it.
+  const partReq = (body, headers = {}, { open = false } = {}) => {
+    const req = new PassThrough();
+    req.headers = { 'content-type': 'application/octet-stream', 'x-sleutel': '1', 'x-sha256': sha(body), 'content-length': String(body.length), ...headers };
+    if (!open) req.end(body);
+    return req;
+  };
+  const put = (chat, fid, n, body, opts) => ask('PUT', `/files/${chat}/${fid}/${n}`, { req: partReq(body), ...opts });
+  const create = (chat, fid, size, part, opts) => ask('PUT', `/files/${chat}/${fid}`, { body: { size, part }, ...opts });
+  // A whole file: create, every part, done.
+  async function whole(chat, fid, data, part = K, opts = {}) {
+    assert.equal((await create(chat, fid, data.length, part, opts)).status, 201);
+    for (let n = 0; n * part < data.length; n++) assert.equal((await put(chat, fid, n, data.subarray(n * part, (n + 1) * part), opts)).status, 200);
+    const d = await ask('POST', `/files/${chat}/${fid}/done`, opts);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    return d.body;
+  }
+  const runDeferred = () => { while (deferred.length) deferred.shift()(); };
+  return { clock, files, store, cf, ann, bob, ask, partReq, put, create, whole, logged, deferred, runDeferred, lim };
+}
+
+test('with FILES_QUOTA_MB=0 the store is off: there are no routes at all', () => {
+  const { store, files } = setup();
+  const off = createChatFiles({ store, files, accountAt: () => ({ idx: {} }), dirs: () => [], limits: { maxFile: MB, part: MB, quota: 0, minFree: 0, graceMs: 0 }, now: () => 0 });
+  assert.deepEqual(off.routes, []);
+  for (const fn of ['chatDeleted', 'settle', 'sweep']) assert.equal(typeof off[fn], 'function');
+});
+
+test('the seven routes, and only the part takes bytes; a path that fits none is no route', async () => {
+  const { cf, ask } = setup();
+  assert.deepEqual(cf.routes.map(r => [r[0], String(r[1]), r[3] || null]), [
+    ['GET', '/files', null],
+    ['PUT', '/^\\/files\\/([A-Za-z0-9_-]{4,64})\\/([A-Za-z0-9_-]{16,64})$/', null],
+    ['PUT', '/^\\/files\\/([A-Za-z0-9_-]{4,64})\\/([A-Za-z0-9_-]{16,64})\\/(0|[1-9][0-9]{0,3})$/', { bytes: true }],
+    ['POST', '/^\\/files\\/([A-Za-z0-9_-]{4,64})\\/([A-Za-z0-9_-]{16,64})\\/done$/', null],
+    ['GET', '/^\\/files\\/([A-Za-z0-9_-]{4,64})\\/([A-Za-z0-9_-]{16,64})$/', null],
+    ['DELETE', '/^\\/files\\/([A-Za-z0-9_-]{4,64})\\/([A-Za-z0-9_-]{16,64})$/', null],
+    ['DELETE', '/^\\/files\\/([A-Za-z0-9_-]{4,64})$/', null]]);
+  for (const [method, p] of [['GET', '/files/'], ['GET', '/files/abc/' + FID], ['GET', '/files/chat-1/' + FID.slice(0, 15)], ['GET', '/files/chat-1/' + FID + '/x'], ['PUT', '/files/chat-1/' + FID + '/00'],
+    ['PUT', '/files/chat-1/' + FID + '/10000'], ['PUT', '/files/chat-1/' + FID + '/done'], ['POST', '/files/chat-1/' + FID], ['GET', '/files/chat%2D1/' + FID], ['GET', '/files/chat-1/' + FID + '%2E'],
+    ['DELETE', '/files/chat.1'], ['GET', '/files/chat-1'], ['PUT', '/files'], ['DELETE', '/files']])
+    assert.equal((await ask(method, p)).found, false, method + ' ' + p);
+});
+
+test('create: 201 for a new upload, 200 the same when asked again (have, its time refreshed), 409 for another size or part', async t => {
+  const { ask, create, put, store, clock, ann } = setup();
+  const a = await create('chat-1', FID, 3 * K + 5, K, { body: { size: 3 * K + 5, part: K, name: 'kept nowhere' } });
+  assert.equal(a.status, 201); assert.deepEqual(a.body, { chat: 'chat-1', fid: FID, size: 3 * K + 5, part: K, parts: 4, have: [], done: 0 });
+  const t0 = clock.now(), up = store.where(ann.dir, 'chat-1', FID).up;
+  assert.deepEqual(store.readMeta(up), { v: 1, chat: 'chat-1', fid: FID, size: 3 * K + 5, part: K, parts: 4, made: t0, at: t0, done: 0 });
+  await put('chat-1', FID, 2, bytes(K)); await put('chat-1', FID, 0, bytes(K));
+  clock.tick(HOUR);
+  const again = await create('chat-1', FID, 3 * K + 5, K);
+  assert.equal(again.status, 200); assert.deepEqual(again.body, { chat: 'chat-1', fid: FID, size: 3 * K + 5, part: K, parts: 4, have: [0, 2], done: 0 });
+  assert.equal(store.readMeta(up).at, t0 + HOUR); assert.equal(store.readMeta(up).made, t0);
+  assert.deepEqual((await create('chat-1', FID, 3 * K + 6, K)).body, { error: 'exists', size: 3 * K + 5, part: K, done: 0 });
+  assert.equal((await create('chat-1', FID, 3 * K + 5, 2 * K)).status, 409);
+  assert.equal((await create('chat-2', FID, 10, K)).status, 201, 'the same fid in another chat is another file');
+  for (const [b, status, body] of [[{ size: 0, part: K }, 400, { error: 'size' }], [{ size: '5', part: K }, 400, { error: 'size' }], [{ part: K }, 400, { error: 'size' }],
+    [{ size: 256 * MB + 1, part: K * 128 }, 413, { error: 'too large', maxFile: 256 * MB }], [{ size: 10, part: K - 1 }, 400, { error: 'part', min: K, max: 8 * MB }],
+    [{ size: 10, part: 8 * MB + 1 }, 400, { error: 'part', min: K, max: 8 * MB }]]) {
+    const r = await ask('PUT', '/files/chat-3/' + FID, { body: b });
+    assert.equal(r.status, status, JSON.stringify(b)); assert.deepEqual(r.body, body);
+  }
+  assert.equal(store.exists(store.where(ann.dir, 'chat-3', FID).up), false, 'a refused create writes nothing');
+});
+
+test('create after the file is done: 200 with every part and its done; another size: 409 with done', async () => {
+  const { create, whole } = setup();
+  const d = await whole('chat-1', FID, bytes(2 * K + 1));
+  const r = await create('chat-1', FID, 2 * K + 1, K);
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { chat: 'chat-1', fid: FID, size: 2 * K + 1, part: K, parts: 3, have: [0, 1, 2], done: d.done });
+  assert.deepEqual((await create('chat-1', FID, 5, K)).body, { error: 'exists', size: 2 * K + 1, part: K, done: d.done });
+});
+
+test('the quota, the count and the free disk are checked with the create in one step: two creates never pass the quota together', async () => {
+  const s = setup({ limits: { quota: 10 * K, maxFile: 10 * K } });
+  assert.equal((await s.create('chat-1', FID, 6 * K, K)).status, 201);
+  const both = await Promise.all([s.create('chat-1', FID2, 3 * K, K), s.create('chat-2', FID3, 3 * K, K)]);
+  assert.deepEqual(both.map(r => r.status).sort(), [201, 507]);
+  assert.deepEqual(both.find(r => r.status === 507).body, { error: 'quota', used: 9 * K, quota: 10 * K });
+  assert.equal((await s.create('chat-2', FID3, K, K)).status, 201, 'up to the quota exactly');
+  assert.deepEqual((await s.create('chat-2', 'X'.repeat(16), 1, K)).body, { error: 'quota', used: 10 * K, quota: 10 * K });
+  assert.equal((await s.ask('DELETE', '/files/chat-1/' + FID, { body: {} })).status, 200);
+  assert.equal((await s.create('chat-2', 'X'.repeat(16), 1, K)).status, 201, 'a removed file gives its room back');
+
+  const disk = setup({ limits: { minFree: 100 * K }, free: () => 105 * K });
+  assert.equal((await disk.create('chat-1', FID, 5 * K, K)).status, 201);
+  assert.deepEqual((await disk.create('chat-1', FID2, 5 * K + 1, K)).body, { error: 'disk' });
+});
+
+test('the count: 10000 files and uploads of an account at most', async () => {
+  const s = setup();
+  for (let i = 0; i < 10000; i++) s.store.makeUpload(`/users/ann/files/chat-${String(i % 50).padStart(4, '0')}/${'f'.repeat(10)}${String(i).padStart(6, '0')}.up`, { v: 1, size: 1, part: K, parts: 1, made: 1, at: 1, done: 0 });
+  assert.deepEqual((await s.create('chat-1', FID, 1, K)).body, { error: 'count', max: 10000 });
+  assert.equal((await s.create('chat-1', FID, 1, K, { account: s.bob })).status, 201, 'another account counts its own');
+});
+
+test('a part: 200 with what is left; refused parts are read to their end first and leave nothing', async () => {
+  const s = setup(), { ask, create, put, partReq, store, ann } = s, up = store.where(ann.dir, 'chat-1', FID).up;
+  assert.deepEqual((await put('chat-1', FID, 0, bytes(K))).body, { error: 'Not found' });
+  await create('chat-1', FID, 2 * K + 7, K);
+  assert.deepEqual((await put('chat-1', FID, 1, bytes(K))).body, { n: 1, left: 2 });
+  const refused = async (n, req, status, body) => {
+    const r = await ask('PUT', `/files/chat-1/${FID}/${n}`, { req });
+    assert.equal(r.status, status, JSON.stringify(r.body)); assert.deepEqual(r.body, body);
+    assert.equal(req.readableEnded, true, 'the body was read to its end');
+  };
+  await refused(3, partReq(bytes(7)), 400, { error: 'part' });
+  await refused(0, partReq(bytes(K), { 'x-sha256': undefined }), 400, { error: 'sha' });
+  await refused(0, partReq(bytes(K), { 'x-sha256': 'AB'.repeat(32) }), 400, { error: 'sha' });
+  await refused(0, partReq(bytes(K), { 'x-sha256': sha(bytes(K, 2)) }), 400, { error: 'sha' });
+  await refused(0, partReq(bytes(K), { 'content-length': String(K + 1) }), 400, { error: 'length', want: K });
+  await refused(2, partReq(bytes(8)), 400, { error: 'length', want: 7 });
+  await refused(2, partReq(bytes(6), { 'content-length': undefined, 'x-sha256': sha(bytes(7)) }), 400, { error: 'length', want: 7 });
+  await refused(2, partReq(bytes(9), { 'content-length': undefined, 'x-sha256': sha(bytes(7)) }), 400, { error: 'length', want: 7 });
+  store.full = true;
+  await refused(2, partReq(bytes(7)), 507, { error: 'disk' });
+  store.full = false;
+  assert.deepEqual(store.present(up), [1]);
+  assert.deepEqual((await put('chat-1', FID, 2, bytes(7))).body, { n: 2, left: 1 }, 'chunked, the last part');
+  await put('chat-1', FID, 0, bytes(K));
+  assert.equal((await ask('POST', `/files/chat-1/${FID}/done`)).status, 200);
+  await refused(0, partReq(bytes(K)), 409, { error: 'done' });
+});
+
+test('a part with too little free disk: 507 before a byte is written', async () => {
+  const s = setup({ limits: { minFree: 10 * K }, free: () => 10 * K + 100 });
+  await s.create('chat-1', FID, 100, K);
+  assert.equal((await s.put('chat-1', FID, 0, bytes(100))).status, 200, 'exactly enough');
+  const t = setup({ limits: { minFree: 10 * K }, free: () => 10 * K + 99 });
+  t.store.makeUpload(t.store.where('/users/ann', 'chat-1', FID).up, { v: 1, chat: 'chat-1', fid: FID, size: 100, part: K, parts: 1, made: 1, at: 1, done: 0 });
+  assert.deepEqual((await t.put('chat-1', FID, 0, bytes(100))).body, { error: 'disk' });
+});
+
+test('an upload removed while a part comes in: 409 gone, and it is not made again', async () => {
+  const { ask, create, partReq, store, ann } = setup(), up = store.where(ann.dir, 'chat-1', FID).up, body = bytes(K);
+  await create('chat-1', FID, 2 * K, K);
+  const req = partReq(body, {}, { open: true }), going = ask('PUT', `/files/chat-1/${FID}/0`, { req });
+  req.write(body.subarray(0, 100)); await tick();
+  store.remove(up);                                  // removed by hand, or with the account
+  req.end(body.subarray(100));
+  assert.deepEqual((await going).body, { error: 'gone' });
+  assert.equal(store.exists(up), false);
+});
+
+test('a caller that leaves in the middle of a part gets no answer, and nothing of the part counts', async () => {
+  const { ask, create, partReq, store, ann } = setup(), up = store.where(ann.dir, 'chat-1', FID).up, body = bytes(K);
+  await create('chat-1', FID, 2 * K, K);
+  const req = partReq(body, {}, { open: true }), going = ask('PUT', `/files/chat-1/${FID}/0`, { req });
+  req.write(body.subarray(0, 100)); await tick();
+  req.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
+  const r = await going;
+  assert.equal(r.status, undefined); assert.deepEqual(store.present(up), []);
+  assert.equal((await ask('PUT', `/files/chat-1/${FID}/0`, { req: partReq(body) })).status, 200, 'and the part is not busy any more');
+});
+
+test('busy: the same part twice at once is 409; a fifth part of an account at once is 429; another account is not held up', async () => {
+  const { ask, create, partReq } = setup();
+  await create('chat-1', FID, 8 * K, K);
+  const open = [0, 1, 2, 3].map(n => { const req = partReq(bytes(K, n), {}, { open: true }); return { req, going: ask('PUT', `/files/chat-1/${FID}/${n}`, { req }) }; });
+  await tick();
+  const same = await ask('PUT', `/files/chat-1/${FID}/0`, { req: partReq(bytes(K, 0)) });
+  assert.equal(same.status, 409); assert.deepEqual(same.body, { error: 'busy' });
+  const fifth = await ask('PUT', `/files/chat-1/${FID}/4`, { req: partReq(bytes(K, 4)) });
+  assert.equal(fifth.status, 429); assert.deepEqual(fifth.body, { error: 'many', parallel: 4 });
+  assert.deepEqual((await ask('POST', `/files/chat-1/${FID}/done`)).body, { error: 'busy' }, 'a done waits for the parts that come in');
+  assert.deepEqual((await ask('DELETE', `/files/chat-1/${FID}`, { body: {} })).body, { error: 'busy' });
+  assert.deepEqual((await ask('DELETE', '/files/chat-1', { body: {} })).body, { removed: 0, busy: 1 });
+  for (const o of open) o.req.end(bytes(K, open.indexOf(o)));
+  for (const o of open) assert.equal((await o.going).status, 200);
+  assert.equal((await ask('PUT', `/files/chat-1/${FID}/4`, { req: partReq(bytes(K, 4)) })).status, 200, 'free again');
+});
+
+test('the parts at once are counted per account', async () => {
+  const s = setup();
+  await s.create('chat-1', FID, 8 * K, K);
+  await s.create('chat-1', FID, 8 * K, K, { account: s.bob });
+  const open = [0, 1, 2, 3].map(n => { const req = s.partReq(bytes(K), {}, { open: true }); return { req, going: s.ask('PUT', `/files/chat-1/${FID}/${n}`, { req }) }; });
+  await tick();
+  assert.equal((await s.ask('PUT', `/files/chat-1/${FID}/0`, { account: s.bob, req: s.partReq(bytes(K)) })).status, 200);
+  for (const o of open) o.req.end(bytes(K));
+  await Promise.all(open.map(o => o.going));
+});
+
+test('done: 409 with the parts that are missing, 200 once all are there, 200 the same again; 404 for nothing', async () => {
+  const { ask, create, put, store, ann, clock } = setup(), w = store.where(ann.dir, 'chat-1', FID);
+  assert.deepEqual((await ask('POST', `/files/chat-1/${FID}/done`)).body, { error: 'Not found' });
+  await create('chat-1', FID, 300 * K + 1, K);
+  await put('chat-1', FID, 5, bytes(K));
+  const missing = await ask('POST', `/files/chat-1/${FID}/done`);
+  assert.equal(missing.status, 409);
+  assert.equal(missing.body.error, 'parts'); assert.equal(missing.body.left, 300); assert.equal(missing.body.missing.length, 100);
+  assert.deepEqual(missing.body.missing.slice(0, 7), [0, 1, 2, 3, 4, 6, 7]);
+  for (let n = 0; n < 301; n++) if (n !== 5) await put('chat-1', FID, n, n === 300 ? bytes(1) : bytes(K));
+  clock.tick(1000);
+  const d = await ask('POST', `/files/chat-1/${FID}/done`);
+  assert.deepEqual(d.body, { chat: 'chat-1', fid: FID, size: 300 * K + 1, part: K, parts: 301, done: clock.now() });
+  assert.equal(store.exists(w.up), false); assert.equal(store.readMeta(w.file).done, clock.now()); assert.equal(store.readMeta(w.file).at, clock.now());
+  clock.tick(1000);
+  assert.deepEqual((await ask('POST', `/files/chat-1/${FID}/done`)).body, d.body, 'asked again after a lost answer');
+});
+
+test('done of an upload whose meta says done already (a crash before the rename) finishes it', async () => {
+  const { ask, create, put, store, ann } = setup(), w = store.where(ann.dir, 'chat-1', FID);
+  await create('chat-1', FID, 10, K); await put('chat-1', FID, 0, bytes(10));
+  store.writeMeta(w.up, { ...store.readMeta(w.up), done: 12345, at: 12345 });
+  assert.deepEqual((await ask('POST', `/files/chat-1/${FID}/done`)).body, { chat: 'chat-1', fid: FID, size: 10, part: K, parts: 1, done: 12345 });
+  assert.equal(store.exists(w.up), false); assert.equal(store.exists(w.file), true);
+});
+
+test('download: the whole file or one range, with the headers that keep it a download; 416 past the end; 404; 409 while it comes in', async () => {
+  const { ask, create, put, whole, store } = setup(), data = bytes(3 * K + 9, 4);
+  await create('chat-1', FID2, 2 * K, K); await put('chat-1', FID2, 1, bytes(K));
+  assert.deepEqual((await ask('GET', `/files/chat-1/${FID2}`)).body, { error: 'uploading', left: 1 });
+  assert.deepEqual((await ask('GET', `/files/chat-1/${FID}`)).body, { error: 'Not found' });
+  await whole('chat-1', FID, data);
+  const get = async range => { const res = fakeRes(); await ask('GET', `/files/chat-1/${FID}`, { res, req: { headers: range === undefined ? {} : { range } } }); return res; };
+  const all = await get();
+  assert.equal(all.status, 200);
+  assert.deepEqual(all.headers, { 'content-type': 'application/octet-stream', 'content-length': String(data.length), 'accept-ranges': 'bytes', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'content-disposition': 'attachment', 'content-security-policy': "default-src 'none'; sandbox" });
+  assert.equal(all.text, data.toString('latin1'));
+  const part = await get(`bytes=${K - 3}-${K + 2}`);
+  assert.equal(part.status, 206); assert.equal(part.headers['content-range'], `bytes ${K - 3}-${K + 2}/${data.length}`); assert.equal(part.headers['content-length'], '6');
+  assert.equal(part.text, data.subarray(K - 3, K + 3).toString('latin1'));
+  assert.equal((await get('bytes=-4')).text, data.subarray(-4).toString('latin1'));
+  for (const past of [`bytes=${data.length}-`, 'bytes=-0']) {
+    const r = await get(past);
+    assert.equal(r.status, 416, past); assert.equal(r.headers['content-range'], `bytes */${data.length}`); assert.deepEqual(JSON.parse(r.text), { error: 'range', size: data.length });
+  }
+  for (const many of ['bytes=0-1,4-5', 'lines=1-2']) { const r = await get(many); assert.equal(r.status, 200, many); assert.equal(r.text.length, data.length); }
+  assert.deepEqual(store.streams.at(-1), { folder: '/users/ann/files/chat-1/' + FID, start: 0, end: data.length - 1 });
+});
+
+test('delete one file: removed true or false; delete a chat: every file and upload of it goes, the busy ones stay', async () => {
+  const { ask, create, whole, partReq, store, ann } = setup();
+  await whole('chat-1', FID, bytes(10)); await create('chat-1', FID2, 2 * K, K); await create('chat-1', FID3, 2 * K, K); await whole('chat-2', FID, bytes(10));
+  assert.deepEqual((await ask('DELETE', `/files/chat-1/${FID}`, { body: {} })).body, { removed: true });
+  assert.deepEqual((await ask('DELETE', `/files/chat-1/${FID}`, { body: {} })).body, { removed: false });
+  const req = partReq(bytes(K), {}, { open: true }), going = ask('PUT', `/files/chat-1/${FID3}/0`, { req });
+  await tick();
+  assert.deepEqual((await ask('DELETE', '/files/chat-1', { body: {} })).body, { removed: 1, busy: 1 });
+  req.end(bytes(K)); await going;
+  assert.deepEqual((await ask('DELETE', '/files/chat-1', { body: {} })).body, { removed: 1, busy: 0 });
+  assert.deepEqual(store.chats(ann.dir), ['chat-2'], 'the other chat keeps its file');
+  assert.deepEqual((await ask('DELETE', '/files/chat-9', { body: {} })).body, { removed: 0, busy: 0 });
+});
+
+test('GET /files: the limits, what the account uses, and every file with the state of its chat and when it goes', async () => {
+  const { ask, create, put, whole, files, bob, clock } = setup();
+  files.writeJson('/users/ann/index.json', { chats: { 'chat-live': 5 }, deleted: { 'chat-gone': clock.now() + 10 } });
+  const t0 = clock.now();
+  await whole('chat-live', FID2, bytes(10));
+  clock.tick(1000);
+  await whole('chat-live', FID, bytes(20));
+  await create('chat-gone', FID, 3 * K, K); await put('chat-gone', FID, 1, bytes(K));
+  await whole('chat-new', FID, bytes(5));
+  const r = await ask('GET', '/files');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.limits, { maxFile: 256 * MB, partMin: K, partMax: 8 * MB, quota: 2048 * MB, graceDays: 7, waitDays: 7, uploadHours: 24, parallel: 4 });
+  assert.equal(r.body.used, 10 + 20 + 3 * K + 5); assert.equal(r.body.count, 4);
+  const t1 = t0 + 1000;
+  assert.deepEqual(r.body.files, [
+    { chat: 'chat-gone', fid: FID, size: 3 * K, part: K, parts: 3, made: t1, at: t1, done: 0, have: 1, state: 'deleted', due: t1 + 24 * HOUR },
+    { chat: 'chat-live', fid: FID2, size: 10, part: K, parts: 1, made: t0, at: t0, done: t0, state: 'live', due: null },
+    { chat: 'chat-live', fid: FID, size: 20, part: K, parts: 1, made: t1, at: t1, done: t1, state: 'live', due: null },
+    { chat: 'chat-new', fid: FID, size: 5, part: K, parts: 1, made: t1, at: t1, done: t1, state: 'waiting', due: t1 + 7 * DAY }]);
+  const one = await ask('GET', '/files', { query: 'chat=chat-live' });
+  assert.deepEqual(one.body.files.map(f => f.fid), [FID2, FID]); assert.equal(one.body.used, r.body.used, 'used and count are of the whole account'); assert.equal(one.body.count, 4);
+  assert.deepEqual((await ask('GET', '/files', { query: 'chat=a.b' })).body, { error: 'chat' });
+  assert.deepEqual((await ask('GET', '/files', { query: 'chat=' })).body, { error: 'chat' });
+  assert.deepEqual((await ask('GET', '/files', { account: bob })).body, { limits: r.body.limits, used: 0, count: 0, files: [] });
+});
+
+test('two accounts never see each other\'s files, and a file is reachable only through its own chat id', async () => {
+  const { ask, whole, bob, store } = setup();
+  await whole('chat-1', FID, bytes(10));
+  assert.deepEqual((await ask('GET', '/files', { account: bob })).body.files, []);
+  assert.deepEqual((await ask('GET', `/files/chat-1/${FID}`, { account: bob, req: { headers: {} } })).body, { error: 'Not found' });
+  assert.deepEqual((await ask('DELETE', `/files/chat-1/${FID}`, { account: bob, body: {} })).body, { removed: false });
+  assert.deepEqual((await ask('DELETE', '/files/chat-1', { account: bob, body: {} })).body, { removed: 0, busy: 0 });
+  assert.deepEqual((await ask('POST', `/files/chat-1/${FID}/done`, { account: bob })).body, { error: 'Not found' });
+  assert.deepEqual((await ask('GET', `/files/chat-2/${FID}`, { req: { headers: {} } })).body, { error: 'Not found' });
+  assert.equal(store.exists(`/users/ann/files/chat-1/${FID}`), true);
+  assert.deepEqual(store.chats('/users/bob'), []);
+});
+
+test('the state of a chat: live, trash, proposal, deleted at d, waiting', async () => {
+  const { ask, whole, files } = setup();
+  files.writeJson('/users/ann/index.json', { chats: { 'chat-listed': 5 }, deleted: { 'chat-dead': 7, 'chat-trashed': 8, 'chat-both': 9 } });
+  files.writeJson('/users/ann/chats/chat-file.json', { rev: 3, data: {} });
+  files.writeJson('/users/ann/chats/chat-both.json', { rev: 10, data: {} });
+  files.writeJson('/users/ann/trash/chat-trashed@4.json', { at: 1, by: '', rec: { rev: 4, data: {} } });
+  files.writeJson('/users/ann/trash/chat-tmp@4.json.1.2.tmp', {});
+  files.writeJson('/users/ann/legacy/0001-old.json', { pid: '0001-old', kind: 'chat', id: 'chat-proposed', by: 'p0:x', at: 1, k: '', sha: 's', size: 2, data: {} });
+  files.writeJson('/users/ann/legacy/0002-old.json', { pid: '0002-old', kind: 'del', id: 'chat-del-proposed', by: 'p0:x', at: 1, k: '', sha: 'chat-del-proposed', size: 0 });
+  for (const chat of ['chat-listed', 'chat-file', 'chat-both', 'chat-trashed', 'chat-proposed', 'chat-dead', 'chat-tmp', 'chat-del-proposed', 'chat-new']) await whole(chat, FID, bytes(3));
+  const states = Object.fromEntries((await ask('GET', '/files')).body.files.map(f => [f.chat, f.state]));
+  assert.deepEqual(states, { 'chat-both': 'live', 'chat-dead': 'deleted', 'chat-del-proposed': 'waiting', 'chat-file': 'live', 'chat-listed': 'live', 'chat-new': 'waiting',
+    'chat-proposed': 'proposal', 'chat-tmp': 'waiting', 'chat-trashed': 'trash' });
+});
+
+test('chatDeleted settles the chat after the request (deferred), and never throws', async () => {
+  const s = setup({ limits: { graceMs: 0 } });
+  await s.whole('chat-1', FID, bytes(3));
+  s.files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-1': s.clock.now() } });
+  s.cf.chatDeleted(s.ann, 'chat-1');
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}`), true, 'not inside the request: the index is saved after it');
+  assert.equal(s.deferred.length, 1);
+  s.runDeferred();
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}`), false);
+  assert.ok(s.logged.some(l => l.includes('/users/ann') === false && l.includes('ann') && l.includes('chat-1')), s.logged.join('\n'));
+  assert.ok(!s.logged.some(l => l.includes('@')), 'no e-mail address in the log');
+  const broken = createChatFiles({ store: { ...s.store, list: () => { throw new Error('disk on fire'); } }, files: s.files, accountAt: () => ({ idx: {} }), dirs: () => [], limits: s.lim, now: s.clock.now, log: (...a) => s.logged.push(a.join(' ')), defer: fn => fn() });
+  assert.doesNotThrow(() => broken.chatDeleted(s.ann, 'chat-1'));
+  assert.ok(s.logged.some(l => l.includes('disk on fire')));
+  const noDefer = createChatFiles({ store: s.store, files: s.files, accountAt: () => ({ idx: {} }), dirs: () => [], limits: s.lim, now: s.clock.now, log: () => {}, defer: () => { throw new Error('no'); } });
+  assert.doesNotThrow(() => noDefer.chatDeleted(s.ann, 'chat-1'));
+});
+
+test('settle keeps the files of live, trash, proposal and waiting chats, and removes those of a deleted chat when its grace is over', async () => {
+  const s = setup(), { files, clock, cf, store, whole } = s;
+  const d = clock.now() + 50;
+  files.writeJson('/users/ann/index.json', { chats: { 'chat-live': 1 }, deleted: { 'chat-dead': d, 'chat-trashed': d, 'chat-proposed': d } });
+  files.writeJson('/users/ann/trash/chat-trashed@1.json', { at: 1, by: '', rec: { rev: 1, data: {} } });
+  files.writeJson('/users/ann/legacy/0001-old.json', { pid: '0001-old', kind: 'chat', id: 'chat-proposed', by: 'p0:x', at: 1, k: '', sha: 's', size: 2, data: {} });
+  for (const chat of ['chat-live', 'chat-dead', 'chat-trashed', 'chat-proposed', 'chat-new']) await whole(chat, FID, bytes(3));
+  clock.tick(30 * DAY);
+  for (const chat of ['chat-live', 'chat-dead', 'chat-trashed', 'chat-proposed', 'chat-new']) cf.settle('/users/ann', chat);
+  assert.deepEqual(store.chats('/users/ann').sort(), ['chat-live', 'chat-proposed', 'chat-trashed']);
+  const t = setup();
+  await t.whole('chat-dead', FID, bytes(3));
+  const d2 = t.clock.now() + 1;
+  t.files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-dead': d2 } });
+  t.clock.set(d2 + 7 * DAY - 1); t.cf.settle('/users/ann', 'chat-dead');
+  assert.equal(t.store.exists(`/users/ann/files/chat-dead/${FID}`), true, 'one ms before the grace is over');
+  t.clock.set(d2 + 7 * DAY); t.cf.settle('/users/ann', 'chat-dead');
+  assert.equal(t.store.exists(`/users/ann/files/chat-dead/${FID}`), false);
+});
+
+test('settle never removes a file that is busy', async () => {
+  const s = setup({ limits: { graceMs: 0 } });
+  await s.create('chat-1', FID, 2 * K, K);
+  s.files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-1': s.clock.now() } });
+  const req = s.partReq(bytes(K), {}, { open: true }), going = s.ask('PUT', `/files/chat-1/${FID}/0`, { req });
+  await tick();
+  s.cf.settle('/users/ann', 'chat-1');
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}.up`), true);
+  req.end(bytes(K)); await going;
+  s.cf.settle('/users/ann', 'chat-1');
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}.up`), false);
+});
+
+test('the sweep: due files, stale uploads, leftovers, finished uploads; busy files and unknown names stay (logged once)', async () => {
+  const s = setup(), { store, clock, cf, files, create, put, whole, ask, partReq, logged } = s;
+  await whole('chat-live', FID, bytes(3));
+  files.writeJson('/users/ann/index.json', { chats: { 'chat-live': 1 }, deleted: {} });
+  await create('chat-stale', FID, 2 * K, K); await put('chat-stale', FID, 0, bytes(K));
+  await create('chat-busy', FID, 2 * K, K);
+  await create('chat-crash', FID, 10, K); await put('chat-crash', FID, 0, bytes(10));
+  const crash = store.where('/users/ann', 'chat-crash', FID);
+  store.writeMeta(crash.up, { ...store.readMeta(crash.up), done: clock.now() });
+  await whole('chat-new', FID, bytes(3));
+  await create('chat-left', FID, 2 * K, K);
+  const left = store.where('/users/ann', 'chat-left', FID).up;
+  store.folders.get(left).names.add('p1.1.1700000000000.tmp');
+  store.folders.set('/users/ann/files/not.an.id/x', { meta: null, parts: new Map(), names: new Set(), changed: 0 });
+  store.folders.set('/users/ann/files/chat-live/notes.txt', { meta: null, parts: new Map(), names: new Set(), changed: 0 });
+  store.folders.set('/users/bob/files/chat-b/' + FID + '.up', { meta: null, parts: new Map(), names: new Set(), changed: clock.now() });
+  const req = partReq(bytes(K), {}, { open: true }), going = ask('PUT', `/files/chat-busy/${FID}/0`, { req });
+  await tick();
+  clock.tick(25 * HOUR);
+  await cf.sweep();
+  const has = p => store.exists('/users/ann/files/' + p);
+  assert.equal(has('chat-live/' + FID), true, 'a live chat keeps its file');
+  assert.equal(has('chat-stale/' + FID + '.up'), false, 'an upload unfinished for 24 h goes');
+  assert.equal(has('chat-busy/' + FID + '.up'), true, 'a busy one stays');
+  assert.equal(has('chat-crash/' + FID), true, 'an upload whose meta says done is finished'); assert.equal(has('chat-crash/' + FID + '.up'), false);
+  assert.equal(has('chat-new/' + FID), true, 'a chat being made keeps its files for 7 days');
+  assert.equal(has('chat-left/' + FID + '.up'), false, 'a stale upload goes, leftovers and all');
+  assert.equal(store.exists('/users/ann/files/not.an.id/x'), true); assert.equal(has('chat-live/notes.txt'), true);
+  assert.equal(store.exists('/users/bob/files/chat-b/' + FID + '.up'), false, 'an upload folder without meta goes 24 h after it was changed');
+  const told = logged.filter(l => l.includes('not.an.id')).length;
+  assert.equal(told, 1);
+  clock.tick(6 * DAY);
+  await cf.sweep();
+  assert.equal(logged.filter(l => l.includes('not.an.id')).length, 1, 'logged once');
+  assert.equal(has('chat-new/' + FID), false, 'after 7 days a chat that never came loses its files');
+  assert.equal(has('chat-crash/' + FID), false);
+  assert.equal(has('chat-live/' + FID), true);
+  req.end(bytes(K)); await going;
+  assert.ok(!logged.some(l => l.includes('@')));
+});
+
+test('the sweep removes the leftovers of an upload that is not busy and keeps the upload', async () => {
+  const s = setup();
+  await s.create('chat-1', FID, 2 * K, K);
+  const up = s.store.where('/users/ann', 'chat-1', FID).up;
+  s.store.folders.get(up).names.add('p1.1.1700000000000.tmp').add('meta.json.1.1700000000001.tmp');
+  await s.cf.sweep();
+  assert.deepEqual(s.store.leftovers(up), []);
+  assert.equal(s.store.exists(up), true);
+});
+
+test('the sweep goes on after an account that fails, and yields between accounts', async () => {
+  const s = setup(), seen = [];
+  const store = { ...s.store, chats: dir => { seen.push(dir); if (dir === '/users/ann') throw new Error('unreadable'); return []; } };
+  const cf = createChatFiles({ store, files: s.files, accountAt: dir => fakeAccount(s.files, dir), dirs: () => ['/users/ann', '/users/bob'], limits: s.lim, now: s.clock.now, log: (...a) => s.logged.push(a.join(' ')) });
+  const going = cf.sweep();
+  assert.deepEqual(seen, ['/users/ann'], 'one account per turn');
+  await going;
+  assert.deepEqual(seen, ['/users/ann', '/users/bob']);
+  assert.ok(s.logged.some(l => l.includes('unreadable')));
+});

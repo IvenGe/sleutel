@@ -29,7 +29,8 @@ const NET = (MAJOR === 22 && MINOR >= 21) || (MAJOR === 24 && MINOR >= 5) || MAJ
 const FAR = 4102444800;      // 1 January 2100, as the end of a token for the API whose clock the tests set
 // The settings a test does not give are blank, whatever the shell that runs the tests has. No scheduler: a test
 // that wants it switches it on. UTC, because the public page of a shared chat prints a date.
-const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '' };
+const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '',
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits until fn gives something. It is asked again every few milliseconds, so nothing waits longer than it has to.
@@ -278,10 +279,13 @@ async function refused(token, detail) {
   const r = await me(access, token);
   assert.equal(r.status, 401, r.text); assert.deepEqual(r.json, { error: 'Not signed in through Cloudflare Access', detail });
 }
-// Every route the page uses, and one that does not exist.
+// Every route the page uses, and one that does not exist. The file store (lib/chat-files.js): a file of a chat is
+// /files/<chat>/<fid>, and its parts are numbered.
+const FILE = '/files/chat-0001/' + 'F'.repeat(22);
 const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['GET', '/kb'], ['GET', '/kb/doc-0001'], ['PUT', '/kb/doc-0001'], ['DELETE', '/kb/doc-0001'],
   ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
-  ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'], ['GET', '/nothing'], ['POST', '/nothing']];
+  ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'],
+  ['GET', '/files'], ['PUT', FILE], ['PUT', FILE + '/0'], ['POST', FILE + '/done'], ['GET', FILE], ['DELETE', FILE], ['DELETE', '/files/chat-0001'], ['GET', '/nothing'], ['POST', '/nothing']];
 
 test('with DEV_EMAIL set, every request is that person, token or not', async () => {
   assert.deepEqual(await ok(me(dev)), { email: 'dev@example.com' });      // set as Dev@Example.com: addresses are kept in lower case
@@ -535,7 +539,7 @@ test('a body over MAX_BODY_MB gets an answer that says so, also when it comes in
 test('a body that is JSON but no object is refused with a 400', async () => {
   const p = who(), n = runner.asked.length;
   for (const [method, route] of [['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['PUT', '/kb/doc-0001'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch'], ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'],
-    ['POST', '/sandbox/stop'], ['POST', '/sandbox/status']]) {
+    ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'], ['PUT', FILE], ['POST', FILE + '/done'], ['DELETE', FILE], ['DELETE', '/files/chat-0001']]) {
     for (const body of ['null', '[]', '[{"data":1}]', '"text"', '12', 'true']) {
       const r = await call(main, method, '/api' + route, body, { token: p.token });
       assert.equal(r.status, 400, `${method} ${route} with ${body} answers ${r.status} ${r.text}`); assert.deepEqual(r.json, { error: 'The body has to be a JSON object.' });

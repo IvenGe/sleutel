@@ -138,6 +138,36 @@ Run one API process per data folder. `install.sh` does this; never start a secon
 on the same `DATA_DIR`: a save reads a person's list of chats and writes it back in one step, and a second process
 in between would lose what the other one wrote.
 
+### Files on the server
+
+The API can keep large attachments for a chat, so that they need not live in the browser's storage (no page uses
+this yet; until one does, nothing is written). What it keeps: per account and per chat, the bytes of each file in
+parts, under `users/<hash>/files/<chat>/<file id>/` in the data folder, and nothing anywhere else. The page encrypts
+every file with a key of its own that lives only in the chat, so the server holds no file name, no type and no key.
+The routes are `GET /api/files` (what is kept, the limits, and when each file goes), `PUT /api/files/:chat/:fid`
+(start or resume an upload), `PUT /api/files/:chat/:fid/:n` (one part, `application/octet-stream` with `x-sleutel: 1`
+and `x-sha256`), `POST /api/files/:chat/:fid/done`, `GET /api/files/:chat/:fid` (a download, with `Range`), and
+`DELETE /api/files/:chat/:fid` and `DELETE /api/files/:chat`.
+
+- `FILES_QUOTA_MB`: what one account may keep, default 2048. `0` turns the store off: there is no `/api/files`
+  route, and the page keeps files as it does without a server.
+- `FILES_MAX_MB`: the largest file, default 256, never more than the quota.
+- `FILES_PART_MB`: the largest part, 1 to 64, default 8. Every part is a request of its own, far under nginx's
+  100 MB, so a file larger than one request goes up in parts.
+- `FILES_MIN_FREE_MB`: the free space the data disk keeps, default 2048; a file or a part that would go below it is
+  refused (507). On a small disk, such as a test machine, set it to `0`.
+- `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
+
+When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
+waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. The files of a chat
+the server does not know yet (one still being made), and files sent after their chat was deleted, go 7 days after
+they were last sent; an upload that was never finished goes after 24 hours. The API looks right after it deletes a
+chat, when it starts, and every hour.
+
+The backups of `install.sh` copy the whole data volume, these files too, so every backup grows by what they take.
+To remove every stored file by hand, stop the API and run `rm -r users/*/files` in the data folder. An older API
+never reads `files/` and leaves it as it is.
+
 ## The sandbox computer
 
 With "Computer" turned on in a chat, the model gets a `run_command` tool. Its commands run on the VPS in a

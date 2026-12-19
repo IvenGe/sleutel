@@ -1,9 +1,10 @@
 'use strict';
 // Stand-ins that the unit tests share: a clock that only moves when it is told to, records kept in memory
 // instead of on disk, an account made of those, a change of an account (accounts.change) on those records, an
-// answer that only remembers what was written to it, and a way to call one route of a part and see what it
-// answered. Nothing here touches the disk, the network or the time.
+// answer that only remembers what was written to it, a way to call one route of a part and see what it answered,
+// and the file store of lib/file-store.js in memory. Nothing here touches the disk, the network or the time.
 const { EventEmitter } = require('events');
+const crypto = require('crypto');
 const { createRouter } = require('../../lib/http');
 const { headOfText, revOfText } = require('../../lib/files');
 const { createChange } = require('../../lib/accounts');
@@ -83,17 +84,68 @@ function fakeRes() {
 
 // Calls one route of a part the way lib/app.js does. Gives { status, body } of the JSON answer (both undefined
 // when the route answered in another way), bodyReads (how often the route asked for the body) and res.
-// Options: email, account, body (what the request carries; an Error to make reading it fail), query, res.
-async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes() } = {}) {
+// Options: email, account, body (what the request carries; an Error to make reading it fail), query, res, req (the
+// request as a stream, for the routes that read their bytes themselves).
+async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes(), req } = {}) {
   const router = createRouter();
   for (const route of part.routes) router.add(...route);
   const route = router.find(method, path);
   if (!route) return { found: false };
   const out = { found: true, bodyReads: 0, res };
-  await route.handler({ email, account, query: new URLSearchParams(query), match: route.match, res,
+  await route.handler({ email, account, query: new URLSearchParams(query), match: route.match,
     body: async () => { out.bodyReads++; if (body instanceof Error) throw body; return body === undefined ? {} : body; },
-    reply: (status, b) => { out.status = status; out.body = b; } });
+    reply: (status, b) => { out.status = status; out.body = b; }, res, req });
   return out;
 }
 
-module.exports = { fakeClock, fakeFiles, fakeChange, fakeAccount, fakeRes, call };
+// The file store of lib/file-store.js in memory, with the same members. A folder is a path that holds {meta, parts:
+// Map(n -> Buffer), names: Set of other names in it (leftovers), changed: when it was changed}; a chat folder is there
+// while a folder is in it. A part is read from its request chunk by chunk, to its end, as the real one reads it, and
+// counts only when it came whole with its sha; folders are made by makeUpload only. Set store.full to make a part
+// meet a full disk. store.streams: what was read out ({folder, start, end}); the bytes go to res.end as latin1.
+function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
+  const folders = new Map(), streams = [];
+  const kids = dir => [...new Set([...folders.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))].sort();
+  const enoent = f => Object.assign(new Error('ENOENT: no such file or directory, ' + f), { code: 'ENOENT' });
+  const wantOf = (m, n) => (n < m.parts - 1 ? m.part : m.size - m.part * (m.parts - 1));
+  const store = {
+    folders, streams, full: false,
+    where: (dir, chat, fid) => ({ chat: `${dir}/files/${chat}`, up: fid === undefined ? undefined : `${dir}/files/${chat}/${fid}.up`, file: fid === undefined ? undefined : `${dir}/files/${chat}/${fid}` }),
+    chats: dir => kids(dir + '/files'),
+    list: chat => kids(chat),
+    exists: f => folders.has(f),
+    readMeta: f => (folders.has(f) && folders.get(f).meta ? { ...folders.get(f).meta } : null),
+    writeMeta: (f, meta) => { if (!folders.has(f)) throw enoent(f); Object.assign(folders.get(f), { meta: { ...meta }, changed: now() }); },
+    makeUpload: (f, meta) => { if (!folders.has(f)) folders.set(f, { meta: null, parts: new Map(), names: new Set(), changed: now() }); store.writeMeta(f, meta); },
+    present: f => (folders.has(f) ? [...folders.get(f).parts.keys()].sort((a, b) => a - b) : []),
+    missing: (f, m) => { const out = []; for (let n = 0; n < m.parts; n++) { const p = folders.has(f) && folders.get(f).parts.get(n); if (!p || p.length !== wantOf(m, n)) out.push(n); } return out; },
+    async writePart(f, n, req, { want, sha }) {
+      const hash = crypto.createHash('sha256'), got = [];
+      let size = 0;
+      try { for await (const c of req) { size += c.length; if (size <= want) { hash.update(c); got.push(c); } } } catch { return 'aborted'; }
+      if (size !== want) return 'length';
+      if (hash.digest('hex') !== sha) return 'sha';
+      if (store.full) return 'disk';
+      if (!folders.has(f)) return 'gone';
+      const node = folders.get(f);
+      node.parts.set(n, Buffer.concat(got)); node.changed = now();
+      if (node.meta) node.meta = { ...node.meta, at: now() };
+      return 'ok';
+    },
+    finish: (from, to, meta) => { const node = folders.get(from); if (!node) throw enoent(from); folders.delete(from); folders.set(to, { ...node, meta: { ...meta } }); },
+    async stream(f, meta, start, end, res) {
+      streams.push({ folder: f, start, end });
+      res.end(Buffer.concat(store.present(f).map(n => folders.get(f).parts.get(n))).subarray(start, end + 1).toString('latin1'));
+      return 'done';
+    },
+    remove: f => folders.delete(f),
+    tidy: () => {},
+    leftovers: f => (folders.has(f) ? [...folders.get(f).names].filter(name => /\.\d+\.\d+\.tmp$/.test(name)) : []),
+    removeName: (f, name) => { if (folders.has(f)) folders.get(f).names.delete(name); },
+    changed: f => (folders.has(f) ? folders.get(f).changed : 0),
+    free: dir => free(dir),
+  };
+  return store;
+}
+
+module.exports = { fakeClock, fakeFiles, fakeChange, fakeAccount, fakeRes, call, fakeStore };

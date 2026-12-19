@@ -30,6 +30,8 @@ const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
 const createSandbox = require('./lib/sandbox');
 const createClaudeRoute = require('./lib/claude-route');
+const createFileStore = require('./lib/file-store');
+const createChatFiles = require('./lib/chat-files');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -46,8 +48,12 @@ const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started: now() });
 const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
-// A deleted chat takes its public links with it, and settings with encryption on take the commands out of the sandbox log.
-const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: shares.dropChat, settingsSaved: audit.settingsSaved });
+// The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
+const fileStore = createFileStore({ files, now, pid: process.pid });
+const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts.at, dirs: accounts.dirs, limits: config.files, now, log });
+// A deleted chat takes its public links with it, and its files once their grace is over (chat-files.js settles it
+// right after the delete); settings with encryption on take the commands out of the sandbox log.
+const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
@@ -57,9 +63,10 @@ const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
-const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage] });
+const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage],
+  takesBytes: router.takesBytes });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
 // 60), and 30 lists of models, which the page asks for when it loads.
@@ -72,4 +79,9 @@ for (const route of claude.routes) router.add(...route);
 const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
 if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
 if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
-http.createServer(listener(handle, log)).listen(config.port, () => console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`));
+http.createServer(listener(handle, log)).listen(config.port, () => {
+  console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
+  // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour.
+  chatFiles.sweep().catch(e => log(e));
+  setInterval(() => chatFiles.sweep().catch(e => log(e)), 3600e3);
+});
