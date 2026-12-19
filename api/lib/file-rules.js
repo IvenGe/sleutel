@@ -49,7 +49,10 @@ function checkRoom(size, limits, { used, count, free }) {
 // 'unsatisfiable' for one that starts at or past the end (or a suffix of 0: the answer is 416), and null for the whole
 // file: no header, several ranges, or a header that is no byte range (as RFC 9110 lets a server do).
 function parseRange(header, size) {
-  if (typeof header !== 'string') return null;
+  // A real byte range is short (bytes=<16 digits>-<16 digits>); a longer header is no range (the whole file), and is
+  // never handed to the pattern below, whose spaces around an empty number take time that grows with the square of
+  // the header's length: a long header would hold up the one event loop that serves every account.
+  if (typeof header !== 'string' || header.length > 100) return null;
   const m = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header);
   if (!m || (m[1] === '' && m[2] === '')) return null;
   if (m[1] === '') {

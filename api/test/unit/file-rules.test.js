@@ -80,6 +80,17 @@ test('a Range header: one byte range is taken, a suffix too; past the end is 416
   for (const past of ['bytes=100-', 'bytes=100-200', 'bytes=-0', 'bytes=99999999999999999999-']) assert.equal(parseRange(past, S), 'unsatisfiable', past);
   for (const junk of ['bytes=0-1,5-6', 'bytes=0-1, 5-6', 'bytes=5-1', 'bytes=1000-1', 'items=0-5', 'bytes=abc', 'bytes=-', 'bytes=1-2-3', '0-5', 'bytes 0-5', 'bytes=0x1-2'])
     assert.equal(parseRange(junk, S), null, junk);
+  assert.deepEqual(parseRange(` bytes = ${'1'.repeat(15)} - ${'2'.repeat(15)} `, 1e15), { start: 111111111111111, end: 222222222222222 }, 'a real range with every space it may have is taken');
+});
+
+test('a long Range header is no range, and is read in no time: it never holds the server up for the others', () => {
+  // A pattern with spaces around an empty number takes time that grows with the square of the header's length: 15000
+  // spaces took some 90 ms of the one event loop that serves every account.
+  for (const header of ['bytes=' + ' '.repeat(15000) + 'x', 'bytes=0-' + ' '.repeat(15000) + 'x', ' '.repeat(15000) + 'bytes=0-1', 'bytes=0-1' + ' '.repeat(200)]) {
+    const t0 = process.hrtime.bigint(), r = parseRange(header, 100), ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.equal(r, null, header.trim());
+    assert.ok(ms < 5, `${ms.toFixed(1)} ms for a header of ${header.length} characters`);
+  }
 });
 
 test('when a file goes: the table of the contract, row by row', () => {

@@ -122,6 +122,68 @@ test('the count: 10000 files and uploads of an account at most', async () => {
   assert.equal((await s.create('chat-1', FID, 1, K, { account: s.bob })).status, 201, 'another account counts its own');
 });
 
+// Uploads of one byte laid straight into the store, as many as asked, spread over 30 chats (not through the routes:
+// what is counted here is what a create reads).
+function lay(s, n, dir = '/users/ann') {
+  for (let i = 0; i < n; i++) s.store.makeUpload(`${dir}/files/chat-${String(i % 30).padStart(4, '0')}/${'f'.repeat(10)}${String(i).padStart(6, '0')}.up`,
+    { v: 1, chat: 'chat', fid: 'f', size: 1, part: K, parts: 1, made: s.clock.now(), at: s.clock.now(), done: 0 });
+}
+// How often fn makes the store read a meta.json.
+async function readsDuring(s, fn) {
+  const real = s.store.readMeta;
+  let reads = 0;
+  s.store.readMeta = f => { reads++; return real(f); };
+  try { return { result: await fn(), reads }; } finally { s.store.readMeta = real; }
+}
+
+test('a create reads what the account keeps once, then counts along: with 3000 files it costs what it costs with one', async () => {
+  const s = setup({ limits: { quota: 1000 * K, maxFile: 1000 * K } });
+  lay(s, 3000);
+  const first = await readsDuring(s, () => s.create('chat-1', FID, K, K));
+  assert.equal(first.result.status, 201); assert.ok(first.reads >= 3000, 'the first create of the account reads them all');
+  const next = await readsDuring(s, () => s.create('chat-1', FID2, K, K));
+  assert.equal(next.result.status, 201); assert.ok(next.reads < 10, `the next create read ${next.reads} metas`);
+  const refused = await readsDuring(s, () => s.create('chat-1', FID3, 1000 * K, K));
+  assert.deepEqual(refused.result.body, { error: 'quota', used: 3000 + 2 * K, quota: 1000 * K });
+  assert.ok(refused.reads < 10, `a refused create read ${refused.reads} metas`);
+});
+
+test('what a create counts stays what is on the disk: after a create, a delete, a chat\'s delete, a settle, a sweep and a restart', async () => {
+  const s = setup({ limits: { quota: 100 * K, maxFile: 100 * K, graceMs: 0 } });
+  // What the account uses as a create sees it (the 507 of a create that can never fit tells it) and as GET /files reads it.
+  const counted = async () => (await s.create('chat-x', 'Q'.repeat(16), 100 * K, K)).body.used;
+  const onDisk = async () => (await s.ask('GET', '/files')).body.used;
+  const same = async what => { const [c, d] = [await counted(), await onDisk()]; assert.equal(c, d, what); return d; };
+  await s.whole('chat-1', FID, bytes(10)); await s.create('chat-1', FID2, 2 * K, K); await s.whole('chat-2', FID, bytes(20)); await s.create('chat-3', FID3, 3 * K, K);
+  assert.equal(await same('after the creates'), 10 + 2 * K + 20 + 3 * K);
+  await s.ask('DELETE', `/files/chat-1/${FID}`, { body: {} });
+  assert.equal(await same('after a delete'), 2 * K + 20 + 3 * K);
+  await s.ask('DELETE', '/files/chat-2', { body: {} });
+  assert.equal(await same('after a chat\'s delete'), 2 * K + 3 * K);
+  s.files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-3': s.clock.now() } });
+  s.cf.chatDeleted(s.ann, 'chat-3'); s.runDeferred();
+  assert.equal(await same('after a settle'), 2 * K);
+  await s.create('chat-4', FID, 4 * K, K);
+  s.clock.tick(25 * HOUR); await s.cf.sweep();
+  assert.equal((await s.ask('GET', '/files')).body.count, 0, 'the sweep took the unfinished uploads');
+  await s.whole('chat-5', FID, bytes(30));
+  assert.equal(await same('after a sweep'), 30);
+  const again = createChatFiles({ store: s.store, files: s.files, accountAt: dir => fakeAccount(s.files, dir), dirs: () => ['/users/ann'], limits: s.lim, now: s.clock.now });
+  assert.equal((await call(again, 'PUT', '/files/chat-x/' + 'Q'.repeat(16), { account: s.ann, body: { size: 100 * K, part: K } })).body.used, 30, 'after a restart');
+});
+
+test('GET /files lets other requests in while it reads the metas of many files', async () => {
+  const s = setup();
+  lay(s, 1200);
+  let turns = 0, on = true;
+  const spin = () => { if (on) { turns++; setImmediate(spin); } };
+  setImmediate(spin);
+  const r = await s.ask('GET', '/files');
+  on = false;
+  assert.equal(r.body.count, 1200); assert.equal(r.body.files.length, 1200); assert.equal(r.body.files[0].have, 0);
+  assert.ok(turns >= 2, `other work had ${turns} turns while 1200 metas were read`);
+});
+
 test('a part: 200 with what is left; refused parts are read to their end first and leave nothing', async () => {
   const s = setup(), { ask, create, put, partReq, store, ann } = s, up = store.where(ann.dir, 'chat-1', FID).up;
   assert.deepEqual((await put('chat-1', FID, 0, bytes(K))).body, { error: 'Not found' });

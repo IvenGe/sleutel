@@ -49,7 +49,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     }
     return { folder: w.chat, items, other };
   }
-  // Every file and upload of an account whose meta can be read: what the quota counts.
+  // Every file and upload of an account whose meta can be read: what the quota counts. In one synchronous step.
   function filesOf(dir) {
     const out = [];
     for (const chat of store.chats(dir)) {
@@ -57,6 +57,37 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
       for (const e of entriesOf(dir, chat).items) { const meta = store.readMeta(e.folder); if (meta) out.push({ chat, ...e, meta }); }
     }
     return out;
+  }
+  // The same for GET /files, with what each upload has (the parts there), letting other requests in after every 500
+  // files it read: an account of 10000 files would otherwise hold every other account up for a quarter of a second.
+  async function filesOfSlowly(dir) {
+    const out = [];
+    let read = 0;
+    for (const chat of store.chats(dir)) {
+      if (!isId(chat)) continue;
+      for (const e of entriesOf(dir, chat).items) {
+        const meta = store.readMeta(e.folder);
+        if (meta) out.push({ chat, ...e, meta, have: meta.done ? undefined : store.present(e.folder).length });
+        if (++read % 500 === 0) await new Promise(r => setImmediate(r));
+      }
+    }
+    return out;
+  }
+  // What each account keeps, {used, count} (the declared sizes of its files and uploads, and how many there are: what
+  // the quota and the count of a create look at), read from the disk once, at the account's first create, and from
+  // then on kept by every create and every removal (drop), so that a create costs the same with 10000 files as with
+  // one, refused or not. The sweep, which reads every meta of the account anyway, has it read afresh.
+  const usage = new Map();
+  function usageOf(dir) {
+    const k = path.resolve(dir);
+    if (!usage.has(k)) { const all = filesOf(dir); usage.set(k, { used: all.reduce((sum, f) => sum + f.meta.size, 0), count: all.length }); }
+    return usage.get(k);
+  }
+  // Takes a file's or an upload's folder away, and what it kept off its account's usage. False when it was not there.
+  function drop(dir, folder) {
+    const m = store.readMeta(folder), gone = store.remove(folder), u = usage.get(path.resolve(dir));
+    if (gone && m && u) { u.used -= m.size; u.count--; }
+    return gone;
   }
 
   // ---- the state of a chat, as the server sees it ----
@@ -101,7 +132,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
       if (!meta || isBusy(keyOf(dir, chat, e.fid))) continue;
       const fate = fateOf(st, meta);
       if (!fate.go) continue;
-      store.remove(e.folder); removed++;
+      drop(dir, e.folder); removed++;
       log('files of', hash(dir) + ':', 'removed', meta.done ? 'the file' : 'the upload', e.fid, 'of chat', chat, `(the chat is ${st.state}, due ${new Date(fate.due).toISOString()})`);
     }
     return removed;
@@ -153,6 +184,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
       removed += settle(dir, chat, stateOf);
       store.tidy(folder);
     }
+    usage.delete(path.resolve(dir));      // read afresh at the next create
     return removed;
   }
 
@@ -171,17 +203,17 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   });
 
   // 1. GET /files[?chat=<chat>]: the limits, what the account uses, and its files with the state of their chat.
-  function list({ account: a, query, reply }) {
+  async function list({ account: a, query, reply }) {
     const only = query.get('chat');
     if (only !== null && !isId(only)) return reply(400, { error: 'chat' });
-    const all = filesOf(a.dir), stateOf = stateReader(a.dir), out = [];
+    const all = await filesOfSlowly(a.dir), stateOf = stateReader(a.dir), out = [];
     let used = 0;
     for (const f of all) {
       used += f.meta.size;
       if (only !== null && f.chat !== only) continue;
       const st = stateOf(f.chat), m = f.meta;
       out.push({ chat: f.chat, fid: f.fid, size: m.size, part: m.part, parts: m.parts, made: m.made, at: m.at, done: m.done,
-        ...(m.done ? {} : { have: store.present(f.folder).length }), state: st.state, due: fateOf(st, m).due });
+        ...(m.done ? {} : { have: f.have }), state: st.state, due: fateOf(st, m).due });
     }
     out.sort((x, y) => (x.chat < y.chat ? -1 : x.chat > y.chat ? 1 : x.made - y.made || (x.fid < y.fid ? -1 : x.fid > y.fid ? 1 : 0)));
     return reply(200, { limits: limitsOf(limits), used, count: all.length, files: out });
@@ -207,11 +239,11 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     }
     const k = keyOf(a.dir, chat, fid);
     if (store.exists(w.up)) { if (isBusy(k)) return reply(409, { error: 'busy' }); store.remove(w.up); }      // a folder without meta: a create that stopped
-    const mine = filesOf(a.dir);
-    const full = checkRoom(size, limits, { used: mine.reduce((s, f) => s + f.meta.size, 0), count: mine.length, free: store.free(a.dir) });
+    const u = usageOf(a.dir), full = checkRoom(size, limits, { used: u.used, count: u.count, free: store.free(a.dir) });
     if (full) return reply(...full);
     const t = now(), meta = { v: 1, chat, fid, size, part, parts: partsOf(size, part), made: t, at: t, done: 0 };
     store.makeUpload(w.up, meta);
+    u.used += size; u.count++;
     return reply(201, shape(chat, fid, meta, []));
   }
 
@@ -292,7 +324,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     const [, chat, fid] = match;
     await body();
     if (isBusy(keyOf(a.dir, chat, fid))) return reply(409, { error: 'busy' });
-    const w = store.where(a.dir, chat, fid), gone = [store.remove(w.file), store.remove(w.up)];
+    const w = store.where(a.dir, chat, fid), gone = [drop(a.dir, w.file), drop(a.dir, w.up)];
     return reply(200, { removed: gone.includes(true) });
   }
 
@@ -304,7 +336,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     let removed = 0, held = 0;
     for (const e of entriesOf(a.dir, chat).items) {
       if (isBusy(keyOf(a.dir, chat, e.fid))) { held++; continue; }
-      if (store.remove(e.folder)) removed++;
+      if (drop(a.dir, e.folder)) removed++;
     }
     return reply(200, { removed, busy: held });
   }
