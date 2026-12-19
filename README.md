@@ -49,6 +49,7 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 | Tak | Wat | Stand |
 |---|---|---|
 | `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | Samengevoegd en op `main` (313280b). De tak blijft als geschiedenis. |
+| `claude/wip-server-files` | Grote bestanden op de server per chat (2a), stap 1: de opslag in de API | Samengevoegd en op `main` (3775357). Stap 2 (pagina) en 3 (wissen met de chat, verhuizen, Instellingen) volgen; ontwerp in `plan/server-files-design.md`. |
 | `claude/wip-security-render` | Antwoorden veilig tonen | Stap 1 (6b69662, getest: een antwoord kan Sleutels eigen velden niet vervangen, prenten wachten op een klik) en stap 2 (ed411e2, pagina-beleid; niet bevestigd dat alle tests liepen). Stappen 3 tot 5 en de controles moeten nog. |
 | `claude/old-fix-small`, `claude/old-solid-send`, `claude/old-fix-sync1` | Oude takken | Het bruikbare deel zit al in `main`; bewaard voor de volledigheid. |
 
@@ -57,11 +58,13 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
 
 1. (Klaar: het privacymasker houdt tegen bij een fout van het lokale model.)
-2. (Klaar, op `main` 313280b: auto-update. Bekend: de test "on a phone, Rename from the title" in topbar.test.js faalt
-   ook al op ab2c50a sinds de herstart van de VM; komt in de volgende batch.)
+2. (Klaar, op `main` 313280b: auto-update. De telefoontest "Rename from the title" is opgelost in ef61b08, op `main`.)
 2a. Grote bestanden niet in de opslag van de browser bewaren, maar op de server zelf, zolang de chat bestaat (en weg
    met de chat). Nu houdt de pagina de bytes van bestanden die de diensten niet lezen alleen in het geheugen, en gaan
    PDF's en prenten als base64 mee in de chat (browseropslag en sync).
+   Stap 1 (de opslag in de API: /api/files, per account en chat, versleutelde stukken, weg 7 dagen na het wissen van
+   de chat) is klaar en op `main` (3775357). Volgende batch: stap 2 (de pagina gebruikt die opslag). Daarna stap 3.
+   Ontwerp van de drie stappen: `plan/server-files-design.md`.
 
 3. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
 4. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).

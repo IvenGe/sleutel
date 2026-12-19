@@ -992,3 +992,26 @@ Thu Dec  3 16:34:14 UTC 2026
   ef61b08, report $S/ux/build/server-files. 6 agents: design (3 steps + contract of step 1), build step1-api, lenses
   api-safety + delete-with-chat, 1 repair, 1 recheck. Step 1 = API store only (no web/, no install.sh). Then: merge into
   solid, full check-all with ui + install, main. Steps 2 (page) and 3 (delete+move+Settings) in later batches.
+- 2026-12-19 ~13:40 UTC: wf_f6e58d6b-4c0 done (6 agents, 0 errors). pkg-server-files: 5d76596 http/app bytes routes,
+  be304dd config.files (FILES_MAX_MB 256, FILES_PART_MB 8, FILES_QUOTA_MB 2048 (0=off), FILES_MIN_FREE_MB 2048,
+  FILES_GRACE_DAYS 7), 937615e store (api/lib/file-rules.js, file-store.js, chat-files.js; 7 routes under /api/files),
+  repairs db6b9c2 99bfa70 35ddf67 d1f961b 35f305e 0d61c2e (5 confirmed findings + 4 nits: Range regex, usage map,
+  rename-to-.gone before rm, sweep per chat, server-side copy for branches). 1 open "should" (fsync per removal):
+  fixed by the main session test-first in 3775357 (store.removeAll + chat-files dropAll; 4 tests failed before;
+  2000 files ~300 ms). NO_INSTALL check-all on 3775357: lint 0e/4w, arch 10, unit 308, api 711 (3 skip, 43 todo SYNC),
+  runner 445. Pushed claude/wip-server-files = 3775357. solid fast-forwarded to 3775357 (includes ef61b08).
+  Design of steps 2+3 saved in notes plan/server-files-design.md. Full check (ui + install) running ->
+  $S/check-logs/full-3775357.txt. Then main.
+- 2026-12-19 ~16:00 UTC: 2a STEP 1 ON MAIN: main + claude/eloquent-euler-aqrkrr = 3775357 (also carries ef61b08, the
+  topbar phone-rename test fix). Full check of 3775357: lint 0e/4w, arch 10, unit 308 (1 todo), api 711 (3 skip,
+  43 todo SYNC), runner 445, install 123, ui 1007 pass / 2 fail: notify.test.js:307 "a chat named in the address of a
+  locked Sleutel opens once it is unlocked" (timeout at :333, the toast "Encryption is off" in the finally) and
+  security.test.js:599 "a chat that a notification names while Sleutel is locked opens..." (5 s wait after unlock at
+  :610). Both pass alone 2x (notify 10/10, security 19/19); step 1 changed no page code -> load-flaky (unlock/encryption
+  is CPU heavy with 2 browsers). TODO (item 9, small): give those waits more time or wait on a state, not a toast.
+  Scan of 313280b..3775357 for e-mail/IP/keys: none. Server: the hourly auto-update picks main up by itself once the
+  user has run `git pull origin main && bash install.sh` once.
+  NEXT BATCH: 2a step 2 (page): large attachments go to /api/files (encrypted per part, AES-GCM, x-sha256 of the
+  ciphertext), a reference in the chat, fetched on use (request, preview, download, computer); 404 on GET /api/files =
+  no store -> keep as today; branch/duplicate/import copy references (PUT {from}); install.sh tar leaves out *.up.
+  Design: notes plan/server-files-design.md.
