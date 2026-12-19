@@ -164,6 +164,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   // the chats after it are swept all the same, so one chat never keeps the files of the others on the disk.
   function sweepAccount(dir) {
     const chats = store.chats(dir);
+    usage.delete(path.resolve(dir));      // read afresh at the next create
     if (!chats.length) return 0;
     const stateOf = stateReader(dir);
     let removed = 0;
@@ -171,7 +172,6 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
       try { removed += sweepChat(dir, chat, stateOf); }
       catch (e) { log('files of', hash(dir) + ':', 'the sweep of chat', chat, 'failed:', e.message); }
     }
-    usage.delete(path.resolve(dir));      // read afresh at the next create
     return removed;
   }
   // One chat of an account, in one synchronous step. An upload whose meta says done that cannot be finished now (a
