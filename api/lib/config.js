@@ -3,7 +3,15 @@
 // the only file that knows the names of the variables and what counts when one is not set. server.js hands the
 // environment in and gives every part the values it needs.
 
+const MB = 1024 * 1024, DAY = 86400e3;
+// A whole number from a variable, kept between lo and hi; d when it is not set or no number.
+const whole = (v, d, lo, hi = Infinity) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+
 module.exports = function readConfig(env) {
+  // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
+  // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
+  // disk keeps, and how long the files of a chat the server deleted wait.
+  const quota = whole(env.FILES_QUOTA_MB, 2048, 0) * MB, maxFile = whole(env.FILES_MAX_MB, 256, 1) * MB;
   const config = {
     port: parseInt(env.PORT || '8787', 10),
     dataDir: env.DATA_DIR || '/data',
@@ -20,6 +28,8 @@ module.exports = function readConfig(env) {
     // Messages to Claude a minute per person with the key of the site (lib/claude-route.js); at least one.
     anthropicPerMinute: Math.max(1, parseInt(env.SITE_ANTHROPIC_PER_MINUTE, 10) || 60),
     scheduler: !env.NO_SCHEDULER,
+    files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
+      minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

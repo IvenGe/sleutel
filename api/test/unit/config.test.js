@@ -5,28 +5,47 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const readConfig = require('../../lib/config');
 
+const MB = 1024 * 1024, DAY = 86400e3;
+
 test('with only DEV_EMAIL set, everything else has its default', () => {
   assert.deepEqual(readConfig({ DEV_EMAIL: 'Dev@Example.com' }), {
     port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 100 * 1024 * 1024,
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
-    siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, scheduler: true });
+    siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, scheduler: true,
+    files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY } });
 });
 
 test('every variable is read', () => {
   const c = readConfig({ PORT: '9000', DATA_DIR: '/srv/sleutel', CF_TEAM_DOMAIN: 'https://team.example.com//', CF_ACCESS_AUD: ' aud-1, aud-2 ,,', ALLOWED_EMAILS: 'Ann@Example.com , bob@example.com',
     RUNNER_URL: 'http://runner:8790/', RUNNER_TOKEN: 'secret', MAX_BODY_MB: '5', BASE_ANTHROPIC: 'http://mock/anthropic/v1', BASE_OPENAI: 'http://mock/openai/v1', BASE_DEEPSEEK: 'http://mock/deepseek',
-    SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', NO_SCHEDULER: '1' });
+    SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', NO_SCHEDULER: '1',
+    FILES_MAX_MB: '100', FILES_PART_MB: '4', FILES_QUOTA_MB: '500', FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0' });
   assert.deepEqual(c, {
     port: 9000, dataDir: '/srv/sleutel', team: 'https://team.example.com', auds: ['aud-1', 'aud-2'], allowed: ['ann@example.com', 'bob@example.com'], devEmail: '',
     runnerUrl: 'http://runner:8790', runnerToken: 'secret', maxBody: 5 * 1024 * 1024,
-    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, scheduler: false });
+    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, scheduler: false,
+    files: { maxFile: 100 * MB, part: 4 * MB, quota: 500 * MB, minFree: 0, graceMs: 0 } });
 });
 
 test('only these variables are looked at', () => {
   const seen = new Set();
   readConfig(new Proxy({ DEV_EMAIL: 'dev@example.com' }, { get(target, name) { seen.add(name); return target[name]; } }));
-  assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL', 'MAX_BODY_MB', 'NO_SCHEDULER',
+  assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL',
+    'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'NO_SCHEDULER',
     'PORT', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_PER_MINUTE']);
+});
+
+test('the file store: no number gives the default, a number out of range the bound; a file is never larger than the quota', () => {
+  const files = env => readConfig({ DEV_EMAIL: 'd@example.com', ...env }).files;
+  const each = (name, values) => values.map(v => files({ [name]: v }));
+  assert.deepEqual(each('FILES_MAX_MB', [undefined, '', 'lots', '0', '-5', '1', '300', '4000']).map(f => f.maxFile / MB), [256, 256, 256, 1, 1, 1, 300, 2048], 'at least 1, at most the quota');
+  assert.deepEqual(each('FILES_PART_MB', [undefined, 'x', '0', '1', '8', '64', '65', '1000']).map(f => f.part / MB), [8, 8, 1, 1, 8, 64, 64, 64], '1 to 64');
+  assert.deepEqual(each('FILES_QUOTA_MB', [undefined, 'x', '-1', '0', '1', '10000']).map(f => f.quota / MB), [2048, 2048, 0, 0, 1, 10000], 'at least 0; 0 is off');
+  assert.deepEqual(each('FILES_MIN_FREE_MB', [undefined, 'x', '-1', '0', '50']).map(f => f.minFree / MB), [2048, 2048, 0, 0, 50]);
+  assert.deepEqual(each('FILES_GRACE_DAYS', [undefined, 'x', '-1', '0', '30', '3650', '4000']).map(f => f.graceMs / DAY), [7, 7, 0, 0, 30, 3650, 3650], '0 to 3650');
+  assert.equal(files({ FILES_QUOTA_MB: '1' }).maxFile, MB, 'the largest file is the quota');
+  assert.equal(files({ FILES_QUOTA_MB: '0', FILES_MAX_MB: '4000' }).maxFile, 4000 * MB, 'with the store off the quota does not bound it');
+  assert.equal(files({ FILES_PART_MB: '2.5' }).part, 2 * MB, 'whole numbers, as the other settings');
 });
 
 test('messages a minute per person through the key of the site: 60 when not set or not a number, and at least 1', () => {
