@@ -984,3 +984,11 @@ Thu Dec  3 16:34:14 UTC 2026
   run before the VM restart -> pre-existing, timing; sidebar.js renameBox focuses in setTimeout; TODO next batch).
   Scan for e-mail/IP/keys in ab2c50a..313280b: none. Next batch: 2a (large files on the server per chat) + the
   phone-rename test. User must run once on the server: git pull origin main && bash install.sh.
+- 2026-12-19 10:17 UTC SATURDAY BATCH (trig_016owg5PaqpHajaNc7v1vfRq). VM had restarted: dockerd + runner restarted.
+  Phone-rename test: passes now (3/3); cause = race (menu gives focus back to #topTitleBtn, renameBox focuses in a
+  setTimeout ~12 ms later; slow VM -> test looked too early). Fix ef61b08 on solid (test-only: renameBox() helper waits up
+  to 5 s for the focus; topbar 8/8 twice). Not on main yet (goes with the next full check).
+  2a SERVER-FILES launched: wf_f6e58d6b-4c0 (task wqro23azh), worktree $S/pkg/server-files, branch pkg-server-files off
+  ef61b08, report $S/ux/build/server-files. 6 agents: design (3 steps + contract of step 1), build step1-api, lenses
+  api-safety + delete-with-chat, 1 repair, 1 recheck. Step 1 = API store only (no web/, no install.sh). Then: merge into
+  solid, full check-all with ui + install, main. Steps 2 (page) and 3 (delete+move+Settings) in later batches.
