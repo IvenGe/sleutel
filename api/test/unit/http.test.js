@@ -98,6 +98,31 @@ test('when two routes fit, the one that was added first wins', () => {
   assert.equal(router.find('GET', '/x').handler, first);
 });
 
+test('a route can be added with options; find gives what it gave before', () => {
+  const router = createRouter(), h = () => {};
+  router.add('PUT', /^\/files\/x\/(\d+)$/, h, { bytes: true });
+  router.add(...['PUT', '/plain', h]);
+  assert.deepEqual(Object.keys(router.find('PUT', '/files/x/3')), ['handler', 'match']);
+  assert.equal(router.find('PUT', '/files/x/3').handler, h); assert.equal(router.find('PUT', '/files/x/3').match[1], '3');
+});
+
+test('takesBytes: true only where the route that fits was added with {bytes: true}', () => {
+  const router = createRouter(), h = () => {};
+  router.add('PUT', /^\/files\/x\/(\d+)$/, h, { bytes: true });
+  router.add('PUT', '/files/x', h);
+  router.add('POST', '/files/x/1', h, {});
+  router.add('GET', /^\/files\/x\/(\d+)$/, h, { bytes: false });
+  router.add('PUT', /^\/early\//, h); router.add('PUT', '/early/1', h, { bytes: true });
+  const { takesBytes } = router;      // handed on alone, as server.js gives it to createApp
+  assert.equal(takesBytes('PUT', '/files/x/1'), true);
+  assert.equal(takesBytes('PUT', '/files/x'), false);
+  assert.equal(takesBytes('POST', '/files/x/1'), false, 'the method counts');
+  assert.equal(takesBytes('GET', '/files/x/1'), false);
+  assert.equal(takesBytes('PUT', '/nothing'), false, 'no route: no bytes');
+  assert.equal(takesBytes('PUT', '/early/1'), false, 'the route that fits first decides, as find does');
+  assert.equal(takesBytes('put', '/files/x/1'), false);
+});
+
 test('a handler that fails is logged and the caller gets a 500 that says nothing more', async () => {
   const logged = [], res = fakeRes(), boom = new Error('secret detail');
   listener(async () => { throw boom; }, e => logged.push(e))({}, res);

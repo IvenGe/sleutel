@@ -6,8 +6,9 @@ const assert = require('node:assert/strict');
 const createApp = require('../../lib/app');
 const { fakeRes } = require('./fakes');
 
-// seen: what was called, in order. routes: 'METHOD /path' -> handler.
-function setup({ signedIn = true, routes = {} } = {}) {
+// seen: what was called, in order. routes: 'METHOD /path' -> handler. bytes: the 'METHOD /path' of the routes that
+// take raw bytes (router option {bytes: true}); without it createApp gets no takesBytes, as before.
+function setup({ signedIn = true, routes = {}, bytes } = {}) {
   const seen = [], s = { signedIn };
   const page = { under: '/share/', serve: (res, pathname) => { seen.push('public page ' + pathname); res.writeHead(200, {}); res.end('<html>'); } };
   const handle = createApp({
@@ -16,6 +17,7 @@ function setup({ signedIn = true, routes = {} } = {}) {
     readBody: async req => { seen.push('body'); return req.body; },
     findRoute: (method, path) => { seen.push(`route ${method} ${path}`); const handler = routes[`${method} ${path}`]; return handler ? { handler, match: [path] } : null; },
     publicPages: [page],
+    ...(bytes ? { takesBytes: (method, path) => { seen.push(`bytes? ${method} ${path}`); return bytes.includes(`${method} ${path}`); } } : {}),
   });
   const ask = async (method, url, { headers = {}, body } = {}) => { const res = fakeRes(); const out = await handle({ method, url, headers, body }, res); return { res, out, json: res.text && res.text[0] === '{' ? JSON.parse(res.text) : undefined }; };
   return { seen, s, ask };
@@ -74,6 +76,38 @@ test('a change needs the X-Sleutel header and JSON; reading does not', async () 
   assert.equal(seen.filter(x => x.startsWith('account')).length, 3);      // a refused request opens no account
 });
 
+test('a route that takes bytes needs X-Sleutel and application/octet-stream; JSON is refused there and octet-stream everywhere else', async () => {
+  const FID = 'Fid0000000000000000001', PART = `/files/chat-1/${FID}/0`;
+  const { ask, seen } = setup({ bytes: [`PUT ${PART}`], routes: { [`PUT ${PART}`]: ({ reply }) => reply(200, { part: true }), 'POST /batch': ({ reply }) => reply(200, {}), [`GET ${PART}`]: ({ reply }) => reply(200, { read: true }) } });
+  const BYTES = { 'x-sleutel': '1', 'content-type': 'application/octet-stream' };
+  for (const type of ['application/octet-stream', 'application/octet-stream; charset=binary', 'application/octet-stream ;x=1', 'application/octet-stream  ']) {
+    const r = await ask('PUT', '/api' + PART, { headers: { 'x-sleutel': '1', 'content-type': type } });
+    assert.equal(r.res.status, 200, type); assert.deepEqual(r.json, { part: true });
+  }
+  for (const headers of [{ 'content-type': 'application/octet-stream' }, { ...BYTES, 'x-sleutel': 'yes' }, { 'x-sleutel': '1', 'content-type': 'application/json' }, { 'x-sleutel': '1', 'content-type': 'application/json; charset=utf-8' },
+    { 'x-sleutel': '1', 'content-type': 'application/octet-streams' }, { 'x-sleutel': '1', 'content-type': 'application/octet-stream-x' }, { 'x-sleutel': '1', 'content-type': 'text/plain' },
+    { 'x-sleutel': '1', 'content-type': 'multipart/form-data; boundary=application/octet-stream' }, { 'x-sleutel': '1' }]) {
+    const r = await ask('PUT', '/api' + PART, { headers });
+    assert.equal(r.res.status, 403, JSON.stringify(headers)); assert.deepEqual(r.json, { error: 'Missing X-Sleutel header' });
+  }
+  for (const route of ['/api/batch', '/api/files/chat-1/' + FID]) {
+    const r = await ask(route === '/api/batch' ? 'POST' : 'PUT', route, { headers: BYTES });
+    assert.equal(r.res.status, 403, route + ' takes JSON only'); assert.deepEqual(r.json, { error: 'Missing X-Sleutel header' });
+  }
+  assert.equal((await ask('POST', '/api/batch', { headers: JSON_HEADERS })).res.status, 200);
+  assert.equal((await ask('GET', '/api' + PART)).res.status, 200, 'a read needs neither');
+  assert.equal(seen.filter(x => x.startsWith('account')).length, 6, 'a refused request opens no account');
+  assert.equal(seen.filter(x => x === 'bytes? GET ' + PART).length, 0, 'a GET is not looked up');
+  seen.length = 0;
+  await ask('PUT', '/api' + PART, { headers: BYTES });
+  assert.deepEqual(seen, ['who', `bytes? PUT ${PART}`, 'account ann@example.com', `route PUT ${PART}`], 'who, the guard, the account, the route');
+  const { ask: out, seen: never } = setup({ signedIn: false, bytes: [`PUT ${PART}`] });
+  assert.equal((await out('PUT', '/api' + PART, { headers: BYTES })).res.status, 401);
+  assert.deepEqual(never, ['who'], 'the guard is not asked before sign-in');
+  const { ask: plain } = setup({ routes: { [`PUT ${PART}`]: ({ reply }) => reply(200, {}) } });
+  assert.equal((await plain('PUT', '/api' + PART, { headers: BYTES })).res.status, 403, 'without takesBytes no route takes bytes');
+});
+
 test('the account is opened before the route is looked up, also when there is no such route', async () => {
   const { ask, seen } = setup();
   const r = await ask('GET', '/api/nothing-here');
@@ -87,12 +121,14 @@ test('routes are looked up without the /api in front, and without what comes aft
   assert.deepEqual(seen.filter(x => x.startsWith('route')), ['route GET /me', 'route GET /me', 'route GET /me', 'route GET /', 'route GET /', 'route GET /', 'route GET /api/me', 'route GET x']);
 });
 
-test('the handler of a route gets who is calling, their account, the query, the match, and a way to answer', async () => {
+test('the handler of a route gets who is calling, their account, the query, the match, a way to answer, the answer and the request', async () => {
   let got;
   const { ask, seen } = setup({ routes: { 'PUT /settings': ctx => { got = ctx; ctx.reply(201, { saved: true }); return 'done'; } } });
   const r = await ask('PUT', '/api/settings?since=5', { headers: { ...JSON_HEADERS, 'x-test-email': 'bob@example.com' }, body: { data: 1 } });
   assert.equal(r.res.status, 201); assert.deepEqual(r.json, { saved: true }); assert.equal(r.out, 'done');
-  assert.deepEqual(Object.keys(got), ['email', 'account', 'query', 'match', 'body', 'reply', 'res']);
+  // req is new (SERVER-FILES): a route that takes bytes reads the request as a stream. Changed on purpose.
+  assert.deepEqual(Object.keys(got), ['email', 'account', 'query', 'match', 'body', 'reply', 'res', 'req']);
+  assert.deepEqual(got.req.headers, { ...JSON_HEADERS, 'x-test-email': 'bob@example.com' }); assert.deepEqual(got.req.body, { data: 1 });
   assert.equal(got.email, 'bob@example.com'); assert.deepEqual(got.account, { dir: '/users/bob@example.com' }); assert.equal(got.query.get('since'), '5'); assert.deepEqual(got.match, ['/settings']); assert.equal(got.res, r.res);
   assert.deepEqual(seen, ['who', 'account bob@example.com', 'route PUT /settings']);      // the body was not read: the handler did not ask for it
   assert.deepEqual(await got.body(), { data: 1 }); assert.equal(seen[3], 'body');

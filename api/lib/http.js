@@ -31,19 +31,24 @@ function createBodyReader(maxBytes) {
 }
 
 // A table of routes: method + path -> handler. The path is the exact text or a pattern; with a pattern the handler
-// gets what it matched. Parts add their own routes; a new route is a new entry, nothing else changes.
+// gets what it matched. Parts add their own routes; a new route is a new entry, nothing else changes. opts.bytes: the
+// route reads its body itself, as raw bytes (application/octet-stream), and never through readBody; takesBytes tells
+// lib/app.js so, which lets such a request through its guard and no other one.
 function createRouter() {
   const routes = [];
+  // The route that fits, the first one added, with what its path matched; null when none fits.
+  function fit(method, path) {
+    for (const r of routes) {
+      if (r.method !== method) continue;
+      const match = typeof r.path === 'string' ? (r.path === path ? [path] : null) : r.path.exec(path);
+      if (match) return { r, match };
+    }
+    return null;
+  }
   return {
-    add(method, path, handler) { routes.push({ method, path, handler }); },
-    find(method, path) {
-      for (const r of routes) {
-        if (r.method !== method) continue;
-        const match = typeof r.path === 'string' ? (r.path === path ? [path] : null) : r.path.exec(path);
-        if (match) return { handler: r.handler, match };
-      }
-      return null;
-    },
+    add(method, path, handler, opts = {}) { routes.push({ method, path, handler, bytes: !!(opts && opts.bytes) }); },
+    find(method, path) { const f = fit(method, path); return f ? { handler: f.r.handler, match: f.match } : null; },
+    takesBytes(method, path) { const f = fit(method, path); return !!f && f.r.bytes; },
   };
 }
 
