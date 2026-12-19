@@ -505,6 +505,29 @@ test('the sweep removes the leftovers of an upload that is not busy and keeps th
   assert.equal(s.store.exists(up), true);
 });
 
+test('the sweep goes on after a chat that fails: a full disk that keeps a crash-left upload from finishing keeps no other chat\'s files', async () => {
+  const s = setup({ limits: { graceMs: 0 } }), d = s.clock.now(), chats = ['chat-aaaa', 'chat-bbbb', 'chat-cccc', 'chat-dddd', 'chat-eeee', 'chat-ffff'];
+  // chat-aaaa is walked first: an upload a crash left done (finishing it writes its meta: the disk is full), and a file.
+  await s.create('chat-aaaa', FID, 10, K); await s.put('chat-aaaa', FID, 0, bytes(10));
+  const crash = s.store.where('/users/ann', 'chat-aaaa', FID);
+  s.store.writeMeta(crash.up, { ...s.store.readMeta(crash.up), done: d });
+  for (const chat of chats) await s.whole(chat, FID2, bytes(5));
+  s.clock.tick(1000);
+  s.files.writeJson('/users/ann/index.json', { chats: {}, deleted: Object.fromEntries(chats.map(c => [c, d + 500])) });
+  const finish = s.store.finish, list = s.store.list;
+  s.store.finish = (from, to, meta) => { if (from.includes('/chat-aaaa/')) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return finish(from, to, meta); };
+  s.store.list = f => { if (f.endsWith('/chat-cccc')) throw Object.assign(new Error('EACCES: permission denied, scandir'), { code: 'EACCES' }); return list(f); };
+  const removed = await s.cf.sweep();
+  for (const chat of ['chat-bbbb', 'chat-dddd', 'chat-eeee', 'chat-ffff']) assert.equal(s.store.exists(`/users/ann/files/${chat}/${FID2}`), false, chat + ' lost its file');
+  assert.equal(s.store.exists(`/users/ann/files/chat-aaaa/${FID2}`), false, 'the chat whose upload could not be finished is settled all the same');
+  assert.equal(s.store.exists(`/users/ann/files/chat-cccc/${FID2}`), true, 'the chat that could not be read is left for the next sweep');
+  assert.equal(removed, 6, 'what went is counted: five files and the crash-left upload of a deleted chat');
+  assert.ok(s.logged.some(l => l.includes('the upload ' + FID + ' of chat chat-aaaa could not be finished: ENOSPC')), s.logged.join('\n'));
+  assert.ok(s.logged.some(l => l.includes('the sweep of chat chat-cccc failed: EACCES')), s.logged.join('\n'));
+  s.store.list = list;
+  assert.equal(await s.cf.sweep(), 1, 'the next sweep takes what was left');
+});
+
 test('the sweep goes on after an account that fails, and yields between accounts', async () => {
   const s = setup(), seen = [];
   const store = { ...s.store, chats: dir => { seen.push(dir); if (dir === '/users/ann') throw new Error('unreadable'); return []; } };

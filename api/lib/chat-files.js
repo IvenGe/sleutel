@@ -160,35 +160,48 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     }
     return removed;
   }
+  // One account. A chat that fails (a full disk, a folder that cannot be read) is logged and left for the next sweep;
+  // the chats after it are swept all the same, so one chat never keeps the files of the others on the disk.
   function sweepAccount(dir) {
     const chats = store.chats(dir);
     if (!chats.length) return 0;
     const stateOf = stateReader(dir);
     let removed = 0;
     for (const chat of chats) {
-      if (!isId(chat)) { tellOnce(dir, chat, `files/${chat} is no chat id: left alone`); continue; }
-      const { folder, items, gone, other } = entriesOf(dir, chat);
-      for (const name of gone) { store.removeGone(folder, name); log('files of', hash(dir) + ':', 'removed', name, 'of chat', chat, '(a removal that a stop cut short)'); }
-      for (const name of other) tellOnce(dir, chat + '/' + name, `files/${chat}/${name} is no file id: left alone`);
-      for (const e of items) {
-        if (isBusy(keyOf(dir, chat, e.fid))) continue;
-        for (const name of store.leftovers(e.folder)) { store.removeName(e.folder, name); log('files of', hash(dir) + ':', 'removed a leftover', name, 'of chat', chat); }
-        const meta = store.readMeta(e.folder);
-        if (!meta) {
-          if (e.up && now() - store.changed(e.folder) >= UPLOAD_MS) { store.remove(e.folder); removed++; log('files of', hash(dir) + ':', 'removed an upload without meta', e.fid, 'of chat', chat); }
-          else if (!e.up) tellOnce(dir, chat + '/' + e.fid, `files/${chat}/${e.fid} has no meta: left alone`);
-          continue;
-        }
-        if (e.up && meta.done) {
-          const file = store.where(dir, chat, e.fid).file;
-          if (store.exists(file)) tellOnce(dir, chat + '/' + e.fid + '.up', `files/${chat}/${e.fid}.up is done, and ${e.fid} is there already: left alone`);
-          else { store.finish(e.folder, file, meta); log('files of', hash(dir) + ':', 'finished the upload', e.fid, 'of chat', chat); }
-        }
-      }
-      removed += settle(dir, chat, stateOf);
-      store.tidy(folder);
+      try { removed += sweepChat(dir, chat, stateOf); }
+      catch (e) { log('files of', hash(dir) + ':', 'the sweep of chat', chat, 'failed:', e.message); }
     }
     usage.delete(path.resolve(dir));      // read afresh at the next create
+    return removed;
+  }
+  // One chat of an account, in one synchronous step. An upload whose meta says done that cannot be finished now (a
+  // full disk: finishing writes its meta) is logged, and the chat is settled all the same.
+  function sweepChat(dir, chat, stateOf) {
+    if (!isId(chat)) { tellOnce(dir, chat, `files/${chat} is no chat id: left alone`); return 0; }
+    const { folder, items, gone, other } = entriesOf(dir, chat);
+    for (const name of gone) { store.removeGone(folder, name); log('files of', hash(dir) + ':', 'removed', name, 'of chat', chat, '(a removal that a stop cut short)'); }
+    for (const name of other) tellOnce(dir, chat + '/' + name, `files/${chat}/${name} is no file id: left alone`);
+    let removed = 0;
+    for (const e of items) {
+      if (isBusy(keyOf(dir, chat, e.fid))) continue;
+      for (const name of store.leftovers(e.folder)) { store.removeName(e.folder, name); log('files of', hash(dir) + ':', 'removed a leftover', name, 'of chat', chat); }
+      const meta = store.readMeta(e.folder);
+      if (!meta) {
+        if (e.up && now() - store.changed(e.folder) >= UPLOAD_MS) { store.remove(e.folder); removed++; log('files of', hash(dir) + ':', 'removed an upload without meta', e.fid, 'of chat', chat); }
+        else if (!e.up) tellOnce(dir, chat + '/' + e.fid, `files/${chat}/${e.fid} has no meta: left alone`);
+        continue;
+      }
+      if (e.up && meta.done) {
+        const file = store.where(dir, chat, e.fid).file;
+        if (store.exists(file)) tellOnce(dir, chat + '/' + e.fid + '.up', `files/${chat}/${e.fid}.up is done, and ${e.fid} is there already: left alone`);
+        else {
+          try { store.finish(e.folder, file, meta); log('files of', hash(dir) + ':', 'finished the upload', e.fid, 'of chat', chat); }
+          catch (err) { log('files of', hash(dir) + ':', 'the upload', e.fid, 'of chat', chat, 'could not be finished:', err.message); }
+        }
+      }
+    }
+    removed += settle(dir, chat, stateOf);
+    store.tidy(folder);
     return removed;
   }
 
