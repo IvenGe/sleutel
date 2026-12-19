@@ -135,6 +135,28 @@ module.exports = function createFileStore({ files, now, pid }) {
     syncFolder(path.dirname(to));
   }
 
+  // A copy of a finished file (from) as another file (to: of another chat, or under another fid), for a chat that keeps
+  // the references of another one under a new id (a branch, a duplicate, an import): made as an upload (up, with meta)
+  // whose parts are hard links to the parts of from, then finished as finish does (with done). A finished file is never
+  // written again, only removed, so the two can share their parts: the copy takes no room on the disk, and removing
+  // one leaves the other whole. A stop before the end leaves an upload (meta done 0), which goes after 24 hours like
+  // any unfinished one. What it came to: 'ok'; 'gone' when a part of from is not there; 'disk' when the disk is full
+  // (a folder of many links can need a block). Then, and when anything else fails (thrown), nothing of it stays.
+  function copy(from, up, to, meta, done) {
+    try {
+      makeUpload(up, meta);
+      for (let n = 0; n < meta.parts; n++) fs.linkSync(path.join(from, 'p' + n), path.join(up, 'p' + n));
+      syncFolder(up);
+      finish(up, to, done);
+      return 'ok';
+    } catch (e) {
+      try { remove(up); } catch { /* the sweep takes it after 24 hours */ }
+      if (e.code === 'ENOENT') return 'gone';
+      if (FULL.has(e.code)) return 'disk';
+      throw e;
+    }
+  }
+
   // ---- reading ----
   // Bytes start to end (included) of a finished file onto res, part by part and chunk by chunk, as fast as res takes
   // them (backpressure: never more than a chunk in memory). The head of the answer is written by the caller. What it
@@ -200,5 +222,5 @@ module.exports = function createFileStore({ files, now, pid }) {
     }
   }
 
-  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, stream, remove, isGone, removeGone, tidy, leftovers, removeName, free };
+  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, copy, stream, remove, isGone, removeGone, tidy, leftovers, removeName, free };
 };

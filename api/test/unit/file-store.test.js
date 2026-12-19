@@ -220,6 +220,52 @@ test('the names a removal cut short are told from files and uploads', t => {
   for (const name of [fid, fid + '.up', fid + '.gone', 'notes.gone', fid + '.1.x.gone', fid + '.1.2.gone.tmp']) assert.equal(store.isGone(name), false, name);
 });
 
+test('a copy of a finished file shares its parts (hard links): it reads back whole, and stays whole when the first one goes', async t => {
+  const { store, upload, setNow } = setup(t), { w, m } = upload(10, 4), all = bytes(10, 6);
+  for (let n = 0; n < 3; n++) await send(store, w.up, n, all.subarray(n * 4, n * 4 + 4));
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  setNow(T0 + 7000);
+  const to = store.where(path.dirname(path.dirname(w.chat)), 'chat-2', 'C'.repeat(22));
+  const meta = { ...m, chat: 'chat-2', fid: 'C'.repeat(22), made: T0 + 7000, at: T0 + 7000, done: 0 };
+  assert.equal(store.copy(w.file, to.up, to.file, meta, { ...meta, done: T0 + 7000 }), 'ok');
+  assert.equal(fs.existsSync(to.up), false);
+  assert.deepEqual(store.readMeta(to.file), { ...meta, done: T0 + 7000 });
+  assert.deepEqual(fs.readdirSync(to.file).sort(), ['meta.json', 'p0', 'p1', 'p2']);
+  for (let n = 0; n < 3; n++) {
+    const a = fs.statSync(path.join(w.file, 'p' + n)), b = fs.statSync(path.join(to.file, 'p' + n));
+    assert.equal(a.ino, b.ino, 'p' + n + ' is the same bytes on the disk'); assert.equal(b.nlink, 2); assert.equal(b.mode & 0o777, 0o600);
+  }
+  for (const f of [to.chat, to.file]) assert.equal(modeOf(f), 0o700, f);
+  assert.equal(store.remove(w.file), true);
+  const out = sink();
+  assert.equal(await store.stream(to.file, store.readMeta(to.file), 0, 9, out), 'done');
+  assert.deepEqual(out.bytes(), all);
+  assert.equal(fs.statSync(path.join(to.file, 'p0')).nlink, 1);
+});
+
+test('a copy whose source lost a part comes to "gone" and leaves nothing; another failure leaves nothing either', async t => {
+  const { store, upload } = setup(t), { w, m } = upload(10, 4);
+  for (let n = 0; n < 3; n++) await send(store, w.up, n, bytes(n < 2 ? 4 : 2, n));
+  store.finish(w.up, w.file, { ...m, done: T0 });
+  fs.unlinkSync(path.join(w.file, 'p2'));
+  const to = store.where(path.dirname(path.dirname(w.chat)), 'chat-2', 'C'.repeat(22)), meta = { ...m, chat: 'chat-2', fid: 'C'.repeat(22) };
+  assert.equal(store.copy(w.file, to.up, to.file, meta, { ...meta, done: T0 }), 'gone');
+  assert.equal(fs.existsSync(to.chat), false, 'not even the chat folder stays');
+  fs.writeFileSync(path.join(w.file, 'p2'), bytes(2, 2), { mode: 0o600 });
+  const real = fs.linkSync;
+  let calls = 0;
+  t.mock.method(fs, 'linkSync', (...a) => { if (++calls === 2) throw Object.assign(new Error('EIO: i/o error, link'), { code: 'EIO' }); return real(...a); });
+  assert.throws(() => store.copy(w.file, to.up, to.file, meta, { ...meta, done: T0 }), { code: 'EIO' });
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(to.chat), false);
+  calls = 0;
+  t.mock.method(fs, 'linkSync', (...a) => { if (++calls === 3) throw Object.assign(new Error('ENOSPC: no space left on device, link'), { code: 'ENOSPC' }); return real(...a); });
+  assert.equal(store.copy(w.file, to.up, to.file, meta, { ...meta, done: T0 }), 'disk', 'a full disk (a folder of many links can need a block)');
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(to.chat), false);
+  assert.deepEqual(fs.readdirSync(w.file).sort(), ['meta.json', 'p0', 'p1', 'p2'], 'the source is as it was');
+});
+
 test('leftovers are the temporary files of writes that stopped; a name can be taken away', t => {
   const { store, upload } = setup(t), { w } = upload(10, 4);
   for (const name of ['p0.1.1700000000000.tmp', 'meta.json.77.1700000000001.tmp', 'p1', 'p0.tmp', 'notes']) fs.writeFileSync(path.join(w.up, name), 'x');

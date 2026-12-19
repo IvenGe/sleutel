@@ -184,6 +184,75 @@ test('GET /files lets other requests in while it reads the metas of many files',
   assert.ok(turns >= 2, `other work had ${turns} turns while 1200 metas were read`);
 });
 
+test('a copy of a finished file for another chat (a branch): 201 with every part, the same bytes, and it outlives the chat it came from', async () => {
+  const s = setup({ limits: { graceMs: 0 } }), data = bytes(3 * K + 9, 8);
+  const d = await s.whole('chat-source', FID, data);
+  const copy = (chat, fid, from, opts) => s.ask('PUT', `/files/${chat}/${fid}`, { body: { from }, ...opts });
+  s.clock.tick(5000);
+  const r = await copy('chat-branch', FID2, { chat: 'chat-source', fid: FID });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body, { chat: 'chat-branch', fid: FID2, size: data.length, part: K, parts: 4, have: [0, 1, 2, 3], done: s.clock.now() });
+  assert.notEqual(r.body.done, d.done);
+  const again = await copy('chat-branch', FID2, { chat: 'chat-source', fid: FID });
+  assert.equal(again.status, 200, 'asked again after a lost answer'); assert.deepEqual(again.body, r.body);
+  assert.equal((await copy('chat-source', FID3, { chat: 'chat-source', fid: FID })).status, 201, 'a copy in the same chat under another fid');
+  const l = (await s.ask('GET', '/files')).body;
+  assert.equal(l.used, 3 * data.length, 'the quota counts every copy'); assert.equal(l.count, 3);
+  const meta = s.store.readMeta(s.store.where(s.ann.dir, 'chat-branch', FID2).file);
+  assert.deepEqual(meta, { v: 1, chat: 'chat-branch', fid: FID2, size: data.length, part: K, parts: 4, made: s.clock.now(), at: s.clock.now(), done: s.clock.now() });
+  const res = fakeRes();
+  await s.ask('GET', `/files/chat-branch/${FID2}`, { res, req: { headers: {} } });
+  assert.equal(res.status, 200); assert.equal(res.text, data.toString('latin1'));
+  // the chat it came from is deleted (no grace): its files go, the branch keeps its copy
+  s.files.writeJson('/users/ann/index.json', { chats: { 'chat-branch': 1 }, deleted: { 'chat-source': s.clock.now() } });
+  s.cf.chatDeleted(s.ann, 'chat-source'); s.runDeferred();
+  assert.equal(s.store.exists(s.store.where(s.ann.dir, 'chat-source', FID).file), false);
+  const after = fakeRes();
+  await s.ask('GET', `/files/chat-branch/${FID2}`, { res: after, req: { headers: {} } });
+  assert.equal(after.text, data.toString('latin1'));
+  assert.equal((await s.create('chat-x', 'Q'.repeat(16), 256 * MB, 8 * MB)).status, 201, 'what the copy takes in the quota is counted along');
+  assert.equal((await s.ask('GET', '/files')).body.used, data.length + 256 * MB);
+});
+
+test('a copy: 400 for a source that is no {chat, fid}, 404 for one that is no finished file of this account, 409 exists, 507 quota and count', async () => {
+  const s = setup({ limits: { quota: 10 * K, maxFile: 10 * K } });
+  const copy = (chat, fid, from, opts) => s.ask('PUT', `/files/${chat}/${fid}`, { body: { from, size: 'ignored' }, ...opts });
+  await s.whole('chat-1', FID, bytes(4 * K));
+  for (const from of [null, 'chat-1/' + FID, [], { chat: 'a.b', fid: FID }, { chat: 'chat-1', fid: 'short' }, { chat: 'chat-1' }, { fid: FID }])
+    assert.deepEqual((await copy('chat-2', FID2, from)).body, { error: 'from' }, JSON.stringify(from));
+  await s.create('chat-1', FID3, 2 * K, K);
+  for (const from of [{ chat: 'chat-1', fid: FID2 }, { chat: 'chat-9', fid: FID }, { chat: 'chat-1', fid: FID3 }]) {
+    const r = await copy('chat-2', FID2, from);
+    assert.equal(r.status, 404, JSON.stringify(from)); assert.deepEqual(r.body, { error: 'from' });
+  }
+  assert.deepEqual((await copy('chat-2', FID2, { chat: 'chat-1', fid: FID }, { account: s.bob })).body, { error: 'from' }, 'another account\'s file is no source');
+  assert.deepEqual((await copy('chat-1', FID3, { chat: 'chat-1', fid: FID })).body, { error: 'exists', size: 2 * K, part: K, done: 0 }, 'an upload under that fid');
+  await s.whole('chat-2', FID, bytes(10));
+  assert.deepEqual((await copy('chat-2', FID, { chat: 'chat-1', fid: FID })).body, { error: 'exists', size: 10, part: K, done: s.store.readMeta('/users/ann/files/chat-2/' + FID).done });
+  assert.deepEqual((await copy('chat-3', FID, { chat: 'chat-1', fid: FID })).body, { error: 'quota', used: 6 * K + 10, quota: 10 * K });
+  assert.equal(s.store.exists('/users/ann/files/chat-3/' + FID + '.up'), false);
+  assert.equal(s.store.chats(s.ann.dir).includes('chat-3'), false, 'a refused copy writes nothing');
+
+  const count = setup();
+  lay(count, 9999);
+  await count.whole('chat-1', FID, bytes(10));      // the 10000th
+  assert.deepEqual((await count.ask('PUT', `/files/chat-2/${FID}`, { body: { from: { chat: 'chat-1', fid: FID } } })).body, { error: 'count', max: 10000 });
+});
+
+test('a copy takes no room on the disk: it goes while a create of one byte would not; a full disk while it is made is 507', async () => {
+  // A finished file laid straight into the store (a create would meet the full disk).
+  const finished = t => { const w = t.store.where('/users/ann', 'chat-1', FID), m = { v: 1, chat: 'chat-1', fid: FID, size: 10, part: K, parts: 1, made: 1, at: 1, done: 0 }; t.store.makeUpload(w.up, m); t.store.finish(w.up, w.file, { ...m, done: 1 }); };
+  const s = setup({ limits: { minFree: 100 * K }, free: () => 100 * K });
+  finished(s);
+  assert.deepEqual((await s.create('chat-2', FID2, 1, K)).body, { error: 'disk' });
+  assert.equal((await s.ask('PUT', `/files/chat-2/${FID2}`, { body: { from: { chat: 'chat-1', fid: FID } } })).status, 201);
+  s.store.full = true;
+  assert.deepEqual((await s.ask('PUT', `/files/chat-3/${FID2}`, { body: { from: { chat: 'chat-1', fid: FID } } })).body, { error: 'disk' });
+  const low = setup({ limits: { minFree: 100 * K }, free: () => 100 * K - 1 });
+  finished(low);
+  assert.deepEqual((await low.ask('PUT', `/files/chat-2/${FID2}`, { body: { from: { chat: 'chat-1', fid: FID } } })).body, { error: 'disk' }, 'the disk keeps its minimum');
+});
+
 test('a part: 200 with what is left; refused parts are read to their end first and leave nothing', async () => {
   const s = setup(), { ask, create, put, partReq, store, ann } = s, up = store.where(ann.dir, 'chat-1', FID).up;
   assert.deepEqual((await put('chat-1', FID, 0, bytes(K))).body, { error: 'Not found' });

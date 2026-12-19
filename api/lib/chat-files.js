@@ -241,6 +241,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   // synchronous step: two creates never pass the quota together.
   async function create({ account: a, match, body, reply }) {
     const [, chat, fid] = match, b = await body();
+    if (own(b, 'from')) return copy(a, chat, fid, b.from, reply);
     const bad = checkCreate(b, limits);
     if (bad) return reply(...bad);
     const { size, part } = b, w = store.where(a.dir, chat, fid), same = m => m.size === size && m.part === part;
@@ -262,6 +263,37 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     store.makeUpload(w.up, meta);
     u.used += size; u.count++;
     return reply(201, shape(chat, fid, meta, []));
+  }
+
+  // 2b. PUT /files/<chat>/<fid> {from: {chat, fid}}: a copy of a finished file of the same account under this chat and
+  // fid. A branch, a duplicate or an import of a chat keeps the references of the chat it came from under a new chat
+  // id; without copies of its own it would lose its files once that chat is deleted (the server cannot read chats to
+  // know). The parts are linked, not written again (file-store.js copy), so a copy takes no time and no room on the
+  // disk; the quota and the count take it as a file of its own. In one synchronous step, as a create.
+  //   201 {chat, fid, size, part, parts, have: every part, done}: the copy, finished
+  //   200 the same when this fid of this chat is a finished file of that size and part already (a lost answer)
+  //   400 {error: 'from'}: from is no {chat, fid}; 404 {error: 'from'}: it is no finished file of this account
+  //   409 exists, 507 quota, count or disk: as for a create (a copy takes no room, but the disk keeps its minimum)
+  function copy(a, chat, fid, from, reply) {
+    if (!from || typeof from !== 'object' || !isId(from.chat) || !isFid(from.fid)) return reply(400, { error: 'from' });
+    const sw = store.where(a.dir, from.chat, from.fid);
+    let m = store.readMeta(sw.file);
+    if (!m) { const up = store.readMeta(sw.up); if (up && up.done && !isBusy(keyOf(a.dir, from.chat, from.fid)) && finishLeft(sw, up)) m = up; }
+    if (!m || !m.done) return reply(404, { error: 'from' });
+    const w = store.where(a.dir, chat, fid), file = store.readMeta(w.file);
+    if (file) return file.size === m.size && file.part === m.part ? reply(200, shape(chat, fid, file, allParts(file.parts))) : reply(409, { error: 'exists', size: file.size, part: file.part, done: file.done });
+    if (store.exists(w.file)) return reply(409, { error: 'exists' });
+    const up = store.readMeta(w.up);
+    if (up) return reply(409, { error: 'exists', size: up.size, part: up.part, done: up.done });
+    if (store.exists(w.up)) { if (isBusy(keyOf(a.dir, chat, fid))) return reply(409, { error: 'busy' }); store.remove(w.up); }      // a create that stopped
+    const u = usageOf(a.dir), full = checkRoom(m.size, limits, { used: u.used, count: u.count, free: store.free(a.dir), takes: 0 });
+    if (full) return reply(...full);
+    const t = now(), meta = { v: 1, chat, fid, size: m.size, part: m.part, parts: m.parts, made: t, at: t, done: 0 }, made = { ...meta, done: t };
+    const result = store.copy(sw.file, w.up, w.file, meta, made);
+    if (result === 'gone') return reply(404, { error: 'from' });
+    if (result === 'disk') return reply(507, { error: 'disk' });
+    u.used += m.size; u.count++;
+    return reply(201, shape(chat, fid, made, allParts(m.parts)));
   }
 
   // 3. PUT /files/<chat>/<fid>/<n>, raw bytes (application/octet-stream, x-sha256): one part. Every check is made

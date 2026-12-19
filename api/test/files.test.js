@@ -222,6 +222,28 @@ test('with the default grace a deleted chat\'s files stay 7 days, and are gone a
   assert.equal(fs.existsSync(filesOf(api, 'chat-grace')), false);
 });
 
+test('a branch keeps its files: a copy for the new chat shares the parts on the disk and outlives the chat it came from', async t => {
+  const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock }), data = crypto.randomBytes(5 * K + 3);
+  await call(api, 'POST', '/api/batch', { put: [chat('chat-source')] });
+  await upload(api, 'chat-source', FID, data, K);
+  const c = await call(api, 'PUT', `/api/files/chat-branch/${FID2}`, { from: { chat: 'chat-source', fid: FID } });
+  assert.equal(c.status, 201, c.text); assert.deepEqual(c.json.have, [0, 1, 2, 3, 4, 5]);
+  await call(api, 'POST', '/api/batch', { put: [chat('chat-branch')] });
+  for (let n = 0; n < 6; n++) {
+    const copy = fs.statSync(filesOf(api, 'chat-branch', FID2, 'p' + n));
+    assert.equal(copy.ino, fs.statSync(filesOf(api, 'chat-source', FID, 'p' + n)).ino, `p${n} is shared, not written again`); assert.equal(copy.mode & 0o777, 0o600);
+  }
+  const l = await listed(api);
+  assert.equal(l.used, 2 * data.length, 'the quota counts the copy'); assert.equal(l.count, 2);
+  const d = (await call(api, 'POST', '/api/batch', { del: ['chat-source'] })).json.revs['chat-source'];
+  clock.set(d + 8 * DAY); await api.restart();
+  assert.equal((await download(api, 'chat-source', FID)).status, 404, 'the file of the deleted chat is gone');
+  const b = await download(api, 'chat-branch', FID2);
+  assert.equal(b.status, 200); assert.ok(b.body.equals(data), 'the branch has its file, byte for byte');
+  assert.equal(fs.statSync(filesOf(api, 'chat-branch', FID2, 'p0')).nlink, 1);
+  assert.equal((await entry(api, 'chat-branch', FID2)).state, 'live');
+});
+
 test('a chat put again within the grace keeps its files', async t => {
   const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock });
   await call(api, 'POST', '/api/batch', { put: [chat('chat-back')] });

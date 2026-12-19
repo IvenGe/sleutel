@@ -64,6 +64,10 @@ test('room for a new file: the quota, then the count, then the free disk', () =>
   assert.equal(room(10, 0, 0, 2048 * MB + 10), null, 'free space minus the size may be exactly the minimum');
   assert.deepEqual(room(11, 0, 0, 2048 * MB + 10), [507, { error: 'disk' }]);
   assert.equal(checkRoom(10, { ...LIMITS, minFree: 0 }, { used: 0, count: 0, free: 10 }), null, 'tests set FILES_MIN_FREE_MB=0');
+  // A copy (its parts are links to those of a finished file) counts in the quota, but takes nothing on the disk.
+  assert.equal(checkRoom(MB, LIMITS, { used: 0, count: 0, free: 2048 * MB, takes: 0 }), null, 'a copy needs no free space but the minimum');
+  assert.deepEqual(checkRoom(MB, LIMITS, { used: 0, count: 0, free: 2048 * MB - 1, takes: 0 }), [507, { error: 'disk' }], 'and the disk keeps its minimum');
+  assert.deepEqual(checkRoom(11, LIMITS, { used: 2048 * MB - 10, count: 0, free: Infinity, takes: 0 }), [507, { error: 'quota', used: 2048 * MB - 10, quota: 2048 * MB }]);
 });
 
 test('a Range header: one byte range is taken, a suffix too; past the end is 416; several ranges and junk mean the whole file', () => {

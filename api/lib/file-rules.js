@@ -36,12 +36,13 @@ function checkCreate(body, limits) {
   return null;
 }
 // Is there room for a new file of size bytes? used and count: what the account keeps now (the declared sizes of its
-// files and uploads, and how many there are); free: the free space of the data disk. null when there is, else
-// [507, body]: the quota first, then the count, then the disk (limits: quota, minFree).
-function checkRoom(size, limits, { used, count, free }) {
+// files and uploads, and how many there are); free: the free space of the data disk; takes: what the new file takes
+// on that disk (size; 0 for a copy, whose parts are links to those of a finished file: the quota counts it all the
+// same). null when there is, else [507, body]: the quota first, then the count, then the disk (limits: quota, minFree).
+function checkRoom(size, limits, { used, count, free, takes = size }) {
   if (used + size > limits.quota) return [507, { error: 'quota', used, quota: limits.quota }];
   if (count >= MAX_FILES) return [507, { error: 'count', max: MAX_FILES }];
-  if (free - size < limits.minFree) return [507, { error: 'disk' }];
+  if (free - takes < limits.minFree) return [507, { error: 'disk' }];
   return null;
 }
 

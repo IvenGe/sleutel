@@ -147,7 +147,11 @@ every file with a key of its own that lives only in the chat, so the server hold
 The routes are `GET /api/files` (what is kept, the limits, and when each file goes), `PUT /api/files/:chat/:fid`
 (start or resume an upload), `PUT /api/files/:chat/:fid/:n` (one part, `application/octet-stream` with `x-sleutel: 1`
 and `x-sha256`), `POST /api/files/:chat/:fid/done`, `GET /api/files/:chat/:fid` (a download, with `Range`), and
-`DELETE /api/files/:chat/:fid` and `DELETE /api/files/:chat`.
+`DELETE /api/files/:chat/:fid` and `DELETE /api/files/:chat`. A file belongs to one chat, so a chat made from another
+one (a branch, a duplicate, an import) gets copies of its files: `PUT /api/files/:chat/:fid` with
+`{"from": {"chat": ..., "fid": ...}}` copies a finished file of the same account. A copy shares the parts of its
+source on the disk (hard links: the data folder needs a file system that has them, as every Linux one does), so it
+takes no room there, but the quota counts it as a file of its own; each stays when the other goes.
 
 - `FILES_QUOTA_MB`: what one account may keep, default 2048. `0` turns the store off: there is no `/api/files`
   route, and the page keeps files as it does without a server.

@@ -102,8 +102,8 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
 // Map(n -> Buffer), names: Set of other names in it (leftovers), changed: when it was changed}; a chat folder is there
 // while a folder is in it. A part is read from its request chunk by chunk, to its end, as the real one reads it, and
 // counts only when it came whole with its sha; folders are made by makeUpload only. A name that ends in
-// .<pid>.<ms>.gone is what a removal cut short left (isGone). Set store.full to make a part
-// meet a full disk. store.streams: what was read out ({folder, start, end}); the bytes go to res.end as latin1.
+// .<pid>.<ms>.gone is what a removal cut short left (isGone); a copy shares the parts of its source. Set store.full
+// to make a part or a copy meet a full disk. store.streams: what was read out ({folder, start, end}); the bytes go to res.end as latin1.
 function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
   const folders = new Map(), streams = [];
   const kids = dir => [...new Set([...folders.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))].sort();
@@ -131,6 +131,12 @@ function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
       const node = folders.get(f);
       node.parts.set(n, Buffer.concat(got)); node.changed = now();
       if (node.meta) node.meta = { ...node.meta, at: now() };
+      return 'ok';
+    },
+    copy: (from, up, to, meta, done) => {
+      if (!folders.has(from)) return 'gone';
+      if (store.full) return 'disk';
+      folders.set(to, { meta: { ...done }, parts: new Map(folders.get(from).parts), names: new Set(), changed: now() });
       return 'ok';
     },
     finish: (from, to, meta) => { const node = folders.get(from); if (!node) throw enoent(from); folders.delete(from); folders.set(to, { ...node, meta: { ...meta } }); },
