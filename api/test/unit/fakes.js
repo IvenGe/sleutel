@@ -104,13 +104,14 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
 // counts only when it came whole with its sha; folders are made by makeUpload only. A name that ends in
 // .<pid>.<ms>.gone is what a removal cut short left (isGone); a copy shares the parts of its source. Set store.full
 // to make a part or a copy meet a full disk. store.streams: what was read out ({folder, start, end}); the bytes go to res.end as latin1.
+// store.removals: the folders of every removeAll, one list per call.
 function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
   const folders = new Map(), streams = [];
   const kids = dir => [...new Set([...folders.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))].sort();
   const enoent = f => Object.assign(new Error('ENOENT: no such file or directory, ' + f), { code: 'ENOENT' });
   const wantOf = (m, n) => (n < m.parts - 1 ? m.part : m.size - m.part * (m.parts - 1));
   const store = {
-    folders, streams, full: false,
+    folders, streams, full: false, removals: [],
     where: (dir, chat, fid) => ({ chat: `${dir}/files/${chat}`, up: fid === undefined ? undefined : `${dir}/files/${chat}/${fid}.up`, file: fid === undefined ? undefined : `${dir}/files/${chat}/${fid}` }),
     chats: dir => kids(dir + '/files'),
     list: chat => kids(chat),
@@ -146,6 +147,7 @@ function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
       return 'done';
     },
     remove: f => folders.delete(f),
+    removeAll: fs => { store.removals.push([...fs]); return fs.map(f => folders.delete(f)); },
     isGone: name => /\.\d+\.\d+\.gone$/.test(name),
     removeGone: (chat, name) => { folders.delete(`${chat}/${name}`); },
     tidy: () => {},

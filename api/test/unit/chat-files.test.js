@@ -530,6 +530,41 @@ test('settle keeps the files of live, trash, proposal and waiting chats, and rem
   assert.equal(t.store.exists(`/users/ann/files/chat-dead/${FID}`), false);
 });
 
+test('the files of a chat go in one removal (one fsync per chat folder, not one per file): settle, a chat\'s delete and one file\'s delete', async () => {
+  const s = setup({ limits: { graceMs: 0 } }), { store, create, whole, ask, cf, files, clock } = s;
+  const fids = Array.from({ length: 6 }, (_, i) => 'Fid' + String(i).padStart(19, '0'));
+  for (const fid of fids) await whole('chat-dead', fid, bytes(3));
+  await create('chat-dead', 'Up' + '0'.repeat(20), 2 * K, K);
+  files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-dead': clock.now() } });
+  store.removals.length = 0;
+  assert.equal(cf.settle('/users/ann', 'chat-dead'), 7);
+  assert.equal(store.removals.length, 1, 'one removal for the whole chat');
+  assert.equal(store.removals[0].length, 7);
+  for (const fid of fids) await whole('chat-2', fid, bytes(3));
+  store.removals.length = 0;
+  assert.deepEqual((await ask('DELETE', '/files/chat-2', { body: {} })).body, { removed: 6, busy: 0 });
+  assert.equal(store.removals.length, 1);
+  await whole('chat-3', FID, bytes(3));
+  store.removals.length = 0;
+  assert.deepEqual((await ask('DELETE', `/files/chat-3/${FID}`, { body: {} })).body, { removed: true });
+  assert.equal(store.removals.length, 1, 'the file and its upload in one removal');
+  const g = await ask('GET', '/files');
+  assert.equal(g.body.used, 0); assert.equal(g.body.count, 0);
+});
+
+test('a removal that fails part way makes the next create count the disk again', async () => {
+  const s = setup({ limits: { quota: 3 * K, maxFile: 3 * K } }), { store, create, whole, ask } = s;
+  await whole('chat-1', FID, bytes(K)); await whole('chat-1', FID2, bytes(K));
+  const real = store.removeAll;
+  store.removeAll = list => { store.folders.delete(list[0]); throw Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' }); };
+  await assert.rejects(ask('DELETE', '/files/chat-1', { body: {} }), /EACCES/);
+  store.removeAll = real;
+  // One file went before the failure: the account keeps one file of K, so two more of K fit (3 K), a third does not.
+  assert.equal((await create('chat-2', FID, K, K)).status, 201);
+  assert.equal((await create('chat-2', FID2, K, K)).status, 201);
+  assert.equal((await create('chat-2', FID3, K, K)).status, 507);
+});
+
 test('settle never removes a file that is busy', async () => {
   const s = setup({ limits: { graceMs: 0 } });
   await s.create('chat-1', FID, 2 * K, K);

@@ -233,6 +233,35 @@ test('a removal first renames the folder out of the way: a stop in the middle le
   assert.equal(fs.existsSync(up.w.up), false); assert.equal(fs.existsSync(up.w.chat), false, 'the chat folder goes with its last file, as before');
 });
 
+test('many folders are removed in one go: every rename first, then one fsync per chat folder, and only then are parts taken apart', async t => {
+  const { dir, store, upload } = setup(t);
+  const a = [1, 2, 3, 4, 5].map(i => upload(10, 4, 'chat-1', String(i).repeat(22)).w.up), b = [6, 7].map(i => upload(10, 4, 'chat-2', String(i).repeat(22)).w.up);
+  const steps = [], fsync = fs.fsyncSync, rename = fs.renameSync, rm = fs.rmSync;
+  t.mock.method(fs, 'fsyncSync', fd => { steps.push('fsync'); return fsync(fd); });
+  t.mock.method(fs, 'renameSync', (from, to) => { steps.push('rename'); return rename(from, to); });
+  t.mock.method(fs, 'rmSync', (p, o) => { steps.push('rm'); return rm(p, o); });
+  const missing = store.where(dir, 'chat-1', 'N'.repeat(22)).up;
+  assert.deepEqual(store.removeAll([...a, missing, ...b]), [true, true, true, true, true, false, true, true]);
+  t.mock.restoreAll();
+  assert.deepEqual(steps, [...Array(8).fill('rename'), 'fsync', 'fsync', ...Array(7).fill('rm')]);
+  assert.deepEqual(store.chats(dir), [], 'both chat folders went with their last file');
+  assert.deepEqual(store.removeAll([]), []);
+  // One folder alone is removed as before.
+  const c = upload(10, 4, 'chat-3', 'C'.repeat(22));
+  assert.equal(store.remove(c.w.up), true); assert.equal(store.remove(c.w.up), false);
+});
+
+test('a rename that fails stops the removal: what was renamed before it is still taken apart, and the failure is thrown', async t => {
+  const { dir, store, upload } = setup(t);
+  const [x, y, z] = ['X', 'Y', 'Z'].map(l => upload(10, 4, 'chat-1', l.repeat(22)).w.up), rename = fs.renameSync;
+  let calls = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (++calls === 2) throw Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' }); return rename(from, to); });
+  assert.throws(() => store.removeAll([x, y, z]), /EACCES/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(x), false); assert.equal(fs.existsSync(y), true); assert.equal(fs.existsSync(z), true);
+  assert.deepEqual(store.list(store.where(dir, 'chat-1').chat).filter(n => store.isGone(n)), [], 'no .gone folder is left');
+});
+
 test('the names a removal cut short are told from files and uploads', t => {
   const { store } = setup(t), fid = 'F'.repeat(22);
   for (const name of [fid + '.4242.1700000000000.gone', fid + '.up.1.2.gone']) assert.equal(store.isGone(name), true, name);

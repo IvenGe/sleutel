@@ -195,19 +195,30 @@ module.exports = function createFileStore({ files, now, pid }) {
   }
 
   // ---- removing ----
-  // Takes a file's or an upload's folder away with all it holds, then the chat folder when that is empty now. False
-  // when it was not there. The folder is first renamed out of the way in one step (<name>.<pid>.<ms>.gone, the rename
-  // put on the disk), and only then taken apart: a stop in the middle (kill -9, a power cut, a docker stop) leaves a
-  // .gone folder that the next sweep removes (removeGone), never a file whose meta.json went before its parts, which
-  // nothing would list, count or remove.
-  function remove(folder) {
-    const gone = `${folder}.${pid}.${(stamp = Math.max(stamp + 1, now()))}.gone`;
-    try { fs.renameSync(folder, gone); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
-    syncFolder(path.dirname(folder));
-    fs.rmSync(gone, { recursive: true, force: true });
-    tidy(path.dirname(folder));
-    return true;
+  // Takes files' and uploads' folders away with all they hold, then each chat folder that is empty now. Gives, per
+  // folder, whether it was there. Every folder is first renamed out of the way in one step (<name>.<pid>.<ms>.gone),
+  // the renames are put on the disk with one fsync per chat folder (not one per file: removing the files of a chat is
+  // one synchronous step, and each fsync can wait for the disk), and only then are the folders taken apart: a stop in
+  // the middle (kill -9, a power cut, a docker stop) leaves .gone folders that the next sweep removes (removeGone),
+  // never a file whose meta.json went before its parts, which nothing would list, count or remove. A rename that fails
+  // stops the renaming: what was renamed before it is still put on the disk and taken apart, then the failure is thrown.
+  function removeAll(folders) {
+    const moved = [];
+    let failed = null;
+    for (const folder of folders) {
+      const gone = `${folder}.${pid}.${(stamp = Math.max(stamp + 1, now()))}.gone`;
+      try { fs.renameSync(folder, gone); moved.push(gone); }
+      catch (e) { if (e.code !== 'ENOENT') { failed = e; break; } moved.push(null); }
+    }
+    const taken = moved.filter(Boolean), chatFolders = [...new Set(taken.map(g => path.dirname(g)))];
+    for (const c of chatFolders) syncFolder(c);
+    for (const g of taken) fs.rmSync(g, { recursive: true, force: true });
+    for (const c of chatFolders) tidy(c);
+    if (failed) throw failed;
+    return moved.map(Boolean);
   }
+  // One folder: false when it was not there.
+  const remove = folder => removeAll([folder])[0];
   // Is a name in a chat folder what a removal cut short left? Takes it away (a name in chatFolder, nothing else).
   const isGone = name => GONE.test(name);
   function removeGone(chatFolder, name) { fs.rmSync(path.join(chatFolder, path.basename(name)), { recursive: true, force: true }); }
@@ -227,5 +238,5 @@ module.exports = function createFileStore({ files, now, pid }) {
     }
   }
 
-  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, copy, stream, remove, isGone, removeGone, tidy, leftovers, removeName, free };
+  return { where, chats, list, exists, changed, readMeta, writeMeta, makeUpload, present, missing, writePart, finish, copy, stream, remove, removeAll, isGone, removeGone, tidy, leftovers, removeName, free };
 };
