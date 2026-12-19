@@ -123,8 +123,13 @@ module.exports = function createFileStore({ files, now, pid }) {
     try { fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined; fs.renameSync(tmp, final); }
     catch (e) { return fail(e); }
     syncFolder(folder);
+    // The part is stored; the time of the upload only moves on. A disk with room for the part but not for that (or
+    // any failure of it) leaves no temporary meta behind; only a full disk is no failure of the part.
     const meta = readMeta(folder);
-    if (meta) files.writeJson(metaFile(folder), { ...meta, at: now() });
+    if (meta) {
+      try { files.writeJson(metaFile(folder), { ...meta, at: now() }); }
+      catch (e) { for (const n of leftovers(folder)) if (n.startsWith('meta.json.')) removeName(folder, n); if (!FULL.has(e.code)) throw e; }
+    }
     return 'ok';
   }
   // A finished upload: its meta (with done) written durably, the folder renamed from <fid>.up to <fid>, and the chat

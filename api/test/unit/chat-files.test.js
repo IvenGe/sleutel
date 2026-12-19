@@ -390,6 +390,40 @@ test('download: the whole file or one range, with the headers that keep it a dow
   assert.deepEqual(store.streams.at(-1), { folder: '/users/ann/files/chat-1/' + FID, start: 0, end: data.length - 1 });
 });
 
+test('a finished file whose meta cannot be read is never written onto: create, copy and done answer 409 exists; a delete clears it', async () => {
+  const s = setup();
+  await s.whole('chat-1', FID, bytes(3 * K));
+  await s.whole('chat-2', FID, bytes(3 * K));
+  const w = s.store.where(s.ann.dir, 'chat-1', FID);
+  s.store.folders.get(w.file).meta = null;      // its meta.json reads as nothing: a disk fault, or a hand edit
+  assert.equal((await s.ask('GET', '/files')).body.count, 1, 'it is not listed');
+  assert.deepEqual((await s.ask('GET', `/files/chat-1/${FID}`, { req: { headers: {} } })).body, { error: 'Not found' });
+  assert.deepEqual((await s.create('chat-1', FID, 3 * K, K)).body, { error: 'exists' });
+  assert.deepEqual((await s.ask('PUT', `/files/chat-1/${FID}`, { body: { from: { chat: 'chat-2', fid: FID } } })).body, { error: 'exists' });
+  assert.equal(s.store.exists(w.up), false, 'no upload is made beside it');
+  // an upload beside it all the same (made before it lost its meta): its done would land on the file
+  s.store.makeUpload(w.up, { v: 1, chat: 'chat-1', fid: FID, size: 3 * K, part: K, parts: 3, made: 1, at: s.clock.now(), done: 0 });
+  for (let n = 0; n < 3; n++) await s.put('chat-1', FID, n, bytes(K));
+  assert.deepEqual((await s.ask('POST', `/files/chat-1/${FID}/done`)).body, { error: 'exists' });
+  assert.equal(s.store.exists(w.up), true); assert.equal(s.store.readMeta(w.file), null, 'the file is not replaced');
+  assert.deepEqual((await s.ask('DELETE', `/files/chat-1/${FID}`, { body: {} })).body, { removed: true });
+  assert.equal((await s.create('chat-1', FID, 3 * K, K)).status, 201, 'after a delete the fid can be used again');
+});
+
+test('a download broken off because a part of the file is short or gone is logged, by folder hash and ids', async () => {
+  const s = setup();
+  await s.whole('chat-1', FID, bytes(10));
+  s.store.stream = async (f, m, start, end, res) => { res.destroy(); return 'broken'; };
+  const res = fakeRes();
+  await s.ask('GET', `/files/chat-1/${FID}`, { res, req: { headers: {} } });
+  assert.equal(res.destroyed, true);
+  assert.ok(s.logged.some(l => l === `files of ann: the file ${FID} of chat chat-1 could not be read whole: its download was broken off`), s.logged.join('\n'));
+  s.store.stream = async () => 'left';
+  const before = s.logged.length;
+  await s.ask('GET', `/files/chat-1/${FID}`, { res: fakeRes(), req: { headers: {} } });
+  assert.equal(s.logged.length, before, 'a caller who went away is not logged');
+});
+
 test('delete one file: removed true or false; delete a chat: every file and upload of it goes, the busy ones stay', async () => {
   const { ask, create, whole, partReq, store, ann } = setup();
   await whole('chat-1', FID, bytes(10)); await create('chat-1', FID2, 2 * K, K); await create('chat-1', FID3, 2 * K, K); await whole('chat-2', FID, bytes(10));
@@ -507,6 +541,27 @@ test('settle never removes a file that is busy', async () => {
   req.end(bytes(K)); await going;
   s.cf.settle('/users/ann', 'chat-1');
   assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}.up`), false);
+});
+
+test('with no grace, an upload whose part was still coming in during its chat\'s delete goes 7 days after it was last sent (as the README says)', async () => {
+  const s = setup({ limits: { graceMs: 0 } });
+  await s.create('chat-1', FID, 2 * K, K); await s.put('chat-1', FID, 0, bytes(K));
+  const req = s.partReq(bytes(K, 2), {}, { open: true }), going = s.ask('PUT', `/files/chat-1/${FID}/1`, { req });
+  await tick();
+  s.clock.tick(1000);
+  const d = s.clock.now();
+  s.files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-1': d } });
+  s.cf.chatDeleted(s.ann, 'chat-1'); s.runDeferred();
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}.up`), true, 'busy: it stays');
+  s.clock.tick(1000);
+  req.end(bytes(K, 2)); assert.equal((await going).status, 200);
+  assert.equal((await s.ask('POST', `/files/chat-1/${FID}/done`)).status, 200);
+  const e = (await s.ask('GET', '/files')).body.files[0];
+  assert.equal(e.state, 'deleted'); assert.ok(e.at > d); assert.equal(e.due, e.at + 7 * DAY);
+  s.clock.set(e.due - 1); s.cf.settle('/users/ann', 'chat-1');
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}`), true);
+  s.clock.set(e.due); s.cf.settle('/users/ann', 'chat-1');
+  assert.equal(s.store.exists(`/users/ann/files/chat-1/${FID}`), false);
 });
 
 test('the sweep: due files, stale uploads, leftovers, finished uploads; busy files and unknown names stay (logged once)', async () => {

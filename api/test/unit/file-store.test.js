@@ -124,6 +124,25 @@ test('a full disk while a part is written: "disk", and the temporary file goes',
   assert.deepEqual(fs.readdirSync(w.up), ['meta.json']);
 });
 
+test('a part is stored when the disk has room for it but not for the time in its meta: "ok", and no temporary meta stays', async t => {
+  const { store, upload, setNow } = setup(t), { w } = upload(2000, 1000), real = fs.writeFileSync;
+  setNow(T0 + 5000);
+  const failMeta = code => t.mock.method(fs, 'writeFileSync', (f, ...a) => {
+    if (String(f).includes('meta.json.')) { real(f, '{"half'); throw Object.assign(new Error(code + ': the disk, write'), { code }); }
+    return real(f, ...a);
+  });
+  failMeta('ENOSPC');
+  assert.equal(await send(store, w.up, 0, bytes(1000)), 'ok');
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(w.up).sort(), ['meta.json', 'p0']);
+  assert.deepEqual(store.present(w.up), [0]);
+  assert.equal(store.readMeta(w.up).at, T0, 'only the time of the upload did not move on');
+  failMeta('EIO');
+  await assert.rejects(send(store, w.up, 1, bytes(1000, 2)), { code: 'EIO' }, 'another failure of the disk is no full disk: it is thrown');
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(w.up).sort(), ['meta.json', 'p0', 'p1'], 'and leaves no temporary meta either');
+});
+
 test('a part never makes a folder: not one that was removed while it came in, and not one that never was', async t => {
   const { dir, store, upload } = setup(t), { w } = upload(2000, 1000), b = bytes(1000), req = new PassThrough();
   const going = store.writePart(w.up, 0, req, { want: 1000, sha: sha(b) });

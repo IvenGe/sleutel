@@ -247,6 +247,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     const { size, part } = b, w = store.where(a.dir, chat, fid), same = m => m.size === size && m.part === part;
     const file = store.readMeta(w.file);
     if (file) return same(file) ? reply(200, shape(chat, fid, file, allParts(file.parts))) : reply(409, { error: 'exists', size: file.size, part: file.part, done: file.done });
+    if (store.exists(w.file)) return reply(409, { error: 'exists' });      // a finished file whose meta cannot be read: never written onto
     const up = store.readMeta(w.up);
     if (up) {
       if (!same(up)) return reply(409, { error: 'exists', size: up.size, part: up.part, done: up.done });
@@ -334,6 +335,7 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
       await body();
       const w = store.where(a.dir, chat, fid), file = store.readMeta(w.file);
       if (file) return reply(200, finished(chat, fid, file));
+      if (store.exists(w.file)) return reply(409, { error: 'exists' });      // a finished file whose meta cannot be read: never renamed onto
       let m = store.readMeta(w.up);
       if (!m) return reply(404, { error: 'Not found' });
       if (!m.done) {
@@ -365,7 +367,10 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
     res.writeHead(range ? 206 : 200, { 'content-type': 'application/octet-stream', 'content-length': String(end - start + 1), 'accept-ranges': 'bytes', 'cache-control': 'no-store',
       'x-content-type-options': 'nosniff', 'content-disposition': 'attachment', 'content-security-policy': "default-src 'none'; sandbox",
       ...(range ? { 'content-range': `bytes ${start}-${end}/${m.size}` } : {}) });
-    return store.stream(w.file, m, start, end, res);
+    return store.stream(w.file, m, start, end, res).then(r => {
+      if (r === 'broken') log('files of', hash(a.dir) + ':', 'the file', fid, 'of chat', chat, 'could not be read whole: its download was broken off');
+      return r;
+    });
   }
 
   // 6. DELETE /files/<chat>/<fid> {}: the file and its upload go, unless a part or a done of it is under way.

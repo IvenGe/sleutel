@@ -164,9 +164,11 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
 waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. The files of a chat
-the server does not know yet (one still being made), and files sent after their chat was deleted, go 7 days after
-they were last sent; an upload that was never finished goes after 24 hours. The API looks right after it deletes a
-chat, when it starts, and every hour.
+the server does not know yet (one still being made) go 7 days after they were last sent. Files sent, or still being
+sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
+that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
+hours. The API looks right after it deletes a chat, when it starts, and every hour; what a stop in the middle of a
+removal left goes at the next start.
 
 The backups of `install.sh` copy the whole data volume, these files too, so every backup grows by what they take.
 To remove every stored file by hand, stop the API and run `rm -r users/*/files` in the data folder. An older API
