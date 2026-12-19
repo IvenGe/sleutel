@@ -23,6 +23,12 @@ const closeAll = async (p = page) => {
 const focused = (p = page) => p.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
 const sideClosed = (p = page) => p.evaluate(() => document.getElementById('app').classList.contains('side-closed'));
 const title = (p = page) => p.textContent('#topTitle');
+// The box for a new name, after Rename. The menu gives the focus back to the title as it closes, and the box takes it a
+// moment later (sidebar.js renameBox): wait for that, up to 5 s, before looking where the focus is.
+async function renameBox(p = page) {
+  await p.waitForSelector('#chatList .chat-rename');
+  await p.waitForFunction(() => document.activeElement && document.activeElement.matches('.chat-rename'), null, { timeout: 5000 }).catch(() => {});
+}
 // A chat with one question and its answer. The model names a new chat a moment after its first answer (chat/send.js):
 // the test waits for that name, and then names the chat itself.
 async function chat(name, u = ui) {
@@ -81,7 +87,7 @@ test('Rename from the title shows the sidebar and its name box', async () => {
   // the focus back to the title.
   await page.click('#closeSide'); assert.equal(await sideClosed(), true);
   await page.click('#topTitleBtn'); await page.getByRole('menuitem', { name: 'Rename' }).click();
-  await page.waitForSelector('#chatList .chat-rename');
+  await renameBox();
   assert.equal(await sideClosed(), false);
   assert.equal(await focused(), 'Chat name');
   assert.equal(await page.inputValue('#chatList .chat-rename'), 'Tulips');
@@ -93,14 +99,14 @@ test('Rename from the title shows the sidebar and its name box', async () => {
   // The sidebar open: the box in the list, and Esc keeps the name as it was; the sidebar stays open.
   await page.click('#openSide');
   await page.click('#topTitleBtn'); await page.getByRole('menuitem', { name: 'Rename' }).click();
-  await page.waitForSelector('#chatList .chat-rename');
+  await renameBox();
   await page.keyboard.type('Something else'); await page.keyboard.press('Escape');
   assert.equal(await title(), 'Tulips in spring'); assert.equal(await sideClosed(), false);
   // A list that shows other chats now (a search): it shows the open chat again, with the box.
   await page.fill('#search', 'Roses');
   assert.equal(await page.locator('#chatList .chat-item.is-active').count(), 0);
   await page.click('#topTitleBtn'); await page.getByRole('menuitem', { name: 'Rename' }).click();
-  await page.waitForSelector('#chatList .chat-rename');
+  await renameBox();
   assert.equal(await page.inputValue('#search'), '');
   assert.equal(await page.inputValue('#chatList .chat-rename'), 'Tulips in spring');
   await page.keyboard.press('Escape');
@@ -113,7 +119,7 @@ test('on a phone, Rename from the title opens the list over the chat and closes 
   await chat('Lilies', phone);
   if (!(await sideClosed(p))) await p.click('#closeSide');
   await p.click('#topTitleBtn'); await p.getByRole('menuitem', { name: 'Rename' }).click();
-  await p.waitForSelector('#chatList .chat-rename');
+  await renameBox(p);
   assert.equal(await sideClosed(p), false);
   assert.equal(await focused(p), 'Chat name');
   await p.keyboard.type('Lilies by the pond'); await p.keyboard.press('Enter');
