@@ -289,6 +289,23 @@ test('a reference whose chat or file is not an id the store takes is no referenc
   assert.ok(rules.includes(FID.source), 'the file ids of api/lib/file-rules.js');
 });
 
+test('a reference whose size or part the page never makes is no reference: fetching it would count parts without end', async () => {
+  const { isStored, referenceOf, MAX_FILE, partsOf } = await load();
+  const ok = { type: 'text', fileName: 'photo.png', text: 'x', stored: { ...S1, kind: 'image', media_type: 'image/png', size: 300 * KiB } };
+  assert.ok(isStored(ok));
+  // What the page makes itself: parts of 64 KiB up to 8 MiB, files of one byte up to the largest it reads.
+  for (const [size, part] of [[1, 65536], [MAX_FILE, 65536], [MAX_FILE, 8 * MiB], [300 * KiB, MiB]])
+    assert.ok(isStored({ ...ok, stored: { ...ok.stored, size, part } }), `size ${size} part ${part}`);
+  assert.ok(partsOf(MAX_FILE, 65536) <= 10000, 'no file the page makes has more parts than the server takes');
+  // An imported chat can hold any number there: a part of 17 bytes gives 150 million parts, one of 16 gives Infinity.
+  for (const [size, part] of [[150e6, 17], [300 * KiB, 16], [300 * KiB, 1], [300 * KiB, 65535], [300 * KiB, 8 * MiB + 1],
+    [-1, 65536], [0, 65536], [MAX_FILE + 1, 65536], [2 ** 53 - 1, 65536], [300 * KiB, 1.5], [300.5, 65536]])
+    assert.ok(!isStored({ ...ok, stored: { ...ok.stored, size, part } }), `size ${size} part ${part}`);
+  const made = referenceOf({ type: 'image', fileName: 'p.png', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    { v: 1, chat: 'chat-0001', fid: 'F'.repeat(22), kind: 'image', media_type: 'image/png', size: 300 * KiB, part: 8 * MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) });
+  assert.ok(isStored(made), 'a reference the page makes is still one');
+});
+
 test('the small picture of a reference is drawn only when it is a JPEG data URL of at most 16 KB, as the page makes it', async () => {
   const { thumbOf } = await load();
   const jpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';

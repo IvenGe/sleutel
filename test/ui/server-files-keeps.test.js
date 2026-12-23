@@ -79,6 +79,26 @@ test('a large text of an earlier message whose JSON is larger than its bytes sti
   assert.deepEqual((await steps()).filter(s => /^Made smaller/.test(s)), ['Made smaller to send it in one request | 1 file of earlier messages left out']);
 });
 
+test('when the request is made to fit before and after the stored files are back, the step counts each file left out once', async () => {
+  // Two quoted CSVs of earlier messages: the fit by the estimate leaves one out, the fit with the bytes back the other.
+  const row = '"1234","5678","abc"\r\n', body = row.repeat(Math.ceil(330000 / row.length));
+  await newChat();
+  for (const k of [1, 2]) {
+    await attach(page, { name: `t${k}.csv`, mimeType: 'text/csv', buffer: Buffer.from(body.replace('abc', 'ab' + k)) });
+    await ui.say(`say: Table ${k}.`); await ui.reply(new RegExp(`Table ${k}`));
+  }
+  const id = await chatId();
+  await stored(id, 0, 60000); await stored(id, 2, 60000);
+  await ui.reload(); await openChat(id);
+  const LIMIT = 420000;
+  await ui.sl(l => { window.__sl.FIT.limit = l; }, LIMIT);
+  try { await ui.say('say: Again.'); await ui.reply(/Again/); }
+  finally { await ui.sl(() => { window.__sl.FIT.limit = 30e6; }); }
+  const size = JSON.stringify(sent().pop().body.messages).length;
+  assert.ok(size <= LIMIT, `the request holds ${size} characters, over the limit of ${LIMIT}`);
+  assert.deepEqual((await steps()).filter(s => /^Made smaller/.test(s)), ['Made smaller to send it in one request | 2 files of earlier messages left out']);
+});
+
 test('the request that makes a work plan sees a stored picture of an earlier message', async () => {
   await newChat();
   await attach(page, { name: 'photo.png', mimeType: 'image/png', buffer: PNG });

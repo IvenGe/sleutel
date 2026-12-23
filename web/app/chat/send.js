@@ -35,7 +35,7 @@ import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
-import { fitRequest, RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
+import { fitRequest, mergeSaid, noteOf, RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -227,11 +227,11 @@ export async function runAssistant(chat, opts = {}) {
     // a PDF goes as the text read from it, and a file that is too large goes in part, the whole of it on the computer
     // when the model can run commands. A step says what was changed. A local model on this computer is not asked this.
     const computer = sandboxReady(chat, prov) && !opts.noTools, masking = maskOn(chat, prov);
-    let fitSize = 0, fitSt = null;
-    const fitSay = note => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSt.reason = [fitSt.reason, note].filter(Boolean).join(', '); fitSt.done = true; queue(); };
+    let fitSize = 0, fitSt = null, fitSaid = null;
+    const fitSay = said => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSaid = mergeSaid(fitSaid, said); fitSt.reason = noteOf(fitSaid); fitSt.done = true; queue(); };
     if (!PROVIDERS[prov].onDevice) {
       const f = await fitRequest(sendChat, { computer, masked: masking, signal: controller.signal });
-      fitSize = f.size; if (f.note) { sendChat = f.chat; fitSay(f.note); }
+      fitSize = f.size; if (f.note) { sendChat = f.chat; fitSay(f.said); }
     }
     // The files kept on the Sleutel server that go along get their bytes back (core/stored.js withBytes). A step says
     // so when that takes a while, and which files of earlier messages could not be fetched and were left out.
@@ -243,7 +243,7 @@ export async function runAssistant(chat, opts = {}) {
       // end or a quote of a text takes two characters): with every file as it is now, the request is made to fit again.
       if (got.chat !== sendChat && !PROVIDERS[prov].onDevice) {
         const f = await fitRequest(got.chat, { computer, masked: masking, signal: controller.signal });
-        fitSize = f.size; if (f.note) { got.chat = f.chat; fitSay(f.note); }
+        fitSize = f.size; if (f.note) { got.chat = f.chat; fitSay(f.said); }
       }
       sendChat = got.chat;
       if (got.lost.length) { fetchSt = fetchSt || step({ t: 'route', label: '', reason: '' }); fetchSt.label = 'Sent without files of earlier messages'; fetchSt.reason = `${got.lost.join(', ')}: could not be fetched from the Sleutel server`; }
@@ -291,7 +291,7 @@ export async function runAssistant(chat, opts = {}) {
         if (err.status === 413 && firstRound && fitSize > 2e4) {
           const f = await fitRequest(sendChat, { limit: Math.floor(fitSize / 2), computer, masked: masking });
           fitSize = f.size > fitSize / 2 ? 0 : f.size;
-          if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.note); vi--; continue; }
+          if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue; }
         }
         if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !/effort|think|reason|output_config|max_tokens|param|support|unknown|unrecognized|extra|invalid|summary/i.test(err.message)) throw err;
       }

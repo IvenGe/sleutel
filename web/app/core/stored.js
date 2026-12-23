@@ -362,8 +362,8 @@ export async function removeChat(chat) {
 const files = new Map();
 export function holdFile(upId, file) { files.set(upId, file); }
 // The small picture a reference to a picture carries for the thread (ui/attachments.js makes it; main.js hands it in).
-let thumbOf = null;
-export function setThumbMaker(fn) { thumbOf = fn; }
+let makeThumb = null;
+export function setThumbMaker(fn) { makeThumb = fn; }
 const jobs = new Map();               // upId -> { chatId, upId, tries, controller, timer, resume }
 let line = Promise.resolve();         // one file at a time
 // A failed upload is tried again while the page is open, three times (a test makes the first wait shorter).
@@ -419,8 +419,8 @@ async function run(job) {
     const media_type = kind === 'image' || kind === 'document' ? b.source.media_type : kind === 'text' ? 'text/plain' : typeIn(b.text);
     const stored = await upload(chat.id, bytes, { kind, media_type }, { signal, resume: job.resume });
     if (kind !== 'binary') remember(stored, bytes);
-    if (kind === 'image' && thumbOf) {
-      try { const t = await Promise.race([thumbOf(b), wait(15000).then(() => '')]); if (typeof t === 'string' && t && t.length <= 16384) stored.thumb = t; } catch {}
+    if (kind === 'image' && makeThumb) {
+      try { const t = await Promise.race([makeThumb(b), wait(15000).then(() => '')]); if (typeof t === 'string' && t && t.length <= 16384) stored.thumb = t; } catch {}
     }
     swapLater(job, stored);                              // the next file need not wait for this chat's reply to end
   } catch (e) {

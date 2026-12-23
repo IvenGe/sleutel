@@ -66,8 +66,11 @@ const storedLine = (name, type, size) => `<file name="${attr(name)}" type="${att
 // (the browser resolves '..' in an address): a reference whose ids are not such ids is no reference.
 export const CHAT_ID = /^[A-Za-z0-9_-]{4,64}$/, FID = /^[A-Za-z0-9_-]{16,64}$/;
 export const isChatId = v => typeof v === 'string' && CHAT_ID.test(v), isFid = v => typeof v === 'string' && FID.test(v);
+// Its size and part are numbers the page makes itself (partFor, shouldStore): any other part, such as one of 17 bytes
+// in an imported chat, would make bytesOf count parts without end.
+const isSize = n => Number.isSafeInteger(n) && n > 0 && n <= MAX_FILE, isPart = n => Number.isSafeInteger(n) && n >= PART_MIN && n <= PART_BIG;
 export const isStored = b => !!b && typeof b === 'object' && !!b.stored && b.stored.v === 1 && isFid(b.stored.fid) && isChatId(b.stored.chat)
-  && typeof b.stored.key === 'string' && Number.isSafeInteger(b.stored.size) && Number.isSafeInteger(b.stored.part);
+  && typeof b.stored.key === 'string' && isSize(b.stored.size) && isPart(b.stored.part);
 // The small picture of a reference as the page makes it (a JPEG data URL of at most 16 KB), or '': anything else in its
 // place, such as an address in an imported chat, is never drawn, so that showing a chat fetches nothing from elsewhere.
 export const thumbOf = s => s && typeof s.thumb === 'string' && s.thumb.length <= 16384 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s.thumb) ? s.thumb : '';

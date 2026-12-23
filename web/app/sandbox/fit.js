@@ -31,20 +31,20 @@ const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${
 
 // sendChat: { messages } as it would be sent. computer: the model can run commands on the computer, where the attached
 // files are. masked: the privacy mask is on (a picture or a PDF that was not read as text does not go to the computer).
-// Gives { chat, size, note }: the messages to send, the size of their JSON, and what was changed, in words ('' when it
-// fitted as it was). signal stops the fetch of a file kept on the Sleutel server.
+// Gives { chat, size, note, said }: the messages to send, the size of their JSON, what was changed, in words ('' when it
+// fitted as it was), and the same by kind for mergeSaid. signal stops the fetch of a file kept on the Sleutel server.
 export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false, signal } = {}) {
   const msgs = sendChat.messages.map(m => Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
   let size = sizeOf(msgs);
   msgs.forEach(m => m.role === 'user' && Array.isArray(m.content) && m.content.forEach(b => { if (isStored(b)) size += weigh(b) - sizeOf(b); }));
-  if (size <= limit) return { chat: sendChat, size, note: '' };
+  if (size <= limit) return { chat: sendChat, size, note: '', said: null };
   const last = msgs.map(m => m.role).lastIndexOf('user'), items = [];
   msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
     if (b && b.fileName && !b.web) items.push({ mi, bi, b, size: weigh(b), old: mi !== last });
   }));
   // What came with earlier messages first, then what comes with this one; the largest first.
   items.sort((x, y) => (y.old - x.old) || (y.size - x.size));
-  const said = { old: [], text: [], computer: [], part: [], out: [] };
+  const said = { old: [], text: [], computer: [], part: [], out: [] }, at = it => ({ name: it.b.fileName, at: `${it.mi}:${it.bi}` });
   const put = (it, block) => { msgs[it.mi].content[it.bi] = block; size += sizeOf(block) - it.size; it.size = sizeOf(block); };
   for (const it of items) {
     if (size <= limit) break;
@@ -63,11 +63,11 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
     const atComputer = there ? ` The whole file is on the computer at ${there}: read it there in parts with commands (for example wc, head, sed -n '200,400p' or grep).` : '';
     if (it.old) {
       put(it, { type: 'text', fileName: name, text: `[${name} (${mb(bytesOf(b))}), attached to an earlier message, is left out of this request to keep it small enough to send.${atComputer}]` });
-      said.old.push(name); continue;
+      said.old.push(at(it)); continue;
     }
     if (pdf && text) {
       put(it, { type: 'text', fileName: name, text: fileText(name, 'text read from the PDF on this device: the PDF itself was too large to send', text) });
-      said.text.push(name);
+      said.text.push(at(it));
       if (size <= limit) continue;
     }
     if (text) {
@@ -76,15 +76,31 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
       const grows = sizeOf(text) / Math.max(1, text.length), room = Math.max(2000, Math.floor((limit - (size - it.size) - 4000) / grows));
       put(it, { type: 'text', fileName: name, text: fileText(name, there ? 'only part of the file: the whole file is on the computer' : 'only part of the file: it was too large to send whole',
         cut(text, room, there ? `The whole file is on the computer at ${there}: read the rest there with commands.` : 'Tell the user that only the start and the end of the file were sent.')) });
-      (there ? said.computer : said.part).push(name); continue;
+      (there ? said.computer : said.part).push(at(it)); continue;
     }
     put(it, { type: 'text', fileName: name, text: `[${b.type === 'image' ? 'The picture' : 'The file'} ${name} (${mb(bytesOf(b))}) is left out: the message was too large to send with it.${atComputer}]` });
-    said.out.push(name);
+    said.out.push(at(it));
   }
-  const note = [said.old.length ? `${said.old.length} file${said.old.length === 1 ? '' : 's'} of earlier messages left out` : '',
-    said.text.length ? `${join(said.text)} sent as the text read from ${said.text.length === 1 ? 'it' : 'them'}` : '',
-    said.computer.length ? `${join(said.computer)} on the computer, with ${said.computer.length === 1 ? 'its' : 'their'} start and end in the message` : '',
-    said.part.length ? `${join(said.part)} sent in part, ${said.part.length === 1 ? 'its' : 'their'} start and end` : '',
-    said.out.length ? `${join(said.out)} left out` : ''].filter(Boolean).join(', ');
-  return { chat: { ...sendChat, messages: msgs }, size, note };
+  return { chat: { ...sendChat, messages: msgs }, size, note: noteOf(said), said };
+}
+
+// What fitRequest changed, by kind ({ old, text, computer, part, out }: for each file its name and its place in the
+// request), in the words of the step.
+export function noteOf(said) {
+  const n = k => (said && said[k]) || [], names = k => n(k).map(x => x.name), one = k => n(k).length === 1;
+  return [n('old').length ? `${n('old').length} file${one('old') ? '' : 's'} of earlier messages left out` : '',
+    n('text').length ? `${join(names('text'))} sent as the text read from ${one('text') ? 'it' : 'them'}` : '',
+    n('computer').length ? `${join(names('computer'))} on the computer, with ${one('computer') ? 'its' : 'their'} start and end in the message` : '',
+    n('part').length ? `${join(names('part'))} sent in part, ${one('part') ? 'its' : 'their'} start and end` : '',
+    n('out').length ? `${join(names('out'))} left out` : ''].filter(Boolean).join(', ');
+}
+// A request made to fit more than once (again when the files kept on the Sleutel server are back, again on a 413) says
+// each file once: what the passes changed, joined by the place of each file in the request.
+export function mergeSaid(a, b) {
+  const out = {};
+  for (const k of ['old', 'text', 'computer', 'part', 'out']) {
+    const seen = new Set();
+    out[k] = [...((a && a[k]) || []), ...((b && b[k]) || [])].filter(x => !seen.has(x.at) && seen.add(x.at));
+  }
+  return out;
 }
