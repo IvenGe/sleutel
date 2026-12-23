@@ -10,8 +10,8 @@
 // aloud or a command waits for its OK. The time chosen in one tab counts in the other tabs of the browser, and a tab
 // that locks when idle writes nothing over what another tab saved since, with a server and without one. The chat that
 // was open comes back once unlocked, with what was being written in it; a private chat ends with the lock, and a chat
-// that a notification names while locked opens in its place. On a touch screen the fold under the rows is a touch
-// target.
+// that a notification names while locked opens in its place, also when the unlock dialog tells it closed only after the
+// news of the pull that unlocking starts. On a touch screen the fold under the rows is a touch target.
 //
 // The tests build on each other in this order: one device signed in to its Sleutel server (ui) and, from the first
 // test on, a browser that cannot reach the server (off). Lock when idle comes last: it puts a clock in the browser that
@@ -643,6 +643,44 @@ test('a chat that a notification names while Sleutel is locked opens once it is 
     if (await asked(ui)) await unlock(ui);
     await p.fill('#input', '');
     await ui.sl(() => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => !['zq-noticed', 'zq-was-open'].includes(c.id)); sl.saveChats(); sl.newChat(); });
+    await push(ui);
+  }
+});
+
+test('it opens also when the unlock dialog says it closed only after the pull that unlocking starts brought news', async () => {
+  const p = ui.page;
+  await makeChat(ui, 'zq-noticed-late', 'zq-chat of the late notification');
+  await makeChat(ui, 'zq-was-open-late', 'zq-chat that was open before the late frame');
+  try {
+    await ui.sl(() => window.__sl.openChat('zq-was-open-late'));
+    await security(ui); await press(ui, 'Lock now'); await p.waitForSelector('#unlock[open]');
+    // Another device adds a chat meanwhile: the pull that unlocking starts brings it.
+    const now = Date.now(), other = { id: 'zq-from-elsewhere', title: 'zq-chat of another device', pinned: false, createdAt: now, updatedAt: now,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'zq-chat of another device' }] }] };
+    const seal = await sealing(), key = await seal.deriveKey(PASS, await ui.sl(() => window.__sl.S.lock.salt));
+    await api('POST', '/batch', { put: [{ id: other.id, updatedAt: now, enc: await seal.seal(other, key) }], del: [] });
+    // Chromium tells that a dialog closed with the next frame it draws, and on a loaded machine that frame can come after
+    // the news of that pull. Here the close of the unlock dialog is told once they are in.
+    await ui.sl(async () => {
+      const { on } = await import('/app/core/events.js'), d = document.getElementById('unlock'), order = window.__order = [];
+      let news = false, held = false, telling = false;
+      const tell = () => { if (!held) return; held = false; telling = true; d.dispatchEvent(new Event('close')); telling = false; };
+      const off = on('data-changed', () => { off(); news = true; order.push('news'); setTimeout(tell, 0); });
+      const hold = e => {
+        if (e.target !== d) return;
+        if (telling) { order.push('closed'); removeEventListener('close', hold, true); return; }
+        e.stopImmediatePropagation(); held = true; if (news) setTimeout(tell, 0);
+      };
+      addEventListener('close', hold, true);
+    });
+    await ui.sl(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-chat', id: 'zq-noticed-late' } })));
+    await unlock(ui);
+    await until('the close told', () => ui.sl(() => window.__order.includes('closed')), 10000);
+    assert.deepEqual(await ui.sl(() => window.__order), ['news', 'closed']);
+    await p.waitForFunction(() => window.__sl.app.currentId === 'zq-noticed-late', null, { timeout: 5000 });
+  } finally {
+    if (await asked(ui)) await unlock(ui);
+    await ui.sl(() => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => !['zq-noticed-late', 'zq-was-open-late', 'zq-from-elsewhere'].includes(c.id)); sl.saveChats(); sl.newChat(); });
     await push(ui);
   }
 });
