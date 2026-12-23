@@ -1057,3 +1057,19 @@ Thu Dec  3 16:34:14 UTC 2026
 - 2026-12-23 ~18:20 UTC: PHONE SEND BUTTON ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-send-place =
   55f42f4. Full check: lint 0e/4w, arch 10, unit 328, api 711 (3 skip, 43 todo), runner 445, install 123, ui 1044 pass /
   0 fail / 1 skip / 1 todo. Scan d8df6f0..55f42f4: no private data. 2a step 3 workflow still running.
+- 2026-12-23 ~20:00 UTC: 2a STEP 3 workflow wf_dc94186c-701 done (6 agents, 0 errors): 9741e10 (part A deletes),
+  c761d5a (part B move + Storage "On the server"), a6e4f49 + 7907f45 + e67790a (repair). Recheck: all confirmed
+  findings closed except 3 shoulds (rivalOf only same part size; two movers split one chat's pictures; 'Files no chat
+  uses' offered files of a chat the server lists as deleted). Main session closed all three test-first in 00017b1:
+  rivalOf is per chat (any size; the device that began first in the chat goes on, by made then fid, mine = madeHere),
+  giveWay keyed by chat id (Map); unusedFiles never offers a deleted chat's files. Tests: unit stored-rules 28/29
+  changed (failed before), server-files-devices.test.js +1 test 'leaves the whole chat to it, its pictures of another
+  size too' and the delete-race test extended (both failed before); devices file 6/6 after; probe two-movers with
+  PROBE_HOLD_MS=10000 3/3 zero orphans (was 2/6 with an orphan). solid = 00017b1; full check running ->
+  $S/check-logs/full-00017b1.log (task bodwap27r). Scan 55f42f4..00017b1: no private data.
+- 2026-12-23 ~20:50 UTC: SECURITY-RENDER part 1 restarted on the new base: worktree $S/pkg/security-render-1, branch
+  pkg-security-render-1 off 00017b1, steps 1-2 cherry-picked (6b69662 -> 7d85b43, ed411e2 -> fc54e92; index.html CSS
+  conflict at the end, both kept); page-policy 5/5 and render-safety 12/12 there. Workflow wf_1ed1e8e8-332 (task
+  wjtcty3u1, script $S/wf-pkg-security-render-1b.js): steps 3-5 (library-hashes, previews-still, run-scripts-holds),
+  lenses reply-markup + previews, one repair round + recheck (7 agents). Report dir $S/ux/build/security-render-1.
+  test/install/page.test.js changes in step 3: the main session must run test/install at the merge (check-all does).
