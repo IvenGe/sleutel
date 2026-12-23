@@ -1015,3 +1015,10 @@ Thu Dec  3 16:34:14 UTC 2026
   ciphertext), a reference in the chat, fetched on use (request, preview, download, computer); 404 on GET /api/files =
   no store -> keep as today; branch/duplicate/import copy references (PUT {from}); install.sh tar leaves out *.up.
   Design: notes plan/server-files-design.md.
+- 2026-12-23 10:17 UTC WEDNESDAY BATCH (trig_016owg5PaqpHajaNc7v1vfRq). VM had restarted: dockerd + runner restarted.
+  2a STEP 2 (page) launched: wf_c4fe3d08-544 (task w489cafc9), worktree $S/pkg/server-files-2, branch
+  pkg-server-files-2 off 3775357, report $S/ux/build/server-files-2. 6 agents: build part A (stored-rules.js, stored.js,
+  apiBytes, upload + swap in send.js, request materialize, fit.js), build part B (previews/download, mask, computer,
+  backup, branch/duplicate/import copy, install.sh *.up exclude), lenses privacy-safety + keeps-working, repair,
+  recheck. Brief = notes plan/server-files-design.md "step2-page". Then: main session runs full check-all with ui +
+  install, then main.
