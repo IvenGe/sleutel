@@ -26,8 +26,9 @@ export function setBlockKinds(list) { blockKinds = list; }
 // What the HTML of a reply may keep. The page finds its own parts by id (the editor's fields, the message box) and
 // draws them with classes and styles: a reply that had those, or a form or a control, could stand in for them, cover
 // the page or be typed into. Pictures and sound would be fetched at once, and their address can carry what the chat
-// holds to another site: the pass below makes a picture wait for a click, the rest goes. Classes stay only as the
-// language of a block of code, data-file as its file name (blockOf reads both).
+// holds to another site: the pass below makes a picture wait for a click, and a video or a sound gives way to a link
+// that opens it in a new tab. Classes stay only as the language of a block of code (one class: a space would add a
+// second, which could be one of the page's), data-file as its file name (blockOf reads both).
 export const SANITIZE = Object.freeze({
   USE_PROFILES: Object.freeze({ html: true }), ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
   FORBID_TAGS: Object.freeze(['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'label', 'dialog', 'video', 'audio', 'picture', 'source', 'track']),
@@ -36,8 +37,21 @@ export const SANITIZE = Object.freeze({
 let keepPictures = false;      // for the one sanitize of mdToHtml(text, { pictures: true })
 if (window.DOMPurify) {
   DOMPurify.addHook('uponSanitizeAttribute', (n, d) => {
-    if (d.attrName === 'class') d.keepAttr = n.tagName === 'CODE' && /^language-[\w+#.-]*$/.test(d.attrValue);
+    if (d.attrName === 'class') d.keepAttr = n.tagName === 'CODE' && /^language-\S*$/.test(d.attrValue);
     else if (d.attrName === 'data-file' && n.tagName === 'CODE') d.forceKeepAttr = true;
+  });
+  // A video or a sound from the web: a link to it in its place, named by its site, so that the person sees it was there.
+  // The link comes after the element, where the sanitizer goes on and checks it as any link of the reply.
+  DOMPurify.addHook('uponSanitizeElement', (n, d) => {
+    if ((d.tagName !== 'video' && d.tagName !== 'audio') || !n.parentNode) return;
+    const srcs = [n.getAttribute('src'), ...[...n.querySelectorAll('source')].map(x => x.getAttribute('src'))];
+    let url = null;
+    for (const src of srcs) { try { const u = new URL((src || '').trim()); if (/^https?:$/.test(u.protocol)) { url = u; break; } } catch {} }
+    if (!url) return;
+    const a = n.ownerDocument.createElement('a');
+    a.setAttribute('href', url.href); a.setAttribute('title', url.href);
+    a.textContent = `Open ${d.tagName === 'video' ? 'video' : 'sound'} from ${url.host}`;
+    n.after(a);
   });
   DOMPurify.addHook('afterSanitizeAttributes', n => {
     if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); return; }
@@ -132,11 +146,13 @@ export function renderProse(target, text, final, ctx = null) {
 }
 
 // A picture from elsewhere is fetched only when the person asks: its address tells that site when the chat is read,
-// and can carry what the chat holds. Until then a button stands in its place, made here rather than in the HTML of the
-// reply, which stays the same however often it is drawn. A picture that was loaded is kept for the session (the oldest
-// goes after 50), so that a redraw shows it without a click.
+// and can carry what the chat holds (under the privacy mask the real names are put back into a stored reply, its
+// addresses too). Until then a button stands in its place, made here rather than in the HTML of the reply, which stays
+// the same however often it is drawn. The button names the site, shows what the address carries after it, and its tip
+// holds the whole address as it would be sent. A picture that was loaded is kept for the session (the oldest goes
+// after 50), so that a redraw shows it without a click.
 const shownPictures = new Map();           // address -> blob: URL
-const MAX_PICTURE = 10 * 1024 * 1024;
+const MAX_PICTURE = 10 * 1024 * 1024, PICTURE_WAIT = 30000;
 // Only pictures that cannot run anything: a blob: address takes the origin of this page, and an SVG or other XML
 // picture opened in a tab of its own would run its scripts as Sleutel.
 const PICTURE_TYPES = /^image\/(png|jpe?g|pjpeg|gif|webp|avif|bmp|apng|x-icon|vnd\.microsoft\.icon)$/;
@@ -144,24 +160,66 @@ function keepPicture(url, src) {
   shownPictures.delete(url); shownPictures.set(url, src);
   while (shownPictures.size > 50) { const [old, blob] = shownPictures.entries().next().value; shownPictures.delete(old); URL.revokeObjectURL(blob); }
 }
-// Gives a blob: URL of the picture, or null when the site does not let this page read it (no CORS), or what it gives is
-// no picture or is too big. No cookie goes with the request, and no address of Sleutel.
+// Gives { src: a blob: URL of the picture }, or { why } when there is none to show: the site does not let this page read
+// it (no CORS) or cannot be reached ('refused'), it answered with an error ('status', with status), what it gave is no
+// picture this page shows ('not-a-picture'), is too big ('too-big'), or did not all come within PICTURE_WAIT ('slow').
+// No cookie goes with the request, and no address of Sleutel.
 async function fetchPicture(url) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PICTURE_WAIT);
   try {
-    const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal });
     const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!res.ok || !PICTURE_TYPES.test(type) || !res.body) return null;
+    const none = why => { if (res.body) res.body.cancel().catch(() => {}); return { why, status: res.status }; };
+    if (!res.ok) return none('status');
+    if (!PICTURE_TYPES.test(type) || !res.body) return none('not-a-picture');
+    if (Number(res.headers.get('content-length')) > MAX_PICTURE) return none('too-big');
     const reader = res.body.getReader(), parts = [];
     for (let size = 0; ;) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_PICTURE) { reader.cancel().catch(() => {}); return null; }
+      if (size > MAX_PICTURE) { reader.cancel().catch(() => {}); return { why: 'too-big' }; }
       parts.push(value);
     }
-    return URL.createObjectURL(new Blob(parts, { type }));
-  } catch { return null; }
+    return { src: URL.createObjectURL(new Blob(parts, { type })) };
+  } catch { return { why: stop.signal.aborted ? 'slow' : 'refused' }; } finally { clearTimeout(timer); }
 }
+const NO_PICTURE = {
+  refused: () => 'That site does not let Sleutel show the picture here.',
+  status: r => `That site answered with error ${r.status} instead of the picture.`,
+  'not-a-picture': () => 'That address gives no picture Sleutel can show here.',
+  'too-big': () => 'That picture is larger than 10 MB.',
+  slow: () => 'That site took more than 30 seconds to send the picture.',
+};
+// One load per address at a time: the buttons of an address on the page (the same picture twice, or a button drawn
+// again while its picture is on the way: a sync after saving, the next message) wait for the same answer, and what
+// went wrong is said once, when a link that stands in for the picture is on the page.
+const loading = new Map();             // address -> { done: a Promise of what fetchPicture gave, links: [] }
+function loadPicture(url) {
+  const known = shownPictures.get(url);
+  if (known) return { done: Promise.resolve({ src: known }), links: [] };
+  let load = loading.get(url);
+  if (!load) {
+    load = { links: [] };
+    load.done = fetchPicture(url).then(r => { loading.delete(url); if (r.src) keepPicture(url, r.src); return r; });
+    loading.set(url, load);
+    // The buttons that wait have their answer before this runs (setTimeout): their links are on the page by then.
+    load.done.then(r => setTimeout(() => { if (!r.src && load.links.some(a => a.isConnected)) toast(`${NO_PICTURE[r.why](r)} Open picture shows it in a new tab.`); }));
+  }
+  return load;
+}
+// What an address carries after its site, as the person reads it under the button: what is encoded in it written out
+// (a name reads as one), but a character that prints nothing or turns the text around kept as its code, and a long
+// one cut. The tip of the button has it all.
+const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb]/gu;
+function carried(url) {
+  const rest = url.pathname + url.search;
+  if (rest === '/') return '';
+  let text; try { text = decodeURI(rest); } catch { text = rest; }
+  text = text.replace(UNSEEN, c => encodeURIComponent(c));
+  return text.length > 240 ? text.slice(0, 240) + '…' : text;
+}
+const pictureButtons = new WeakMap();  // a button of askForPictures -> { url, start }
 function askForPictures(root) {
   root.querySelectorAll('img[data-remote]').forEach(img => {
     let url;
@@ -170,23 +228,34 @@ function askForPictures(root) {
     img.removeAttribute('data-remote');
     const known = shownPictures.get(url.href);
     if (known) { keepPicture(url.href, known); img.src = known; return; }
-    const b = el('button', 'pic-load', I.image), words = el('span'); b.type = 'button';
-    words.textContent = `Load picture from ${url.host}`; b.appendChild(words);
-    if (img.alt) b.title = img.alt;
+    const b = el('button', 'pic-load', I.image), words = el('span', 'pic-words'), what = el('span', 'pic-what'), rest = carried(url); b.type = 'button';
+    what.textContent = `Load picture from ${url.host}`; words.appendChild(what);
+    if (rest) { const more = el('span', 'pic-addr'); more.textContent = rest; words.appendChild(more); }
+    b.appendChild(words);
+    b.title = (img.alt ? img.alt + '\n' : '') + url.href;
     let busy = false;
-    // A picture can stand in a link: the click is the button's, not the link's.
-    b.addEventListener('click', async e => {
-      e.preventDefault();
+    const start = () => {
       if (busy) return;
       busy = true; b.setAttribute('aria-busy', 'true');
-      const src = shownPictures.get(url.href) || await fetchPicture(url.href);
-      // What takes the place of the button takes its focus too, so that a keyboard goes on from there.
-      const had = document.activeElement === b;
-      if (src) { keepPicture(url.href, src); img.src = src; b.replaceWith(img); if (had) { img.tabIndex = -1; img.focus(); } return; }
-      const a = el('a'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open picture';
-      b.replaceWith(a); if (had) a.focus();
-      toast('That site does not let Sleutel show the picture here. Open picture shows it in a new tab.');
+      const load = loadPicture(url.href);
+      load.done.then(r => {
+        if (!b.isConnected) return;          // drawn again meanwhile: the button in its place has the same answer
+        // What takes the place of the button takes its focus too, so that a keyboard goes on from there.
+        const had = document.activeElement === b;
+        if (r.src) { img.src = r.src; b.replaceWith(img); if (had) { img.tabIndex = -1; img.focus(); } return; }
+        const a = el('a'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open picture'; a.title = url.href;
+        b.replaceWith(a); load.links.push(a); if (had) a.focus();
+      });
+    };
+    pictureButtons.set(b, { url: url.href, start });
+    // A picture can stand in a link: the click is the button's, not the link's. The other buttons of the address on
+    // the page load with it.
+    b.addEventListener('click', e => {
+      e.preventDefault();
+      for (const o of document.querySelectorAll('button.pic-load')) { const p = pictureButtons.get(o); if (p && p.url === url.href) p.start(); }
+      start();
     });
     img.replaceWith(b);
+    if (loading.has(url.href)) start();
   });
 }

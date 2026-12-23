@@ -1295,6 +1295,11 @@ p.vm-key{line-height:1.45}
 .prose .pic-load:hover{background:var(--surface-2);color:var(--text)}
 .prose .pic-load > svg{flex:none}
 .prose .pic-load[aria-busy="true"]{cursor:progress;opacity:.7}
+/* Under the site, what the address carries after it: shown before the click, as the click sends it to that site. Up to
+   three lines; the tip has the whole address. */
+.prose .pic-load .pic-words{min-width:0}
+.prose .pic-load .pic-what{display:block}
+.prose .pic-load .pic-addr{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:12px;opacity:.85;font-family:var(--mono)}
 .prose img:not([class]){max-width:100%;height:auto}
 
 </style>

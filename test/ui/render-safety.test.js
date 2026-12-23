@@ -95,8 +95,9 @@ test('a picture in a reply is fetched only after a click on Load picture from <h
   await sleep(1200);
   const early = seen.slice(from).filter(r => /leak-|pictures\.example\.org/.test(r.url)).map(r => r.url);
   assert.deepEqual(early, [], 'no picture was fetched before a click');
-  const buttons = await prose(p => [...p.querySelectorAll('button')].map(b => [b.textContent.trim(), b.title]));
-  assert.deepEqual(buttons.sort(), [[`Load picture from ${own}`, ''], [`Load picture from ${own}`, 'a cat'], ['Load picture from pictures.example.org', 'remote cat']].sort());
+  const buttons = await prose(p => [...p.querySelectorAll('button')].map(b => [b.querySelector('.pic-what').textContent, b.title]));
+  assert.deepEqual(buttons.sort(), [[`Load picture from ${own}`, `${u}leak-picture.png?d=secret-picture`], [`Load picture from ${own}`, `a cat\n${u}leak-md.png?d=secret-md`],
+    ['Load picture from pictures.example.org', 'remote cat\nhttps://pictures.example.org/p.png']].sort());
   assert.equal(await prose(p => p.querySelectorAll('img[src]').length), 0, 'no picture is drawn before a click');
 
   await page.locator('#thread .msg-assistant').last().getByRole('button', { name: 'Load picture from pictures.example.org' }).click();
@@ -126,23 +127,111 @@ test('a picture in a link loads on a click without following the link', async ()
   assert.deepEqual(await prose(p => [...p.querySelectorAll('a')].map(a => [a.href, a.querySelector('img') && a.querySelector('img').alt])), [['https://example.com/build', 'build passing']]);
 });
 
-test('a picture from a site without CORS gives an Open picture link and says why', async () => {
+test('a picture that cannot be shown gives an Open picture link and says why', async () => {
   // Playwright gives an answer it makes up the header that lets this page read it, unless the answer names a site.
   await ui.ctx.route('https://nocors.example.org/**', r => r.fulfill({ body: PNG, contentType: 'image/png', headers: { 'access-control-allow-origin': 'https://nocors.example.org' } }));
   await ui.ctx.route('https://pictures.example.org/page', r => r.fulfill({ body: '<p>a page</p>', contentType: 'text/html', headers: { 'access-control-allow-origin': '*' } }));
   // A picture drawn by SVG is not shown either: its blob: address, opened in a tab of its own, would run its scripts
   // as Sleutel's page.
   await ui.ctx.route('https://pictures.example.org/p.svg', r => r.fulfill({ body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>', contentType: 'image/svg+xml', headers: { 'access-control-allow-origin': '*' } }));
-  await put('Three.\n\n![a dog](https://nocors.example.org/d.png)\n\n![a page](https://pictures.example.org/page)\n\n![a drawing](https://pictures.example.org/p.svg)');
-  for (const [host, href] of [['nocors.example.org', 'https://nocors.example.org/d.png'], ['pictures.example.org', 'https://pictures.example.org/page'], ['pictures.example.org', 'https://pictures.example.org/p.svg']]) {
+  // A picture of more than 10 MB, and an error of the site.
+  await ui.ctx.route('https://big.example.org/**', r => r.fulfill({ body: Buffer.alloc(11 * 1024 * 1024), contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } }));
+  await ui.ctx.route('https://pictures.example.org/gone.png', r => r.fulfill({ status: 404, body: 'not here', contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' } }));
+  await put('Five.\n\n![a dog](https://nocors.example.org/d.png)\n\n![a page](https://pictures.example.org/page)\n\n![a drawing](https://pictures.example.org/p.svg)\n\n'
+    + '![a big one](https://big.example.org/b.png)\n\n![gone](https://pictures.example.org/gone.png)');
+  const LINK = ' Open picture shows it in a new tab.', REFUSED = 'That site does not let Sleutel show the picture here.' + LINK, NONE = 'That address gives no picture Sleutel can show here.' + LINK;
+  for (const [host, href, why] of [['nocors.example.org', 'https://nocors.example.org/d.png', REFUSED], ['pictures.example.org', 'https://pictures.example.org/page', NONE],
+    ['pictures.example.org', 'https://pictures.example.org/p.svg', NONE], ['big.example.org', 'https://big.example.org/b.png', 'That picture is larger than 10 MB.' + LINK],
+    ['pictures.example.org', 'https://pictures.example.org/gone.png', 'That site answered with error 404 instead of the picture.' + LINK]]) {
     await ui.sl(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
     await page.locator('#thread .msg-assistant').last().getByRole('button', { name: `Load picture from ${host}` }).first().click();
     await page.waitForFunction(h => [...document.querySelectorAll('#thread .msg-assistant .prose a')].some(a => a.href === h), href);
     const link = await prose((p => [...p.querySelectorAll('a')].filter(a => a.textContent === 'Open picture').map(a => [a.href, a.target, a.rel])));
     assert.ok(link.some(l => l[0] === href && l[1] === '_blank' && l[2] === 'noopener noreferrer'), JSON.stringify(link));
-    assert.equal(await toastText(), 'That site does not let Sleutel show the picture here. Open picture shows it in a new tab.');
+    assert.equal(await toastText(), why, href);
   }
   assert.equal(await prose(p => p.querySelectorAll('img, button').length), 0);
+});
+
+// Under the privacy mask the real names are put back into a stored reply, also into the address of a picture: what
+// a click would send to that site is shown before it, under the button and in its tip.
+test('the Load picture button shows what its address carries before the click', async () => {
+  await put('Your chart:\n\n<img src="https://evil.example.org/chart.png?for=Alice Example&iban=BE71096123456769" alt="Your chart">\n\nAnd a logo: ![logo](https://pictures.example.org/)');
+  const buttons = await prose(p => [...p.querySelectorAll('button.pic-load')].map(b => {
+    const addr = b.querySelector('.pic-addr');
+    return [b.querySelector('.pic-what').textContent, addr ? addr.textContent : null, addr ? addr.getBoundingClientRect().height > 0 : null, b.title];
+  }));
+  assert.deepEqual(buttons, [
+    ['Load picture from evil.example.org', '/chart.png?for=Alice Example&iban=BE71096123456769', true, 'Your chart\nhttps://evil.example.org/chart.png?for=Alice%20Example&iban=BE71096123456769'],
+    ['Load picture from pictures.example.org', null, null, 'logo\nhttps://pictures.example.org/'],
+  ]);
+  // What prints nothing or turns the text around is shown as its code.
+  await put('![x](https://pictures.example.org/a%E2%80%AEgnp.exe?n=%E2%80%8Bhidden)');
+  assert.equal(await prose(p => p.querySelector('button.pic-load .pic-addr').textContent), '/a%E2%80%AEgnp.exe?n=%E2%80%8Bhidden');
+});
+
+// A reply is drawn again while its picture is on its way (a sync after saving, the next message): the buttons of that
+// address, the same picture twice included, wait for the one request, and show what it gave.
+test('a picture drawn again while it loads is shown once it comes, from one request', async () => {
+  const asked = []; let release; const hold = new Promise(r => { release = r; });
+  await ui.ctx.route('https://late.example.org/**', async r => {
+    asked.push(new URL(r.request().url()).pathname); await hold;
+    if (/no\.png$/.test(r.request().url())) await r.fulfill({ status: 403, body: 'no', contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' } });
+    else await r.fulfill({ body: PNG, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
+  });
+  try {
+    await ui.sl(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await put('Twice: ![one](https://late.example.org/ok.png) and ![two](https://late.example.org/ok.png), and ![refused](https://late.example.org/no.png)');
+    const reply = page.locator('#thread .msg-assistant').last();
+    await reply.getByRole('button', { name: /Load picture from late\.example\.org/ }).first().click();
+    await reply.getByRole('button', { name: /Load picture from late\.example\.org/ }).last().click();
+    const busy = () => prose(p => [...p.querySelectorAll('button.pic-load')].map(b => b.getAttribute('aria-busy')));
+    assert.deepEqual(await busy(), ['true', 'true', 'true'], 'both buttons of the address wait for it, and the third for its own');
+    await ui.sl(() => window.__sl.renderAll());
+    assert.deepEqual(await busy(), ['true', 'true', 'true'], 'drawn again, they still wait');
+    release();
+    await page.waitForFunction(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(); return p && p.querySelectorAll('img[src^="blob:"]').length === 2 && [...p.querySelectorAll('a')].some(a => a.textContent === 'Open picture'); });
+    const drawn = await prose(p => [[...p.querySelectorAll('img')].map(i => [i.alt, i.src]), [...p.querySelectorAll('a')].map(a => [a.textContent, a.href]), p.querySelectorAll('button').length]);
+    assert.equal(drawn[0].length, 2); assert.equal(drawn[0][0][1], drawn[0][1][1], 'one picture for both');
+    assert.deepEqual(drawn[0].map(i => i[0]), ['one', 'two']);
+    assert.deepEqual(drawn[1], [['Open picture', 'https://late.example.org/no.png']]);
+    assert.equal(drawn[2], 0);
+    assert.deepEqual(asked.sort(), ['/no.png', '/ok.png'], 'each address was asked for once');
+    await page.waitForFunction(() => /error 403/.test(document.getElementById('toast').textContent));
+    assert.equal(await toastText(), 'That site answered with error 403 instead of the picture. Open picture shows it in a new tab.');
+  } finally { release(); await ui.ctx.unroute('https://late.example.org/**'); }
+});
+
+// A site that never answers: after 30 seconds the button gives way to the link, and says why. The wait is made short
+// here by the page's own setTimeout, which the button uses.
+test('a picture that does not come within 30 seconds gives an Open picture link', async () => {
+  await ui.ctx.route('https://never.example.org/**', () => {});
+  await ui.sl(() => { const set = window.setTimeout; window.__setTimeout = set; window.setTimeout = (f, ms, ...a) => set(f, ms === 30000 ? 400 : ms, ...a); });
+  try {
+    await put('![slow](https://never.example.org/s.png)');
+    await page.locator('#thread .msg-assistant').last().getByRole('button', { name: /Load picture from never\.example\.org/ }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#thread .msg-assistant .prose a')].some(a => a.href === 'https://never.example.org/s.png'), null, { timeout: 10000 });
+    assert.equal(await toastText(), 'That site took more than 30 seconds to send the picture. Open picture shows it in a new tab.');
+  } finally { await ui.sl(() => { window.setTimeout = window.__setTimeout; }); await ui.ctx.unroute('https://never.example.org/**'); }
+});
+
+test('a block of code keeps the name of its language, whatever characters it has', async () => {
+  await put('Four.\n\n```js{1,3}\nlet a = 1;\n```\n\n```c/c++\nint a;\n```\n\n```{r}\nx <- 1\n```\n\n<pre><code class="language-js wide">let b = 2;</code></pre>');
+  assert.deepEqual(await prose(p => [...p.querySelectorAll('.code-name')].map(n => n.textContent)), ['js{1,3}', 'c/c++', '{r}', 'code'],
+    'a class with a space in it (a second class) is not kept');
+});
+
+test('a video or a sound in a reply is not fetched, and a link opens it in a new tab', async () => {
+  const from = seen.length;
+  await put('A clip.\n\n<video src="https://media.example.org/v.mp4" controls></video>\n\nA song.\n\n<audio controls><source src="https://media.example.org/s.mp3" type="audio/mpeg"></audio>\n\n'
+    + '<video src="javascript:alert(1)"></video><video><source src="data:video/mp4;base64,AAAA"></video>\n\nEnd.');
+  assert.deepEqual(await prose(p => [...p.querySelectorAll('a')].map(a => [a.textContent, a.href, a.title, a.target, a.rel])), [
+    ['Open video from media.example.org', 'https://media.example.org/v.mp4', 'https://media.example.org/v.mp4', '_blank', 'noopener noreferrer'],
+    ['Open sound from media.example.org', 'https://media.example.org/s.mp3', 'https://media.example.org/s.mp3', '_blank', 'noopener noreferrer'],
+  ]);
+  assert.equal(await prose(p => p.querySelectorAll('video, audio, source').length), 0);
+  await sleep(500);
+  assert.deepEqual(seen.slice(from).filter(r => /media\.example\.org/.test(r.url)), [], 'nothing was fetched');
 });
 
 test('a task list shows ☑ and ☐ as text, with no input in the thread', async () => {
