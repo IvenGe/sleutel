@@ -120,6 +120,13 @@ const stillWidth = new ResizeObserver(es => { for (const e of es) {
   const fit = stillFits.get(e.target); if (fit) requestAnimationFrame(fit);       // after this round of the observer: a fit changes the frame's height
 } });
 const RUN_SCRIPTS = 'Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.';
+// The pages the person let run, each by the chat and the block it is in (runKey): the thread is drawn anew for every
+// change (a message, a chat switch, a copy of the chat from a pull), and each time its cards are new, so without this
+// every redraw would undo the choice and ask again. Kept for the session only: after a reload every page starts still.
+// The key holds the whole text of the block, not a hash of it: a reply could be written to share the hash of a page
+// the person let run, and so run without being asked. It grows only by the person's own clicks.
+const chosenRuns = new Set();
+const runKey = (chatId, kind, raw) => chatId + '\n' + kind + '\n' + raw;
 async function pngsToPptx(pngs, name) {
   await loadLib('pptx');
   const p = new PptxGenJS(); p.layout = 'LAYOUT_16x9'; p.title = name.replace(/\.pptx$/, '');
@@ -131,16 +138,21 @@ async function pngsToPdf(pngs, name) {
   await new Promise(ok => pdfMake.createPdf({ pageSize: { width: 960, height: 540 }, pageMargins: [0, 0, 0, 0], content: pngs.map((u, i) => ({ image: u, width: 960, height: 540, ...(i ? { pageBreak: 'before' } : {}) })) })
     .getBlob(b => { saveFile(name, b); ok(); }));
 }
-export function visualCard(raw, kind, file, codeWrap) {
+// A card that shows the picture a block draws: raw is its text, kind 'html', 'svg' or 'mermaid', file its name, codeWrap
+// the box of its code (folded away under Code). opts: { key }, which block of which chat it is (runKey; visualBlock
+// gives it): once the person lets that page run, every card drawn for it later in the session runs at once. Without a
+// key the card starts still and remembers nothing.
+export function visualCard(raw, kind, file, codeWrap, opts = {}) {
   const id = 'v' + (++visSeq) + Math.random().toString(36).slice(2, 7), base = file.replace(/\.[a-z0-9]+$/i, '') || 'picture';
+  const key = opts && typeof opts.key === 'string' ? opts.key : '';
   const card = el('div', 'vis'), head = el('div', 'code-head'), tools = el('div', 'code-tools');
   const nm = el('span', 'code-name is-file', I.image); const nt = el('span'); nt.textContent = file; nm.appendChild(nt); nm.title = file; head.append(nm, tools);
   const frame = el('iframe', 'vis-frame'); frame.setAttribute('referrerpolicy', 'no-referrer'); frame.setAttribute('loading', 'lazy');
   frame.title = file; frame.style.height = kind === 'mermaid' || kind === 'svg' ? '260px' : '420px';
-  // A page of HTML or an SVG starts still, and runs its code only after Run scripts. Mermaid draws its diagram with
-  // code, so its frame always runs scripts (the diagram's text cannot add a script or a link of its own: securityLevel
-  // 'strict').
-  let mode = kind === 'mermaid' ? 'scripts' : 'still', slides = 0, pending = null, runBtn = null, reported = false, last = { h: -1 }, fitWidth = -1;
+  // A page of HTML or an SVG starts still, and runs its code only after Run scripts, or at once when the person let this
+  // page of this chat run before in the session. Mermaid draws its diagram with code, so its frame always runs scripts
+  // (the diagram's text cannot add a script or a link of its own: securityLevel 'strict').
+  let mode = kind === 'mermaid' || (key && chosenRuns.has(key)) ? 'scripts' : 'still', slides = 0, pending = null, runBtn = null, reported = false, last = { h: -1 }, fitWidth = -1;
   const waiting = [];
   setSandbox(frame, mode, visDoc(kind, raw, id, mode === 'scripts'));
   for (const [k, v] of visFrames) if (v.seen && !v.frame.isConnected) visFrames.delete(k);
@@ -170,9 +182,12 @@ export function visualCard(raw, kind, file, codeWrap) {
   });
   const refit = () => { if (mode === 'still') fitStill(); else if (frame.contentWindow) frame.contentWindow.postMessage({ refit: id }, '*'); };
   // Lets the page run its code: its frame loads it again with allow-scripts alone and the helper, which measures it from
-  // then on and makes its pictures. The button is gone at once; one that had the focus gives it to the next one.
+  // then on and makes its pictures. The button is gone at once; one that had the focus gives it to the next one. The
+  // choice is kept for the block (also when a picture asked for it: the person sees the page run, and a redraw that
+  // turned it still again would show Run scripts once more on a page that already ran).
   const toScripts = () => {
     if (mode !== 'still') return;
+    if (key) chosenRuns.add(key);
     mode = 'scripts'; reported = false; stillWidth.unobserve(frame);
     setSandbox(frame, 'scripts', visDoc(kind, raw, id, true));
     if (runBtn) { const had = document.activeElement === runBtn; runBtn.remove(); runBtn = null; if (had && tools.firstElementChild) tools.firstElementChild.focus(); }
@@ -215,7 +230,10 @@ export const visualBlock = {
   wants: b => b.final && !!visualKindOf(b),
   buttons: () => [],
   extend(b, { wrap }) {
-    const kind = visualKindOf(b), card = visualCard(b.raw, kind, b.named ? b.file.split('/').pop() : { mermaid: 'diagram.mmd', svg: 'drawing.svg', html: 'page.html' }[kind], wrap);
+    // A block in a chat is known again by the chat's id and its text, so that Run scripts holds for it; outside a chat
+    // (Compare, the canvas) a card starts still each time.
+    const kind = visualKindOf(b), chat = b.ctx && b.ctx.chat, opts = chat && chat.id ? { key: runKey(chat.id, kind, b.raw) } : {};
+    const card = visualCard(b.raw, kind, b.named ? b.file.split('/').pop() : { mermaid: 'diagram.mmd', svg: 'drawing.svg', html: 'page.html' }[kind], wrap, opts);
     wrap.replaceWith(card); card.appendChild(wrap); wrap.hidden = true;
   },
 };
@@ -338,11 +356,11 @@ export function openCreateMenu() {
     { label: 'Timeline', icon: I.spark, run: () => starter('Make a timeline of: ') },
     { label: 'Mind map', icon: I.spark, run: () => starter('Make a mind map about: ') },
     { label: 'Flowchart (Mermaid)', icon: I.spark, run: () => starter('Make a Mermaid flowchart of: ') },
-    { label: 'Dashboard or web page', sub: 'Interactive, runs right here', icon: I.spark, run: () => starter('Make an interactive page that: ') },
+    { label: 'Dashboard or web page', sub: 'Interactive after Run scripts', icon: I.spark, run: () => starter('Make an interactive page that: ') },
     { label: 'Word, Excel or PowerPoint file', icon: I.doc, run: () => starter('Make a file (Word/Excel/PowerPoint) with: ') },
     { heading: 'Images' },
     { label: 'Image model', right: S.imageModel || 'automatic', icon: I.image, menu: true, run: openImageModelMenu },
-  ], { note: 'Pictures are shown live in the chat. Previews run in a closed box: they cannot reach the internet or your data. Images are made by OpenAI with your own key.' });
+  ], { note: 'Previews show the page still. Run scripts lets its code run in a closed box: it cannot see your chats or keys, but it may still reach the internet. Images are made by OpenAI with your own key.' });
 }
 // The line of the + menu that opens the Create menu.
 export const createEntry = () => ({ label: 'Create', sub: 'Diagrams, presentations, images, charts and more', icon: I.spark, menu: true, run: openCreateMenu });

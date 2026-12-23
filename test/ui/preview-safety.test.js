@@ -44,13 +44,18 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 const FENCE = '```';
 const RUN = 'Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.';
 let n = 0;
-// Puts a chat with a question and this reply in the page as if it had been stored, and opens it.
-const put = text => ui.sl(([id, text]) => {
-  const sl = window.__sl, at = Date.now();
-  sl.chats.push({ id, title: 'Preview ' + id, titled: true, createdAt: at, updatedAt: at,
-    messages: [{ role: 'user', content: [{ type: 'text', text: 'Draw it.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
-  sl.saveChats(); sl.openChat(id);
-}, ['ps' + (++n) + Date.now().toString(36), text]);
+// Puts a chat with a question and this reply in the page as if it had been stored, and opens it. Gives the chat's id.
+const put = async text => {
+  const id = 'ps' + (++n) + Date.now().toString(36);
+  await ui.sl(([id, text]) => {
+    const sl = window.__sl, at = Date.now();
+    sl.chats.push({ id, title: 'Preview ' + id, titled: true, createdAt: at, updatedAt: at,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Draw it.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+    sl.saveChats(); sl.openChat(id);
+  }, [id, text]);
+  return id;
+};
+const openChat = id => ui.sl(id => window.__sl.openChat(id), id);
 // Waits until see() gives something true, and gives that; says what it waited for when it never comes.
 async function until(see, what, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(100); }
@@ -76,6 +81,30 @@ const bar = i => card(i).evaluate(c => [...c.querySelectorAll(':scope > .code-he
 const runScripts = i => card(i).locator('button', { hasText: /^Run scripts$/ }).click();
 const heights = () => page.$$eval('#thread .vis-frame', fs => fs.map(f => Math.round(f.getBoundingClientRect().height)));
 const toastIs = text => page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 30000 });
+// The one preview of the open chat, drawn again by how: its frame is marked first, and this waits until a new frame
+// stands in its place. Gives what how gives.
+async function drawnAgain(how) {
+  await page.evaluate(() => { document.querySelector('#thread .vis-frame').dataset.old = '1'; });
+  const out = await how();
+  await page.waitForFunction(() => { const f = document.querySelectorAll('#thread .vis-frame'); return f.length === 1 && !f[0].dataset.old; });
+  await previews(1);
+  return out;
+}
+// The page of the i-th preview, with a div#out that says 'static' until its script makes it say 'ran': still (Sleutel
+// reads it, its script did not run, Run scripts comes first) or running (allow-scripts alone, its script ran, and no
+// Run scripts).
+async function stillNow(i, what) {
+  assert.equal(await until(() => still(i, d => d && d.getElementById('out') && d.getElementById('out').textContent), `${what}: the still page`), 'static', what);
+  assert.equal(await sandboxOf(i), 'allow-same-origin', what);
+  assert.equal((await bar(i))[0], `Run scripts (${RUN})`, what);
+}
+async function runsNow(i, what) {
+  assert.equal(await sandboxOf(i), 'allow-scripts', what);
+  assert.ok(!(await bar(i)).some(b => b.startsWith('Run scripts')), `${what}: no Run scripts once the page runs`);
+  const frame = await running(i);
+  await until(() => frame.evaluate(() => !!document.getElementById('out') && document.getElementById('out').textContent === 'ran').catch(() => false), `${what}: the script of the page to run`);
+}
+const PAGE = '<div id="out">static</div><script>document.getElementById("out").textContent = "ran"</script>';
 
 test('an html preview draws still: its script runs only after Run scripts', async () => {
   await put('A page.\n\n' + FENCE + 'html run.html\n<div id="out">static</div><script>document.getElementById("out").textContent = "ran"</script>\n' + FENCE);
@@ -196,6 +225,10 @@ test('PNG of a still preview switches it to scripts and downloads a picture', as
   await toastIs('card.png downloaded');
   assert.equal(await sandboxOf(0), 'allow-scripts');
   assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'the page runs now');
+  // The picture let the page run, as Run scripts does: drawn again, it runs at once rather than turning still.
+  await drawnAgain(() => ui.sl(() => window.__sl.renderAll()));
+  assert.equal(await sandboxOf(0), 'allow-scripts', 'drawn again, the page still runs');
+  assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'and Run scripts does not come back');
 });
 
 test('PowerPoint of a still slide deck switches it to scripts and downloads the slides', async () => {
@@ -210,6 +243,62 @@ test('PowerPoint of a still slide deck switches it to scripts and downloads the 
   assert.equal((await download).suggestedFilename(), 'deck.pptx');
   await toastIs('deck.pptx downloaded');
   assert.equal(await sandboxOf(0), 'allow-scripts');
+});
+
+// Run scripts holds for the session, for that block of that chat: every way the chat is drawn again shows the page
+// running at once, also when the chat is a new object with the same id, as a pull from the server puts in its place.
+// A reload forgets it.
+test('a preview the person started keeps running after a redraw, a chat switch and a chat object replaced as a sync pull does, and starts still after a reload', async () => {
+  const id = await put('A page.\n\n' + FENCE + 'html keep.html\n' + PAGE + '\n' + FENCE);
+  await previews(1); await stillNow(0, 'at first');
+  await runScripts(0); await runsNow(0, 'after Run scripts');
+
+  await drawnAgain(() => ui.sl(() => window.__sl.renderAll()));
+  await runsNow(0, 'drawn again');
+
+  await drawnAgain(async () => {
+    await put('No picture in this one.');
+    await page.waitForFunction(() => !document.querySelector('#thread .vis-frame'));
+    await openChat(id);
+  });
+  await runsNow(0, 'after another chat was open');
+
+  const replaced = await drawnAgain(() => ui.sl(id => {
+    const sl = window.__sl, i = sl.chats.findIndex(c => c.id === id), was = sl.chats[i];
+    sl.chats[i] = JSON.parse(JSON.stringify(was)); sl.renderAll();
+    return sl.current() !== was && sl.current().id === id;
+  }, id));
+  assert.equal(replaced, true, 'the open chat is a new object');
+  await runsNow(0, 'with a copy of the chat in its place');
+  // A page that runs from the start of its card runs as one that was switched does: never with both.
+  const both = await page.evaluate(() => [...document.querySelectorAll('iframe')].map(f => f.getAttribute('sandbox')));
+  assert.ok(!both.some(v => /allow-scripts/.test(v || '') && /allow-same-origin/.test(v || '')), 'no frame has both: ' + JSON.stringify(both));
+
+  await ui.reload(); await openChat(id); await previews(1);
+  await stillNow(0, 'after a reload');
+});
+
+test('two chats with the same page keep their own choice', async () => {
+  const text = 'The same page.\n\n' + FENCE + 'html same.html\n' + PAGE + '\n' + FENCE;
+  const a = await put(text); await previews(1); await stillNow(0, 'the first chat');
+  await runScripts(0); await runsNow(0, 'the first chat after Run scripts');
+  const b = await put(text); await previews(1); await stillNow(0, 'the second chat, with the same page');
+  await openChat(a); await previews(1); await runsNow(0, 'back in the first chat');
+  await openChat(b); await previews(1); await stillNow(0, 'back in the second chat');
+});
+
+const NOTE = 'Previews show the page still. Run scripts lets its code run in a closed box: it cannot see your chats or keys, but it may still reach the internet. Images are made by OpenAI with your own key.';
+test('the Create menu says what Run scripts allows', async () => {
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await page.locator('.menu button', { hasText: /^Create/ }).first().click();
+  const line = page.locator('.menu button', { hasText: /^Dashboard or web page/ }).first();
+  await line.waitFor();
+  try {
+    assert.equal(await line.locator('.menu-sub').textContent(), 'Interactive after Run scripts');
+    assert.deepEqual(await page.$$eval('.menu .menu-note', ns => ns.map(n => n.textContent)), [NOTE]);
+  } finally {
+    for (let i = 0; i < 4 && await page.evaluate(() => !!document.querySelector('.menu')); i++) await page.keyboard.press('Escape');
+  }
 });
 
 test('the page logged no errors', () => {
