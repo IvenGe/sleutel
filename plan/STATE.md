@@ -1077,3 +1077,10 @@ Thu Dec  3 16:34:14 UTC 2026
   Full check: lint 0e/4w, arch 10, unit 337 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1077 pass /
   1 fail / 1 skip / 1 todo. The fail: version.test.js:351 'under a dialog the notice waits...' (until 'asked again'
   at :368 timed out while the security-render workflow loaded the machine); alone 14/14. Added to item 9 (robust waits).
+- 2026-12-23 ~22:30 UTC: ITEM 9 FLAKY WAITS started: worktree $S/pkg/flaky-waits, branch pkg-flaky-waits off 00017b1.
+  2503a91 (main session): version.test.js waits for the page's own look (new export lookUnderWay in ui/version.js,
+  window.__sl.lookUnderWay in testhook.js; lookAgain/lookDone helpers; General's test lets version.json arrive before
+  its 8 s wait). Reproduced first with every test-server answer held 0.4 s ('waited for asked again', as in the full
+  run); after: 14/14 at 0.4 s and 1.5 s, 14/14 plain. Probe: $S/ux/build/flaky-waits/zz-probe-version.test.js
+  (PROBE_SLOW=ms). Workflow wf_817090e3-4fd (task wkuy2v4br): fixer + adversarial checker for notify.test.js:307 and
+  security.test.js:599. security-render-1 (wf_1ed1e8e8-332) still building.
