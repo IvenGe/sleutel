@@ -7,8 +7,9 @@ import { S } from './settings.js';
 import { ACCT } from './storage.js';
 import { apiBytes } from './server.js';
 import { saveChats } from './save.js';
-import { b64ToBytes, blockFrom, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isChatId, isFid, isStored, keyOf, kindOf, mapStored, newFid, newKey, openPart,
-  partFor, partsOf, plainRange, plainSize, referenceOf, sealPart, sha256Hex, shouldStore, sourcesOf, storedBlocks, storedRange, storedSize, swapIn } from './stored-rules.js';
+import { b64ToBytes, blockFrom, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isChatId, isFid, isStored, keyOf, kindOf, mapStored, newFid,
+  newKey, openPart, partFor, partsOf, plainRange, plainSize, referenceOf, sealPart, sha256Hex, shouldStore, sourcesOf, storedBlocks, storedRange,
+  storedSize, swapIn } from './stored-rules.js';
 
 // Locked: nothing can be read, so nothing is put on the server or fetched from it.
 const locked = () => !!S.lock && !app.vaultKey;
@@ -23,12 +24,18 @@ const wait = (ms, signal) => new Promise((ok, no) => {
   if (signal) signal.addEventListener('abort', () => { clearTimeout(t); no(aborted()); }, { once: true });
 });
 const isAbort = (e, signal) => (e && e.name === 'AbortError') || !!(signal && signal.aborted);
+// No API behind this page: an answer that is no JSON (core/server.js apiBytes), unless it is an error page of a server
+// in between (5xx), which is an API that cannot be reached for a moment.
+const noStore = e => !!e && !!e.noApi && !(e.status >= 500);
+// A failure that says the server cannot be reached now: the next file need not be tried (see withBytes).
+const away = e => !!e && ['offline', 'nostore', 'signedout'].includes(e.kind);
 
 /* ---- the store ---- */
 // What GET /api/files says, once per page load: the limits of the store, or null when there is none (no account, a
 // page opened as a file, an older API or one with FILES_QUOTA_MB=0, which answer 404). A server that could not be
-// reached, or a sign-in that ran out, is asked again the next time. Only the limits are wanted: the files of a chat
-// that does not exist keep the answer small.
+// reached, or a sign-in that ran out, is asked again the next time: so is one whose proxy answered with an error page of
+// its own (nginx's 502 while the API restarts, during an update). Only the limits are wanted: the files of a chat that
+// does not exist keep the answer small.
 let known, asking = null;
 export function storeOf() {
   if (known !== undefined) return Promise.resolve(known);
@@ -39,7 +46,7 @@ export function storeOf() {
       if (r.status === 200 && r.json && r.json.limits) return (known = r.json.limits);
       if (r.status === 404) known = null;
       return null;
-    } catch (e) { if (e.noApi) known = null; return null; } finally { asking = null; }
+    } catch (e) { if (noStore(e)) known = null; return null; } finally { asking = null; }
   })();
   return asking;
 }
@@ -69,8 +76,9 @@ async function slot(signal) {
   flying++;
 }
 function unslot() { flying--; const next = queued.shift(); if (next) next(); }
-// A call that is tried again after a dropped connection or a server error (1, 2, 4, 8 and 16 s later), and after a
-// busy answer (409 busy: a part the server has not seen end yet; 429: four parts of the account on their way).
+// A call that is tried again after a dropped connection or a server error, also an error page of a server in between
+// (1, 2, 4, 8 and 16 s later), and after a busy answer (409 busy: a part the server has not seen end yet; 429: four
+// parts of the account on their way).
 async function call(method, path, opts, signal, tries = 6) {
   for (let i = 0, busy = 0; ; i++) {
     let r;
@@ -78,7 +86,7 @@ async function call(method, path, opts, signal, tries = 6) {
     catch (e) {
       if (isAbort(e, signal)) throw aborted();
       if (e.auth) throw fail('signedout');
-      if (e.noApi) throw fail('nostore');
+      if (noStore(e)) throw fail('nostore');
       if (i >= tries - 1) throw fail('offline');
       await wait(1000 * 2 ** i, signal); continue;
     }
@@ -230,6 +238,9 @@ export async function withBytes(sendChat, { masked = false, signal } = {}) {
   const msgs = sendChat.messages, last = msgs.map(m => m.role).lastIndexOf('user'), lost = [];
   if (!msgs.some(m => m.role === 'user' && Array.isArray(m.content) && m.content.some(isStored))) return { chat: sendChat, lost };
   const out = msgs.map(m => m.role === 'user' && Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
+  // Once the server could not be reached for a file of an earlier message, the others are left out without asking (each
+  // ask waits seconds for an answer that does not come), unless this page holds their bytes.
+  let gone = null;
   for (const [mi, m] of out.entries()) {
     if (m.role !== 'user' || !Array.isArray(m.content)) continue;
     for (const [bi, b] of m.content.entries()) {
@@ -238,9 +249,10 @@ export async function withBytes(sendChat, { masked = false, signal } = {}) {
       if (held) m.content[bi] = held;
       else if (mi === last) m.content[bi] = await fetchedFor(b, signal);
       else {
-        try { m.content[bi] = await materialize(b, { signal }); }
+        try { if (gone && !inMemory(b)) throw gone; m.content[bi] = await materialize(b, { signal }); }
         catch (e) {
           if (isAbort(e, signal)) throw e;
+          if (away(e)) gone = e;
           m.content[bi] = { type: 'text', fileName: b.fileName, text: `[${b.fileName} (${mb(b.stored.size)}), attached to an earlier message, is left out of this request: it could not be fetched from the Sleutel server.]` };
           lost.push(b.fileName || 'file');
         }
@@ -253,11 +265,12 @@ export async function withBytes(sendChat, { masked = false, signal } = {}) {
 /* ---- copies and removals ---- */
 // A copy of a finished file under another chat (a branch, a duplicate, an import: PUT /api/files/<chat>/<fid> with
 // from), with a new fid and the same key: gives the stored object of the copy. Throws 'gone' when the file is not
-// there (keep the old reference or upload again) and 'full' when it does not fit.
-export async function copy(s, toChat, { signal } = {}) {
+// there (keep the old reference or upload again) and 'full' when it does not fit. tries: how often a call that does not
+// reach the server is made (see call).
+export async function copy(s, toChat, { signal, tries = 6 } = {}) {
   if (!isStored({ stored: s })) throw fail('damaged');
   if (!isChatId(toChat)) throw fail('refused');                 // an id that is no id (an import) would make another address
-  const fid = newFid(), r = await call('PUT', `/files/${toChat}/${fid}`, { json: { from: { chat: s.chat, fid: s.fid } } }, signal);
+  const fid = newFid(), r = await call('PUT', `/files/${toChat}/${fid}`, { json: { from: { chat: s.chat, fid: s.fid } } }, signal, tries);
   if (r.status !== 200 && r.status !== 201) throw refusal(r);
   const out = { ...s, chat: toChat, fid }, hit = recall(s);
   if (hit) remember(out, hit);
@@ -268,16 +281,19 @@ export async function copy(s, toChat, { signal } = {}) {
 // along: every such file gets a copy under this chat, once, before the chat goes to the server. A file that could not be
 // copied keeps its reference to the file of the other chat, which still reads as long as that chat keeps it; failed
 // names those, with why: { name, kind } ('gone': the file is not there, 'full': no room for it, see fail). Gives
-// { chat, failed }: the chat with the references to its own copies.
+// { chat, failed }: the chat with the references to its own copies. The person waits for this (a branch opens once it is
+// done): a server that cannot be reached is tried briefly, and for one file, not again for each of the others.
 export async function copyRefs(chat, { signal } = {}) {
   const need = sourcesOf(chat), made = new Map(), failed = [];
   // A chat whose id the store does not take (an import can hold any text there) gets no copies: it keeps the references
   // to the files of the other chat, as a file that could not be copied does, and the server keeps no such chat.
   if (!need.size || !ACCT || !isChatId(chat.id)) return { chat, failed };
+  let gone = null;
   for (const [k, s] of need) {
-    try { made.set(k, await copy(s, chat.id, { signal })); }
+    try { if (gone) throw gone; made.set(k, await copy(s, chat.id, { signal, tries: 2 })); }
     catch (e) {
       if (isAbort(e, signal)) throw aborted();
+      if (away(e)) gone = e;
       failed.push({ name: (storedBlocks(chat).find(b => keyOf(b.stored) === k) || {}).fileName || 'file', kind: e.kind || 'offline' });
     }
   }
@@ -297,15 +313,17 @@ export function keepAll(chat) {
 // The chats as their files were attached, for an export that stands on its own: every reference, in the messages and
 // in the versions of the answers, becomes the block it was, with its bytes from the server (a file the services cannot
 // read becomes the line that stands in for it, as it always was in a chat). The chats themselves keep their references.
-// A file that could not be fetched stays a reference in the export, and is named in lost. Gives { chats, lost }.
+// A file that could not be fetched stays a reference in the export, and is named in lost; once the server could not be
+// reached, the others are not asked for (only those this page holds come back). Gives { chats, lost }.
 export async function withFilesBack(chats, { signal } = {}) {
   const lost = new Set(), out = [];
+  let gone = null;
   for (const c of chats) {
     const back = new Map();
     for (const b of storedBlocks(c)) {
       if (back.has(b)) continue;
-      try { back.set(b, await materialize(b, { signal })); }
-      catch (e) { if (isAbort(e, signal)) throw aborted(); back.set(b, b); lost.add(b.fileName || 'file'); }
+      try { if (gone && !inMemory(b)) throw gone; back.set(b, await materialize(b, { signal })); }
+      catch (e) { if (isAbort(e, signal)) throw aborted(); if (away(e)) gone = e; back.set(b, b); lost.add(b.fileName || 'file'); }
     }
     out.push(back.size ? mapStored(c, b => back.get(b) || b) : c);
   }
@@ -348,14 +366,17 @@ let thumbOf = null;
 export function setThumbMaker(fn) { thumbOf = fn; }
 const jobs = new Map();               // upId -> { chatId, upId, tries, controller, timer, resume }
 let line = Promise.resolve();         // one file at a time
-const AGAIN = [30e3, 120e3, 600e3];   // a failed upload is tried again while the page is open, three times
+// A failed upload is tried again while the page is open, three times (a test makes the first wait shorter).
+export const AGAIN = [30e3, 120e3, 600e3];
 // The blocks of a message just sent in chat: every one the rules let go to the server is queued. Each stays in the chat
 // as it is (its bytes inline) until the server has its file; then, when the chat and the block are still there, the
 // block is replaced by its reference and the chat saved, without a new updatedAt. A file that could not go stays as it
-// was, as before.
+// was, as before. A large picture, PDF or text put in the message elsewhere than ui/attachments.js (a screenshot, a
+// chart of Python) gets the id by which it is found again here.
 export function keepOnServer(chat, blocks) {
   if (!chat || chat.private || !ACCT) { blocks.forEach(b => b && b.upId && files.delete(b.upId)); return; }
   for (const b of blocks) {
+    if (b && !b.upId && !b.web && !b.dropped && ['image', 'document', 'text'].includes(kindOf(b)) && plainSize(b) > INLINE_MAX) b.upId = 'u' + newFid();
     if (!b || !b.upId || jobs.has(b.upId) || !kindOf(b)) continue;
     const job = { chatId: chat.id, upId: b.upId, tries: 0, controller: new AbortController(), timer: 0, resume: {} };
     jobs.set(b.upId, job); later(job, 0);

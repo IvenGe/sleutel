@@ -75,13 +75,14 @@ test('a file of a few MB that the services cannot read leaves the PDF of another
   await attach({ name: 'voice.m4a', mimeType: 'audio/mp4', buffer: crypto.randomBytes(4.5e6) });
   await ask('say: Got the recording.');
   // Both chats are kept whole: the PDF with its bytes (or, once the Sleutel server has its copy, the reference to it),
-  // the recording as the line that stands in for it, without bytes.
+  // the recording as the line that stands in for it, without bytes (or, once the server has it too, its reference).
   const kept = await until('both chats in the storage of this browser', async () => { const k = await keptChats(); return k.chats.length === 2 && k; });
   assert.deepEqual(kept.chats.map(c => c.files[0][0]).sort(), ['report.pdf', 'voice.m4a']);
   for (const c of kept.chats) {
     const pdf = c.files[0][0] === 'report.pdf';
     if (pdf) assert.ok(['document', 'stored'].includes(c.files[0][1]), c.files[0][1]);
-    assert.deepEqual(c, { slim: false, files: [pdf ? ['report.pdf', c.files[0][1], true, false] : ['voice.m4a', 'text', false, false]] });
+    const voice = c.files[0][1] === 'stored' ? ['voice.m4a', 'stored', true, false] : ['voice.m4a', 'text', false, false];
+    assert.deepEqual(c, { slim: false, files: [pdf ? ['report.pdf', c.files[0][1], true, false] : voice] });
   }
   assert.ok(kept.size < 1e6, `the recording is not in it (${kept.size} characters)`);
 });

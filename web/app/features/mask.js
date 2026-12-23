@@ -3,7 +3,7 @@ import { I } from '../core/icons.js';
 import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
 import { saveSettings } from '../core/save.js';
-import { blockKind, isStored, keyOf } from '../core/stored-rules.js';
+import { blockKind, INLINE_MAX, isStored, keyOf } from '../core/stored-rules.js';
 import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
@@ -63,16 +63,18 @@ const limitSignal = (signal, ms) => ms && AbortSignal.any && AbortSignal.timeout
 // messages and texts, once for the files. 0: as long as it takes; Stop still ends it.
 export const WAITS = [[60, '1 minute'], [180, '3 minutes'], [600, '10 minutes'], [0, 'As long as it takes']];
 const waitSecs = () => { const w = S.mask && S.mask.wait; return WAITS.some(([v]) => v === w) ? w : 180; };
-// The text of the PDFs kept on the Sleutel server, read on this device while the page is open, by their file (chat and
-// fid): a reference is no place for it (a chat goes everywhere it is kept), and what is read is a copy of the block.
+// The text of the PDFs kept on the Sleutel server, read on this device: on the reference, as the block kept it inline
+// (core/stored-rules.js referenceOf), so that it is not fetched and read again after a reload; one that is large itself
+// only while the page is open, by its file (chat and fid), as a large file is not kept in the chat.
 const STORED_TEXT = new Map();
-export const storedText = b => STORED_TEXT.get(keyOf(b.stored));
+export const storedText = b => typeof b.localText === 'string' ? b.localText : STORED_TEXT.get(keyOf(b.stored));
 // A PDF's text, read on this device (cached on the block). One kept on the server is fetched first (signal stops that).
 export async function pdfText(b, progress, signal) {
   if (isStored(b)) {
-    const k = keyOf(b.stored); if (STORED_TEXT.has(k)) return STORED_TEXT.get(k);
+    const had = storedText(b); if (typeof had === 'string') return had;
     const t = await pdfText(await materialize(b, { signal }), progress);
-    STORED_TEXT.set(k, t); return t;
+    if (t.length <= INLINE_MAX) b.localText = t; else STORED_TEXT.set(keyOf(b.stored), t);
+    return t;
   }
   if (typeof b.localText === 'string') return b.localText;
   await loadScript(PDFJS + 'pdf.min.js');
@@ -100,9 +102,9 @@ export async function pdfText(b, progress, signal) {
 // fetched stops the reply (the error says why, with Retry); one of an earlier message stays a reference, which
 // chat/send.js leaves out with a line that says so. signal stops the fetching.
 const fetchFailed = e => !!e && typeof e.kind === 'string';
-// The text of each stored text file that maskFiles fetched to send, by its block: the local model reads that very text
-// for names (fileText), never a second fetch that may fail (Sleutel locked meanwhile, the connection gone) and so leave
-// what goes out unread.
+// The text of each stored text file that maskFiles fetched to send and that was not read to the end for names yet, by
+// its block: the local model reads that very text (fileText, which then lets it go), never a second fetch that may fail
+// (Sleutel locked meanwhile, the connection gone) and so leave what goes out unread.
 const SENT_TEXT = new WeakMap();
 export async function maskFiles(chat, sendChat, progress, signal) {
   let changed = false;
@@ -126,7 +128,7 @@ export async function maskFiles(chat, sendChat, progress, signal) {
           : `[The PDF "${b.fileName || 'document.pdf'}" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]` });
       } else if (kind === 'image') content.push({ type: 'text', fileName: b.fileName, text: `[The image "${b.fileName || 'image'}" was not sent: the privacy mask is on and images can't be masked.]` });
       else if (isStored(b)) {
-        try { const got = await materialize(b, { signal }); if (b.stored.kind === 'text') SENT_TEXT.set(b, got.text); content.push(got); }
+        try { const got = await materialize(b, { signal }); if (b.stored.kind === 'text' && b.stored.namesRead !== true) SENT_TEXT.set(b, got.text); content.push(got); }
         catch (e) { if (e.name === 'AbortError' || (signal && signal.aborted)) throw e; if (mi === newest) throw cannotSend(b, e); content.push(b); }
       } else content.push(b);
     }
@@ -319,7 +321,7 @@ async function fileText(b, signal) {
   if (!isStored(b)) return b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
   if (b.stored.kind === 'document') return storedText(b) || '';
   if (b.stored.kind === 'image') return '';
-  if (SENT_TEXT.has(b)) return SENT_TEXT.get(b);
+  if (SENT_TEXT.has(b)) { const t = SENT_TEXT.get(b); SENT_TEXT.delete(b); return t; }
   try { return (await materialize(b, { signal })).text || ''; } catch (e) { if (signal.aborted) throw e; return ''; }
 }
 // The files of the user in the chat that were not read to the end: those of the newest message first, then those of

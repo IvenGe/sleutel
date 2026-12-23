@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { answerOf, current, plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
+import { withBytes } from '../core/stored.js';
 import { toast } from '../ui/toast.js';
 import { retry, runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
@@ -55,7 +56,10 @@ export async function makePlan(chat) {
       Object.assign(shield, { label: maskLabel(now), reason: [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '), done: true });
       msg.steps.push(making); renderThread();
     }
-    const raw = await askOnce(chat, chat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
+    // The files kept on the Sleutel server go along as they were attached (core/stored.js); under the mask askOnce reads
+    // them itself (maskFiles). One of the newest message that cannot be fetched gives no plan: the reply then says why.
+    const planChat = masked ? chat : (await withBytes(chat, { signal: controller.signal })).chat;
+    const raw = await askOnce(chat, planChat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
     const m = raw.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
     // A plan that came back under the mask while all that went out was read holds no name the mask does not know: its
     // steps are not read for names again (runPlan); one the local model could not read for, or did not read for at all

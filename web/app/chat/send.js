@@ -239,6 +239,12 @@ export async function runAssistant(chat, opts = {}) {
     const slowFetch = setTimeout(() => { fetchSt = step({ t: 'route', label: 'Fetching the attached files from the Sleutel server', reason: '' }); }, 1000);
     try {
       const got = await withBytes(sendChat, { masked: masking, signal: controller.signal });
+      // A file back from the server can weigh more in the request than fitRequest reckoned without it (in the JSON a line
+      // end or a quote of a text takes two characters): with every file as it is now, the request is made to fit again.
+      if (got.chat !== sendChat && !PROVIDERS[prov].onDevice) {
+        const f = await fitRequest(got.chat, { computer, masked: masking, signal: controller.signal });
+        fitSize = f.size; if (f.note) { got.chat = f.chat; fitSay(f.note); }
+      }
       sendChat = got.chat;
       if (got.lost.length) { fetchSt = fetchSt || step({ t: 'route', label: '', reason: '' }); fetchSt.label = 'Sent without files of earlier messages'; fetchSt.reason = `${got.lost.join(', ')}: could not be fetched from the Sleutel server`; }
       else if (fetchSt) fetchSt.label = 'Fetched the attached files from the Sleutel server';

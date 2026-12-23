@@ -109,14 +109,18 @@ export function shouldStore(b, { account, private: priv, locked, limits, size } 
   return n > INLINE_MAX && n <= MAX_FILE && storedSize(n, PART_MIN) <= limits.maxFile;
 }
 // The block that stands in the chat for a file on the server. stored: {v: 1, chat, fid, kind, media_type, size, part,
-// key, sha, thumb?, how?, namesRead?}. The key is in it, so the chat that holds it is sealed with the lock like any
+// key, sha, thumb?, how?, namesRead?, up?}. The key is in it, so the chat that holds it is sealed with the lock like any
 // other. how: the note of a text taken from an office file. namesRead: the privacy mask had read the whole file for
-// names; it is kept in stored, not on the block, where the mask of today marks what it read of the line of text. The
-// bytes this page still holds for the computer stay reachable by fileRef.
+// names; it is kept in stored, not on the block, where the mask of today marks what it read of the line of text. up:
+// the id the block was attached with, by which the computer knows a file that went there before the swap
+// (features/python.js). The bytes this page still holds for the computer stay reachable by fileRef. The text of a PDF
+// read on this device (features/mask.js) stays on the block, as it did inline, unless it is large itself.
 export function referenceOf(b, stored) {
   const how = stored.kind === 'text' ? ((/^<file [^>]*\bnote="([^"]*)"/.exec(b.text || '') || [])[1] || '') : '';
+  const read = stored.kind === 'document' && typeof b.localText === 'string' && b.localText.length <= INLINE_MAX ? { localText: b.localText } : {};
   return { type: 'text', fileName: b.fileName, text: storedLine(b.fileName, stored.media_type, stored.size),
-    stored: { ...stored, ...(how ? { how } : {}), ...(b.namesRead === true ? { namesRead: true } : {}) }, ...(b.fileRef ? { fileRef: b.fileRef } : {}) };
+    stored: { ...stored, ...(how ? { how } : {}), ...(b.namesRead === true ? { namesRead: true } : {}), ...(typeof b.upId === 'string' && b.upId ? { up: b.upId } : {}) },
+    ...(b.fileRef ? { fileRef: b.fileRef } : {}), ...read };
 }
 // What a stored block weighs in a request once its bytes are back, in characters of its JSON, without fetching it: a
 // picture or a PDF as base64, a text about as long as its bytes, a binary file as its line.
@@ -130,12 +134,14 @@ export function sizeOfStored(b) {
 // A file as the block it was attached as, from its bytes (core/stored.js materialize fetches them): a picture or a PDF
 // with its base64, a text with its whole text (the bytes are the text of the block as it was, with the line that names
 // the file), a file the services cannot read as the line that stands in for it (no bytes needed). The mark that the
-// privacy mask read the whole file goes along.
+// privacy mask read the whole file goes along, and so does the text of a PDF read on this device (sandbox/fit.js need
+// not read it again).
 export function blockFrom(b, bytes) {
   const s = b.stored, read = s.namesRead === true ? { namesRead: true } : {};
   if (s.kind === 'binary') return { type: 'text', fileName: b.fileName, text: binaryLine(b.fileName, s.media_type, s.size), ...(b.fileRef ? { fileRef: b.fileRef } : {}) };
   if (s.kind === 'text') return { type: 'text', fileName: b.fileName, text: new TextDecoder().decode(bytes), ...read };
-  return { type: s.kind, fileName: b.fileName, source: { type: 'base64', media_type: s.media_type, data: bytesToB64(bytes) }, ...read };
+  const text = s.kind === 'document' && typeof b.localText === 'string' ? { localText: b.localText } : {};
+  return { type: s.kind, fileName: b.fileName, source: { type: 'base64', media_type: s.media_type, data: bytesToB64(bytes) }, ...read, ...text };
 }
 // What a text file holds: the text of its block without the line that names it and the end of it.
 export const fileBody = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
@@ -146,9 +152,10 @@ export function saveName(b) {
   const office = isStored(b) ? b.stored.kind === 'text' && !!b.stored.how : !!b && b.type === 'text' && /^<file [^>]*note="text extracted/.test(b.text || '');
   return office ? name + '.txt' : name;
 }
-// How the computer knows a stored file (sandbox/tool.js, features/python.js fileSig): its name, size and the start of
-// the sha-256 of its bytes, so that the same file is not sent there twice.
-export const storedSig = (name, s) => `${name}:${s.size}:${String(s.sha || s.fid).slice(0, 16)}`;
+// How the computer knows a stored file (sandbox/tool.js, features/python.js fileSig): by the id its block was attached
+// with, as it knew the block before the swap, or else by its name, size and the start of the sha-256 of its bytes, so
+// that the same file is not sent there twice.
+export const storedSig = (name, s) => typeof s.up === 'string' && s.up ? `${name}:up:${s.up}` : `${name}:${s.size}:${String(s.sha || s.fid).slice(0, 16)}`;
 
 /* ---- where a block is in a chat ---- */
 // Every list of blocks a chat holds: those of its messages and of the other versions of its answers.

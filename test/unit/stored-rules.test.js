@@ -114,7 +114,8 @@ test('the reference to a file on the server is a text block whose text an older 
   const ref = referenceOf({ ...image(1048576), namesRead: true, namesUpTo: 2, localText: 'read' }, stored);
   // The mark of the privacy mask that the whole file was read for names goes into stored: today's mask sets namesRead
   // on a block when it read its text, which for a reference is only the line that stands in for the file.
-  assert.deepStrictEqual(ref, { type: 'text', fileName: 'photo.png', stored: { ...stored, namesRead: true },
+  // The id the block was attached with goes along too (stored.up): the computer knows the file by it (storedSig).
+  assert.deepStrictEqual(ref, { type: 'text', fileName: 'photo.png', stored: { ...stored, namesRead: true, up: 'u1' },
     text: '<file name="photo.png" type="image/png" size="1.0 MB">[This is a binary file. It is kept on the Sleutel server; reload the page to use it.]</file>' });
   assert.ok(!('namesRead' in referenceOf(image(10), stored).stored));
   assert.match(ref.text, new RegExp(py));
@@ -298,4 +299,20 @@ test('the small picture of a reference is drawn only when it is a JPEG data URL 
     assert.strictEqual(thumbOf({ thumb }), '', String(thumb).slice(0, 40));
   assert.strictEqual(thumbOf(null), '');
   assert.strictEqual(thumbOf({}), '');
+});
+
+test('the reference keeps the text of a PDF read on this device, and the id the block was attached with', async () => {
+  const { referenceOf, INLINE_MAX, storedSig } = await load();
+  const doc = referenceOf({ ...pdf(10), localText: '--- page 1 ---\nThe budget is 400 euro.' }, { ...S1, kind: 'document', media_type: 'application/pdf', size: 400000 });
+  // The privacy mask read it here (features/mask.js pdfText): after a reload it need not be fetched and read again.
+  assert.strictEqual(doc.localText, '--- page 1 ---\nThe budget is 400 euro.');
+  assert.strictEqual(doc.stored.up, 'u2');
+  // A text that is itself large stays out, as a large file does; a picture has no text to keep.
+  assert.ok(!('localText' in referenceOf({ ...pdf(10), localText: 'x'.repeat(INLINE_MAX + 1) }, { ...S1, kind: 'document', media_type: 'application/pdf', size: 400000 })));
+  assert.ok(!('localText' in referenceOf({ ...image(10), localText: 'read' }, { ...S1, kind: 'image', media_type: 'image/png', size: 300000 })));
+  assert.ok(!('up' in referenceOf({ type: 'text', fileName: 'a.txt', text: 'x' }, { ...S1, kind: 'text', media_type: 'text/plain', size: 300000 }).stored));
+  // The computer knows a file that went there while it was still in the chat by that id (features/python.js sigOf), so
+  // that the same file does not go there again once the chat holds its reference.
+  assert.strictEqual(storedSig('paper.pdf', doc.stored), 'paper.pdf:up:u2');
+  assert.strictEqual(storedSig('a.bin', { size: 5, sha: '0123456789abcdef'.repeat(4) }), 'a.bin:5:0123456789abcdef');
 });

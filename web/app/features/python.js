@@ -54,9 +54,14 @@ const b64Size = d => Math.floor(d.length * 3 / 4) - (d.endsWith('==') ? 2 : d.en
 // change, also to contents of the same length. It is made from the base64 or the text of the file, without decoding
 // it: a hash of that, with the name and the size. data: a string, or bytes.
 export const fileSig = (name, size, data) => { let h = 0x811c9dc5; const t = typeof data === 'string'; for (let i = 0; i < data.length; i++) { h ^= t ? data.charCodeAt(i) : data[i]; h = Math.imul(h, 0x01000193); } return `${name}:${size}:${(h >>> 0).toString(36)}`; };
-// Made once for each block of a message (and each name it goes by): a chat can hold large files.
+// Made once for each block of a message (and each name it goes by): a chat can hold large files. A block that may go
+// to the Sleutel server is known by the id it was attached with, which its reference keeps (core/stored-rules.js
+// storedSig): the computer does not get the same file again once the chat holds the reference.
 const SIGS = new WeakMap();
-const sigOf = (b, name, size, data) => { const s = SIGS.get(b); if (s && s.name === name) return s.sig; const sig = fileSig(name, size, data); SIGS.set(b, { name, sig }); return sig; };
+const sigOf = (b, name, size, data) => {
+  const s = SIGS.get(b); if (s && s.name === name) return s.sig;
+  const sig = typeof b.upId === 'string' && b.upId ? `${name}:up:${b.upId}` : fileSig(name, size, data); SIGS.set(b, { name, sig }); return sig;
+};
 // A file as runFiles gives it: its name, size and signature at once, its bytes only when asked for.
 const lazyFile = (name, size, sig, make) => { let bytes = null; return { name, size, sig, get bytes() { return bytes || (bytes = make()); } }; };
 export const bytesToB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
@@ -89,7 +94,7 @@ function storedFile(b, name, masked, { map, held, asText }) {
   if (s.kind === 'text') { const as = runName(b); map.set(as, { ...one(as), load: async signal => enc.encode(fileBody(new TextDecoder().decode(await storedBytes(s, { signal })))) }); return; }
   if (!masked) { map.set(name, one(name)); return; }
   const t = s.kind === 'document' ? storedText(b) : '';
-  if (t && t.replace(/--- page \d+ ---/g, '').trim()) { map.set(name + '.txt', lazyFile(name + '.txt', undefined, storedSig(name + '.txt', s) + '.txt', () => enc.encode(t))); asText.add(name); return; }
+  if (t && t.replace(/--- page \d+ ---/g, '').trim()) { map.set(name + '.txt', lazyFile(name + '.txt', undefined, storedSig(name + '.txt', s), () => enc.encode(t))); asText.add(name); return; }
   held.set(name, { name, size: s.size, sig: storedSig(name, s) });
 }
 export function runFiles(chat, masked = false) {
