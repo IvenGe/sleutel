@@ -1073,3 +1073,7 @@ Thu Dec  3 16:34:14 UTC 2026
   wjtcty3u1, script $S/wf-pkg-security-render-1b.js): steps 3-5 (library-hashes, previews-still, run-scripts-holds),
   lenses reply-markup + previews, one repair round + recheck (7 agents). Report dir $S/ux/build/security-render-1.
   test/install/page.test.js changes in step 3: the main session must run test/install at the merge (check-all does).
+- 2026-12-23 ~21:40 UTC: 2a STEP 3 ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-server-files-3 = 00017b1.
+  Full check: lint 0e/4w, arch 10, unit 337 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1077 pass /
+  1 fail / 1 skip / 1 todo. The fail: version.test.js:351 'under a dialog the notice waits...' (until 'asked again'
+  at :368 timed out while the security-render workflow loaded the machine); alone 14/14. Added to item 9 (robust waits).

@@ -52,6 +52,7 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 | `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | Samengevoegd en op `main` (313280b). De tak blijft als geschiedenis. |
 | `claude/wip-server-files` | Grote bestanden op de server per chat (2a), stap 1: de opslag in de API | Samengevoegd en op `main` (3775357). Stap 2 (pagina) en 3 (wissen met de chat, verhuizen, Instellingen) volgen; ontwerp in `plan/server-files-design.md`. |
 | `claude/wip-server-files-2` | Grote bestanden op de server per chat (2a), stap 2: de pagina zet grote bijlagen versleuteld op de server en haalt ze op bij gebruik | Samengevoegd en op `main` (d8df6f0), volledige controle groen. Stap 3 (wissen met de chat, bestaande base64 verhuizen, Instellingen) volgt. |
+| `claude/wip-server-files-3` | Grote bestanden op de server per chat (2a), stap 3: een chat wissen wist zijn bestanden op de server, oude bijlagen verhuizen vanzelf, Instellingen › Opslag toont wat de server bewaart | Op `main` (00017b1), volledige controle groen (een test die alleen onder zware last faalt, slaagt alleen: version.test.js). |
 | `claude/wip-security-render` | Antwoorden veilig tonen | Stap 1 (6b69662, getest: een antwoord kan Sleutels eigen velden niet vervangen, prenten wachten op een klik) en stap 2 (ed411e2, pagina-beleid; niet bevestigd dat alle tests liepen). Stappen 3 tot 5 en de controles moeten nog. |
 | `claude/old-fix-small`, `claude/old-solid-send`, `claude/old-fix-sync1` | Oude takken | Het bruikbare deel zit al in `main`; bewaard voor de volledigheid. |
 
@@ -68,11 +69,13 @@ In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
    de chat) is klaar en op `main` (3775357).
    Stap 2 (de pagina: bijlagen boven 256 KB gaan versleuteld naar de server, de chat houdt een verwijzing, de bytes
    komen terug voor het model, de preview, de download, het masker en de computer) is klaar en op `main` (d8df6f0).
-   Volgende batch: stap 3 (een chat wissen wist meteen zijn bestanden op de server; bestaande base64 uit de
-   browseropslag verhuizen; Instellingen toont wat de server bewaart; een bestand dat net voor een herlaad omhoog
-   ging en nooit een verwijzing kreeg, opruimen). Ontwerp van de drie stappen: `plan/server-files-design.md`.
+   Stap 3 (een chat wissen wist meteen zijn bestanden op de server; bestaande base64 uit de browseropslag verhuist
+   vanzelf; Instellingen › Opslag toont wat de server bewaart; een bestand dat net voor een herlaad omhoog ging, wordt
+   afgemaakt of opgeruimd) is klaar en op `main` (00017b1). Ontwerp: `plan/server-files-design.md`. Nog open (klein):
+   een knop om één bericht of antwoordversie met bestanden te wissen bestaat niet; `releaseFiles` staat klaar.
 
 3. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
+   Loopt: stappen 1 en 2 zijn overgezet op 00017b1 (branch `pkg-security-render-1`), workflow wf_1ed1e8e8-332.
 4. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).
 5. Updates 5 en 6: MASK-AFTER in twee delen (`tooling/pkg-args/mask-after.checked.json`).
 6. De rest van SYNC: server B en C samen met de sync-pagina. Die moeten samen uitgerold worden, omdat de server vanaf
@@ -80,7 +83,9 @@ In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
 7. Meerdere computers per chat, het paginagedeelte (vraag #213).
 8. Een app voor Android en clients voor Linux, Windows en Mac waarmee Sleutel je toestel kan bedienen (opdrachten, muis
    en toetsenbord), alleen MET jouw toestemming.
-9. Sleutel blijven verbeteren: nieuwe mogelijkheden van AI-modellen, GUI-verbeteringen, foutherstel.
+9. Sleutel blijven verbeteren: nieuwe mogelijkheden van AI-modellen, GUI-verbeteringen, foutherstel. Daarbij: de
+   wachttijden van de tests die alleen onder zware last falen robuust maken (notify.test.js:307, security.test.js:599,
+   version.test.js:368 'under a dialog the notice waits').
 
 Elk stuk wordt apart gebouwd, eerst met tests die falen, dan getest, en pas dan naar `main` geduwd. Zo kan de server
 in kleine stappen bijgewerkt worden.
