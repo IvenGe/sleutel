@@ -168,7 +168,10 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 - `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
-waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. The files of a chat
+waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. A chat a person deletes
+in the page (its Delete, or Delete all chats) takes its files along sooner: once the server has the delete, that page
+removes them itself, also when it was offline at the delete or was loaded again since. A delete that the page only
+infers (a chat gone from the browser's storage) or that came from another device leaves them to the rules here. The files of a chat
 the server does not know yet (one still being made) go 7 days after they were last sent. Files sent, or still being
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24

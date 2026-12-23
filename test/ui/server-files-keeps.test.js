@@ -125,13 +125,14 @@ test('a large picture added the way a screenshot is added goes to the server lik
 });
 
 test('an error page of the server while the API restarts does not turn the store off for the rest of the page load', async () => {
-  await ui.reload();
-  await soonAgain();
-  // nginx answers 502 with a page of its own while the API restarts (an update): the first time the page asks for the store.
+  // nginx answers 502 with a page of its own while the API restarts (an update): the first time the page asks for the store,
+  // which it does once it is in sync with the server after a load (core/stored.js removeGone).
   let bad = 0;
   const restarting = r => !bad++ ? r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' }) : r.fallback();
   const LIMITS = /\/api\/files\?chat=limits$/;
   await page.route(LIMITS, restarting);
+  await ui.reload();
+  await soonAgain();
   try {
     await newChat();
     await attach(page, { name: 'photo.png', mimeType: 'image/png', buffer: PNG });

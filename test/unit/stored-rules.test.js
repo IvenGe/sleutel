@@ -333,3 +333,41 @@ test('the reference keeps the text of a PDF read on this device, and the id the 
   assert.strictEqual(storedSig('paper.pdf', doc.stored), 'paper.pdf:up:u2');
   assert.strictEqual(storedSig('a.bin', { size: 5, sha: '0123456789abcdef'.repeat(4) }), 'a.bin:5:0123456789abcdef');
 });
+
+/* ---- step 3: what goes from the server when a chat or a block goes ---- */
+test('the files of a chat a person deleted go once the server no longer keeps that chat; a chat that is back keeps them', async () => {
+  const { afterDelete } = await load();
+  const f = (chat, state, fid = 'F'.repeat(22)) => ({ chat, fid, state });
+  const files = [f('chat-aaaa', 'deleted'), f('chat-cccc', 'live'), f('chat-dddd', 'waiting'), f('chat-bbbb', 'live'), f('chat-ffff', 'trash'), f('chat-gggg', 'proposal'),
+    f('chat-hhhh', 'deleted'), f('chat-hhhh', 'live', 'G'.repeat(22))];
+  const gone = ['chat-aaaa', 'chat-bbbb', 'chat-cccc', 'chat-dddd', 'chat-eeee', 'chat-ffff', 'chat-gggg', 'chat-hhhh'];
+  assert.deepStrictEqual(afterDelete(gone, new Set(['chat-bbbb']), files), {
+    // The server has the delete: deleted, or never had the chat (waiting); in the trash or held as a proposal it is
+    // deleted here all the same, and DELETE /api/files/<chat> takes the files whatever the chat's state.
+    remove: ['chat-aaaa', 'chat-dddd', 'chat-ffff', 'chat-gggg'],
+    // The server still keeps the chat: the delete has not reached it yet. A chat with a file of each kind is still kept.
+    wait: ['chat-cccc', 'chat-hhhh'],
+  });
+  // chat-bbbb is back among the chats of this page (another device put it again): it leaves the list and keeps its
+  // files. chat-eeee has no files on the server: nothing to do, it leaves the list.
+  assert.deepStrictEqual(afterDelete(['chat-aaaa', 'chat-aaaa', '../x', 7, null], new Set(), files), { remove: ['chat-aaaa'], wait: [] }, 'each id once, only ids');
+  assert.deepStrictEqual(afterDelete(undefined, new Set(), files), { remove: [], wait: [] });
+  assert.deepStrictEqual(afterDelete(['chat-aaaa'], new Set(), [{ chat: 'chat-aaaa', fid: 'F'.repeat(22) }]), { remove: [], wait: ['chat-aaaa'] }, 'a file without a state the page knows: wait');
+});
+
+test('a file goes when no block of its chat refers to it any more, in its messages and in the versions of its answers', async () => {
+  const { referenceOf, unusedOf, keyOf } = await load();
+  const s = (fid, chat = 'chat-0001') => ({ ...S1, chat, fid, kind: 'image', media_type: 'image/png', size: 300000 });
+  const a = referenceOf(image(10), s('A'.repeat(22))), b = referenceOf(image(10), s('B'.repeat(22))), c = referenceOf(image(10), s('C'.repeat(22)));
+  const other = referenceOf(image(10), s('D'.repeat(22), 'chat-0002'));
+  // a is still in a version of the question, b in the next message; c went from everywhere.
+  const chat = { id: 'chat-0001', messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }], vi: 1, versions: [[{ role: 'user', content: [a] }], [{ role: 'user', content: [{ type: 'text', text: 'q' }] }]] },
+    { role: 'user', content: [b] }] };
+  assert.deepStrictEqual(unusedOf(chat, [a.stored, b.stored, c.stored]).map(keyOf), [keyOf(c.stored)]);
+  assert.deepStrictEqual(unusedOf(chat, [c.stored, c.stored]).map(keyOf), [keyOf(c.stored)], 'each file once');
+  // A reference to a file of another chat (a branch whose copy failed) belongs to that chat: it never goes from here.
+  assert.deepStrictEqual(unusedOf(chat, [other.stored]), []);
+  // What is no reference (an id the store does not take, an object without a key) is never asked about.
+  assert.deepStrictEqual(unusedOf(chat, [{ ...c.stored, fid: '../../x' }, { chat: 'chat-0001' }, null, undefined]), []);
+  assert.deepStrictEqual(unusedOf({ id: 'chat-0001', messages: [{ role: 'user', content: 'a string' }] }, [a.stored]).map(keyOf), [keyOf(a.stored)]);
+});

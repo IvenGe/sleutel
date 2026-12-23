@@ -11,7 +11,7 @@ import './core/vault.js';
 import './core/chats.js';
 import './core/save.js';
 import { SYNC } from './core/sync.js';
-import { setThumbMaker } from './core/stored.js';
+import { chatsGone, filesAfterSync, setThumbMaker } from './core/stored.js';
 import { toast } from './ui/toast.js';
 import './ui/menu.js';
 import './ui/panel.js';
@@ -98,12 +98,14 @@ import './testhook.js';
 on('notice', toast);
 on('sync-state-changed', paintUser);
 on('sync-state-changed', paintSyncState);
+on('sync-state-changed', filesAfterSync);     // once the server has the delete of a chat deleted here, its files go there too
 on('settings-replaced', placeServices);         // first: the services another device added are known before a model is picked
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
 on('settings-replaced', repaintOpenPage);   // last: the page of Settings that is open shows what came, except what is being typed
 on('data-changed', renderAll);
 on('data-changed', notifyTaskResults);
+on('chats-deleted', chatsGone);                // here or on another device: the uploads of those chats stop, their bytes leave this page
 on('reply-done', notifyReplyDone);
 on('reply-done', settleStep);              // the reply to a step of a work plan, also after Retry, settles that step
 on('passphrase-needed', showUnlock);

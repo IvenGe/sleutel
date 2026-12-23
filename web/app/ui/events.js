@@ -4,6 +4,7 @@ import { emit, on } from '../core/events.js';
 import { app } from '../core/app.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { filesGoWith } from '../core/stored.js';
 import { confirmDialog, toast } from './toast.js';
 import { closeMenu } from './menu.js';
 import { setSide } from './theme.js';
@@ -52,8 +53,10 @@ function wireChatData() {
     if (!n) { toast('There are no chats to delete'); return; }
     if (!(await confirmDialog('Delete all chats?', `${wipeText(n, linksTo(list))} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
     if (app.streaming) app.streaming.controller.abort();
-    const ids = app.chats.map(c => c.id);
-    app.chats = []; app.currentId = null; saveChats(); renderAll(); toast('All chats deleted');
+    const all = app.chats, ids = all.map(c => c.id);
+    app.chats = []; app.currentId = null; saveChats();
+    filesGoWith(all);                               // their files on the server go too, once the server has the deletes (core/stored.js)
+    renderAll(); toast('All chats deleted');
     emit('chats-deleted', ids);                       // the list of shared links lets theirs go at once (features/shares.js)
   });
   chatRows();

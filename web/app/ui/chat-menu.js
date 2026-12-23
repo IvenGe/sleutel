@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { emit } from '../core/events.js';
 import { saveChats } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { filesGoWith } from '../core/stored.js';
 import { confirmDialog, toast } from './toast.js';
 import { chatToMarkdown, saveAs, saveFile, slug } from '../files/save.js';
 import { editLabels } from './search.js';
@@ -34,6 +35,8 @@ async function deleteChat(c, note) {
   if (app.streaming && app.streaming.chatId === c.id) app.streaming.controller.abort();
   app.chats = app.chats.filter(x => x.id !== c.id);
   if (app.currentId === c.id) app.currentId = null;
-  saveChats(); renderAll(); toast('Chat deleted');
+  saveChats();
+  filesGoWith([c]);                         // its files on the server go too, once the server has the delete (core/stored.js)
+  renderAll(); toast('Chat deleted');
   emit('chats-deleted', [c.id]);            // its shared links go with it at once, as the question said (features/shares.js)
 }

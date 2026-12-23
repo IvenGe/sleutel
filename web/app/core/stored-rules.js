@@ -199,6 +199,34 @@ export function sourcesOf(chat) {
   for (const b of storedBlocks(chat)) if (b.stored.chat !== chat.id && !out.has(keyOf(b.stored))) out.set(keyOf(b.stored), b.stored);
   return out;
 }
+/* ---- what goes from the server when a chat or a block goes ---- */
+// The chats a person deleted whose files are still on the server (gone: their ids, as core/stored.js notes them), what
+// to do now. live: the ids of the chats this page holds; files: the server's list (GET /api/files), each with the state
+// of its chat as the server sees it. A chat the server still keeps ('live') has not had its delete yet (it goes up with
+// the next push): it waits, so that the files of a chat never go while the server, and so another device, still has it.
+// Any other state means the server has the delete (or never had the chat): its files go ('trash' and 'proposal' too:
+// DELETE /api/files/<chat> takes them whatever the state). A chat that is back here (another device put it again) leaves
+// the list and keeps its files, and so does one of which the server has no file. Gives { remove, wait }: the ids whose
+// files go now, and those that stay on the list.
+export function afterDelete(gone, live, files) {
+  const byChat = new Map();
+  for (const f of files || []) if (f && isChatId(f.chat)) { if (!byChat.has(f.chat)) byChat.set(f.chat, []); byChat.get(f.chat).push(f.state); }
+  const remove = [], wait = [];
+  for (const id of new Set((Array.isArray(gone) ? gone : []).filter(isChatId))) {
+    const states = byChat.get(id);
+    if (live.has(id) || !states) continue;
+    (states.every(s => ['deleted', 'waiting', 'trash', 'proposal'].includes(s)) ? remove : wait).push(id);
+  }
+  return { remove, wait };
+}
+// Of the files refs (the stored objects of blocks that went out of the chat), those no block of the chat refers to any
+// more, in its messages and in the versions of its answers: they can go from the server. Only files of the chat itself:
+// a reference to a file of another chat (a branch whose copy failed) belongs to that chat. Each file once.
+export function unusedOf(chat, refs) {
+  const used = new Set(storedBlocks(chat).map(b => keyOf(b.stored))), out = new Map();
+  for (const s of refs || []) if (isStored({ stored: s }) && s.chat === chat.id && !used.has(keyOf(s))) out.set(keyOf(s), s);
+  return [...out.values()];
+}
 // The block that was attached with this upId (ui/attachments.js sets it), or null when the chat no longer has it.
 export function findBlock(chat, upId) { for (const m of contents(chat)) { const b = m.content.find(x => x && x.upId === upId); if (b) return b; } return null; }
 // Puts ref in the place of the block with this upId wherever the chat holds it; says how often.
