@@ -267,21 +267,25 @@ export function sameFile(chat, sha, kind) {
   return b ? b.stored : null;
 }
 // Two devices (or two tabs) that move the same old chat at the same time would each put a copy of the same picture on the
-// server, of which the chat keeps one. Once the upload of a page is there (its create was answered), the server's list of
-// the chat's files (files, GET /api/files?chat=) says whether another like it is under way or was just finished: of the
-// same size and part, sent at most ten minutes before this one, referred to by no block of the chat here (chat: as this
-// page holds it), and not made by this page (mine: the keys of the files it made). Of those and this one (fid), the one
-// made first goes on, by made and then by fid, as every device sees it: gives that one when it is another, or null. The
-// others give way; the sync then brings the first one's upload to them, which they go on with, or its reference.
+// server, of which the chat keeps one; and two that each moved other pictures of it would undo one another's swaps (the
+// later push of the chat wins, and the file whose swap it undid stays with nothing to refer to it). So one device moves
+// the whole chat. Once the upload of a page is there (its create was answered), the server's list of the chat's files
+// (files, GET /api/files?chat=) says whether another device is at it: an upload in the chat of any size or part (each
+// page cuts by the speed it measured), sent at most ten minutes before this one, referred to by no block of the chat here
+// (chat: as this page holds it), and not made by this page (mine: the keys of the files it made). The device that began
+// first goes on: the first of those, by made and then by fid as every device sees it, against the first upload this page
+// sent in the chat in those ten minutes (this one, or one it swapped in since). Gives that other one when it came first,
+// or null. The others give way; the sync then brings the first device's references to them, or its upload to go on with.
 export const RIVAL_MS = 10 * 60e3;
 export function rivalOf(files, fid, chat, mine) {
   const list = (files || []).filter(f => f && f.chat === chat.id && isFid(f.fid)), me = list.find(f => f.fid === fid);
   if (!me) return null;
   const used = new Set([...storedBlocks(chat).map(b => keyOf(b.stored)), ...fileBlocks(chat).filter(b => b.upload && isFid(b.upload.fid)).map(b => chat.id + '/' + b.upload.fid)]);
   const before = (a, b) => a.made - b.made || (a.fid < b.fid ? -1 : a.fid > b.fid ? 1 : 0);
-  const first = list.filter(f => f.fid !== fid && f.size === me.size && f.part === me.part && me.at - f.at <= RIVAL_MS && !used.has(keyOf(f)) && !(mine && mine.has(keyOf(f))))
-    .sort(before)[0];
-  return first && before(first, me) < 0 ? first : null;
+  const ours = f => f.fid === fid || !!(mine && mine.has(keyOf(f))), recent = f => me.at - f.at <= RIVAL_MS;
+  const began = list.filter(f => ours(f) && recent(f)).sort(before)[0];
+  const first = list.filter(f => !ours(f) && recent(f) && !used.has(keyOf(f))).sort(before)[0];
+  return first && before(first, began) < 0 ? first : null;
 }
 // The chat without the uploads its blocks keep: an export stands on its own, and the key of a file that may never be
 // finished has nothing to do in it. The chat itself keeps them.
@@ -308,12 +312,14 @@ export function filesByChat(files) {
 // The files on the server no chat uses, as far as this page can tell (chats: every chat of the account, readable):
 // finished, made more than a day ago (a younger one may belong to a chat still being made on another device), and
 // referred to nowhere (a reference or an upload under way, in any chat: a branch whose copy failed uses the file of the
-// chat it came from), of a chat the server deleted, or of a chat this page holds that changed here more than an hour
-// after the file was last sent (an hour for the clocks). A copy of a chat that changed here before that may not be the
-// newest: another device can hold one that refers to the file and not have sent it yet (a phone put away right after its
-// reply), and its next push would bring back a reference to a file that went. Not of a chat the server has and this page
-// has not, nor of one the server does not know and this page neither (one still being made elsewhere: the server removes
-// its files a week after they were last sent), nor of one in the trash or held as a proposal: those can come back.
+// chat it came from), and of a chat this page holds that changed here more than an hour after the file was last sent
+// (an hour for the clocks). A copy of a chat that changed here before that may not be the newest: another device can
+// hold one that refers to the file and not have sent it yet (a phone put away right after its reply), and its next push
+// would bring back a reference to a file that went. Not of a chat this page has not: not of one the server deleted
+// (another device may have sent a picture in it before it heard of the delete, and bring the chat back with it: it
+// changed there, so the delete does not apply), one the server has, one it does not know (still being made elsewhere),
+// nor one in the trash or held as a proposal. The server's own rules decide on those (it removes the files of a deleted
+// chat once its grace is over, and those of a chat it does not know a week after they were last sent).
 export function unusedFiles(files, chats, now) {
   const here = new Map(), used = new Set();
   for (const c of chats || []) {
@@ -323,5 +329,5 @@ export function unusedFiles(files, chats, now) {
     for (const b of fileBlocks(c)) if (b.upload && isChatId(b.upload.chat) && isFid(b.upload.fid)) used.add(keyOf(b.upload));
   }
   return (files || []).filter(f => f && isChatId(f.chat) && isFid(f.fid) && f.done > 0 && now - f.made >= DAY && !used.has(keyOf(f))
-    && (here.has(f.chat) ? (Number(f.at) || now) + HOUR < here.get(f.chat) : f.state === 'deleted'));
+    && here.has(f.chat) && (Number(f.at) || now) + HOUR < here.get(f.chat));
 }

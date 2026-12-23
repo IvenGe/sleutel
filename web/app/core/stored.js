@@ -645,7 +645,7 @@ async function settled(id, signal, move) {
 // in the background does not pull): the server's list of the chat's files, with the new upload in it, says first whether
 // it still keeps the chat. One another device deleted is not saved here again, which would put it back on the server
 // ('deleted'; the next pull takes it away here too), and one that cannot be asked waits ('later'). The same list says
-// whether another device is moving the same picture right now ('rival', see stored-rules.js rivalOf): this one gives way.
+// whether another device is moving the same chat right now ('rival', see stored-rules.js rivalOf): this one gives way.
 // Either way the chat stays as it came, and what the server holds of this upload goes (see upload).
 async function keepUpload(job, u) {
   if (job.move) {
@@ -791,10 +791,10 @@ function moved() {
 }
 // Blocks the server would not take this page load (refused, or damaged: by chat and upId, or the block itself when it has
 // no upId), chats whose files a person removed, and chats the server no longer keeps (another device deleted them, and
-// this page has not heard it yet): the next move leaves them. A block another device is moving (rivalOf) waits two minutes,
-// by when that device's upload or reference has usually come here. After the server said it has no room, the move waits
+// this page has not heard it yet): the next move leaves them. A chat another device is moving (rivalOf) waits two minutes,
+// by chat id (a pull replaces the chat object), by when that device's references have usually come here. After the server said it has no room, the move waits
 // a quarter of an hour (or until files went), so that it does not ask again and again for an upload that cannot begin.
-const skipped = new Set(), removedHere = new Set(), elsewhere = new Set(), refusedBlocks = new WeakSet(), giveWay = new WeakMap();
+const skipped = new Set(), removedHere = new Set(), elsewhere = new Set(), refusedBlocks = new WeakSet(), giveWay = new Map();
 const seenAt = new Map();             // fid -> when this page first saw another browser's upload of it on a block (see run)
 let fullUntil = 0;
 let moving = null, moveMore = false;
@@ -833,7 +833,7 @@ function toMove(limits) {
       const job = (b.upId && jobs.get(jobKey(c.id, b.upId))) || moveJobOf(b);
       if (job && !job.move) continue;                    // the queue of a sent message has it
       left++;
-      if (job || giveWay.get(b) > Date.now()) continue;  // moved, its swap waits; or another device moves it
+      if (job || giveWay.get(c.id) > Date.now()) continue;  // moved, its swap waits; or another device moves the chat
       if (busyChat(c.id)) busy = true; else if (!next) next = { chat: c, block: b };
     }
   }
@@ -850,7 +850,7 @@ async function moveOne({ chat, block }) {
   const r = await (line = line.then(() => run(job)).catch(() => 'offline'));
   if (r === 'refused' || r === 'damaged') { skipped.add(jobKey(chat.id, job.upId)); refusedBlocks.add(block); }
   if (r === 'deleted') elsewhere.add(chat.id);
-  if (r === 'rival') giveWay.set(block, Date.now() + 120e3);
+  if (r === 'rival') giveWay.set(chat.id, Date.now() + 120e3);
   return r;
 }
 // The block of a job in a chat: by its upId, or (a block of the move that has none yet) the block itself while the chat

@@ -147,7 +147,7 @@ test('Files no chat uses spares a file that another device refers to and has not
   } finally { await one.close(); await two.close(); }
 });
 
-test('a chat deleted on one device while another sends a picture in it keeps that picture when the other device brings the chat back', async () => {
+test('a chat deleted on one device while another sends a picture in it keeps that picture when the other device brings the chat back, and the first device never offers it as a file no chat uses', async () => {
   const one = await device(), two = await device();
   try {
     await newChat(one);
@@ -166,6 +166,17 @@ test('a chat deleted on one device while another sends a picture in it keeps tha
     await until('the first device done with its delete', async () => (await goneList(one)).length === 0, 30000);
     await sleep(2000);
     assert.equal(await statusOf({ chat: id, fid: f.fid }), 200, 'the first device removed only what its copy of the chat used');
+    // Two days later the first device, in step with the server, does not offer that file as one no chat uses: the server
+    // lists its chat as deleted, but the device that sent it can still bring the chat back.
+    await one.sl(off => { const real = Date.now.bind(Date); window.__nowBack = () => { Date.now = real; }; Date.now = () => real() + off; }, 2 * DAY);
+    try {
+      await one.sl(() => window.__sl.sync.pull());
+      const offered = await one.sl(async () => {
+        const { serverFiles, unusedOnServer } = await import('/app/core/stored.js');
+        return (unusedOnServer((await serverFiles()).files) || []).map(x => x.chat + '/' + x.fid);
+      });
+      assert.deepEqual(offered, [], 'the file of the deleted chat is not offered');
+    } finally { await one.sl(() => window.__nowBack && window.__nowBack()); }
     // The reply ends; the other device keeps the chat (it changed there) and puts it back with its new message.
     await two.reply(/word149/, 90000);
     const s = await until('the reference on the other device', () => refIn(two, id), 60000);
@@ -220,6 +231,36 @@ test('two devices moving the same old chat at once put each picture on the serve
     // Both begin the move of the first picture before either hears of the other.
     await until('both devices began an upload', () => h1.creates[X.id] > 0 && h2.creates[X.id] > 0);
     await sleep(1000);
+    await h1.off(); await h2.off();
+    await until('both devices see references only, the same', async () => {
+      await Promise.all([one.sl(() => window.__sl.sync.pull()), two.sl(() => window.__sl.sync.pull())]);
+      const a = await refsIn(one, X.id), b = await refsIn(two, X.id);
+      return a && b && a.length === 2 && a.every(Boolean) && JSON.stringify(a) === JSON.stringify(b);
+    }, 120000);
+    await sleep(3000);
+    const refs = await refsIn(one, X.id), files = await filesOf(X.id), kept = JSON.stringify(await onServer(X.id));
+    assert.ok(refs.every(fid => kept.includes(fid)), 'the server\'s copy of the chat refers to them');
+    assert.deepEqual(files.filter(f => !refs.includes(f.fid)).map(f => [f.fid, f.size, f.done > 0]), [], 'no second copy is left on the server');
+    assert.equal(files.length, 2);
+  } finally { await h1.off(); await h2.off(); await one.close(); await two.close(); }
+});
+
+test('a device that finds another device moving an old chat leaves the whole chat to it, its pictures of another size too', async () => {
+  const X = oldChat('c-old-one-mover', 'Old pictures of two sizes');
+  X.messages[0].content[1] = picture('p2.png', png(500, 480));
+  const one = await open(app), two = await open(app), h1 = holdParts(one.page), h2 = holdParts(two.page);
+  try {
+    await h1.on(); await h2.on();
+    assert.equal((await direct('POST', '/batch', { put: [X], del: [] })).status, 200);
+    await one.sl(() => window.__sl.sync.pull());
+    const first = await until('a device began the move', () => h1.creates[X.id] > 0 ? 'one' : h2.creates[X.id] > 0 ? 'two' : null);
+    // The other device hears of the chat while the first one sends its first picture.
+    const [other, later] = first === 'one' ? [two, h2] : [one, h1];
+    await other.sl(() => window.__sl.sync.pull());
+    await until('the other device began the move', () => later.creates[X.id] > 0);
+    await sleep(4000);
+    assert.equal(later.creates[X.id], 1, 'the other device began no upload of the other picture');
+    assert.equal(later.hits.length, 0, 'nor sent a part of the chat');
     await h1.off(); await h2.off();
     await until('both devices see references only, the same', async () => {
       await Promise.all([one.sl(() => window.__sl.sync.pull()), two.sl(() => window.__sl.sync.pull())]);

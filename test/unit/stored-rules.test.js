@@ -435,7 +435,7 @@ test('what the server keeps, by chat: the largest first, with the number of file
   assert.deepStrictEqual(filesByChat(undefined), []);
 });
 
-test('files no chat uses: finished, made more than a day ago, of a chat here that refers to them nowhere and changed here after they were last sent, or of a deleted chat', async () => {
+test('files no chat uses: finished, made more than a day ago, of a chat here that refers to them nowhere and changed here after they were last sent; never of a chat the server deleted', async () => {
   const { unusedFiles } = await load();
   const NOW = 10 * 86400e3, OLD = NOW - 2 * 86400e3, NEW = NOW - 3600e3;
   const f = (chat, fid, extra = {}) => ({ chat, fid: fid.repeat(22), size: 1000, part: MiB, parts: 1, made: OLD, at: OLD, done: OLD, state: 'live', due: null, ...extra });
@@ -455,7 +455,9 @@ test('files no chat uses: finished, made more than a day ago, of a chat here tha
     f('chat-aaaa', 'Y', { made: NEW }),                                                 // made less than a day ago
     f('chat-aaaa', 'Z', { done: 0 }),                                                   // not finished
     f('chat-cccc', 'Q', { state: 'deleted', due: NOW + 1 }),                            // another chat refers to it (a branch whose copy failed)
-    f('chat-cccc', 'R', { state: 'deleted', due: NOW + 1 }),                            // of a deleted chat
+    // Of a chat the server deleted: another device may have sent a picture in it before the delete reached it, and bring
+    // the chat back with that picture (it changed the chat, so the delete does not apply there). The server's rules decide.
+    f('chat-cccc', 'R', { state: 'deleted', due: NOW + 1 }),
     f('chat-dddd', 'S', { state: 'waiting' }),                                          // of a chat the server does not know, and this device neither: it cannot tell
     f('chat-eeee', 'T', { state: 'live' }),                                             // of a chat the server has and this device does not: it cannot tell
     f('chat-ffff', 'V', { state: 'trash' }), f('chat-gggg', 'W', { state: 'proposal' }), // of chats that can come back
@@ -464,15 +466,15 @@ test('files no chat uses: finished, made more than a day ago, of a chat here tha
   ];
   // A chat the server does not know, and this device neither, is one still being made elsewhere: the server's own rule
   // (7 days after the file was last sent) decides.
-  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R']);
+  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C']);
   // Once the chat changed here an hour after the file was last sent, that copy is newer than any that could use the file.
   chats[2].updatedAt = OLD + 3700e3;
-  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R', 'chat-hhhh/X']);
+  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-hhhh/X']);
   assert.deepStrictEqual(unusedFiles(undefined, chats, NOW), []);
   assert.deepStrictEqual(unusedFiles([{ chat: '../x', fid: 'F'.repeat(22), done: 1, made: 0, state: 'waiting' }], [], NOW), [], 'only ids');
 });
 
-test('another device moving the same picture: an upload of the same size and part, sent in the last ten minutes, that no block here refers to and this page did not make; the first one made goes on', async () => {
+test('another device moving the same chat: an upload in it, of any size or part, sent in the last ten minutes, that no block here refers to and this page did not make; the device that began first goes on', async () => {
   const { rivalOf } = await load();
   const T = 100 * 60e3, P = MiB;
   const f = (fid, extra = {}) => ({ chat: 'chat-aaaa', fid: fid.repeat(22), size: 1000016, part: P, parts: 1, made: T, at: T, done: 0, state: 'live', due: null, ...extra });
@@ -489,10 +491,18 @@ test('another device moving the same picture: an upload of the same size and par
   assert.equal(rivalOf([f('A', { made: T + 5 }), mine], fid, chat, none).fid, 'A'.repeat(22));
   assert.equal(rivalOf([mine, f('Z', { made: T + 5 })], fid, chat, none), null);
   assert.equal(rivalOf([mine, f('B'), f('A', { made: T + 1 })], fid, chat, none).fid, 'B'.repeat(22), 'the first of them');
-  // Not one of another size or part, one last sent more than ten minutes before, one a block here refers to (a reference,
-  // an upload kept on a block), one this page made, nor one of another chat.
-  assert.equal(rivalOf([mine, f('A', { size: 999 })], fid, chat, none), null);
-  assert.equal(rivalOf([mine, f('A', { part: 2 * P })], fid, chat, none), null);
+  // Of another size or part too: another picture of the chat, or the same one cut in parts of another size (each page
+  // cuts by the speed it measured). Two devices that each moved other pictures of one chat would undo one another's swaps.
+  assert.equal(rivalOf([mine, f('A', { size: 999 })], fid, chat, none).fid, 'A'.repeat(22));
+  assert.equal(rivalOf([mine, f('A', { part: 2 * P })], fid, chat, none).fid, 'A'.repeat(22));
+  // This page began on the chat first: an upload of it made before the other one, also one a block here refers to now
+  // (its swap is done), keeps it going on with the chat; the other device gives way.
+  assert.equal(rivalOf([mine, f('A'), f('E', { made: T - 1, at: T + 1, done: T + 2 })], fid, chat, new Set(['chat-aaaa/' + 'E'.repeat(22)])), null);
+  assert.equal(rivalOf([mine, f('A'), f('R', { made: T - 1 })], fid, chat, new Set(['chat-aaaa/' + 'R'.repeat(22)])), null);
+  // ... but not one of its own last sent more than ten minutes before.
+  assert.equal(rivalOf([mine, f('A'), f('E', { made: T - 20 * 60e3, at: T - 15 * 60e3 })], fid, chat, new Set(['chat-aaaa/' + 'E'.repeat(22)])).fid, 'A'.repeat(22));
+  // Not one last sent more than ten minutes before, one a block here refers to (a reference, an upload kept on a block),
+  // one this page made, nor one of another chat.
   assert.equal(rivalOf([mine, f('A', { made: T - 11 * 60e3, at: T - 11 * 60e3 + 4 })], fid, chat, none), null);
   assert.equal(rivalOf([mine, f('A', { made: T - 11 * 60e3, at: T - 60e3 })], fid, chat, none).fid, 'A'.repeat(22), 'still being sent');
   assert.equal(rivalOf([mine, f('R'), f('U')], fid, chat, none), null);

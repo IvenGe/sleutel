@@ -191,13 +191,13 @@ upload failed) move to the server by themselves after the first sync of a page l
 after each, so the browser's storage shrinks as they go and a reload goes on where it was. Nothing moves for a private
 chat, while Sleutel is locked, or without the store. Before it saves a chat, the move asks the server whether it still
 keeps that chat: one that another device deleted is left as it is, so that a device which has not heard of the delete
-yet does not put the chat back. When two devices move the same chat at the same time, the one that began first goes on
-and the other waits for it, so each file is kept once. Settings › Storage shows what the server keeps: the space used of
+yet does not put the chat back. When two devices move the same chat at the same time, the one that began first moves
+the whole chat and the other leaves it to that one, so each file is kept once. Settings › Storage shows what the server keeps: the space used of
 the quota, how far such a move is, the chats with files (the largest first) and when the files of a deleted chat go. It
 removes the files of one chat, and the files no chat uses: only once this device is in sync, never one made in the last
-day, and only of a deleted chat, or of a chat this device holds that changed here after the file was last sent (another
-device may still hold a newer copy that uses it, and not have sent it yet). The files of a chat that this device does
-not have are left to the rules here.
+day, and only of a chat this device holds that changed here after the file was last sent (another device may still
+hold a newer copy that uses it, and not have sent it yet). The files of a chat that this device does not have, a deleted
+one too (another device may still bring it back with a picture it sent), are left to the rules here.
 
 The backups of `install.sh` copy the whole data volume, these files too (but not an upload still under way), so every
 backup grows by what they take.
