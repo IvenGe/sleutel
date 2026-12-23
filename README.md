@@ -50,6 +50,7 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 |---|---|---|
 | `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | Samengevoegd en op `main` (313280b). De tak blijft als geschiedenis. |
 | `claude/wip-server-files` | Grote bestanden op de server per chat (2a), stap 1: de opslag in de API | Samengevoegd en op `main` (3775357). Stap 2 (pagina) en 3 (wissen met de chat, verhuizen, Instellingen) volgen; ontwerp in `plan/server-files-design.md`. |
+| `claude/wip-server-files-2` | Grote bestanden op de server per chat (2a), stap 2: de pagina zet grote bijlagen versleuteld op de server en haalt ze op bij gebruik | Samengevoegd en op `main` (d8df6f0), volledige controle groen. Stap 3 (wissen met de chat, bestaande base64 verhuizen, Instellingen) volgt. |
 | `claude/wip-security-render` | Antwoorden veilig tonen | Stap 1 (6b69662, getest: een antwoord kan Sleutels eigen velden niet vervangen, prenten wachten op een klik) en stap 2 (ed411e2, pagina-beleid; niet bevestigd dat alle tests liepen). Stappen 3 tot 5 en de controles moeten nog. |
 | `claude/old-fix-small`, `claude/old-solid-send`, `claude/old-fix-sync1` | Oude takken | Het bruikbare deel zit al in `main`; bewaard voor de volledigheid. |
 
@@ -63,8 +64,12 @@ In volgorde (zie `plan/STATE.md`, onderaan, en `plan/BACKLOG-PLAN.md`):
    met de chat). Nu houdt de pagina de bytes van bestanden die de diensten niet lezen alleen in het geheugen, en gaan
    PDF's en prenten als base64 mee in de chat (browseropslag en sync).
    Stap 1 (de opslag in de API: /api/files, per account en chat, versleutelde stukken, weg 7 dagen na het wissen van
-   de chat) is klaar en op `main` (3775357). Volgende batch: stap 2 (de pagina gebruikt die opslag). Daarna stap 3.
-   Ontwerp van de drie stappen: `plan/server-files-design.md`.
+   de chat) is klaar en op `main` (3775357).
+   Stap 2 (de pagina: bijlagen boven 256 KB gaan versleuteld naar de server, de chat houdt een verwijzing, de bytes
+   komen terug voor het model, de preview, de download, het masker en de computer) is klaar en op `main` (d8df6f0).
+   Volgende batch: stap 3 (een chat wissen wist meteen zijn bestanden op de server; bestaande base64 uit de
+   browseropslag verhuizen; Instellingen toont wat de server bewaart; een bestand dat net voor een herlaad omhoog
+   ging en nooit een verwijzing kreeg, opruimen). Ontwerp van de drie stappen: `plan/server-files-design.md`.
 
 3. Update 3: security-render deel 1 afmaken (stappen 3 tot 5: library-hashes, previews-still, run-scripts-holds).
 4. Update 4: security-render deel 2 (python-frame, python-order, import-check, render-cache).

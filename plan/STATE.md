@@ -1022,3 +1022,24 @@ Thu Dec  3 16:34:14 UTC 2026
   backup, branch/duplicate/import copy, install.sh *.up exclude), lenses privacy-safety + keeps-working, repair,
   recheck. Brief = notes plan/server-files-design.md "step2-page". Then: main session runs full check-all with ui +
   install, then main.
+- 2026-12-23 ~13:45 UTC: wf_c4fe3d08-544 DONE (6 agents, 0 errors, ~3.2 h). Commits on pkg-server-files-2:
+  70153a0 (part A: stored-rules.js, stored.js, apiBytes, upload queue + swap, fit/withBytes), 6d0c08a (part B:
+  previews/download, mask, computer, backup, copies, install.sh *.up exclude), feea047 (privacy repairs: ids checked
+  before any address, thumb only a small JPEG data URL, mask SENT_TEXT, README key sentence), 48495ba (keeps-working
+  repairs: re-fit after withBytes, plan sees files, 5xx page not "no store", screenshots get upId, PDF localText kept,
+  one try when the store is away, computer knows a file by upId). Lenses: 2 must + 8 should + 4 nit confirmed; all
+  14 closed in recheck. Recheck found 3 new nits; main session fixed them test-first in d8df6f0: isStored bounds
+  size (1..MAX_FILE) and part (64 KiB..8 MiB) (unit test failed before), fit passes merge by place so the step says
+  "2 files ... left out" once (browser test failed before), stored.js thumb maker renamed makeThumb.
+  Not done (on purpose, documented): finished upload + reload before the swap leaves an unreferenced file until the
+  chat is deleted (README; step 3's "remove files no chat uses" / resume queue).
+  solid fast-forwarded to d8df6f0. Scan 3775357..d8df6f0 for e-mail/IP/keys: none. Full check (ui + install)
+  running -> $S/check-logs/full-d8df6f0.txt.
+- 2026-12-23 ~16:40 UTC: 2a STEP 2 ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-server-files-2 = d8df6f0
+  (fast-forward from 3775357). Full check of d8df6f0 ($S/check-logs/full-d8df6f0.txt): lint 0e/4w, arch 10, unit 328
+  (1 todo), api 711 (3 skip, 43 todo SYNC), runner 445, install 123, ui 1043 pass / 0 fail / 1 skip / 1 todo (look
+  light-theme labels, known). notify:307 and security:599 passed this time (still TODO item 9 to make robust).
+  NEXT BATCH: 2a STEP 3: delete a chat anywhere -> remove its files on the server at once (removeChat/remove exist in
+  core/stored.js, ids checked); move existing large base64 attachments out of localStorage (queue at page load, also
+  swaps/removes an upload finished before a reload = the keeps4 nit option a); Settings shows what the server keeps
+  (GET /api/files usage + "Remove files no chat uses"). Design: notes plan/server-files-design.md "step3".
