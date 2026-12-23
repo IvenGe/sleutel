@@ -516,7 +516,7 @@ svg{display:block;flex:none}
 /* The buttons under the message box keep one row at every width: the + and the microphone on the left, the model and
    the send button on the right. Where the row is too narrow, the model's name is cut short, never the row. */
 .composer-tools{display:flex;align-items:center;gap:6px;flex:1 1 100%;min-width:0}
-.model-btn{display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border-radius:8px;color:var(--text);font-size:13.5px;max-width:60%}
+.model-btn{display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border-radius:8px;color:var(--text);font-size:13.5px}
 .model-btn span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .model-btn svg{color:var(--muted)}
 .model-btn .effort{color:var(--muted);flex:none}
@@ -907,6 +907,14 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 #modes:empty{display:none}
 #attach,#mic,#send,#modelBtn svg{flex:none}
 #modelBtn{flex:0 1 auto;min-width:0}
+/* An empty spacer gives its second gap back, so that the name is cut only when the row is really too narrow for it. */
+.composer-tools .spacer{margin-right:-6px}
+/* On a touch screen the send and model buttons are as easy to hit as the + and the microphone; the model button, which
+   has no fill there, gives some of its side room to the name. */
+@media (pointer:coarse){#send{width:40px;height:40px} #modelBtn{height:40px;padding:0 6px}}
+/* On the narrowest phones the effort is left off the button, so that the name keeps a few letters: the model menu
+   shows it, and the button's name for a screen reader still says it. */
+@media (max-width:339px){#effortName{display:none}}
 /* A pill: its text (with the icon of its line in the + menu) opens that line's menu, its cross turns it off. A greyed
    pill has a dashed edge instead of a fill; its reason is in its tooltip and at the top of its menu. The ring of the
    keyboard goes round the pill when its text has the focus, and round the cross when that has it. */
