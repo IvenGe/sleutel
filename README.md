@@ -48,6 +48,7 @@ Tests op 677bc55: lint 0 fouten, arch 10, unit 308, API 617, runner 445, install
 
 | Tak | Wat | Stand |
 |---|---|---|
+| `claude/wip-send-place` | De verzendknop blijft op een telefoon rechts op de rij onder het invoerveld (vraag van de eigenaar, met schermafbeelding) | Op `main` (55f42f4), volledige controle groen. |
 | `claude/wip-auto-update` | De server werkt zichzelf bij vanaf GitHub | Samengevoegd en op `main` (313280b). De tak blijft als geschiedenis. |
 | `claude/wip-server-files` | Grote bestanden op de server per chat (2a), stap 1: de opslag in de API | Samengevoegd en op `main` (3775357). Stap 2 (pagina) en 3 (wissen met de chat, verhuizen, Instellingen) volgen; ontwerp in `plan/server-files-design.md`. |
 | `claude/wip-server-files-2` | Grote bestanden op de server per chat (2a), stap 2: de pagina zet grote bijlagen versleuteld op de server en haalt ze op bij gebruik | Samengevoegd en op `main` (d8df6f0), volledige controle groen. Stap 3 (wissen met de chat, bestaande base64 verhuizen, Instellingen) volgt. |
