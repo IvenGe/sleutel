@@ -126,8 +126,9 @@ async function enableLock(pass) {
     lock = { salt, check: await seal({ ok: true }, key) };
     vault = JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) }, key));
   } catch (e) { failed(e); return; }
-  // The lock changed while this was sealed (another device, Lock now): this passphrase was for a lock that is gone.
-  if (S.lock !== before || lockState() !== was) { paintLock(); return; }
+  // The lock changed while this was sealed (another device, Lock now): this passphrase was for a lock that is gone. By
+  // its salt: a pull meanwhile brings the same lock as a new object.
+  if (lockTag() !== tag || lockState() !== was) { paintLock(); return; }
   const old = localStorage.getItem(LS_VAULT);
   const putBack = () => { try { if (old === null) localStorage.removeItem(LS_VAULT); else localStorage.setItem(LS_VAULT, old); } catch {} };
   try {

@@ -1,8 +1,8 @@
 'use strict';
 // Settings › Security and the unlock dialog. The rows of Encryption say what is stored readable or encrypted, and name
 // the Sleutel server when there is one. Turn encryption off asks with a red button and, with saved passwords, says how
-// many are deleted on all devices and offers Export first; it turns encryption off also when a pull brought the same
-// lock anew while it asked. The unlock dialog's red button says what it does, Esc does
+// many are deleted on all devices and offers Export first; it turns encryption off, and Change passphrase changes it, also
+// when a pull brought the same lock anew while it asked or made the key. The unlock dialog's red button says what it does, Esc does
 // not close the dialog, and nothing of the lock changes while Sleutel is locked; a question open when it locks ends as
 // Cancel, and is asked anew once unlocked. A passphrase that ends in a space unlocks as it was typed, the chosen model
 // stays through a lock, a reply that ends while locked remembers nothing, and Lock when idle (with the page's own
@@ -223,6 +223,37 @@ test('Turn encryption off turns it off also when a pull brought the lock anew wh
   // Turn off: encryption is off, and the page says so.
   await ui.page.click('#cfYes');
   await until('encryption off', () => ui.sl(() => !window.__sl.S.lock && document.getElementById('toast').textContent === 'Encryption is off'), 10000);
+  await until('no lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !s.lock; });
+  await closeSettings(ui);
+});
+
+test('Change passphrase changes it also when a pull brought the lock anew while the key was made', async () => {
+  await encrypt(ui);
+  const salt = await ui.sl(() => window.__sl.S.lock.salt);
+  await until('the lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !!s.lock && s.lock.salt === salt; });
+  await closeSettings(ui);
+  // The key of the new passphrase is held back once it is made, so that a pull lands while Change passphrase waits for it.
+  await ui.sl(() => { const s = crypto.subtle, d = s.deriveKey; window.__deriveKey = d; window.__made = 0; window.__gate = new Promise(r => { window.__open = r; });
+    s.deriveKey = async (...a) => { const k = await d.apply(s, a); window.__made++; await window.__gate; return k; }; });
+  try {
+    await security(ui); await press(ui, 'Change passphrase');
+    await ui.page.fill('#ed-p1', 'zq-a new passphrase'); await ui.page.fill('#ed-p2', 'zq-a new passphrase'); await ui.page.click('#edSave');
+    await until('the key being made', () => ui.sl(() => window.__made > 0), 10000);
+    // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in.
+    await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
+    await until('the settings of the other device taken in', async () => {
+      await api('PUT', '/settings', { data: (await serverSync()).settings.data });
+      await ui.sl(() => window.__sl.sync.pull());
+      return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
+    });
+    assert.equal(await ui.sl(s => !!window.__sl.S.lock && window.__sl.S.lock.salt === s, salt), true, 'the same lock');
+    await ui.sl(() => window.__open());
+    await until('the new lock', () => ui.sl(s => !!window.__sl.S.lock && window.__sl.S.lock.salt !== s && document.getElementById('toast').textContent === 'Encryption is on', salt), 10000);
+  } finally { await ui.sl(() => { window.__open(); if (window.__deriveKey) crypto.subtle.deriveKey = window.__deriveKey; }); }
+  // The new passphrase opens the lock; it is set back to the one the other tests use.
+  await changePassphrase(ui, PASS);
+  await security(ui); await press(ui, 'Turn encryption off'); await question(ui); await ui.page.click('#cfYes');
+  await until('encryption off', () => ui.sl(() => !window.__sl.S.lock), 10000);
   await until('no lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !s.lock; });
   await closeSettings(ui);
 });
@@ -639,6 +670,9 @@ test('a chat that a notification names while Sleutel is locked opens once it is 
     await ui.sl(() => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-chat', id: 'zq-noticed' } })));
     await unlock(ui);
     await p.waitForFunction(() => window.__sl.app.currentId === 'zq-noticed', null, { timeout: 5000 });
+    // And it stays: the pull that unlocking starts, and what comes a little later, do not put back the one that was open.
+    await ui.ready(); await sleep(1000);
+    assert.deepEqual(await ui.sl(() => [window.__sl.app.currentId, document.getElementById('topTitle').textContent]), ['zq-noticed', 'zq-chat of the notification']);
   } finally {
     if (await asked(ui)) await unlock(ui);
     await p.fill('#input', '');
@@ -678,6 +712,8 @@ test('it opens also when the unlock dialog says it closed only after the pull th
     await until('the close told', () => ui.sl(() => window.__order.includes('closed')), 10000);
     assert.deepEqual(await ui.sl(() => window.__order), ['news', 'closed']);
     await p.waitForFunction(() => window.__sl.app.currentId === 'zq-noticed-late', null, { timeout: 5000 });
+    await ui.ready(); await sleep(1000);
+    assert.deepEqual(await ui.sl(() => [window.__sl.app.currentId, document.getElementById('topTitle').textContent]), ['zq-noticed-late', 'zq-chat of the late notification']);
   } finally {
     if (await asked(ui)) await unlock(ui);
     await ui.sl(() => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => !['zq-noticed-late', 'zq-was-open-late', 'zq-from-elsewhere'].includes(c.id)); sl.saveChats(); sl.newChat(); });
