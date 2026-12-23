@@ -198,7 +198,7 @@ test('Settings: the pages in their groups and what stands on each', async () => 
       '## Sandbox secrets: #setSecrets', '#setPasswords',
       '## Move to and from other password managers: #setVaultMove', foot],
     ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, backups and deleting your chats.', '## Shared links: #setShares', '## Archived chats: #setArchived', '## Your chats: .set-rows #exportBtn-n #exportBtn-d', foot],
-    ['Data & privacy › {storage} Storage', 'Storage: How much this browser keeps for Sleutel, and what takes the space.', '#setStorage', foot],
+    ['Data & privacy › {storage} Storage', 'Storage: How much this browser and the Sleutel server keep for Sleutel, and what takes the space.', '#setStorage', foot],
     ['Data & privacy › {globe} Account', 'Account: Your account and sync between devices.', '## Account: #acctField', foot],
   ]);
 });

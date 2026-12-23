@@ -176,9 +176,19 @@ the server does not know yet (one still being made) go 7 days after they were la
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
 hours. The API looks right after it deletes a chat, when it starts, and every hour; what a stop in the middle of a
-removal left goes at the next start. A page closed or reloaded right after a file went up, before the chat took its
-reference (while the reply is still being written), keeps the file in the chat as before; the copy on the server is
-then one no chat refers to, and it stays, counted in the quota, until its chat is deleted.
+removal left goes at the next start. Before the first part of a file goes up, its block in the chat keeps the upload
+(the file's id, its part size and its key, sealed with the chat like the reference), so a page closed or reloaded in the
+middle, or after the file went up but before the chat took its reference (while the reply is still being written),
+finishes it the next time: it swaps in a file that went up whole, sends the parts that are missing, or removes what can
+no longer be sent (the bytes of a file the services cannot read are only in the page it was attached in).
+
+Large attachments the chats still hold in the browser (kept there by a page from before this store, or because their
+upload failed) move to the server by themselves after the first sync of a page load: one file at a time, the chat saved
+after each, so the browser's storage shrinks as they go and a reload goes on where it was. Nothing moves for a private
+chat, while Sleutel is locked, or without the store. Settings › Storage shows what the server keeps: the space used of
+the quota, how far such a move is, the chats with files (the largest first) and when the files of a deleted chat go. It
+removes the files of one chat, and the files no chat uses (only once this device is in sync, and never one made in the
+last day, which may belong to a chat still being made on another device).
 
 The backups of `install.sh` copy the whole data volume, these files too (but not an upload still under way), so every
 backup grows by what they take.

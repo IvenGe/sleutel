@@ -371,3 +371,92 @@ test('a file goes when no block of its chat refers to it any more, in its messag
   assert.deepStrictEqual(unusedOf(chat, [{ ...c.stored, fid: '../../x' }, { chat: 'chat-0001' }, null, undefined]), []);
   assert.deepStrictEqual(unusedOf({ id: 'chat-0001', messages: [{ role: 'user', content: 'a string' }] }, [a.stored]).map(keyOf), [keyOf(a.stored)]);
 });
+
+/* ---- step 3: what moves to the server, an upload kept on its block, and what the server keeps ---- */
+test('what moves to the server: every picture, PDF and text over 256 KiB still in the chat, in its messages and the versions of its answers, each once', async () => {
+  const { movable, INLINE_MAX } = await load();
+  const big = image(INLINE_MAX + 3), small = image(1000), doc = pdf(INLINE_MAX + 3), txt = text(INLINE_MAX + 10), bin = binary();
+  const web = { ...image(INLINE_MAX + 3), web: true }, dropped = { type: 'text', fileName: 'gone.png', dropped: true, text: '[Attachment "gone.png" was not kept in storage]' };
+  const ref = { type: 'text', fileName: 'x.png', text: 'line', stored: { ...S1, kind: 'image', media_type: 'image/png', size: 300000 } };
+  const inVersion = image(INLINE_MAX + 5);
+  const chat = { id: 'chat-0001', messages: [{ role: 'user', content: [big, small, doc, big] }, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [txt, bin, web, dropped, ref], vi: 0, versions: [[{ role: 'user', content: [inVersion] }]] }] };
+  assert.deepStrictEqual(movable(chat), [big, doc, txt, inVersion]);
+  assert.deepStrictEqual(movable({ id: 'chat-0002', messages: [{ role: 'user', content: 'a string' }] }), []);
+});
+
+test('an upload kept on its block is used only when it is of that chat and every part of it is one the page makes', async () => {
+  const { isUpload } = await load();
+  const u = { v: 1, chat: 'chat-0001', fid: 'F'.repeat(22), size: 300000, part: MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) };
+  assert.strictEqual(isUpload(u, 'chat-0001'), true);
+  // Of another chat (a branch copied the block while its file was going up), or with anything the page never makes.
+  assert.strictEqual(isUpload(u, 'chat-0002'), false);
+  for (const bad of [{ fid: '../x' }, { chat: '../x' }, { size: 0 }, { size: 1.5 }, { part: 17 }, { key: 'short' }, { key: 7 }, { sha: 'nohex' }])
+    assert.strictEqual(isUpload({ ...u, ...bad }, bad.chat || 'chat-0001'), false, JSON.stringify(bad));
+  assert.strictEqual(isUpload(null, 'chat-0001'), false);
+  assert.strictEqual(isUpload('text', 'chat-0001'), false);
+});
+
+test('a file whose bytes are on the server already for this chat is found by its sha, so that it is not put there twice', async () => {
+  const { sameFile } = await load();
+  const s = { ...S1, kind: 'image', media_type: 'image/png', size: 300000, sha: 'b'.repeat(64), thumb: 'data:image/jpeg;base64,AAAA' };
+  const chat = { id: 'chat-0001', messages: [{ role: 'user', content: [{ type: 'text', fileName: 'a.png', text: 'line', stored: s }] },
+    { role: 'user', content: [{ type: 'text', fileName: 'c.png', text: 'line', stored: { ...s, chat: 'chat-0009', fid: 'G'.repeat(22), sha: 'c'.repeat(64) } }] }] };
+  assert.deepStrictEqual(sameFile(chat, 'b'.repeat(64), 'image'), s);
+  assert.strictEqual(sameFile(chat, 'b'.repeat(64), 'text'), null, 'the same bytes as another kind of block');
+  assert.strictEqual(sameFile(chat, 'c'.repeat(64), 'image'), null, 'a file of another chat is not this chat\'s own');
+  assert.strictEqual(sameFile(chat, 'd'.repeat(64), 'image'), null);
+});
+
+test('an export holds no upload under way: what goes on its blocks is taken off, the chat it came from keeps it', async () => {
+  const { withoutUploads } = await load();
+  const u = { v: 1, chat: 'chat-0001', fid: 'F'.repeat(22), size: 300000, part: MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) };
+  const b = { ...image(10), upload: u }, v = { ...pdf(10), upload: u };
+  const chat = { id: 'chat-0001', messages: [{ role: 'user', content: [b, { type: 'text', text: 'q' }], vi: 0, versions: [[{ role: 'user', content: [v] }]] }] };
+  const out = withoutUploads(chat);
+  assert.ok(!JSON.stringify(out).includes('"upload"'));
+  assert.ok(!JSON.stringify(out).includes('k'.repeat(43)));
+  assert.strictEqual(chat.messages[0].content[0].upload, u, 'the chat itself is not changed');
+  assert.strictEqual(chat.messages[0].versions[0][0].content[0].upload, u);
+  const plain = { id: 'chat-0002', messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }] };
+  assert.strictEqual(withoutUploads(plain), plain, 'a chat without one is given as it is');
+});
+
+test('what the server keeps, by chat: the largest first, with the number of files, what is still going up, and when the first finished one goes', async () => {
+  const { filesByChat } = await load();
+  const f = (chat, fid, size, extra = {}) => ({ chat, fid: fid.repeat(22), size, part: MiB, parts: 1, made: 1, at: 1, done: 5, state: 'live', due: null, ...extra });
+  const list = [f('chat-aaaa', 'A', 100), f('chat-bbbb', 'B', 5000, { state: 'deleted', due: 900 }), f('chat-bbbb', 'C', 10, { state: 'deleted', due: 800 }),
+    f('chat-aaaa', 'D', 300, { done: 0, have: 0, due: 700 }), f('chat-cccc', 'E', 1000), { chat: '../x', fid: 'F'.repeat(22), size: 9e9 }, null];
+  assert.deepStrictEqual(filesByChat(list), [
+    { chat: 'chat-bbbb', size: 5010, count: 2, uploading: 0, due: 800, state: 'deleted', fids: ['B'.repeat(22), 'C'.repeat(22)] },
+    { chat: 'chat-cccc', size: 1000, count: 1, uploading: 0, due: null, state: 'live', fids: ['E'.repeat(22)] },
+    { chat: 'chat-aaaa', size: 400, count: 2, uploading: 1, due: null, state: 'live', fids: ['A'.repeat(22), 'D'.repeat(22)] },
+  ]);
+  assert.deepStrictEqual(filesByChat(undefined), []);
+});
+
+test('files no chat uses: finished, made more than a day ago, of a chat here that refers to them nowhere, of a deleted chat, or of one the server does not know', async () => {
+  const { unusedFiles } = await load();
+  const NOW = 10 * 86400e3, OLD = NOW - 2 * 86400e3, NEW = NOW - 3600e3;
+  const f = (chat, fid, extra = {}) => ({ chat, fid: fid.repeat(22), size: 1000, part: MiB, parts: 1, made: OLD, at: OLD, done: OLD, state: 'live', due: null, ...extra });
+  const ref = (chat, fid, refChat = chat) => ({ type: 'text', fileName: 'x.png', text: 'line', stored: { ...S1, chat: refChat, fid: fid.repeat(22), kind: 'image', media_type: 'image/png', size: 1000 } });
+  const up = (chat, fid) => ({ ...image(10), upload: { v: 1, chat, fid: fid.repeat(22), size: 300000, part: MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) } });
+  const chats = [
+    { id: 'chat-aaaa', messages: [{ role: 'user', content: [ref('chat-aaaa', 'A')], vi: 0, versions: [[{ role: 'user', content: [ref('chat-aaaa', 'B')] }]] }, { role: 'user', content: [up('chat-aaaa', 'U')] }] },
+    { id: 'chat-bbbb', messages: [{ role: 'user', content: [ref('chat-bbbb', 'Q', 'chat-cccc')] }] },
+  ];
+  const files = [
+    f('chat-aaaa', 'A'), f('chat-aaaa', 'B'), f('chat-aaaa', 'U'),                     // used: a message, a version, an upload under way
+    f('chat-aaaa', 'C'),                                                                // used by no block of its chat
+    f('chat-aaaa', 'Y', { made: NEW }),                                                 // made less than a day ago
+    f('chat-aaaa', 'Z', { done: 0 }),                                                   // not finished
+    f('chat-cccc', 'Q', { state: 'deleted', due: NOW + 1 }),                            // another chat refers to it (a branch whose copy failed)
+    f('chat-cccc', 'R', { state: 'deleted', due: NOW + 1 }),                            // of a deleted chat
+    f('chat-dddd', 'S', { state: 'waiting' }),                                          // of a chat the server does not know, and this device neither
+    f('chat-eeee', 'T', { state: 'live' }),                                             // of a chat the server has and this device does not: it cannot tell
+    f('chat-ffff', 'V', { state: 'trash' }), f('chat-gggg', 'W', { state: 'proposal' }), // of chats that can come back
+  ];
+  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R', 'chat-dddd/S']);
+  assert.deepStrictEqual(unusedFiles(undefined, chats, NOW), []);
+  assert.deepStrictEqual(unusedFiles([{ chat: '../x', fid: 'F'.repeat(22), done: 1, made: 0, state: 'waiting' }], [], NOW), [], 'only ids');
+});

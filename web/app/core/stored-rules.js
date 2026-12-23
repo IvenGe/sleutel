@@ -172,10 +172,10 @@ function* contents(chat) {
 // answers.
 export const fileBlocks = chat => [...contents(chat)].flatMap(m => m.content.filter(b => b && typeof b === 'object' && b.fileName));
 export const storedBlocks = chat => [...contents(chat)].flatMap(m => m.content.filter(isStored));
-// The chat with every reference b in it put as fn(b): a chat of its own, made new only where something changed, so that
-// the chat it came from stays as it is (an export). The same chat when nothing changed.
-export function mapStored(chat, fn) {
-  const list = c => { let changed = false; const out = c.map(b => { const x = isStored(b) ? fn(b) : b; if (x !== b) changed = true; return x; }); return changed ? out : c; };
+// The chat with every block b in it put as fn(b): a chat of its own, made new only where something changed, so that the
+// chat it came from stays as it is (an export). The same chat when nothing changed.
+function mapBlocks(chat, fn) {
+  const list = c => { let changed = false; const out = c.map(b => { const x = fn(b); if (x !== b) changed = true; return x; }); return changed ? out : c; };
   const msg = m => { if (!m || !Array.isArray(m.content)) return m; const content = list(m.content); return content === m.content ? m : { ...m, content }; };
   let changed = false;
   const messages = (chat.messages || []).map(m => {
@@ -189,6 +189,8 @@ export function mapStored(chat, fn) {
   });
   return changed ? { ...chat, messages } : chat;
 }
+// The same, for every reference b in the chat.
+export const mapStored = (chat, fn) => mapBlocks(chat, b => isStored(b) ? fn(b) : b);
 // The key of a file on the server: its chat and fid.
 export const keyOf = s => s.chat + '/' + s.fid;
 // The files of other chats that a chat refers to (a branch of a chat, or an imported one, starts with the references of
@@ -227,6 +229,8 @@ export function unusedOf(chat, refs) {
   for (const s of refs || []) if (isStored({ stored: s }) && s.chat === chat.id && !used.has(keyOf(s))) out.set(keyOf(s), s);
   return [...out.values()];
 }
+// Every block of the chat that was attached with this upId: one, or its copies in the versions of an answer.
+export const blocksWith = (chat, upId) => [...contents(chat)].flatMap(m => m.content.filter(x => x && x.upId === upId));
 // The block that was attached with this upId (ui/attachments.js sets it), or null when the chat no longer has it.
 export function findBlock(chat, upId) { for (const m of contents(chat)) { const b = m.content.find(x => x && x.upId === upId); if (b) return b; } return null; }
 // Puts ref in the place of the block with this upId wherever the chat holds it; says how often.
@@ -234,4 +238,70 @@ export function swapIn(chat, upId, ref) {
   let n = 0;
   for (const m of contents(chat)) if (m.content.some(x => x && x.upId === upId)) { m.content = m.content.map(x => x && x.upId === upId ? (n++, ref) : x); }
   return n;
+}
+
+/* ---- what moves to the server, and an upload kept on its block ---- */
+// The pictures, PDFs and texts over INLINE_MAX that are still in a chat (a page from before kept them there, or their
+// upload failed): they move to the server (core/stored.js moveFiles). Each block once, in the messages and in the
+// versions of the answers. Not a file the services cannot read (its bytes are not in the chat), nor a page read from the
+// web, nor a file the storage of this browser could not keep.
+export function movable(chat) {
+  const out = [];
+  for (const b of new Set(fileBlocks(chat))) { const k = kindOf(b); if (k && k !== 'binary' && !b.web && !b.dropped && plainSize(b) > INLINE_MAX) out.push(b); }
+  return out;
+}
+// Before the first part of a file goes, its block keeps what a later page needs to finish it (upload: {v, chat, fid,
+// size, part, key, sha, by}): a page loaded again before the swap swaps in a file that went up whole, sends what is
+// missing of it, or removes what can no longer be finished, so that no file is left on the server that no chat refers
+// to. The key is in the chat, which is sealed with the lock like any chat. by: the browser that sends it. Only one of
+// this chat counts (a branch copies its blocks with what was going up for the chat it came from), and only one whose
+// every part the page makes itself.
+const KEY = /^[A-Za-z0-9_-]{43}$/, SHA = /^[0-9a-f]{64}$/;
+export const isUpload = (u, chatId) => !!u && typeof u === 'object' && u.chat === chatId && isChatId(u.chat) && isFid(u.fid) && isSize(u.size) && isPart(u.part)
+  && typeof u.key === 'string' && KEY.test(u.key) && typeof u.sha === 'string' && SHA.test(u.sha);
+// The file of this chat on the server with these bytes (the sha-256 of the file) and of this kind, or null: a block
+// with the same bytes refers to it, and they do not go up a second time (the same picture attached twice, or a sync that
+// brought back a block as it was before it moved).
+export function sameFile(chat, sha, kind) {
+  const b = storedBlocks(chat).find(x => x.stored.chat === chat.id && x.stored.sha === sha && x.stored.kind === kind);
+  return b ? b.stored : null;
+}
+// The chat without the uploads its blocks keep: an export stands on its own, and the key of a file that may never be
+// finished has nothing to do in it. The chat itself keeps them.
+export const withoutUploads = chat => mapBlocks(chat, b => { if (!b || typeof b !== 'object' || !('upload' in b)) return b; const { upload: _upload, ...rest } = b; return rest; });
+
+/* ---- what the server keeps (Settings › Storage) ---- */
+const DAY = 86400e3;
+// The server's list of files (GET /api/files) by chat, the largest first: the bytes it keeps of the chat, how many
+// files, how many are still going up, the first time one of its finished files goes (due: an upload under way always
+// has one, a day after it was last sent, which says nothing about the chat), the state of the chat as the server sees
+// it, and the fids.
+export function filesByChat(files) {
+  const by = new Map();
+  for (const f of files || []) {
+    if (!f || !isChatId(f.chat) || !isFid(f.fid)) continue;
+    let x = by.get(f.chat);
+    if (!x) by.set(f.chat, x = { chat: f.chat, size: 0, count: 0, uploading: 0, due: null, state: f.state, fids: [] });
+    x.size += Number(f.size) || 0; x.count++; x.fids.push(f.fid);
+    if (!f.done) x.uploading++;
+    if (f.done && typeof f.due === 'number' && (x.due === null || f.due < x.due)) x.due = f.due;
+  }
+  return [...by.values()].sort((a, b) => b.size - a.size || (a.chat < b.chat ? -1 : 1));
+}
+// The files on the server no chat uses, as far as this page can tell (chats: every chat of the account, readable):
+// finished, made more than a day ago (a younger one may belong to a chat still being made on another device), and
+// referred to nowhere (a reference or an upload under way, in any chat: a branch whose copy failed uses the file of the
+// chat it came from), of a chat this page holds, of a chat the server deleted, or of one the server does not know and
+// this page neither. Not of a chat the server has and this page has not, nor of one in the trash or held as a proposal:
+// those can come back.
+export function unusedFiles(files, chats, now) {
+  const here = new Set(), used = new Set();
+  for (const c of chats || []) {
+    if (!c) continue;
+    here.add(c.id);
+    for (const b of storedBlocks(c)) used.add(keyOf(b.stored));
+    for (const b of fileBlocks(c)) if (b.upload && isChatId(b.upload.chat) && isFid(b.upload.fid)) used.add(keyOf(b.upload));
+  }
+  return (files || []).filter(f => f && isChatId(f.chat) && isFid(f.fid) && f.done > 0 && now - f.made >= DAY && !used.has(keyOf(f))
+    && (here.has(f.chat) || f.state === 'deleted' || f.state === 'waiting'));
 }

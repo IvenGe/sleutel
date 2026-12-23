@@ -609,7 +609,7 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
     StorageManager.prototype.persist = async () => { window.persistAsked++; window.keptNow = window.persistAsked > 1; return window.keptNow; };
   }, MB);
   await settings('storage');
-  assert.deepEqual(await page.$$eval('#setStorage .set-section-title', h => h.map(x => x.textContent)), ['This browser', 'What takes the space', 'Largest chats']);
+  assert.deepEqual(await page.$$eval('#setStorage .set-section-title', h => h.map(x => x.textContent)), ['This browser', 'What takes the space', 'Largest chats', 'On the server']);
 
   // This browser: local storage against about 5 MB, as a meter; all the browser counts; Ask the browser.
   const local = await page.evaluate(() => { let n = 0; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + localStorage.getItem(k).length; } return n; });
@@ -684,6 +684,10 @@ test('Storage says what this browser could not keep when its storage was full', 
   const add = c => ui.sl(c => { const sl = window.__sl; sl.app.chats.push(c); sl.saveChats(); sl.renderAll(); }, c);
   const picture = chat('c-full-pic', 'With a big picture');
   picture.messages[0].content.push({ type: 'image', fileName: 'big.png', source: { type: 'base64', media_type: 'image/png', data: 'P'.repeat(1024 * 1024) } });
+  // The Sleutel server has no room for the picture either: else it moves there (core/stored.js moveFiles), and this
+  // browser has room again.
+  const full = r => r.request().method() === 'PUT' ? r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'quota', used: 0, quota: 1 }) }) : r.fallback();
+  await page.route('**/api/files/**', full);
   try {
     await fill(300 * 1000);
     // A chat with a picture of 1 MB: the browser keeps the chats without their pictures and PDFs.
@@ -710,6 +714,7 @@ test('Storage says what this browser could not keep when its storage was full', 
   } finally {
     await page.evaluate(() => localStorage.removeItem('sleutel.test.filler'));
     await ui.sl(() => window.__sl.saveChats());
+    await page.unroute('**/api/files/**', full);
   }
   // With room again, the browser keeps all of it.
   assert.deepEqual(await stored(), [['Small one', false], ['With a big picture', false], ['Too late', false]]);

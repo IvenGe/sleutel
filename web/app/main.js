@@ -11,7 +11,7 @@ import './core/vault.js';
 import './core/chats.js';
 import './core/save.js';
 import { SYNC } from './core/sync.js';
-import { chatsGone, filesAfterSync, setThumbMaker } from './core/stored.js';
+import { chatsGone, filesAfterSync, setMoveHold, setThumbMaker } from './core/stored.js';
 import { toast } from './ui/toast.js';
 import './ui/menu.js';
 import './ui/panel.js';
@@ -39,6 +39,7 @@ import { branchCommand, renderThread } from './ui/thread.js';
 import { newCommand, renderAll, setPainters } from './ui/navigation.js';
 import { filesEntry, pictureThumb } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
+import { editing } from './ui/versions.js';
 import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
 import { projectEntry, projectPill } from './features/projects.js';
 import { skillPills, skillsEntry, skillsSettings } from './features/skills.js';
@@ -75,7 +76,7 @@ import { foundSettings, serviceListSettings, servicesSettings } from './features
 import { glanceSettings } from './features/glance.js';
 import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
 import { archivedSettings } from './features/archived.js';
-import { storageSettings } from './features/storage-page.js';
+import { paintMoving, storageSettings } from './features/storage-page.js';
 import { passwordsSettings, vaultSettings } from './features/vault.js';
 import { vaultMoveSettings } from './features/vault-import.js';
 import { accessibilitySettings, appearanceSettings } from './ui/appearance.js';
@@ -98,7 +99,7 @@ import './testhook.js';
 on('notice', toast);
 on('sync-state-changed', paintUser);
 on('sync-state-changed', paintSyncState);
-on('sync-state-changed', filesAfterSync);     // once the server has the delete of a chat deleted here, its files go there too
+on('sync-state-changed', filesAfterSync);     // the server's files of chats deleted here go once it has the delete; files still in chats move there
 on('settings-replaced', placeServices);         // first: the services another device added are known before a model is picked
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
@@ -109,6 +110,7 @@ on('chats-deleted', chatsGone);                // here or on another device: the
 on('reply-done', notifyReplyDone);
 on('reply-done', settleStep);              // the reply to a step of a work plan, also after Retry, settles that step
 on('passphrase-needed', showUnlock);
+on('files-moving', paintMoving);             // Settings › Storage, while it is open, says how far the move of the attachments is
 on('model-checked', paintModel);
 on('model-checked', renderModes);
 // Once it is known whether this site offers Claude (core/claude-route.js): what the page says about it, and a choice of model that works.
@@ -117,6 +119,7 @@ on('claude-route-known', paintClaudeKey);
 on('claude-route-known', ensureModel);
 setLockFiles(kbFiles, kbKeep);                  // the text of the project files follows the lock when it changes here
 setThumbMaker(pictureThumb);                    // a picture kept on the server carries a small one of itself in its chat
+setMoveHold(editing);                           // a chat whose question is being edited keeps its files as they are until it is done
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([
@@ -187,8 +190,8 @@ setSettingsPages([
   { id: 'data', group: DATA, label: 'Data controls', icon: I.archive, desc: 'Shared links, archive, export, delete',
     intro: 'Shared links, archived chats, backups and deleting your chats.',
     sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] }, { heading: 'Your chats', parts: ['exportBtn'] }] },
-  { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser',
-    intro: 'How much this browser keeps for Sleutel, and what takes the space.',
+  { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
+    intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
     sections: [{ heading: null, parts: [storageSettings] }] },
   { id: 'account', group: DATA, label: 'Account', icon: I.globe, desc: 'E-mail, sync, sign out', when: () => SYNC.on(),
     intro: 'Your account and sync between devices.',

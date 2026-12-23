@@ -1,18 +1,21 @@
 // Storage (Settings › Storage): how much this browser keeps for Sleutel, and what takes the space, with the largest
-// chats to open, download or delete. The foot of Settings leads here when the browser's storage is full.
+// chats to open, download or delete; and what the Sleutel server keeps of the attachments, by chat, to remove. The foot
+// of Settings leads here when the browser's storage is full.
 import { $ } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
-import { LS_CHATS } from '../core/storage.js';
+import { ACCT, LS_CHATS } from '../core/storage.js';
 import { SYNC } from '../core/sync.js';
-import { toast } from '../ui/toast.js';
+import { filesByChat } from '../core/stored-rules.js';
+import { goneIds, moveState, remove as removeFile, removeChat, serverFiles, unusedOnServer } from '../core/stored.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { badge, meterEl, setStatus, settingList, settingRow, settingSection } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
 import { closeTo } from '../ui/dialog.js';
 import { openChat } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
 import { kbHeld } from './kb.js';
-import { chatsDeleted, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
+import { chatsDeleted, dayOf, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown, which draws its own sections.
 export const storageSettings = { box: 'setStorage', fill: fillStorage };
@@ -67,7 +70,7 @@ function chatSizes() {
 
 async function fillStorage(box) {
   loadShares();                     // Delete below names the chat's shared links, also those made on another device
-  const [estimate, kept, held] = await Promise.all([ask('estimate'), ask('persisted'), kbHeld()]);
+  const [estimate, kept, held, server] = await Promise.all([ask('estimate'), ask('persisted'), kbHeld(), ACCT ? serverPart(box) : null]);
   const chats = chatSizes(), docs = app.projects.flatMap(p => p.kb || []);
   // With sync on, a project file comes to this browser when a chat in its project needs it (features/kb.js): the
   // others are only with the account. Without sync every file is here.
@@ -75,6 +78,8 @@ async function fillStorage(box) {
   box.textContent = '';
   box.append(browserPart(estimate, kept), spacePart(chats, here, docs.length));
   if (chats.per.length) box.appendChild(largestPart(chats.per, box));
+  // A page without an account keeps everything in this browser: there is no server part to show.
+  if (server) box.appendChild(server);
 }
 
 // This browser: the local storage against its limit, all the browser counts for the site, and keeping the data.
@@ -174,4 +179,94 @@ async function remove(id, box) {
   if (byId(id)) return;
   chatsDeleted([id]);
   await again(box, at);
+}
+
+/* ---- On the server: the attachments the Sleutel server keeps for the chats (core/stored.js) ---- */
+// What the server keeps against the quota of the account, how far the move of the attachments still in the chats is,
+// the files no chat uses, and the chats with files, the largest first, to open or to take the files of. Drawn from the
+// server's list (GET /api/files) each time the page is shown; a server that keeps no files, or cannot be reached, says
+// so in its place.
+const NO_STORE = 'This server keeps no files: attachments stay in this browser.';
+const AWAY = { signedout: 'You are signed out of the Sleutel server. Sign in again to see what it keeps.' };
+async function serverPart(box) {
+  const sec = settingSection({ id: 'storServer', title: 'On the server' });
+  let list = null, why = '';
+  try { list = await serverFiles(); } catch (e) { why = AWAY[e.kind] || 'The Sleutel server could not be reached. What it keeps shows here once it can be.'; }
+  if (!list) { sec.appendChild(settingRow({ name: 'Attachments', desc: why || NO_STORE }).row); return sec; }
+  const { used = 0, limits } = list, quota = limits.quota || 0;
+  const top = settingRow({ name: 'Attachments', desc: `${sizeOf(used)} of ${sizeOf(quota)}`, stacked: true, status: 'storMoving',
+    control: meterEl({ label: 'Attachments on the server', value: used, max: quota, warnAt: 0.8 * quota }) });
+  top.status.dataset.full = used >= 0.8 * quota ? '1' : '';
+  paintMoving(moveState(), top.status);
+  sec.appendChild(top.row);
+  const unused = unusedOnServer(list.files);
+  if (unused && unused.length) {
+    const total = unused.reduce((n, f) => n + (Number(f.size) || 0), 0);
+    sec.appendChild(settingRow({ name: 'Files no chat uses', desc: `${sizeOf(total)} · ${many(unused.length, 'file')} made more than a day ago`, danger: true,
+      control: { label: 'Remove', id: 'storUnused', ariaLabel: 'Remove files no chat uses', run: b => removeUnused(unused, sec, box, b) } }).row);
+  }
+  const gone = new Set(goneIds());
+  const rows = filesByChat(list.files).map(x => {
+    const c = byId(x.chat), deleted = !c && (x.state === 'deleted' || x.state === 'trash' || gone.has(x.chat));
+    const name = c ? c.title || 'Chat' : deleted ? 'A deleted chat' : 'A chat this device does not have';
+    const detail = [sizeOf(x.size), many(x.count, 'file'), x.uploading && 'Uploading', x.due != null && `Removed on ${dayOf(x.due)}`].filter(Boolean).join(' · ');
+    return { key: 'srv-' + x.chat, name, detail, actions: c ? [{ label: 'Open', ariaLabel: `Open ${name}`, run: () => open(x.chat, box) }] : [],
+      menu: [{ label: 'Remove files', danger: true, run: () => removeFiles(x, { name, here: !!c, deleted }, sec, box) }] };
+  });
+  sec.appendChild(settingList({ id: 'storServer', columns: ['Chat'], rows, search: 'Search chats with files' }));
+  return sec;
+}
+// How far the move of the attachments still in the chats is (core/stored.js moveFiles), in the status line of the row of
+// the server's space: also while the page is open ('files-moving', main.js). Nothing while there is nothing to move;
+// then, when the server is almost full, that.
+export function paintMoving(state, line = $('storMoving')) {
+  if (!line) return;
+  const { n, m, why } = state || {}, done = `Moving attachments to the server: ${n} of ${m}`;
+  const words = !m ? '' : why === 'full' ? `Moving attachments to the server stopped at ${n} of ${m}: there is no room for more there.`
+    : `${done}${{ offline: '. It goes on once the server can be reached.', busy: '. It waits while a chat is being answered or edited.',
+      slim: '. It waits until the chats this browser had to shorten are back from the server.', signedout: '. It goes on once you are signed in again.' }[why] || ''}`;
+  if (words) setStatus(line, why === 'full' ? 'warn' : '', words);
+  else if (line.dataset.full === '1') setStatus(line, 'warn', 'Almost full. Remove the files of chats you no longer need; the largest are below.');
+  else setStatus(line, '', '');
+}
+// The part is drawn again on its own after a removal, and the focus goes to the row that took the place at of the row
+// that left, or else to its heading.
+async function serverAgain(sec, box, at) {
+  const fresh = await serverPart(box);
+  if (!sec.isConnected) return;
+  sec.replaceWith(fresh);
+  const rows = [...fresh.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]'));
+  const to = at != null && rows.length ? rows[Math.min(Math.max(at, 0), rows.length - 1)].querySelector('button') : $('ss-storServer');
+  if (!to) return;
+  if (!to.matches('button')) to.tabIndex = -1;
+  to.focus();
+}
+// The files of one chat go from the server, after a question that says what that means for the chat: one of this device
+// keeps its messages, but its attachments can no longer be opened or sent; those of a deleted chat go now instead of on
+// their date.
+async function removeFiles(x, { name, here, deleted }, sec, box) {
+  const what = here ? `“${name}” keeps its messages, but its attachments go from the Sleutel server: they can no longer be opened or sent.`
+    : deleted ? `The attachments of this deleted chat go from the Sleutel server now${x.due != null ? `, not on ${dayOf(x.due)}` : ''}.`
+      : 'Its attachments go from the Sleutel server: where the chat is on another device, they can no longer be opened there.';
+  if (!await confirmDialog('Remove the files of this chat?', `${what} This can't be undone.`, 'Remove files', { danger: true })) return;
+  const at = [...sec.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]')).findIndex(r => r.dataset.key === 'srv-' + x.chat);
+  let r;
+  try { r = await removeChat(x.chat); } catch { toast('The files could not be removed: the Sleutel server could not be reached. Try again later.'); return; }
+  toast(r.busy ? `${many(r.removed, 'file')} removed. ${many(r.busy, 'file')} still being sent from another device ${r.busy === 1 ? 'stays' : 'stay'}.` : 'Files removed');
+  await serverAgain(sec, box, at);
+}
+// The files no chat uses go, after a question. The server is asked again first: a file that a chat took meanwhile (a
+// move, another device) stays.
+async function removeUnused(list, sec, box, b) {
+  const n = list.length;
+  if (!await confirmDialog('Remove files no chat uses?', `No message of your chats refers to ${n === 1 ? 'this file' : `these ${n} files`} on the Sleutel server. Files made in the last day stay: they may belong to a chat still being made on another device. This can't be undone.`,
+    `Remove ${many(n, 'file')}`, { danger: true })) return;
+  b.disabled = true;
+  let now = null;
+  try { const fresh = await serverFiles(); now = fresh && unusedOnServer(fresh.files); } catch {}
+  const still = new Set((now || []).map(f => f.chat + '/' + f.fid)), go = list.filter(f => still.has(f.chat + '/' + f.fid));
+  let removed = 0, failed = 0;
+  for (const f of go) { try { if (await removeFile(f.chat, f.fid)) removed++; } catch { failed++; } }
+  toast(failed || !now ? `${many(removed, 'file')} removed. ${now ? `${many(failed, 'file')} could not be removed` : 'The Sleutel server could not be reached'}: try again later.` : `${many(removed, 'file')} removed`);
+  await serverAgain(sec, box, null);
 }

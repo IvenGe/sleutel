@@ -26,6 +26,9 @@ export function versionSwitchEl(chat, m, i) {
   w.append(a, t, b);
   return w;
 }
+// Whether a question of this chat is being edited (its box is open in the thread): the files of the chat wait to move to
+// the server until it is done (core/stored.js setMoveHold).
+export const editing = id => { const th = $('thread'); return !!th && th.dataset.chat === id && !!th.querySelector(':scope > .edit-box'); };
 // Puts a box to edit the question in the place of message i (box is that message on screen). When that question has its
 // box already (Ctrl+Shift+E again), the focus goes there, and what was typed in it stays.
 export function editMessage(chat, i, box) {

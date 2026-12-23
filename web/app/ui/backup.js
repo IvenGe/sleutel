@@ -2,7 +2,7 @@
 import { app } from '../core/app.js';
 import { projectById } from '../core/chats.js';
 import { saveChats, saveProjects } from '../core/save.js';
-import { storedBlocks } from '../core/stored-rules.js';
+import { storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, withFilesBack } from '../core/stored.js';
 import { toast } from './toast.js';
 import { saveFile } from '../files/save.js';
@@ -11,9 +11,10 @@ import { readAs } from './attachments.js';
 
 const names = list => list.length > 3 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', ');
 // An export stands on its own: the files kept on the Sleutel server go in it as they were attached, fetched for it
-// (core/stored.js withFilesBack). One that could not be fetched stays in it as a reference, and the toast says so.
+// (core/stored.js withFilesBack). One that could not be fetched stays in it as a reference, and the toast says so. What a
+// block keeps of a file still going up (its key among it) stays out.
 export async function exportChats() {
-  const chats = app.chats.filter(c => !c.private).map(({ _slim, ...c }) => c), stored = chats.some(c => storedBlocks(c).length);
+  const chats = app.chats.filter(c => !c.private).map(({ _slim, ...c }) => withoutUploads(c)), stored = chats.some(c => storedBlocks(c).length);
   if (stored) toast('Fetching the attached files from the Sleutel server…');
   const { chats: out, lost } = stored ? await withFilesBack(chats) : { chats, lost: [] };
   saveFile(`sleutel-chats-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: app.projects, chats: out }, null, 2), 'application/json');
