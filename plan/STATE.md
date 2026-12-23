@@ -1093,3 +1093,15 @@ Thu Dec  3 16:34:14 UTC 2026
   page.test.js changed). Flaky-waits fixer found 2 real page races: 3534bba (lock.js turnLockOff compares the salt,
   a pull during the question made Turn off do nothing) and 717c83a (install.js openWhenThere: data-changed before the
   dialog close). Checker running. Merge pkg-flaky-waits after sr1 is on main, with its own full check.
+- 2026-12-24 ~00:30 UTC: SECURITY-RENDER PART 1 ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-security-render-1
+  = faef64c. Full check: lint 0e/4w, arch 10, unit 353 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123,
+  ui 1117 pass / 1 fail (notify.test.js:307, the turnLockOff race fixed in 3534bba) / 1 skip / 1 todo. Scan clean.
+- FLAKY WAITS: checker (wf_817090e3-4fd) confirmed both causes; should: enableLock had the same object compare ->
+  7564e3b (lockTag() !== tag; new security test 'Change passphrase changes it also when a pull brought the lock anew
+  while the key was made', failed before with 'waited 10 s for the new lock'); nit: tests B and late-close now check
+  the chat stays (ready + 1 s). security.test.js 22/22. A mutation (takeBack 600 ms late) is caught by :650 and :596
+  (B :630 passed in that run). Merged into solid: 7bd8755; full check running -> $S/check-logs/full-fw.log.
+- SECURITY-RENDER PART 2a launched: worktree $S/pkg/security-render-2 (branch pkg-security-render-2 off 7bd8755),
+  steps python-frame + python-order, lens python, 1 repair round + recheck (5 agents). Script
+  $S/wf-pkg-security-render-2-a.js (made by $S/make-pkg-sr2.js, earlier = $S/pkg-args/security-render-2.earlier.json).
+  Run wf_5f921ac9-54e (task wjb83duby). Part 2b later: import-check + render-cache, lens supply-and-data.
