@@ -170,8 +170,12 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
 waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. A chat a person deletes
 in the page (its Delete, or Delete all chats) takes its files along sooner: once the server has the delete, that page
-removes them itself, also when it was offline at the delete or was loaded again since. A delete that the page only
-infers (a chat gone from the browser's storage) or that came from another device leaves them to the rules here. The files of a chat
+removes them itself, also when it was offline at the delete, was loaded again since, or could not send the delete for a
+while (it keeps trying for `FILES_GRACE_DAYS`, at least a day). It removes the files its own copy of the chat used: a file another
+device added meanwhile (that device may still bring the chat back with it) is left to the rules here, and so is a file
+that another chat (a branch whose copies could not be made) still uses when it cannot get a copy of its own at the
+delete either. A delete that the page only infers (a chat gone from the browser's storage) or that came from another
+device leaves them to the rules here. The files of a chat
 the server does not know yet (one still being made) go 7 days after they were last sent. Files sent, or still being
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
@@ -187,8 +191,10 @@ upload failed) move to the server by themselves after the first sync of a page l
 after each, so the browser's storage shrinks as they go and a reload goes on where it was. Nothing moves for a private
 chat, while Sleutel is locked, or without the store. Settings › Storage shows what the server keeps: the space used of
 the quota, how far such a move is, the chats with files (the largest first) and when the files of a deleted chat go. It
-removes the files of one chat, and the files no chat uses (only once this device is in sync, and never one made in the
-last day, which may belong to a chat still being made on another device).
+removes the files of one chat, and the files no chat uses: only once this device is in sync, never one made in the last
+day, and only of a deleted chat, or of a chat this device holds that changed here after the file was last sent (another
+device may still hold a newer copy that uses it, and not have sent it yet). The files of a chat that this device does
+not have are left to the rules here.
 
 The backups of `install.sh` copy the whole data volume, these files too (but not an upload still under way), so every
 backup grows by what they take.

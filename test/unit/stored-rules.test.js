@@ -435,15 +435,19 @@ test('what the server keeps, by chat: the largest first, with the number of file
   assert.deepStrictEqual(filesByChat(undefined), []);
 });
 
-test('files no chat uses: finished, made more than a day ago, of a chat here that refers to them nowhere, of a deleted chat, or of one the server does not know', async () => {
+test('files no chat uses: finished, made more than a day ago, of a chat here that refers to them nowhere and changed here after they were last sent, or of a deleted chat', async () => {
   const { unusedFiles } = await load();
   const NOW = 10 * 86400e3, OLD = NOW - 2 * 86400e3, NEW = NOW - 3600e3;
   const f = (chat, fid, extra = {}) => ({ chat, fid: fid.repeat(22), size: 1000, part: MiB, parts: 1, made: OLD, at: OLD, done: OLD, state: 'live', due: null, ...extra });
   const ref = (chat, fid, refChat = chat) => ({ type: 'text', fileName: 'x.png', text: 'line', stored: { ...S1, chat: refChat, fid: fid.repeat(22), kind: 'image', media_type: 'image/png', size: 1000 } });
   const up = (chat, fid) => ({ ...image(10), upload: { v: 1, chat, fid: fid.repeat(22), size: 300000, part: MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) } });
   const chats = [
-    { id: 'chat-aaaa', messages: [{ role: 'user', content: [ref('chat-aaaa', 'A')], vi: 0, versions: [[{ role: 'user', content: [ref('chat-aaaa', 'B')] }]] }, { role: 'user', content: [up('chat-aaaa', 'U')] }] },
+    { id: 'chat-aaaa', updatedAt: NOW - 86400e3, messages: [{ role: 'user', content: [ref('chat-aaaa', 'A')], vi: 0, versions: [[{ role: 'user', content: [ref('chat-aaaa', 'B')] }]] }, { role: 'user', content: [up('chat-aaaa', 'U')] }] },
     { id: 'chat-bbbb', messages: [{ role: 'user', content: [ref('chat-bbbb', 'Q', 'chat-cccc')] }] },
+    // Its last change here came before the file was last sent: a copy of it on another device (a phone put away right
+    // after its reply) may refer to the file and not have sent that yet. Within the hour counts as before (the clocks).
+    { id: 'chat-hhhh', updatedAt: OLD + 3000e3, messages: [] },
+    { id: 'chat-iiii', messages: [] },
   ];
   const files = [
     f('chat-aaaa', 'A'), f('chat-aaaa', 'B'), f('chat-aaaa', 'U'),                     // used: a message, a version, an upload under way
@@ -452,11 +456,18 @@ test('files no chat uses: finished, made more than a day ago, of a chat here tha
     f('chat-aaaa', 'Z', { done: 0 }),                                                   // not finished
     f('chat-cccc', 'Q', { state: 'deleted', due: NOW + 1 }),                            // another chat refers to it (a branch whose copy failed)
     f('chat-cccc', 'R', { state: 'deleted', due: NOW + 1 }),                            // of a deleted chat
-    f('chat-dddd', 'S', { state: 'waiting' }),                                          // of a chat the server does not know, and this device neither
+    f('chat-dddd', 'S', { state: 'waiting' }),                                          // of a chat the server does not know, and this device neither: it cannot tell
     f('chat-eeee', 'T', { state: 'live' }),                                             // of a chat the server has and this device does not: it cannot tell
     f('chat-ffff', 'V', { state: 'trash' }), f('chat-gggg', 'W', { state: 'proposal' }), // of chats that can come back
+    f('chat-hhhh', 'X'),                                                                // sent after the last change of its chat here
+    f('chat-iiii', 'J'),                                                                // of a chat here that says nothing of when it changed
   ];
-  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R', 'chat-dddd/S']);
+  // A chat the server does not know, and this device neither, is one still being made elsewhere: the server's own rule
+  // (7 days after the file was last sent) decides.
+  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R']);
+  // Once the chat changed here an hour after the file was last sent, that copy is newer than any that could use the file.
+  chats[2].updatedAt = OLD + 3700e3;
+  assert.deepStrictEqual(unusedFiles(files, chats, NOW).map(x => x.chat + '/' + x.fid[0]), ['chat-aaaa/C', 'chat-cccc/R', 'chat-hhhh/X']);
   assert.deepStrictEqual(unusedFiles(undefined, chats, NOW), []);
   assert.deepStrictEqual(unusedFiles([{ chat: '../x', fid: 'F'.repeat(22), done: 1, made: 0, state: 'waiting' }], [], NOW), [], 'only ids');
 });

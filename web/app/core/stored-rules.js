@@ -271,7 +271,7 @@ export function sameFile(chat, sha, kind) {
 export const withoutUploads = chat => mapBlocks(chat, b => { if (!b || typeof b !== 'object' || !('upload' in b)) return b; const { upload: _upload, ...rest } = b; return rest; });
 
 /* ---- what the server keeps (Settings › Storage) ---- */
-const DAY = 86400e3;
+const DAY = 86400e3, HOUR = 3600e3;
 // The server's list of files (GET /api/files) by chat, the largest first: the bytes it keeps of the chat, how many
 // files, how many are still going up, the first time one of its finished files goes (due: an upload under way always
 // has one, a day after it was last sent, which says nothing about the chat), the state of the chat as the server sees
@@ -291,17 +291,20 @@ export function filesByChat(files) {
 // The files on the server no chat uses, as far as this page can tell (chats: every chat of the account, readable):
 // finished, made more than a day ago (a younger one may belong to a chat still being made on another device), and
 // referred to nowhere (a reference or an upload under way, in any chat: a branch whose copy failed uses the file of the
-// chat it came from), of a chat this page holds, of a chat the server deleted, or of one the server does not know and
-// this page neither. Not of a chat the server has and this page has not, nor of one in the trash or held as a proposal:
-// those can come back.
+// chat it came from), of a chat the server deleted, or of a chat this page holds that changed here more than an hour
+// after the file was last sent (an hour for the clocks). A copy of a chat that changed here before that may not be the
+// newest: another device can hold one that refers to the file and not have sent it yet (a phone put away right after its
+// reply), and its next push would bring back a reference to a file that went. Not of a chat the server has and this page
+// has not, nor of one the server does not know and this page neither (one still being made elsewhere: the server removes
+// its files a week after they were last sent), nor of one in the trash or held as a proposal: those can come back.
 export function unusedFiles(files, chats, now) {
-  const here = new Set(), used = new Set();
+  const here = new Map(), used = new Set();
   for (const c of chats || []) {
     if (!c) continue;
-    here.add(c.id);
+    here.set(c.id, Number(c.updatedAt) || 0);
     for (const b of storedBlocks(c)) used.add(keyOf(b.stored));
     for (const b of fileBlocks(c)) if (b.upload && isChatId(b.upload.chat) && isFid(b.upload.fid)) used.add(keyOf(b.upload));
   }
   return (files || []).filter(f => f && isChatId(f.chat) && isFid(f.fid) && f.done > 0 && now - f.made >= DAY && !used.has(keyOf(f))
-    && (here.has(f.chat) || f.state === 'deleted' || f.state === 'waiting'));
+    && (here.has(f.chat) ? (Number(f.at) || now) + HOUR < here.get(f.chat) : f.state === 'deleted'));
 }

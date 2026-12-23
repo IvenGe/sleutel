@@ -91,9 +91,9 @@ test('a deleted chat takes its files on the server along, once the server has th
   await deleteOpen(page);
   await until('the file gone from the server', async () => await fileStatus(page, s) === 404, 30000);
   assert.deepEqual((await listed(page)).files.filter(f => f.chat === id), [], 'the server lists nothing of the chat');
-  // The chat's files went only after the batch that carried its delete was answered, and with one call for the chat.
+  // The chat's files went only after the batch that carried its delete was answered: each file its copy here used.
   const after = seen.slice(from), carried = after.findIndex(([m, del]) => m === 'batch-done' && del.includes(id));
-  const removed = after.findIndex(([m, p]) => m === 'DELETE' && p === `/api/files/${id}`);
+  const removed = after.findIndex(([m, p]) => m === 'DELETE' && p === `/api/files/${id}/${s.fid}`);
   assert.ok(carried >= 0, 'the delete went up');
   assert.ok(removed > carried, `the files went after the delete was answered (${JSON.stringify(after)})`);
   assert.deepEqual(await goneList(page), [], 'nothing is left to remove');
@@ -122,11 +122,32 @@ test('a chat deleted while the server cannot be reached takes its files along on
     // The page finds the server again by itself (it tries every 20 seconds), pushes the delete, then removes the files.
     await until('the file gone from the server', async () => (await direct(`/files/${s.chat}/${s.fid}`)).status === 404, 90000);
     const after = seen.slice(from), carried = after.findIndex(([m, del]) => m === 'batch-done' && del.includes(id));
-    const removed = after.findIndex(([m, p]) => m === 'DELETE' && p === `/api/files/${id}`);
+    const removed = after.findIndex(([m, p]) => m === 'DELETE' && p === `/api/files/${id}/${s.fid}`);
     assert.ok(carried >= 0 && removed > carried, `the files went after the delete was answered (${JSON.stringify(after)})`);
     await until('the note emptied', async () => (await goneList(page)).length === 0);
     await ui.ready();
   } finally { if (routed) await page.unroute(away, cut); }
+});
+
+test('a delete whose push the server refuses for a while still takes the files along once it goes up', async () => {
+  const { id, s } = await chatWithPicture(page, ui, 'Refused for a while.');
+  await ui.sl(() => window.__sl.sync.pull());
+  // The server refuses every push for a while (its pulls go well meanwhile, and each says it still keeps the chat).
+  const refuse = r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Server error"}' });
+  await page.route('**/api/batch', refuse);
+  let routed = true;
+  try {
+    await openChat(page, id);
+    await deleteOpen(page);
+    for (let i = 0; i < 6; i++) { await ui.sl(() => window.__sl.sync.pull()); await sleep(1000); }
+    assert.deepEqual(await goneList(page), [id], 'the page still means to remove the files once the delete is up');
+    assert.deepEqual((await filesOf(id)).map(f => f.state), ['live']);
+    await page.unroute('**/api/batch', refuse); routed = false;
+    await ui.sl(() => window.__sl.sync.push());
+    await deletedOnServer(id);
+    await until('the file gone from the server', async () => await fileStatus(page, s) === 404, 30000);
+    await until('the note emptied', async () => (await goneList(page)).length === 0);
+  } finally { if (routed) await page.unroute('**/api/batch', refuse); }
 });
 
 test('a chat deleted here that comes back from the server (changed on another device meanwhile) keeps its files', async () => {
@@ -295,6 +316,64 @@ test('a reference to a file of another chat (a branch whose copy failed) never t
   }, [id, s]);
   assert.equal(n, 0);
   assert.equal(await fileStatus(page, s), 200);
+});
+
+// A branch made while its copies on the server cannot be made (the connection drops for that call): it refers to the
+// files of the chat it came from (ui/thread.js says so when it is made).
+const cutCopies = r => { let body = {}; try { body = JSON.parse(r.request().postData() || '{}'); } catch {} return r.request().method() === 'PUT' && body.from ? r.abort('internetdisconnected') : r.fallback(); };
+async function branchWithoutCopies(i) {
+  await page.route('**/api/files/**', cutCopies);
+  try { await ui.sl(async i => { const { branchChat } = await import('/app/ui/thread.js'); await branchChat(window.__sl.current(), i); }, i); }
+  finally { await page.unroute('**/api/files/**', cutCopies); }
+  return chatId();
+}
+const bytesIn = (id, i = 0) => ui.sl(async ([id, i]) => {
+  const { bytesOf } = await import('/app/core/stored.js'), c = window.__sl.chats.find(x => x.id === id);
+  try { return (await bytesOf(c.messages[i].content[0].stored)).length; } catch (e) { return 'error ' + e.kind; }
+}, [id, i]);
+
+test('deleting a chat keeps the pictures of a branch that could not get copies of its own: the branch gets them first', async () => {
+  const { id, s } = await chatWithPicture(page, ui, 'The first of a branch.');
+  const branch = await branchWithoutCopies(1);
+  assert.notEqual(branch, id);
+  assert.equal((await blockOf(page, branch)).stored.chat, id, 'the branch refers to the file of the first chat');
+  await pushed(branch);
+  await openChat(page, id);
+  await deleteOpen(page);
+  await deletedOnServer(id);
+  await until('the note emptied', async () => (await goneList(page)).length === 0, 30000);
+  const now = (await blockOf(page, branch)).stored;
+  assert.deepEqual([now.chat, now.size, now.key], [branch, s.size, s.key], 'the branch refers to a copy of its own, with the same key');
+  assert.equal(await fileStatus(page, now), 200);
+  assert.equal(await bytesIn(branch), s.size, 'and shows its picture');
+  assert.equal(await fileStatus(page, s), 404, 'the file of the deleted chat went with it');
+  await until('the branch on the server with its copy', async () => JSON.stringify((await onServer(branch)) || '').includes(now.fid));
+});
+
+test('a file a branch still shows stays for the server\'s rules when the branch cannot get a copy at the delete either, and the other files go', async () => {
+  const { id, s } = await chatWithPicture(page, ui, 'First picture.');
+  await openChat(page, id);
+  await attach(page, { name: 'second.png', mimeType: 'image/png', buffer: png(600, 580) });
+  await ui.say('say: Second picture.');
+  await ui.reply(/Second picture/);
+  const t = await refOf(page, id, 2);
+  await until('the second reference on the server', async () => JSON.stringify((await onServer(id)) || '').includes(t.fid), 30000);
+  // The branch holds the first message and its answer, so only the first picture.
+  const branch = await branchWithoutCopies(1);
+  assert.equal((await blockOf(page, branch)).stored.fid, s.fid);
+  await pushed(branch);
+  await openChat(page, id);
+  await page.route('**/api/files/**', cutCopies);
+  try {
+    await deleteOpen(page);
+    await deletedOnServer(id);
+    await until('the second picture gone', async () => (await direct(`/files/${t.chat}/${t.fid}`)).status === 404, 30000);
+    await until('the note emptied', async () => (await goneList(page)).length === 0, 30000);
+  } finally { await page.unroute('**/api/files/**', cutCopies); }
+  const f = await filesOf(id);
+  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'deleted']], 'the picture the branch shows stays');
+  assert.ok(f[0].due > Date.now() + 6.9 * DAY, 'for the server\'s grace');
+  assert.equal(await bytesIn(branch), s.size);
 });
 
 test('an attachment taken off before the message is sent goes nowhere: files go to the server only with a sent message', async () => {

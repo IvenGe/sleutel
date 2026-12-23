@@ -15,6 +15,7 @@ import { afterDelete, b64ToBytes, blockFrom, blocksWith, exportKey, fileBlocks, 
 
 // Locked: nothing can be read, so nothing is put on the server or fetched from it.
 const locked = () => !!S.lock && !app.vaultKey;
+const DAY = 86400e3;
 // What went wrong, as a word the callers act on: 'nostore' (this server keeps no files), 'offline', 'signedout',
 // 'locked', 'gone' (the file is not there), 'uploading' (not finished), 'damaged' (it does not open with its key, or
 // not whole), 'full' (no room: the quota, the number of files or the disk) or 'refused' (the server said no to it).
@@ -296,12 +297,13 @@ export async function copy(s, toChat, { signal, tries = 6 } = {}) {
 // copied keeps its reference to the file of the other chat, which still reads as long as that chat keeps it; failed
 // names those, with why: { name, kind } ('gone': the file is not there, 'full': no room for it, see fail). Gives
 // { chat, failed }: the chat with the references to its own copies. The person waits for this (a branch opens once it is
-// done): a server that cannot be reached is tried briefly, and for one file, not again for each of the others.
+// done): a server that cannot be reached is tried briefly, and for one file, not again for each of the others. made: the
+// copies by keyOf of the file they copy.
 export async function copyRefs(chat, { signal } = {}) {
   const need = sourcesOf(chat), made = new Map(), failed = [];
   // A chat whose id the store does not take (an import can hold any text there) gets no copies: it keeps the references
   // to the files of the other chat, as a file that could not be copied does, and the server keeps no such chat.
-  if (!need.size || !ACCT || !isChatId(chat.id)) return { chat, failed };
+  if (!need.size || !ACCT || !isChatId(chat.id)) return { chat, failed, made };
   let gone = null;
   for (const [k, s] of need) {
     try { if (gone) throw gone; made.set(k, await copy(s, chat.id, { signal, tries: 2 })); }
@@ -311,10 +313,11 @@ export async function copyRefs(chat, { signal } = {}) {
       failed.push({ name: (storedBlocks(chat).find(b => keyOf(b.stored) === k) || {}).fileName || 'file', kind: e.kind || 'offline' });
     }
   }
-  // Each reference keeps what is its own (the mark of the privacy mask); only the place of the file changes.
-  const out = mapStored(chat, b => { const c = made.get(keyOf(b.stored)); return c ? { ...b, stored: { ...b.stored, chat: c.chat, fid: c.fid } } : b; });
-  return { chat: out, failed };
+  return { chat: toCopies(chat, made), failed, made };
 }
+// The chat with its references to the files of other chats put to the copies made of them (made, see copyRefs). Each
+// reference keeps what is its own (the mark of the privacy mask); only the place of the file changes.
+const toCopies = (chat, made) => mapStored(chat, b => { const c = made.get(keyOf(b.stored)); return c ? { ...b, stored: { ...b.stored, chat: c.chat, fid: c.fid } } : b; });
 // A chat that came in from elsewhere (an import) has its large files in it, as an export holds them. Once it is among
 // the chats of this page, they go to the server as if they had been attached here: each gets an upId, as
 // ui/attachments.js gives one, and the queue below swaps it for its reference once the server has the file. A file the
@@ -360,11 +363,15 @@ export async function remove(chat, fid) {
 // Every file of a chat goes from the server, and its uploads here stop. Gives { removed, busy }: how many went, and how
 // many were still coming in (a part of them on its way from another device) after it was asked again for 10 seconds.
 // The attachments the chat still holds in this browser do not move there again while this page is open: a person who
-// removed the files of a chat (Settings › Storage) did not ask for them to come back.
+// removed the files of a chat (Settings › Storage) did not ask for them to come back. Another chat here that refers to
+// files of this one (a branch or an import that could not get copies of its own when it was made) gets them first; a
+// file one of them still refers to after that stays, for the server's own rules (keepForOthers).
 export async function removeChat(chat) {
   cancelUploads(chat); forgetChat(chat);
   if (!isChatId(chat)) return { removed: 0, busy: 0 };
   removedHere.add(chat);
+  const keep = await keepForOthers(chat);
+  if (keep.size) return removeEach(chat, null, keep);
   let removed = 0;
   for (let i = 0; ; i++) {
     const r = await call('DELETE', `/files/${chat}`, { json: {} });
@@ -376,6 +383,43 @@ export async function removeChat(chat) {
     if (!busy || i >= 5) return { removed, busy };
     await wait(2000);
   }
+}
+// The files of a chat go one by one: those named (fids; when null, every file the server lists of the chat), but not
+// those in keep. Gives { removed, busy } as removeChat does.
+async function removeEach(chat, fids, keep = new Set()) {
+  let list = fids;
+  if (!list) {
+    const r = await call('GET', '/files?chat=' + chat, {});
+    if (r.status !== 200 || !r.json || !Array.isArray(r.json.files)) throw refusal(r);
+    list = r.json.files.map(f => f.fid);
+  }
+  let removed = 0, busy = 0;
+  for (const fid of new Set(list)) {
+    if (!isFid(fid) || keep.has(fid)) continue;
+    try { if (await remove(chat, fid)) removed++; } catch (e) { if (e.status === 409) busy++; else throw e; }
+  }
+  return { removed, busy };
+}
+// The chats here that refer to files of chat id (a branch or an import whose copies could not be made when it was made)
+// get copies of their own now, so that their pictures stay when the files of id go: the copies of copyRefs, put in the
+// chat as it is once they are made, and saved without a new updatedAt, as a swap is. Not in a chat that is being answered
+// or edited, nor in one this browser had to shorten, nor in one the server no longer keeps (another device deleted it,
+// and this page has not pulled since: saving it would put it back). A copy no chat took goes again. Gives the fids of id
+// that a chat here still refers to afterwards (a copy failed, or was not tried): those stay, for the server's rules.
+async function keepForOthers(id) {
+  const users = () => (app.chats || []).filter(c => c && !c.private && c.id !== id && storedBlocks(c).some(b => b.stored.chat === id));
+  for (const c of users()) {
+    if (c._slim || busyChat(c.id) || !isChatId(c.id)) continue;
+    let made; try { ({ made } = await copyRefs(c)); } catch { continue; }
+    if (!made.size) continue;
+    const state = await stateOf(c.id, made.values().next().value.fid), now = chatOf(c.id);
+    if (now && keeps(state) && !now._slim && !busyChat(now.id)) {
+      const out = toCopies(now, made);
+      if (out !== now) { now.messages = out.messages; saveChats(); continue; }
+    }
+    for (const x of made.values()) removeLater(x.chat, x.fid);
+  }
+  return new Set(users().flatMap(c => storedBlocks(c).filter(b => b.stored.chat === id).map(b => b.stored.fid)));
 }
 // Blocks went out of a chat (blocks: those blocks; a message or a version deleted): every file of the chat that no block
 // of it refers to any more goes from the server, while one that another message or version still refers to stays, and
@@ -410,27 +454,44 @@ function me() {
 /* ---- the files of the chats a person deleted ---- */
 // The chats a person deleted here whose files are still to go from the server, by id (gone): kept in this browser, so
 // that a delete made offline, or just before the page was closed, takes its files along once the server has the
-// delete, also after a reload.
+// delete, also after a reload. With each, the files its copy here used when it was deleted (goneFiles: the fids it
+// referred to or was sending): only those go. A file of it that this page never knew of (another device sent it
+// meanwhile, and may still put the chat back with it) is left to the server's rules. And when it was deleted (goneAt).
 const goneNoted = () => { const g = notes().gone; return Array.isArray(g) ? g.filter(isChatId) : []; };
-const noteGone = ids => note('gone', ids.length ? ids : undefined);
+const noteMap = key => { const g = notes()[key]; return g && typeof g === 'object' && !Array.isArray(g) ? g : {}; };
+function noteGone(ids, fids = {}, at = {}) {
+  const all = { ...noteMap('goneFiles'), ...fids }, when = { ...noteMap('goneAt'), ...at }, files = {}, times = {};
+  for (const id of ids) {
+    if (Array.isArray(all[id])) files[id] = all[id].filter(isFid);
+    if (Number.isSafeInteger(when[id])) times[id] = when[id];
+  }
+  note('gone', ids.length ? ids : undefined);
+  note('goneFiles', Object.keys(files).length ? files : undefined);
+  note('goneAt', Object.keys(times).length ? times : undefined);
+}
+// The files of a chat on the server that its copy here uses: those its references point to, and those its blocks are
+// sending (also one whose upload has only just begun).
+const ownFids = c => [...new Set([...storedBlocks(c).filter(b => b.stored.chat === c.id).map(b => b.stored.fid),
+  ...fileBlocks(c).filter(b => isUpload(b.upload, c.id)).map(b => b.upload.fid), ...[...jobs.values()].filter(j => j.chatId === c.id && j.resume.fid).map(j => j.resume.fid)])];
 // The chats deleted here whose files are still on the server (Settings › Storage calls them deleted chats).
 export const goneIds = () => goneNoted();
 // A person deleted these chats (ui/chat-menu.js, Delete all chats in ui/events.js): their files go from the server too,
 // once it has the delete (removeGone), so that "This can't be undone" holds for them as well. Not those of a private
 // chat, which never went anywhere, and nothing without an account or when the server keeps no files.
 export function filesGoWith(chats) {
-  const ids = (chats || []).filter(c => c && !c.private && isChatId(c.id)).map(c => c.id);
-  if (!ids.length || !ACCT || known === null) return;
-  noteGone([...new Set([...goneNoted(), ...ids])]);
+  const list = (chats || []).filter(c => c && !c.private && isChatId(c.id)), now = Date.now();
+  if (!list.length || !ACCT || known === null) return;
+  noteGone([...new Set([...goneNoted(), ...list.map(c => c.id)])], Object.fromEntries(list.map(c => [c.id, ownFids(c)])), Object.fromEntries(list.map(c => [c.id, now])));
 }
 // The files of the chats on that list go from the server once it has their delete: the delete goes up with a push, so
 // this is asked after every sync that went well (filesAfterSync), the first one of a page load too. The server's list
-// says whether it still keeps each chat (afterDelete): one it keeps waits for the next sync. A chat the server goes on
-// keeping through four lists in a row does not get its delete from here (the sync did not send one, or another device
-// put the chat again): it leaves the list, and its files stay with it. So does a chat that is back here, or one of which
-// the server has no file. A removal that fails is tried again after the next sync.
+// says whether it still keeps each chat (afterDelete): one it keeps waits for the next sync, also while the pushes of
+// this page fail for a while (the pulls that go well meanwhile say nothing of the delete), for as long as the server
+// keeps the files of a deleted chat (graceDays, at least a day). After that its delete is not coming from here (the sync
+// did not send one, or another device put the chat again): it leaves the list, and its files stay with it. So does a
+// chat that is back here, or one of which the server has no file. A removal that fails is tried again after the next
+// sync. A note without a time (written by the page before this one) starts its wait now.
 let removing = null, more = false;
-const kept = new Map();               // chat id -> how many lists in a row showed it kept by the server
 export function removeGone() {
   if (removing) { more = true; return removing; }
   removing = (async () => { try { do { more = false; await removeGoneOnce(); } while (more); } catch {} finally { removing = null; } })();
@@ -442,15 +503,28 @@ async function removeGoneOnce() {
   if (!limits) { if (known === null) noteGone([]); return; }  // this server keeps no files: there is nothing to remove
   let r; try { r = await apiBytes('GET', '/files'); } catch { return; }
   if (r.status !== 200 || !r.json || !Array.isArray(r.json.files)) return;
-  const { remove: now, wait: later } = afterDelete(gone, new Set((app.chats || []).map(c => c.id)), r.json.files), stay = new Set();
-  for (const id of later) { const n = (kept.get(id) || 0) + 1; if (n < 4) { kept.set(id, n); stay.add(id); } else kept.delete(id); }
+  const files = r.json.files, { remove: now, wait: later } = afterDelete(gone, new Set((app.chats || []).map(c => c.id)), files), stay = new Set();
+  const at = noteMap('goneAt'), since = {}, waits = Math.max(1, Number(limits.graceDays) || 0) * DAY;
+  for (const id of later) {
+    if (!Number.isSafeInteger(at[id])) since[id] = at[id] = Date.now();
+    if (Date.now() - at[id] < waits) stay.add(id);
+  }
+  // Of the files its copy here used, those the server still has.
+  const fids = noteMap('goneFiles'), listed = new Set(files.filter(f => f && isChatId(f.chat) && isFid(f.fid)).map(keyOf));
   for (const [i, id] of now.entries()) {
-    kept.delete(id);
-    try { if ((await removeChat(id)).busy) stay.add(id); }
+    const mine = Array.isArray(fids[id]) ? fids[id].filter(f => listed.has(id + '/' + f)) : null;
+    try { if ((await removeGoneChat(id, mine)).busy) stay.add(id); }
     catch (e) { stay.add(id); if (away(e)) { now.slice(i + 1).forEach(x => stay.add(x)); break; } }    // the others after the next sync
   }
   // The list as it is now: what stays of it, and a chat deleted meanwhile.
-  noteGone(goneNoted().filter(id => stay.has(id) || !gone.includes(id)));
+  noteGone(goneNoted().filter(id => stay.has(id) || !gone.includes(id)), {}, since);
+}
+// The files of a chat a person deleted here go: those its copy used (fids; every file of it, for a note from before that
+// names none), but not one another chat here still refers to (keepForOthers).
+async function removeGoneChat(id, fids) {
+  if (!fids) return removeChat(id);
+  cancelUploads(id); forgetChat(id);
+  return fids.length ? removeEach(id, fids, await keepForOthers(id)) : { removed: 0, busy: 0 };
 }
 // What sync says of itself (core/sync.js, 'sync-state-changed'): after a pull or a push that went well, the files of the
 // chats deleted here may go, and the files still in the chats move to the server (once this device has pulled since it
@@ -567,6 +641,17 @@ function keepUpload(job, u) {
   for (const b of blocksWith(c, job.upId)) if (!b.upload || b.upload.fid !== u.fid) { b.upload = { ...u, by: me() }; changed = true; }
   if (changed) saveChats();
 }
+// The server's list of the files of a chat (GET /api/files?chat=), each with the state of the chat as the server sees it
+// ('live', 'waiting': a chat it does not know yet, 'deleted', 'trash', 'proposal'). Throws 'later' when it cannot be had.
+async function listOf(chat) {
+  let r; try { r = await apiBytes('GET', '/files?chat=' + chat); } catch { throw fail('later'); }
+  if (r.status !== 200 || !r.json || !Array.isArray(r.json.files)) throw fail('later', r.status);
+  return r.json.files;
+}
+// The state of the chat of a file the server holds ('gone' when it does not list that file), or null when it cannot be
+// asked; and whether that is a chat the server keeps, so that a chat saved here does not undo a delete made elsewhere.
+async function stateOf(chat, fid) { try { const f = (await listOf(chat)).find(x => x.fid === fid); return f ? f.state : 'gone'; } catch { return null; } }
+const keeps = state => state === 'live' || state === 'waiting';
 // The upload of a block that will not be finished: its blocks no longer keep it.
 function forgetUpload(chatId, upId) {
   const c = chatOf(chatId); if (!c) return;

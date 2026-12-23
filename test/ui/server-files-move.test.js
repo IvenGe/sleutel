@@ -210,8 +210,10 @@ test('Remove files no chat uses removes a file no chat refers to and spares one 
     const one = await upload(id, bytes(a), { kind: 'image', media_type: 'image/png' }), two = await upload(id, bytes(b), { kind: 'image', media_type: 'image/png' });
     return [one.fid, two.fid];
   }, [OLD.id, png(200, 200).toString('base64'), png(210, 200).toString('base64')]);
+  // The old one was last sent two days before the chat last changed (T0): this device holds a copy of the chat newer than
+  // any that could refer to it.
   const meta = path.join(userDir(), 'files', OLD.id, made[0], 'meta.json'), m = JSON.parse(fs.readFileSync(meta, 'utf8'));
-  fs.writeFileSync(meta, JSON.stringify({ ...m, made: m.made - 2 * DAY, at: m.at - 2 * DAY, done: m.done - 2 * DAY }));
+  fs.writeFileSync(meta, JSON.stringify({ ...m, made: T0 - 2 * DAY, at: T0 - 2 * DAY, done: T0 - 2 * DAY }));
   const old = (await filesOf(OLD.id)).find(f => f.fid === made[0]);
   const refs = (await filesIn(page, OLD.id)).map(f => f.stored.fid);
   await storage();
