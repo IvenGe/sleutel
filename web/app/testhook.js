@@ -26,6 +26,7 @@ import { renderModes } from './ui/modes.js';
 import { claude } from './core/claude-route.js';
 import { FIT } from './sandbox/fit.js';
 import { releaseFiles } from './core/stored.js';
+import { lookUnderWay } from './ui/version.js';
 
 // test hook (only when this browser has sleutel.test set)
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
@@ -37,4 +38,4 @@ try { if (window.__sl) Object.defineProperties(window.__sl, { chats: { get: () =
 try { if (window.__sl) Object.defineProperty(Object.assign(window.__sl, { openSettingsTab, showTab, openSettingsAt, openKeyFor, pageWith, refreshPart }), 'app', { get: () => app }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { claude, FIT }); } catch {}
-try { if (window.__sl) Object.assign(window.__sl, { releaseFiles }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { releaseFiles, lookUnderWay }); } catch {}

@@ -88,6 +88,18 @@ const notice = u => u.page.evaluate(() => {
 async function until(what, fn, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(100); }
 }
+// The page looks once at a time (ui/version.js look): while the answer to a look has not been taken in, being shown
+// again asks nothing. The test counts a look when its request is sent, and under load the answer can take longer to be
+// read than the test takes to come to its next step: it waits until the look is done (lookUnderWay, from the test hook).
+const lookDone = (u, what = 'the look done') => until(what, () => u.sl(() => !window.__sl.lookUnderWay()));
+// Shown again once the look before is done: a new look, whose answer is taken in before this gives.
+async function lookAgain(u, what = 'asked again') {
+  await lookDone(u, 'the look before done');
+  const n = u.asked.version;
+  await shownAgain(u);
+  await until(what, () => u.asked.version > n);
+  await lookDone(u);
+}
 const real = errors => errors.filter(e => !/Failed to load resource/.test(e));
 const when = (u, at) => u.page.evaluate(t => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), at);
 
@@ -103,8 +115,7 @@ test('a page without a version of its own (served from the repository) asks the 
   assert.deepEqual(real(u.errors), []);
   // The same files and the same page, with its scripts under /app/<version>/ as install.sh puts them: it asks.
   const w = await tab();
-  await shownAgain(w);
-  await until('the server was asked', () => w.asked.version > 0);
+  await lookAgain(w, 'the server was asked');
   await openGeneral(w); await refill(w);
   assert.deepEqual((await rows(w)).map(r => r[0]), ['Version', 'Updates']);
   assert.deepEqual(real(w.errors), []);
@@ -118,9 +129,7 @@ test('without the two files nothing of this shows and nothing fails: not when th
     assert.deepEqual(await rows(u), [], String(missing));
     assert.deepEqual(await thisApp(u), ['This app', INSTALL_ROW], 'the install row stays as it was');
     await closeSettings(u);
-    const before = u.asked.version;
-    await shownAgain(u);
-    await until('the server was asked', () => u.asked.version > before);
+    await lookAgain(u, 'the server was asked');
     await sleep(300);
     assert.equal((await notice(u)).words, null);
   }
@@ -294,8 +303,8 @@ test('the notice: 60 s after the start, when the page is shown again and every h
   assert.equal(u.asked.update, 0);
   // It stays, and never reloads by itself: not after an hour either. (A jump of the clock fires a timer once at most,
   // so the hour goes in two halves.) Every half hour while the page is shown: two checks in that hour.
-  await page.clock.fastForward(30 * 60000); await sleep(300);
-  await page.clock.fastForward(30 * 60000); await sleep(300);
+  await page.clock.fastForward(30 * 60000); await until('the first check', () => u.asked.version === 2); await lookDone(u);
+  await page.clock.fastForward(30 * 60000); await until('the second check', () => u.asked.version === 3); await lookDone(u);
   assert.equal((await notice(u)).words, 'Sleutel was updated on the server.');
   assert.equal(await page.evaluate(() => window.__same), 1);
   assert.equal(u.asked.version, 3);
@@ -305,25 +314,25 @@ test('the notice: 60 s after the start, when the page is shown again and every h
   assert.equal(u.asked.version, 3);
   // Shown again: asked at once.
   await page.evaluate(() => { delete document.visibilityState; });
-  await shownAgain(u);
-  await until('asked when shown again', () => u.asked.version === 4);
+  await lookAgain(u, 'asked when shown again');
+  assert.equal(u.asked.version, 4);
   // Closed, it stays away for this version; the focus goes back to the message box.
   await page.getByRole('button', { name: 'Close message' }).click();
   assert.deepEqual(await notice(u), { words: null, buttons: [], focus: 'input' });
-  await shownAgain(u); await until('asked again', () => u.asked.version === 5); await sleep(300);
+  await lookAgain(u); assert.equal(u.asked.version, 5); await sleep(300);
   assert.equal((await notice(u)).words, null);
   // A still newer version on the server: once more.
   files.version = ver({ app: 'aaaaaaaaaaaa' });
-  await shownAgain(u);
+  await lookAgain(u, 'asked for the next version');
   await until('a notice for the next version', async () => (await notice(u)).words === 'Sleutel was updated on the server.');
   // Back to the version of this page (the update was taken back): the notice goes.
   files.version = ver({ app: V });
-  await shownAgain(u);
+  await lookAgain(u, 'asked for the version of this page');
   await until('the notice goes', async () => (await notice(u)).words === null);
   assert.equal(await page.evaluate(() => window.__same), 1);
   // Reload, with no reply being written, loads the page anew.
   files.version = ver({ app: 'bbbbbbbbbbbb' });
-  await shownAgain(u);
+  await lookAgain(u, 'asked for one more version');
   await until('the notice', async () => (await notice(u)).words !== null);
   const loaded = page.waitForEvent('load');
   await page.getByRole('button', { name: 'Reload', exact: true }).click();
@@ -335,15 +344,14 @@ test('the notice: 60 s after the start, when the page is shown again and every h
 test('no notice while the server has the page that is open', async () => {
   files.version = ver({ app: V });
   const u = await tab();
-  await shownAgain(u);
-  await until('the server was asked', () => u.asked.version === 1);
+  await lookAgain(u, 'the server was asked');
+  assert.equal(u.asked.version, 1);
   await sleep(400);
   assert.equal((await notice(u)).words, null);
   // Nor for what is not a version file.
   for (const bad of ['page', null, { app: 'not a version' }, { commit: C1 }]) {
     files.version = bad;
-    const n = u.asked.version;
-    await shownAgain(u); await until('asked', () => u.asked.version > n); await sleep(300);
+    await lookAgain(u, 'asked'); await sleep(300);
     assert.equal((await notice(u)).words, null, JSON.stringify(bad));
   }
 });
@@ -353,8 +361,7 @@ test('under a dialog the notice waits until the dialog is closed, and does not c
   const u = await tab();
   // Settings, a modal dialog, makes the rest of the page inert: words that came there would not be read out.
   await openGeneral(u);
-  await shownAgain(u);
-  await until('the server was asked', () => u.asked.version > 0);
+  await lookAgain(u, 'the server was asked');
   await sleep(400);
   assert.equal((await notice(u)).words, null, 'not while Settings is open');
   await closeSettings(u);
@@ -363,10 +370,9 @@ test('under a dialog the notice waits until the dialog is closed, and does not c
   // A still newer version that the server takes back while Settings is open: nothing comes once it is closed.
   files.version = ver({ app: 'aaaaaaaaaaaa' });
   await openGeneral(u);
-  let n = u.asked.version; await shownAgain(u); await until('asked', () => u.asked.version > n);
+  await lookAgain(u, 'asked');
   files.version = ver({ app: V });
-  n = u.asked.version; await shownAgain(u); await until('asked again', () => u.asked.version > n);
-  await sleep(300);
+  await lookAgain(u, 'asked again');
   await closeSettings(u);
   await sleep(600);
   assert.equal((await notice(u)).words, null, 'the server has this page again');
@@ -403,7 +409,7 @@ test('Reload waits for the reply that is being written, says so, and then reload
   assert.equal(await page.locator('#verNote .ver-reload').getAttribute('aria-disabled'), 'true');
   // A still newer page on the server meanwhile: the Reload goes on waiting, and then loads that one.
   files.version = ver({ app: 'cccccccccccc' });
-  const n = u.asked.version; await shownAgain(u); await until('asked again', () => u.asked.version > n);
+  await lookAgain(u);
   await sleep(300);
   assert.equal((await notice(u)).words, WAITS);
   await sleep(600);
@@ -456,13 +462,15 @@ test('an answer that does not come is waited for 8 seconds at most: the looks af
   // The network answers again, but that first look still waits.
   files.version = ver();
   await page.clock.fastForward(8000); await sleep(300);
-  await shownAgain(u);
-  await until('asked again', () => u.asked.version === 2);
+  await lookAgain(u); assert.equal(u.asked.version, 2);
   await until('the notice', async () => (await notice(u)).words === 'Sleutel was updated on the server.');
   // A door into General (here the first field there) lands while the update file hangs, once the wait is over.
   files.update = 'hang';
+  // The version file does come: the clock moves on only once its answer is there, or its wait would end it too.
+  const versionRead = page.waitForEvent('requestfinished', r => new URL(r.url()).pathname === '/version.json');
   const landed = page.evaluate(() => window.__sl.openSettingsAt('fMax').then(() => document.activeElement && document.activeElement.id));
   await until('the update file was asked for', () => u.asked.update === 1);
+  await versionRead; await sleep(200);
   await page.clock.fastForward(8000);
   assert.equal(await Promise.race([landed, sleep(5000).then(() => 'still waiting')]), 'fMax');
   assert.deepEqual((await rows(u)).map(r => r[0]), ['Version'], 'what came is shown');

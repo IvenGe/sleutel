@@ -218,6 +218,8 @@ function look() {
   looking = read('/version.json').then(v => { if (isVersion(v)) heard(v.app); }).finally(() => { looking = null; });
   return looking;
 }
+// Whether a look is under way (its answer not taken in yet): for the tests, which cannot tell it from the requests.
+export const lookUnderWay = () => !!looking;
 
 // Starts the watch: 60 s after the start, whenever the page is shown again, and every half hour while it is shown.
 export function watchVersion() {
