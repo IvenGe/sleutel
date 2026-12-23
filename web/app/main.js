@@ -204,8 +204,8 @@ wireNotify(); wireIdleLock();
 import { setCommandAsk, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
 import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
-import { setMessageActions, setQuestionClasses, setReplyAfter, setReplyParts } from './ui/message.js';
-import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, refusalNote, retryReply,
+import { setMessageActions, setQuestionClasses, setQuestionFiles, setReplyAfter, setReplyParts } from './ui/message.js';
+import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, questionFiles, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
 import { askCloud } from './features/save-tokens.js';
 import { planStepClass, unlessPlanStep } from './features/plan.js';
@@ -224,6 +224,7 @@ setCommandAsk(sandboxAskEl);                    // the question "run this comman
 setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
 setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
 setQuestionClasses([planStepClass]);            // what marks a question as one of a kind
+setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
 setMessageActions({                             // the row under a message, left to right
   user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, versionSwitch],
   assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],

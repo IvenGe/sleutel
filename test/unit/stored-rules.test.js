@@ -205,3 +205,69 @@ test('a block is swapped for its reference wherever the chat holds it, also in t
   assert.strictEqual(findBlock(chat, 'u1'), null);
   assert.strictEqual(swapIn(chat, 'u1', ref), 0);
 });
+
+/* ---- what part B of step 2 adds: the references of a chat, the copies of a branch or an import, the blocks back ---- */
+const S1 = { v: 1, chat: 'chat-0001', fid: 'F'.repeat(22), part: MiB, key: 'k'.repeat(43), sha: 'a'.repeat(64) };
+
+test('every reference of a chat is found, also in the versions of an answer, and can be swapped without touching the chat it came from', async () => {
+  const { referenceOf, storedBlocks, mapStored } = await load();
+  const pic = referenceOf(image(10), { ...S1, kind: 'image', media_type: 'image/png', size: 300000 });
+  const doc = referenceOf(pdf(10), { ...S1, fid: 'G'.repeat(22), kind: 'document', media_type: 'application/pdf', size: 400000 });
+  const chat = { id: 'chat-0001', messages: [{ role: 'user', content: [pic, { type: 'text', text: 'look' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'a' }], versions: [[{ role: 'assistant', content: [] }, { role: 'user', content: [doc, pic] }]], vi: 0 },
+    { role: 'user', content: 'a message of an older page, as a string' }] };
+  assert.deepStrictEqual(storedBlocks(chat), [pic, doc, pic]);
+  assert.deepStrictEqual(storedBlocks({ id: 'x', messages: [{ role: 'user', content: [image(10)] }] }), []);
+  const before = JSON.stringify(chat);
+  const out = mapStored(chat, b => b === doc ? { type: 'text', text: 'the PDF as it was' } : b);
+  assert.strictEqual(JSON.stringify(chat), before, 'the chat it came from is as it was');
+  assert.notStrictEqual(out, chat);
+  assert.strictEqual(out.messages[0], chat.messages[0], 'a message without a change is the very same');
+  assert.strictEqual(out.messages[2], chat.messages[2]);
+  assert.deepStrictEqual(out.messages[1].versions[0][1].content, [{ type: 'text', text: 'the PDF as it was' }, pic]);
+  assert.deepStrictEqual(out.messages[1].versions[0][0], chat.messages[1].versions[0][0]);
+  assert.strictEqual(mapStored(chat, b => b), chat, 'nothing swapped: the same chat');
+});
+
+test('a chat made from another one (a branch, an import) needs a copy of each file of another chat once, and none of its own', async () => {
+  const { referenceOf, sourcesOf, keyOf } = await load();
+  const a = referenceOf(image(10), { ...S1, kind: 'image', media_type: 'image/png', size: 300000 });
+  const b = referenceOf(pdf(10), { ...S1, fid: 'G'.repeat(22), kind: 'document', media_type: 'application/pdf', size: 400000 });
+  const own = referenceOf(text(10), { ...S1, chat: 'chat-0002', kind: 'text', media_type: 'text/plain', size: 300000 });
+  const chat = { id: 'chat-0002', messages: [{ role: 'user', content: [a, own] }, { role: 'user', content: [b, a] }] };
+  const need = sourcesOf(chat);
+  assert.deepStrictEqual([...need.keys()], [keyOf(a.stored), keyOf(b.stored)]);
+  assert.strictEqual(need.get(keyOf(a.stored)), a.stored);
+  assert.strictEqual(keyOf(a.stored), 'chat-0001/' + 'F'.repeat(22));
+  assert.strictEqual(sourcesOf({ id: 'chat-0001', messages: chat.messages.slice(1) }).size, 0, 'the files of the chat itself');
+});
+
+test('a file comes back as the block it was attached as, with the mark of the privacy mask', async () => {
+  const { referenceOf, blockFrom, binaryLine } = await load();
+  const bytes = new Uint8Array([1, 2, 3, 250, 251]), b64 = Buffer.from(bytes).toString('base64');
+  const pic = referenceOf(image(10), { ...S1, kind: 'image', media_type: 'image/png', size: 5 });
+  assert.deepStrictEqual(blockFrom(pic, bytes), { type: 'image', fileName: 'photo.png', source: { type: 'base64', media_type: 'image/png', data: b64 } });
+  const doc = referenceOf({ ...pdf(10), namesRead: true }, { ...S1, kind: 'document', media_type: 'application/pdf', size: 5 });
+  assert.deepStrictEqual(blockFrom(doc, bytes), { type: 'document', fileName: 'paper.pdf', source: { type: 'base64', media_type: 'application/pdf', data: b64 }, namesRead: true });
+  // a text: its bytes are the whole text of the block as it was, with the line that names the file
+  const whole = '<file name="notes.txt">\nhé ✓\n</file>', txt = referenceOf({ type: 'text', fileName: 'notes.txt', text: whole }, { ...S1, kind: 'text', media_type: 'text/plain', size: 30 });
+  assert.deepStrictEqual(blockFrom(txt, new TextEncoder().encode(whole)), { type: 'text', fileName: 'notes.txt', text: whole });
+  // a binary file comes back as its line, without its bytes, as it always was in a chat
+  const bin = referenceOf({ ...binary(), fileRef: 'fkept' }, { ...S1, kind: 'binary', media_type: 'audio/mp4', size: 4.5e6 });
+  assert.deepStrictEqual(blockFrom(bin), { type: 'text', fileName: 'song.m4a', text: binaryLine('song.m4a', 'audio/mp4', 4.5e6), fileRef: 'fkept' });
+});
+
+test('what a text file holds without the line that names it, and the name a file is saved under', async () => {
+  const { fileBody, saveName, referenceOf, storedSig } = await load();
+  assert.strictEqual(fileBody('<file name="a.txt">\nhello\nworld\n</file>'), 'hello\nworld');
+  assert.strictEqual(fileBody('<file name="a.txt" note="text extracted from the original file">\nx\n</file>\n'), 'x');
+  assert.strictEqual(fileBody('just text'), 'just text');
+  const office = { type: 'text', fileName: 'plan.docx', text: '<file name="plan.docx" note="text extracted from the original file">\nhi\n</file>' };
+  assert.strictEqual(saveName(office), 'plan.docx.txt', 'the text taken from an office file is a text file');
+  assert.strictEqual(saveName(referenceOf(office, { ...S1, kind: 'text', media_type: 'text/plain', size: 300000 })), 'plan.docx.txt');
+  assert.strictEqual(saveName(image(1)), 'photo.png');
+  assert.strictEqual(saveName({ ...image(1), fileName: 'pictures/holiday.png' }), 'holiday.png');
+  assert.strictEqual(saveName({ type: 'image' }), 'file');
+  // The computer knows a file by its signature: for a stored file its name, its size and the start of its sha-256.
+  assert.strictEqual(storedSig('a.bin', { size: 5, sha: '0123456789abcdef'.repeat(4) }), 'a.bin:5:0123456789abcdef');
+});

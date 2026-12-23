@@ -7,7 +7,7 @@
 // request (withBytes, after fitRequest) or when the text of one of this message is needed to make it fit.
 import { isStored, sizeOfStored } from '../core/stored-rules.js';
 import { fetchedFor, heldBlock } from '../core/stored.js';
-import { pdfText } from '../features/mask.js';
+import { pdfText, storedText } from '../features/mask.js';
 import { runName } from '../features/python.js';
 
 // The most one request may hold, in characters of its JSON (Anthropic takes 32 MB; a site in between may take less, and
@@ -18,9 +18,6 @@ const sizeOf = v => JSON.stringify(v).length;
 const bytesOf = b => isStored(b) ? b.stored.size : b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
 // What a block weighs in the request: a stored one what it will weigh with its bytes back, without fetching them.
 const weigh = b => isStored(b) ? sizeOfStored(b) : sizeOf(b);
-// Whether the computer has the file of a block. A stored picture, PDF or text is not put there yet; a stored file the
-// services cannot read is, by the bytes this page kept of it, as before.
-const onComputer = b => !isStored(b) || b.stored.kind === 'binary';
 const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
 const inner = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
 const fileText = (name, note, text) => `<file name="${name}" note="${note}">\n${text}\n</file>`;
@@ -53,12 +50,15 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
     if (size <= limit) break;
     // A file of this message kept on the server is fetched: its text may be what still goes.
     if (isStored(it.b) && !it.old) { put(it, it.b = (masked && heldBlock(it.b)) || await fetchedFor(it.b, signal)); if (size <= limit) continue; }
-    const b = it.b, name = b.fileName, pdf = b.type === 'document';
-    let text = b.type === 'text' ? inner(b.text) : '';
-    if (pdf) { try { text = await pdfText(b); } catch { text = ''; } }
+    // Only a file of an earlier message is still a reference here: it is not fetched, and the text of a PDF of it is the
+    // one this page read before, if any.
+    const b = it.b, name = b.fileName, stored = isStored(b), pdf = (stored ? b.stored.kind : b.type) === 'document';
+    let text = !stored && b.type === 'text' ? inner(b.text) : '';
+    if (pdf) { try { text = stored ? storedText(b) || '' : await pdfText(b); } catch { text = ''; } }
     text = text && text.replace(/--- page \d+ ---/g, '').trim() ? text : '';
-    // Where the file is on the computer, when it is: a PDF read as text goes there as "<name>.txt" under the mask.
-    const there = computer && onComputer(b) && bytesOf(b) <= ON_COMPUTER && (b.type === 'text' || !masked || (pdf && text))
+    // Where the file is on the computer, when it is (sandbox/tool.js puts the attached files there, stored ones too): a
+    // PDF read as text goes there as "<name>.txt" under the mask, which keeps pictures and files that are no text out.
+    const there = computer && bytesOf(b) <= ON_COMPUTER && (stored ? !masked || b.stored.kind === 'text' || (pdf && text) : b.type === 'text' || !masked || (pdf && text))
       ? '/workspace/data/' + runName(pdf && masked ? { fileName: name + '.txt' } : b) : '';
     const atComputer = there ? ` The whole file is on the computer at ${there}: read it there in parts with commands (for example wc, head, sed -n '200,400p' or grep).` : '';
     if (it.old) {

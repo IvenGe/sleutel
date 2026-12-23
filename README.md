@@ -140,8 +140,10 @@ in between would lose what the other one wrote.
 
 ### Files on the server
 
-The API can keep large attachments for a chat, so that they need not live in the browser's storage (no page uses
-this yet; until one does, nothing is written). What it keeps: per account and per chat, the bytes of each file in
+The API can keep large attachments for a chat, so that they need not live in the browser's storage: with an account,
+the page puts a file over 256 KiB there once its chat is saved (never one of a private chat), keeps only a reference
+in the chat, and fetches the bytes back when a request, a preview, a download, the privacy mask or the computer needs
+them; an export holds the files themselves again. What it keeps: per account and per chat, the bytes of each file in
 parts, under `users/<hash>/files/<chat>/<file id>/` in the data folder, and nothing anywhere else. The page encrypts
 every file with a key of its own that lives only in the chat, so the server holds no file name, no type and no key.
 The routes are `GET /api/files` (what is kept, the limits, and when each file goes), `PUT /api/files/:chat/:fid`
@@ -170,7 +172,8 @@ that had not heard of the delete may still bring the chat back). An upload that 
 hours. The API looks right after it deletes a chat, when it starts, and every hour; what a stop in the middle of a
 removal left goes at the next start.
 
-The backups of `install.sh` copy the whole data volume, these files too, so every backup grows by what they take.
+The backups of `install.sh` copy the whole data volume, these files too (but not an upload still under way), so every
+backup grows by what they take.
 To remove every stored file by hand, stop the API and run `rm -r users/*/files` in the data folder. An older API
 never reads `files/` and leaves it as it is.
 

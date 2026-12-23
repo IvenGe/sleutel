@@ -5,8 +5,12 @@
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
+import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName } from '../core/stored-rules.js';
+import { bytesOf, inMemory, materialize, whyNot } from '../core/stored.js';
 import { toast } from './toast.js';
 import { openMenu } from './menu.js';
+import { openPanel, pbtn } from './panel.js';
+import { keptBytes } from './attachments.js';
 import { hostOf } from './steps.js';
 import { modelName } from '../chat/models.js';
 import { errorKindOf } from '../chat/api.js';
@@ -17,6 +21,90 @@ import { branchChat } from './thread.js';
 import { editMessage, versionSwitchEl } from './versions.js';
 import { openModelMenu } from './modelmenu.js';
 import { openKeyFor } from './settings.js';
+
+/* ---- the files sent with a question ---- */
+// A picture shows small, and opens whole in a panel with Download; any other file shows its name, which downloads it.
+// A file kept on the Sleutel server (core/stored.js) shows the small picture its reference carries at once, and its
+// bytes are fetched only when it is opened or downloaded. A file whose bytes this page does not have (one the storage
+// of this browser could not keep, one the services cannot read that was attached before this page was loaded) shows
+// its name only, as before.
+// Each button has an id of its own, the chat, the place of the question and of the file in it: when the conversation is
+// drawn anew while the panel of a picture is open, the focus comes back to the button drawn in its place (ui/dialog.js).
+export function questionFiles({ chat, m, i }) {
+  const files = m.content.filter(b => b && b.fileName); if (!files.length) return null;
+  const fw = el('div', 'msg-files');
+  files.forEach((b, k) => { const x = fileEl(b); if (x.tagName === 'BUTTON') x.id = `file-${chat.id}-${i}-${k}`; fw.appendChild(x); });
+  return fw;
+}
+const inlineSrc = b => b.source && typeof b.source.data === 'string' ? `data:${b.source.media_type};base64,${b.source.data}` : '';
+const isPicture = b => blockKind(b) === 'image' && (isStored(b) || !!inlineSrc(b));
+// Whether the bytes of a file can be had: from the server, from the chat, or (a file the services cannot read) from
+// what this page kept of it while it is open.
+const canSave = b => !b.dropped && !b.web && (isStored(b) || (kindOf(b) === 'binary' ? !!keptBytes(b.fileRef) : !!kindOf(b)));
+function fileEl(b) {
+  const name = b.fileName, src = isPicture(b) ? (isStored(b) ? b.stored.thumb || '' : inlineSrc(b)) : '';
+  if (src) {
+    const btn = el('button', 'msg-pic'); btn.type = 'button'; btn.title = name; btn.setAttribute('aria-label', `Open ${name}`);
+    const img = el('img'); img.src = src; img.alt = name; btn.appendChild(img);
+    btn.addEventListener('click', () => openPicture(b, btn));
+    return btn;
+  }
+  const picture = isPicture(b), can = picture || canSave(b);
+  const ch = el(can ? 'button' : 'div', 'chip', `<span class="chip-ico">${picture ? I.image : I.doc}</span>`);
+  const s = el('span'); s.textContent = name + (b.dropped ? ' (not saved)' : ''); ch.appendChild(s); ch.style.paddingRight = '12px';
+  if (can) {
+    const what = picture ? `Open ${name}` : `Download ${name}`;
+    ch.type = 'button'; ch.title = what; ch.setAttribute('aria-label', what);
+    if (!picture) ch.insertAdjacentHTML('beforeend', `<span class="chip-dl" aria-hidden="true">${I.down}</span>`);
+    ch.addEventListener('click', () => (picture ? openPicture(b, ch) : download(b)));
+  }
+  return ch;
+}
+// The bytes of an attached file as it was, and the type it is saved with. A text is what its block holds, without the
+// line that names the file; a stored one is kept on the server with that line (core/stored-rules.js blockFrom).
+const mime = t => /^[\w.+-]+\/[\w.+-]+$/.test(t || '') ? t : 'application/octet-stream';
+const typeIn = t => mime((/^<file [^>]*\btype="([^"]*)"/.exec(t || '') || [])[1]);
+async function fileBytes(b) {
+  const text = t => new TextEncoder().encode(fileBody(t)), TEXT = 'text/plain;charset=utf-8';
+  if (isStored(b)) {
+    const s = b.stored, bytes = await bytesOf(s);
+    return s.kind === 'text' ? { bytes: text(new TextDecoder().decode(bytes)), type: TEXT } : { bytes, type: mime(s.media_type) };
+  }
+  const k = kindOf(b);
+  if (k === 'image' || k === 'document') return { bytes: b64ToBytes(b.source.data), type: b.source.media_type };
+  if (k === 'text') return { bytes: text(b.text), type: TEXT };
+  return { bytes: keptBytes(b.fileRef), type: typeIn(b.text) };
+}
+// Saves an attached file through the download of the browser. One kept on the server is fetched first; the toast says so
+// when that takes a moment, and why when it cannot be had.
+async function download(b) {
+  const name = saveName(b), slow = isStored(b) && !inMemory(b) ? setTimeout(() => toast(`Fetching ${b.fileName} from the Sleutel server…`), 600) : 0;
+  try {
+    const { bytes, type } = await fileBytes(b);
+    if (!bytes) { toast(`This browser no longer has the contents of ${b.fileName}.`); return; }
+    saveFile(name, new Blob([bytes], { type })); toast(`${name} downloaded`);
+  } catch (e) { toast(isStored(b) ? whyNot(b, e) : `${b.fileName} could not be saved.`); }
+  finally { clearTimeout(slow); }
+}
+// A picture whole, in the panel, with Download under it. One kept on the server shows its small picture first, while
+// the whole one is fetched; the line under it says so, and why when it cannot be had.
+let shown = 0;
+function openPicture(b, opener) {
+  const now = ++shown;
+  openPanel(b.fileName, body => {
+    const img = el('img', 'pn-pic'), note = el('p', 'pn-note'), row = el('div', 'pn-pic-row');
+    img.alt = b.fileName; note.setAttribute('role', 'status');
+    row.appendChild(pbtn('Download', () => download(b)));
+    if (!isStored(b)) img.src = inlineSrc(b);
+    else {
+      if (b.stored.thumb) img.src = b.stored.thumb; else img.hidden = true;
+      if (!inMemory(b)) note.textContent = 'Fetching the picture from the Sleutel server…';
+      materialize(b).then(x => { if (now !== shown || !img.isConnected) return; img.src = inlineSrc(x); img.hidden = false; note.textContent = ''; },
+        e => { if (now === shown && note.isConnected) note.textContent = whyNot(b, e); });
+    }
+    body.append(img, note, row);
+  }, opener);
+}
 
 /* ---- the row under a question ---- */
 export const copyMessage = ({ text }) => text && actButton({ icon: I.copy, title: 'Copy message', label: 'Copy message', run: b => copyText(text, b) });

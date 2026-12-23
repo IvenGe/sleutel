@@ -3,6 +3,8 @@ import { I } from '../core/icons.js';
 import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
 import { saveSettings } from '../core/save.js';
+import { blockKind, isStored, keyOf } from '../core/stored-rules.js';
+import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
@@ -61,7 +63,17 @@ const limitSignal = (signal, ms) => ms && AbortSignal.any && AbortSignal.timeout
 // messages and texts, once for the files. 0: as long as it takes; Stop still ends it.
 export const WAITS = [[60, '1 minute'], [180, '3 minutes'], [600, '10 minutes'], [0, 'As long as it takes']];
 const waitSecs = () => { const w = S.mask && S.mask.wait; return WAITS.some(([v]) => v === w) ? w : 180; };
-export async function pdfText(b, progress) {                                             // read a PDF's text on this device (cached on the block)
+// The text of the PDFs kept on the Sleutel server, read on this device while the page is open, by their file (chat and
+// fid): a reference is no place for it (a chat goes everywhere it is kept), and what is read is a copy of the block.
+const STORED_TEXT = new Map();
+export const storedText = b => STORED_TEXT.get(keyOf(b.stored));
+// A PDF's text, read on this device (cached on the block). One kept on the server is fetched first (signal stops that).
+export async function pdfText(b, progress, signal) {
+  if (isStored(b)) {
+    const k = keyOf(b.stored); if (STORED_TEXT.has(k)) return STORED_TEXT.get(k);
+    const t = await pdfText(await materialize(b, { signal }), progress);
+    STORED_TEXT.set(k, t); return t;
+  }
   if (typeof b.localText === 'string') return b.localText;
   await loadScript(PDFJS + 'pdf.min.js');
   if (!pdfWorker) {                                                               // a worker from another site is blocked, so run it from a blob
@@ -82,21 +94,37 @@ export async function pdfText(b, progress) {                                    
   b.localText = await withTimeout(read(), 120000, 'Reading the PDF');
   return b.localText;
 }
-// With the mask on, a chat is sent with its PDFs as (masked) text and without images.
-export async function maskFiles(chat, sendChat, progress) {
+// With the mask on, a chat is sent with its PDFs as (masked) text and without images. A file kept on the Sleutel server
+// (core/stored.js) is read as it was attached: a PDF is fetched and read on this device, a text is fetched, a picture is
+// not sent and not fetched, a file the services cannot read goes as its line. One of the newest message that cannot be
+// fetched stops the reply (the error says why, with Retry); one of an earlier message stays a reference, which
+// chat/send.js leaves out with a line that says so. signal stops the fetching.
+const fetchFailed = e => !!e && typeof e.kind === 'string';
+export async function maskFiles(chat, sendChat, progress, signal) {
   let changed = false;
-  const messages = await Promise.all(sendChat.messages.map(async m => {
-    if (m.role !== 'user' || !(m.content || []).some(b => b.type === 'document' || b.type === 'image')) return m;
+  const newest = sendChat.messages.map(m => m.role).lastIndexOf('user');
+  const messages = await Promise.all(sendChat.messages.map(async (m, mi) => {
+    if (m.role !== 'user' || !(m.content || []).some(b => b.type === 'document' || b.type === 'image' || isStored(b))) return m;
     changed = true;
     const content = [];
     for (const b of m.content) {
-      if (b.type === 'document') {
-        let t = ''; try { t = await pdfText(b, progress); } catch (e) { console.warn('pdf text', e); }
+      const kind = blockKind(b);
+      if (kind === 'document') {
+        let t = '';
+        try { t = await pdfText(b, progress, signal); }
+        catch (e) {
+          if (e.name === 'AbortError' || (signal && signal.aborted)) throw e;
+          if (fetchFailed(e)) { if (mi === newest) throw cannotSend(b, e); content.push(b); continue; }
+          console.warn('pdf text', e);
+        }
         content.push({ type: 'text', fileName: b.fileName, text: t.replace(/--- page \d+ ---/g, '').trim()
           ? `<file name="${b.fileName || 'document.pdf'}" note="PDF text read on the user's device; private values replaced">\n${t}\n</file>`
           : `[The PDF "${b.fileName || 'document.pdf'}" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]` });
-      } else if (b.type === 'image') content.push({ type: 'text', fileName: b.fileName, text: `[The image "${b.fileName || 'image'}" was not sent: the privacy mask is on and images can't be masked.]` });
-      else content.push(b);
+      } else if (kind === 'image') content.push({ type: 'text', fileName: b.fileName, text: `[The image "${b.fileName || 'image'}" was not sent: the privacy mask is on and images can't be masked.]` });
+      else if (isStored(b)) {
+        try { content.push(await materialize(b, { signal })); }
+        catch (e) { if (e.name === 'AbortError' || (signal && signal.aborted)) throw e; if (mi === newest) throw cannotSend(b, e); content.push(b); }
+      } else content.push(b);
     }
     return { ...m, content };
   }));
@@ -124,7 +152,9 @@ const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
 // What is read of a message: its text, and the names of its pictures and PDFs, which go out with it under the mask
 // ('[The image "…" was not sent …]', <file name="…">). A text file has its name in its own text; a page from the web
 // is named by its address, which stands in the message itself.
-const namesText = m => (m.content || []).map(b => b.type === 'text' ? (b.fileName ? null : b.text) : (b.type === 'image' || b.type === 'document') && b.fileName && !b.web ? b.fileName : null).filter(x => x != null).join('\n');
+// A picture or a PDF kept on the Sleutel server is named the same way: its reference is a text block, which names it.
+const namesText = m => (m.content || []).map(b => ['image', 'document'].includes(blockKind(b)) ? (b.fileName && !b.web ? b.fileName : null)
+  : b.type === 'text' ? (b.fileName ? null : b.text) : null).filter(x => x != null).join('\n');
 // A reply that came back from a service under the mask holds the names the mask knew as placeholders, put back
 // afterwards: it is not read (masked). One saved before replies were marked shows it in its step about the mask, as
 // long as that step does not say that the local model left something unread. A reply written on this computer did not
@@ -272,6 +302,21 @@ async function attempt(text, limit, signal, allowed) {
 const CAND_RE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}&'.-]*(?:[ \t]+(?:(?:van|de|der|den|von|du|la|le|di|da|ten|ter|op)[ \t]+)*\p{Lu}[\p{L}\p{N}&'.-]*){0,3}/gu;
 const candidatesIn = t => { const seen = new Set(); for (const m of t.matchAll(CAND_RE)) { const w = m[0].replace(/[.'-]+$/, ''); if (w.length > 2 && w.length < 60) seen.add(w); } return [...seen]; };
 const batchesOf = words => { const out = []; let cur = [], len = 0; for (const w of words) { if (cur.length && (cur.length >= BATCH || len + w.length + 1 > PART - 200)) { out.push(cur); cur = []; len = 0; } cur.push(w); len += w.length + 1; } if (cur.length) out.push(cur); return out; };
+// What was read of a file is marked on its block; for a file kept on the Sleutel server in its reference (stored),
+// whose text block is only the line that stands in for the file. The reference is one value: it is replaced, never
+// changed in place.
+const marksOf = b => isStored(b)
+  ? { get: k => b.stored[k], set: (k, v) => { const s = { ...b.stored }; if (v === undefined) delete s[k]; else s[k] = v; b.stored = s; } }
+  : { get: k => b[k], set: (k, v) => { if (v === undefined) delete b[k]; else b[k] = v; } };
+// The text of a file the local model reads: a PDF's text read on this device, a text as it is. A file kept on the server
+// as it was attached: a PDF by the text maskFiles read of it, a text fetched (or from the memory of this page), a file
+// the services cannot read by its line. One that could not be fetched is not read; it is not sent either (maskFiles).
+async function fileText(b, signal) {
+  if (!isStored(b)) return b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
+  if (b.stored.kind === 'document') return storedText(b) || '';
+  if (b.stored.kind === 'image') return '';
+  try { return (await materialize(b, { signal })).text || ''; } catch (e) { if (signal.aborted) throw e; return ''; }
+}
 // The files of the user in the chat that were not read to the end: those of the newest message first, then those of
 // earlier ones, also of turns that stayed on this computer; when the local model was too slow already, only those of
 // the newest message. One time limit for all of them. A file the local model did not get through is read on from there
@@ -281,11 +326,13 @@ async function readFiles(chat, signal, tally, say) {
   let limit = null;
   for (const msg of tally.slow ? users.slice(0, 1) : users) {
     for (const b of msg.content || []) {
-      const t = b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
-      if (!t || b.namesRead === true) continue;
+      const mark = marksOf(b);
+      if (mark.get('namesRead') === true) continue;
+      const t = await fileText(b, signal);
+      if (!t) continue;
       limit = limit || limitSignal(signal, waitSecs() * 1000);
       const cands = t.length > WHOLE ? candidatesIn(t) : [], todo = [...batchesOf(cands), ...pieces(t)], name = b.fileName || 'the file';
-      for (let i = b.namesUpTo || 0, was = '', again = -1; i < todo.length; i++) {
+      for (let i = mark.get('namesUpTo') || 0, was = '', again = -1; i < todo.length; i++) {
         const batch = Array.isArray(todo[i]), now = batch ? `your local model checks ${cands.length} possible names in ${name}` : `your local model reads ${name} for names`;
         if (say && now !== was) say(was = now);
         // a name in the answer about a batch counts where it really occurs in the file
@@ -297,9 +344,9 @@ async function readFiles(chat, signal, tally, say) {
           if (tells(tally, got)) return;
           break;
         }
-        keepNames(chat, got); tally.read++; b.namesUpTo = i + 1;
+        keepNames(chat, got); tally.read++; mark.set('namesUpTo', i + 1);
       }
-      if ((b.namesUpTo || 0) >= todo.length) { b.namesRead = true; delete b.namesUpTo; delete b.namesTried; }
+      if ((mark.get('namesUpTo') || 0) >= todo.length) { mark.set('namesRead', true); mark.set('namesUpTo', undefined); mark.set('namesTried', undefined); }
     }
   }
 }

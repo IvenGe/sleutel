@@ -553,7 +553,7 @@ copy_data() {
   PART=$BACKUP/sleutel_data.tgz.part
   for try in 1 2 3; do
     [ -z "$why" ] || echo "   the copy of the data did not work ($why); it is made again"
-    if why=$(docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - -C /data . 2>&1 >"$PART"); then
+    if why=$(docker run --rm --user 0 --network none --entrypoint tar -v sleutel_data:/data:ro sleutel-api czf - --exclude='./users/*/files/*/*.up' -C /data . 2>&1 >"$PART"); then
       if whole_copy "$PART"; then
         mv "$PART" "$BACKUP/sleutel_data.tgz" || { why="it could not be given its name"; break; }
         PART=""; return 0

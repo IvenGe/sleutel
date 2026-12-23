@@ -1255,6 +1255,18 @@ p.vm-key{line-height:1.45}
    then it has the line under it that the rows of a section have. */
 .set-section:has(#setVersion > .set-row) #setInstall > .set-row:last-child{border-bottom:1px solid var(--line-soft)}
 
+/* ==== server-files ==== */
+/* The files sent with a question (ui/message-parts.js questionFiles): a picture is a button that opens it whole in the
+   panel, the name of another file a button that downloads it, with the download mark at its end. */
+.msg-files .msg-pic{display:block;border-radius:10px;line-height:0;cursor:zoom-in}
+.msg-files .msg-pic:focus-visible{border-radius:10px}
+.msg-files button.chip{cursor:pointer;text-align:left}
+.msg-files button.chip:hover{background:var(--surface-2)}
+.msg-files .chip-dl{display:grid;place-items:center;color:var(--muted);flex:none}
+.msg-files button.chip:hover .chip-dl{color:var(--text)}
+#pnBody .pn-pic{display:block;max-width:100%;max-height:min(70vh,900px);margin:0 auto 12px;border-radius:10px;object-fit:contain;background:var(--surface-2)}
+#pnBody .pn-pic-row{display:flex;justify-content:flex-end;gap:8px;margin:0 0 14px}
+
 </style>
 </head>
 <body>

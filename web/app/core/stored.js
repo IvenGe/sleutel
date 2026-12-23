@@ -7,8 +7,8 @@ import { S } from './settings.js';
 import { ACCT } from './storage.js';
 import { apiBytes } from './server.js';
 import { saveChats } from './save.js';
-import { b64ToBytes, bytesToB64, binaryLine, exportKey, findBlock, importKey, isStored, kindOf, newFid, newKey, openPart, partFor, partsOf, plainRange,
-  referenceOf, sealPart, sha256Hex, shouldStore, storedRange, storedSize, swapIn } from './stored-rules.js';
+import { b64ToBytes, blockFrom, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isStored, keyOf, kindOf, mapStored, newFid, newKey, openPart, partFor, partsOf,
+  plainRange, plainSize, referenceOf, sealPart, sha256Hex, shouldStore, sourcesOf, storedBlocks, storedRange, storedSize, swapIn } from './stored-rules.js';
 
 // Locked: nothing can be read, so nothing is put on the server or fetched from it.
 const locked = () => !!S.lock && !app.vaultKey;
@@ -48,13 +48,12 @@ export function storeOf() {
 // The files fetched or sent while the page is open, by chat and fid: the oldest go first above 100 MB in all (as
 // ui/attachments.js keeps the bytes of files the services cannot read).
 const KEPT_MAX = 100e6, KEPT = new Map();
-const keyOfRef = s => s.chat + '/' + s.fid;
 function remember(s, bytes) {
-  const k = keyOfRef(s); KEPT.delete(k); KEPT.set(k, bytes);
+  const k = keyOf(s); KEPT.delete(k); KEPT.set(k, bytes);
   let total = 0; for (const b of KEPT.values()) total += b.length;
   for (const [x, b] of KEPT) { if (total <= KEPT_MAX || x === k) break; KEPT.delete(x); total -= b.length; }
 }
-function recall(s) { const k = keyOfRef(s), b = KEPT.get(k); if (b) { KEPT.delete(k); KEPT.set(k, b); } return b || null; }
+function recall(s) { const k = keyOf(s), b = KEPT.get(k); if (b) { KEPT.delete(k); KEPT.set(k, b); } return b || null; }
 const forgetChat = chat => { for (const k of [...KEPT.keys()]) if (k.startsWith(chat + '/')) KEPT.delete(k); };
 
 /* ---- one call, again when it did not reach the server ---- */
@@ -181,14 +180,10 @@ export async function bytesOf(s, { signal } = {}) {
 // written back into the chat. Any other block is given as it is.
 export async function materialize(b, { signal } = {}) {
   if (!isStored(b)) return b;
-  const s = b.stored;
-  if (s.kind === 'binary') return { type: 'text', fileName: b.fileName, text: binaryLine(b.fileName, s.media_type, s.size), ...(b.fileRef ? { fileRef: b.fileRef } : {}) };
-  const bytes = await bytesOf(s, { signal });
-  if (s.kind === 'text') return { type: 'text', fileName: b.fileName, text: new TextDecoder().decode(bytes) };
-  return { type: s.kind, fileName: b.fileName, source: { type: 'base64', media_type: s.media_type, data: bytesToB64(bytes) } };
+  return b.stored.kind === 'binary' ? blockFrom(b) : blockFrom(b, await bytesOf(b.stored, { signal }));
 }
 // Whether the bytes of a stored block are in the memory of this page (no fetch is needed for them).
-export const inMemory = b => isStored(b) && (b.stored.kind === 'binary' || !!KEPT.get(keyOfRef(b.stored)));
+export const inMemory = b => isStored(b) && (b.stored.kind === 'binary' || !!KEPT.get(keyOf(b.stored)));
 
 /* ---- the files of a request ---- */
 // Under the privacy mask a stored picture goes as the mask sends one (not at all), and a stored PDF or text is not sent:
@@ -209,13 +204,21 @@ const WHY = {
   signedout: 'could not be fetched: you are signed out of the Sleutel server. Sign in again, then choose Retry.',
   damaged: 'on the Sleutel server is damaged and cannot be opened. Attach it again to send it.',
 };
+// The same, where a file is shown or saved (ui/message-parts.js), with no Retry to choose there.
+const WHY_HERE = {
+  gone: 'is no longer on the Sleutel server.',
+  uploading: 'is still being put on the Sleutel server. Try again in a moment.',
+  locked: 'cannot be read while Sleutel is locked.',
+  signedout: 'could not be fetched: you are signed out of the Sleutel server. Sign in again, then try again.',
+  damaged: 'on the Sleutel server is damaged and cannot be opened.',
+};
+export const whyNot = (b, e) => `${whatOf(b)} ${b.fileName || 'file'} ${WHY_HERE[e && e.kind] || 'could not be fetched from the Sleutel server. Check your connection, then try again.'}`;
+// The error that stops a request because a file of the message being sent could not come back (e: the failure).
+export const cannotSend = (b, e) => Object.assign(new Error(`${whatOf(b)} ${b.fileName || 'file'} ${WHY[e && e.kind] || 'could not be fetched from the Sleutel server. Check your connection, then choose Retry.'}`), { fileKind: (e && e.kind) || 'offline' });
 // A stored block of the message being sent, as it was, or an error that stops the request and says why.
 export async function fetchedFor(b, signal) {
   try { return await materialize(b, { signal }); }
-  catch (e) {
-    if (isAbort(e, signal)) throw e;
-    throw Object.assign(new Error(`${whatOf(b)} ${b.fileName || 'file'} ${WHY[e.kind] || 'could not be fetched from the Sleutel server. Check your connection, then choose Retry.'}`), { fileKind: e.kind || 'offline' });
-  }
+  catch (e) { if (isAbort(e, signal)) throw e; throw cannotSend(b, e); }
 }
 const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
 // The stored blocks still in a request (sendChat, after sandbox/fit.js made it fit) get their bytes back, as the blocks
@@ -257,6 +260,52 @@ export async function copy(s, toChat, { signal } = {}) {
   const out = { ...s, chat: toChat, fid }, hit = recall(s);
   if (hit) remember(out, hit);
   return out;
+}
+// A chat this page is about to add that was made from another one (a branch, an import) starts with references to the
+// files of that chat. Each chat owns its files on the server, so that one can go without taking those of the other
+// along: every such file gets a copy under this chat, once, before the chat goes to the server. A file that could not be
+// copied keeps its reference to the file of the other chat, which still reads as long as that chat keeps it; failed
+// names those, with why: { name, kind } ('gone': the file is not there, 'full': no room for it, see fail). Gives
+// { chat, failed }: the chat with the references to its own copies.
+export async function copyRefs(chat, { signal } = {}) {
+  const need = sourcesOf(chat), made = new Map(), failed = [];
+  if (!need.size || !ACCT) return { chat, failed };
+  for (const [k, s] of need) {
+    try { made.set(k, await copy(s, chat.id, { signal })); }
+    catch (e) {
+      if (isAbort(e, signal)) throw aborted();
+      failed.push({ name: (storedBlocks(chat).find(b => keyOf(b.stored) === k) || {}).fileName || 'file', kind: e.kind || 'offline' });
+    }
+  }
+  // Each reference keeps what is its own (the mark of the privacy mask); only the place of the file changes.
+  const out = mapStored(chat, b => { const c = made.get(keyOf(b.stored)); return c ? { ...b, stored: { ...b.stored, chat: c.chat, fid: c.fid } } : b; });
+  return { chat: out, failed };
+}
+// A chat that came in from elsewhere (an import) has its large files in it, as an export holds them. Once it is among
+// the chats of this page, they go to the server as if they had been attached here: each gets an upId, as
+// ui/attachments.js gives one, and the queue below swaps it for its reference once the server has the file. A file the
+// services cannot read has no bytes in a chat, so it stays as it is.
+export function keepAll(chat) {
+  const blocks = fileBlocks(chat).filter(b => { const k = kindOf(b); return k && k !== 'binary' && !b.web && !b.dropped && plainSize(b) > INLINE_MAX; });
+  blocks.forEach(b => { b.upId = 'u' + newFid(); });
+  keepOnServer(chat, blocks);
+}
+// The chats as their files were attached, for an export that stands on its own: every reference, in the messages and
+// in the versions of the answers, becomes the block it was, with its bytes from the server (a file the services cannot
+// read becomes the line that stands in for it, as it always was in a chat). The chats themselves keep their references.
+// A file that could not be fetched stays a reference in the export, and is named in lost. Gives { chats, lost }.
+export async function withFilesBack(chats, { signal } = {}) {
+  const lost = new Set(), out = [];
+  for (const c of chats) {
+    const back = new Map();
+    for (const b of storedBlocks(c)) {
+      if (back.has(b)) continue;
+      try { back.set(b, await materialize(b, { signal })); }
+      catch (e) { if (isAbort(e, signal)) throw aborted(); back.set(b, b); lost.add(b.fileName || 'file'); }
+    }
+    out.push(back.size ? mapStored(c, b => back.get(b) || b) : c);
+  }
+  return { chats: out, lost: [...lost] };
 }
 // One file of a chat goes from the server (it is tried again while a part of it is on its way); true when it was there.
 export async function remove(chat, fid) {

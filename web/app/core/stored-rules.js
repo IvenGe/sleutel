@@ -119,6 +119,29 @@ export function sizeOfStored(b) {
   return binaryLine(b.fileName, s.media_type, s.size).length + 60;
 }
 
+// A file as the block it was attached as, from its bytes (core/stored.js materialize fetches them): a picture or a PDF
+// with its base64, a text with its whole text (the bytes are the text of the block as it was, with the line that names
+// the file), a file the services cannot read as the line that stands in for it (no bytes needed). The mark that the
+// privacy mask read the whole file goes along.
+export function blockFrom(b, bytes) {
+  const s = b.stored, read = s.namesRead === true ? { namesRead: true } : {};
+  if (s.kind === 'binary') return { type: 'text', fileName: b.fileName, text: binaryLine(b.fileName, s.media_type, s.size), ...(b.fileRef ? { fileRef: b.fileRef } : {}) };
+  if (s.kind === 'text') return { type: 'text', fileName: b.fileName, text: new TextDecoder().decode(bytes), ...read };
+  return { type: s.kind, fileName: b.fileName, source: { type: 'base64', media_type: s.media_type, data: bytesToB64(bytes) }, ...read };
+}
+// What a text file holds: the text of its block without the line that names it and the end of it.
+export const fileBody = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
+// The name a file is saved under: the last part of the name it was attached with, and "<name>.txt" for the text taken
+// from a Word, Excel or PowerPoint file, which is what the chat holds of it.
+export function saveName(b) {
+  const name = String((b && b.fileName) || '').split('/').pop() || 'file';
+  const office = isStored(b) ? b.stored.kind === 'text' && !!b.stored.how : !!b && b.type === 'text' && /^<file [^>]*note="text extracted/.test(b.text || '');
+  return office ? name + '.txt' : name;
+}
+// How the computer knows a stored file (sandbox/tool.js, features/python.js fileSig): its name, size and the start of
+// the sha-256 of its bytes, so that the same file is not sent there twice.
+export const storedSig = (name, s) => `${name}:${s.size}:${String(s.sha || s.fid).slice(0, 16)}`;
+
 /* ---- where a block is in a chat ---- */
 // Every list of blocks a chat holds: those of its messages and of the other versions of its answers.
 function* contents(chat) {
@@ -126,6 +149,37 @@ function* contents(chat) {
     if (Array.isArray(m.content)) yield m;
     for (const tail of m.versions || []) for (const v of tail || []) if (v && Array.isArray(v.content)) yield v;
   }
+}
+// Every attachment a chat holds, and every reference to a file on the server, in its messages and in the versions of its
+// answers.
+export const fileBlocks = chat => [...contents(chat)].flatMap(m => m.content.filter(b => b && typeof b === 'object' && b.fileName));
+export const storedBlocks = chat => [...contents(chat)].flatMap(m => m.content.filter(isStored));
+// The chat with every reference b in it put as fn(b): a chat of its own, made new only where something changed, so that
+// the chat it came from stays as it is (an export). The same chat when nothing changed.
+export function mapStored(chat, fn) {
+  const list = c => { let changed = false; const out = c.map(b => { const x = isStored(b) ? fn(b) : b; if (x !== b) changed = true; return x; }); return changed ? out : c; };
+  const msg = m => { if (!m || !Array.isArray(m.content)) return m; const content = list(m.content); return content === m.content ? m : { ...m, content }; };
+  let changed = false;
+  const messages = (chat.messages || []).map(m => {
+    let out = msg(m);
+    if (m && Array.isArray(m.versions)) {
+      const versions = m.versions.map(tail => { if (!Array.isArray(tail)) return tail; const t = tail.map(msg); return t.some((x, i) => x !== tail[i]) ? t : tail; });
+      if (versions.some((t, i) => t !== m.versions[i])) out = { ...out, versions };
+    }
+    if (out !== m) changed = true;
+    return out;
+  });
+  return changed ? { ...chat, messages } : chat;
+}
+// The key of a file on the server: its chat and fid.
+export const keyOf = s => s.chat + '/' + s.fid;
+// The files of other chats that a chat refers to (a branch of a chat, or an imported one, starts with the references of
+// the chat it came from): each needs a copy of its own under this chat, once, before the chat goes to the server. By
+// keyOf, in the order they are found.
+export function sourcesOf(chat) {
+  const out = new Map();
+  for (const b of storedBlocks(chat)) if (b.stored.chat !== chat.id && !out.has(keyOf(b.stored))) out.set(keyOf(b.stored), b.stored);
+  return out;
 }
 // The block that was attached with this upId (ui/attachments.js sets it), or null when the chat no longer has it.
 export function findBlock(chat, upId) { for (const m of contents(chat)) { const b = m.content.find(x => x && x.upId === upId); if (b) return b; } return null; }

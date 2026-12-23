@@ -13,8 +13,9 @@ const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
 const seen = [];                                     // every request of the page to /api/files: [method, path]
+// The files of a chat the server deleted go at once (FILES_GRACE_DAYS=0), so that a branch shows it keeps copies of its own.
 before(async () => {
-  app = await stack({ env: { FILES_MIN_FREE_MB: '0' } }); ui = await open(app); page = ui.page;
+  app = await stack({ env: { FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0' } }); ui = await open(app); page = ui.page;
   await page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
   page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/files')) seen.push([r.method(), u.pathname]); });
   await ui.use('anthropic', 'claude-haiku-5-5');
@@ -311,6 +312,160 @@ test('with encryption on, a picture still goes to the server and the vault keeps
     await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
     await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
   }
+});
+
+/* ---- where the bytes are needed besides the request: the thread, the privacy mask, the computer, export and import, a branch ---- */
+
+test('after a reload a stored picture shows its small picture at once, the whole picture when it is opened, and downloads as it was', async () => {
+  const at = seen.length;
+  await ui.reload();
+  await openChat(page, picChat);
+  const pic = page.locator('.msg-user').first().locator('.msg-files button.msg-pic');
+  assert.equal(await pic.getAttribute('aria-label'), 'Open photo.png');
+  assert.equal(await pic.locator('img').getAttribute('src'), picRef.stored.thumb, 'the small picture the reference carries');
+  assert.deepEqual(seen.slice(at).filter(([m, p]) => m === 'GET' && p.startsWith(`/api/files/${picChat}/`)), [], 'drawn without fetching the picture');
+  await pic.click();
+  await page.waitForFunction(() => { const i = document.querySelector('#panel[open] img.pn-pic'); return !!i && i.complete && i.naturalWidth === 600 && i.naturalHeight === 580; }, null, { timeout: 30000 });
+  assert.equal(await page.textContent('#pnTitle'), 'photo.png');
+  assert.equal(await page.getAttribute('#panel img.pn-pic', 'src'), 'data:image/png;base64,' + B64);
+  assert.ok(seen.slice(at).some(([m, p]) => m === 'GET' && p === `/api/files/${picChat}/${picRef.stored.fid}`), 'the whole picture came from the server');
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#pnBody button:has-text("Download")')]);
+  assert.equal(dl.suggestedFilename(), 'photo.png');
+  assert.ok(fs.readFileSync(await dl.path()).equals(PNG), 'the file as it was attached, byte for byte');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.getElementById('panel').open), false);
+});
+
+// A PDF of one page with these lines of text, and a comment in front that makes it large enough to be kept on the server.
+function bigPdf(lines, pad) {
+  const stream = 'BT /F1 12 Tf 50 750 Td 14 TL ' + lines.map(l => `(${l.replace(/[\\()]/g, '\\$&')}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n%' + crypto.randomBytes(pad).toString('hex').slice(0, pad) + '\n'; const at = [];
+  objs.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+test('under the privacy mask a stored PDF is read on this device, and by the local model for names, before anything goes to a service', async t => {
+  const REPORT = bigPdf(['Report of the board, written by Sofie Janssens.'], 300000);
+  await newChat();
+  await attach(page, { name: 'report.pdf', mimeType: 'application/pdf', buffer: REPORT });
+  await ui.say('say: Got the report.');
+  await ui.reply(/Got the report/);
+  const id = await chatId(), ref = await until('the reference of the PDF', async () => { const b = await blockOf(page, id); return b && b.stored && b; });
+  assert.deepEqual([ref.stored.kind, ref.stored.size], ['document', REPORT.length]);
+  await until('the chat on the server with the reference', async () => serverChat(id).includes(ref.stored.fid));
+  // A file that is no picture downloads from its name in the thread.
+  const chip = page.locator('.msg-user').first().locator('.msg-files button.chip');
+  assert.equal(await chip.getAttribute('aria-label'), 'Download report.pdf');
+  assert.equal(await chip.innerText(), 'report.pdf');
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), chip.click()]);
+  assert.equal(dl.suggestedFilename(), 'report.pdf');
+  assert.ok(fs.readFileSync(await dl.path()).equals(REPORT));
+  await ui.reload();                                   // nothing of the PDF in the memory of the page
+  const down = [], cdn = r => { if (/\/pdf\.js\//.test(r.url())) down.push(r.url()); };
+  page.on('requestfailed', cdn);
+  const forNames = r => JSON.stringify(r.body).includes('List the personal names');
+  try {
+    await ui.use('local', 'local-test-model');
+    await ui.use('anthropic', 'claude-haiku-5-5');
+    await ui.sl(() => { const S = window.__sl.S; S.mask.on = true; S.mask.detect = true; window.__sl.saveSettings(); });
+    app.model.script(r => forNames(r) ? { text: JSON.stringify(['Sofie Janssens'].filter(n => r.said.includes(n))) } : null);
+    await openChat(page, id);
+    const n = app.model.requests.length;
+    await ui.say('say: Summarise the report.');
+    await ui.reply(/Summarise the report/);
+    if (down.length) return t.skip('the PDF reader could not be fetched from its CDN: ' + down[0]);
+    const reqs = app.model.requests.slice(n), read = reqs.findIndex(r => forNames(r) && r.said.includes('Sofie Janssens')), asked = reqs.findIndex(r => r.body && r.body.stream);
+    assert.ok(read >= 0, 'the local model read the text of the PDF');
+    assert.ok(asked > read, 'before the request to the service');
+    const r = reqs[asked];
+    assert.doesNotMatch(JSON.stringify(r.body), /Sofie|Janssens/);
+    assert.match(userBlocks(r, 0).map(b => b.text || '').join('\n'),
+      /<file name="report\.pdf" note="PDF text read on the user's device; private values replaced">\n--- page 1 ---\nReport of the board, written by ⟦NAME-\d+⟧\./);
+    // The mark that the whole file was read for names is kept with the reference.
+    assert.equal((await blockOf(page, id)).stored.namesRead, true);
+  } finally {
+    page.off('requestfailed', cdn); app.model.script(null);
+    await ui.sl(() => { const S = window.__sl.S; S.mask.on = false; S.localUrl = ''; window.__sl.saveSettings(); });
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  }
+});
+
+const noRunner = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
+test('after a reload a 15 MB file kept on the server reaches the computer', { skip: noRunner }, async () => {
+  const big = crypto.randomBytes(15e6);
+  await newChat();
+  await attach(page, { name: 'big.bin', mimeType: 'application/octet-stream', buffer: big });
+  await ui.say('say: Got the big file.');
+  await ui.reply(/Got the big file/);
+  const id = await chatId(), ref = await until('the reference of the big file', async () => { const b = await blockOf(page, id); return b && b.stored && b; }, 120000);
+  assert.deepEqual([ref.stored.kind, ref.stored.size], ['binary', big.length]);
+  await until('the chat on the server with the reference', async () => serverChat(id).includes(ref.stored.fid));
+  await ui.reload();                                   // this page no longer holds the bytes it was given
+  const runs = [], watch = r => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/sandbox/run') { try { runs.push(r.postDataJSON()); } catch { /* not JSON */ } } };
+  page.on('request', watch);
+  await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.approve = 'never'; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  try {
+    await openChat(page, id);
+    await ui.say('run: sha256sum /workspace/data/big.bin');
+    await ui.reply(/Result:/, 180000);
+    assert.ok(runs.some(b => (b.files || []).some(f => f.name === 'big.bin' && Buffer.from(f.b64, 'base64').equals(big))), 'the file went along to the computer');
+    assert.match(sent().pop().results.join('\n'), new RegExp(sha(big) + '\\s+/workspace/data/big\\.bin'));
+  } finally {
+    page.off('request', watch);
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = false; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  }
+});
+
+test('an export holds the files themselves, and an import into another account puts them on the server there', async () => {
+  await ui.reload();                                   // the bytes come from the server, not from the memory of the page
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }),
+    page.evaluate(async () => { const { exportChats } = await import('/app/ui/backup.js'); await exportChats(); })]);
+  const file = fs.readFileSync(await dl.path()), out = JSON.parse(file);
+  const b = out.chats.find(c => c.id === picChat).messages[0].content[0];
+  assert.deepEqual([b.type, b.fileName, b.source && b.source.media_type, !!b.source && b.source.data === B64, 'stored' in b], ['image', 'photo.png', 'image/png', true, false]);
+  assert.ok(!file.includes(picRef.stored.key), 'no key of a file on the server in the export');
+  const other = await stack({ env: { FILES_MIN_FREE_MB: '0' } }), two = await open(other);
+  try {
+    await two.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+    await two.use('anthropic', 'claude-haiku-5-5');
+    await two.sl(() => { window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+    await two.page.setInputFiles('#importFile', { name: 'sleutel-chats.json', mimeType: 'application/json', buffer: file });
+    const ref = await until('the imported picture on the server of the other account', async () => { const x = await blockOf(two.page, picChat); return x && x.stored && x; }, 90000);
+    assert.deepEqual([ref.stored.chat, ref.stored.kind, ref.stored.size, ref.stored.sha], [picChat, 'image', PNG.length, sha(PNG)]);
+    assert.deepEqual((await listed(two.page, picChat)).files.map(f => f.fid), [ref.stored.fid]);
+    await openChat(two.page, picChat);
+    await two.say('say: Imported.');
+    await two.reply(/Imported/);
+    assert.deepEqual(imagesIn(other.model.requests.filter(r => r.body && r.body.stream).pop()), [B64]);
+    assert.deepEqual(two.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await two.close(); await other.stop(); }
+});
+
+test('a branch keeps copies of the files of its chat on the server: they stay when the first chat is deleted', async () => {
+  await ui.reload();
+  await openChat(page, picChat);
+  const n = await page.evaluate(() => window.__sl.chats.length);
+  await page.locator('.msg-assistant').first().getByRole('button', { name: 'Branch from here' }).click();
+  const branch = await until('the branch', () => page.evaluate(n => { const c = window.__sl.current(); return window.__sl.chats.length > n && c && c.branchOf ? c.id : ''; }, n));
+  const copy = await blockOf(page, branch);
+  assert.ok(copy.stored && copy.stored.chat === branch && copy.stored.fid !== picRef.stored.fid, 'the branch refers to a copy of its own');
+  assert.deepEqual([copy.stored.key, copy.stored.sha, copy.stored.thumb], [picRef.stored.key, picRef.stored.sha, picRef.stored.thumb]);
+  assert.deepEqual((await listed(page, branch)).files.map(f => f.fid), [copy.stored.fid]);
+  await until('the branch on the server', async () => serverChat(branch).includes(copy.stored.fid));
+  // The first chat is deleted; the server removes its files at once (FILES_GRACE_DAYS=0).
+  await openChat(page, picChat);
+  await page.click('#topTitleBtn'); await page.click('.menu button:has-text("Delete")'); await page.click('#cfYes');
+  await until('the file of the first chat gone from the server', () => page.evaluate(async p => (await fetch(p)).status === 404, `/api/files/${picChat}/${picRef.stored.fid}`), 30000);
+  await ui.reload();
+  await openChat(page, branch);
+  await ui.say('say: Still there.');
+  await ui.reply(/Still there/);
+  assert.deepEqual(imagesIn(sent().pop()), [B64], 'the branch still sends the picture');
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

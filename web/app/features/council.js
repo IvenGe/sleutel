@@ -8,6 +8,7 @@ import { ALL, keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { current, plainText } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
+import { blockKind } from '../core/stored-rules.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
@@ -43,7 +44,7 @@ const roundsNow = () => Math.min(3, Math.max(1, +S.council.rounds || 2));
 const MIX_FIRST = ['openai', 'anthropic', 'deepseek'];
 const mixOrder = () => [...MIX_FIRST, ...PIDS.filter(p => PROVIDERS[p].extra && ready(p)), ...(ready('local') ? ['local'] : [])];
 export const mixOn = () => !!S.council.mix && !S.mask.on;
-export const canRead = (p, chat) => !(chat && p === 'deepseek' && chat.messages.some(m => (m.content || []).some(b => b.type === 'image' || b.type === 'document')));   // DeepSeek reads no images or PDFs
+export const canRead = (p, chat) => !(chat && p === 'deepseek' && chat.messages.some(m => (m.content || []).some(b => ['image', 'document'].includes(blockKind(b)))));   // DeepSeek reads no images or PDFs, also none kept on the Sleutel server
 export function mixServices(chat) {
   const all = mixOrder().filter(p => ready(p) && modelList(p).length && mixChosen(p)).sort((x, y) => (y === S.provider) - (x === S.provider));   // the chat model's service first
   const okay = all.filter(p => canRead(p, chat));

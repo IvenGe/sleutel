@@ -5,6 +5,8 @@ import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
+import { storedBlocks } from '../core/stored-rules.js';
+import { copyRefs } from '../core/stored.js';
 import { branchOf } from '../chat/versions.js';
 import { toast } from './toast.js';
 import { messageEl } from './message.js';
@@ -91,12 +93,26 @@ export function paintJump() {
   if (!b.hidden) { const cw = document.querySelector('.composer-wrap'); b.style.setProperty('--jump-bottom', ((cw ? cw.offsetHeight : 130) + 14) + 'px'); }
 }
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */
-export function branchChat(chat, i, draft) {
+// The files the chat keeps on the Sleutel server get copies of their own for the branch first (core/stored.js copyRefs),
+// so that the branch keeps them when the first chat is deleted; a toast says so while that takes a moment. A file that
+// could not be copied is shared with the first chat, and the toast says that too.
+let branching = false;
+const WHY_NOT = { full: 'there is no room for it on the Sleutel server', gone: 'it is no longer on the Sleutel server' };
+export async function branchChat(chat, i, draft) {
   if (app.streaming && app.streaming.chatId === chat.id) { toast('Wait until the reply is finished'); return; }
-  const nc = branchOf(chat, i, uid(), Date.now());
+  if (branching) return;
+  let nc = branchOf(chat, i, uid(), Date.now()), failed = [];
+  if (storedBlocks(nc).length) {
+    branching = true;
+    const slow = setTimeout(() => toast('Copying the attached files on the Sleutel server…'), 600);
+    try { ({ chat: nc, failed } = await copyRefs(nc)); } catch { failed = []; } finally { clearTimeout(slow); branching = false; }
+  }
   app.chats.push(nc); saveChats(); openChat(nc.id);
   if (draft) { const inp = $('input'); inp.value = draft; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-  toast(draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat');
+  const one = failed.length === 1, kept = failed.length
+    ? ` ${failed.map(f => f.name).join(', ')} could not be copied (${WHY_NOT[failed[0].kind] || 'the Sleutel server could not be reached'}), so the branch shows ${one ? 'it' : 'them'} only as long as the first chat keeps ${one ? 'it' : 'them'}.` : '';
+  const said = draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat';
+  toast(kept ? said + '.' + kept : said);
 }
 // The / command that branches the open chat after its last message.
 export const branchCommand = { name: 'branch', note: 'copy this chat into a new one and continue there', run: ({ chat }) => { if (chat && chat.messages.length) branchChat(chat, chat.messages.length - 1); else toast('Start a chat first'); } };

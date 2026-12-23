@@ -174,10 +174,14 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   // put the files of such a request in; the next ones then go with the command, whose answer says why.
   const tooBig = all.filter(f => !known.sigs.has(f.sig) && f.size > FILES_MAX).map(f => f.name);
   let stuck = false;
+  // A file kept on the Sleutel server comes with load() (features/python.js runFiles): its bytes are fetched for the
+  // request it goes in, and the request waits for them. One that could not be fetched stays out of this command, and the
+  // model is told (fileNotes).
+  const unfetched = new Map();
   const nextBatch = () => {
     const send = []; let total = 0;
     for (const f of all) {
-      if (known.sigs.has(f.sig) || f.size > FILES_MAX) continue;
+      if (known.sigs.has(f.sig) || f.size > FILES_MAX || unfetched.has(f.sig)) continue;
       if (send.length === FILES_PER || total + f.size > FILES_MAX) return { send, more: !stuck };
       total += f.size; send.push(f);
     }
@@ -192,10 +196,17 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     for (let again = 0, building = false; ; ) {
       // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
       // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
-      const { send, more } = building ? { send: [], more: false } : nextBatch();
+      const { send: picked, more } = building ? { send: [], more: false } : nextBatch();
+      const send = [], files = [], was = st.wait, fetching = picked.some(f => f.load);
+      if (fetching) { st.wait = 'Fetching the attached files from the Sleutel server.'; queue(); }
+      for (const f of picked) {
+        try { files.push({ name: f.name, b64: bytesToB64(f.load ? await f.load(signal) : f.bytes) }); send.push(f); }
+        catch (err) { if (err.name === 'AbortError' || signal.aborted) throw err; unfetched.set(f.sig, f.name); }
+      }
+      if (fetching) { if (was === undefined) delete st.wait; else st.wait = was; queue(); }
       inFlight = !(building && all.length) && !more;
       r = hide(await sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files: send.map(f => ({ name: f.name, b64: bytesToB64(f.bytes) })), ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal));
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal));
       inFlight = false;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
@@ -267,7 +278,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
-  const about = fileNotes(all, known, sig, tooBig);
+  const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()]);
   about.forEach(([toModel]) => notes.push(toModel));
   const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
@@ -296,10 +307,10 @@ export function hideRun(r, list) {
 // step says], each said once for every change of it: files whose contents this browser does not have, and under the
 // privacy mask the files it keeps out, those that went to the sandbox before it was on, and the PDFs that are there as
 // their text only. known: what the page knows of the sandbox of the chat (its files by sig), and what it said last.
-function fileNotes(all, known, sig, big = []) {
+function fileNotes(all, known, sig, big = [], lost = []) {
   const one = a => a.length === 1, list = a => a.join(', '), is = a => one(a) ? 'is' : 'are', it = a => one(a) ? 'it' : 'them';
   const held = all.held || [], out = held.filter(f => !known.sigs.has(sig(f))).map(f => f.name), stays = held.filter(f => known.sigs.has(sig(f))).map(f => f.name);
-  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big]);
+  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big, lost]);
   if (told === known.told) return [];
   known.told = told;
   return [
@@ -313,6 +324,8 @@ function fileNotes(all, known, sig, big = []) {
       `Too large for the sandbox (over ${FILES_MAX / 1e6} MB): ${list(big)}`],
     text.length && [`Note: because of the privacy mask, ${list(text)} ${is(text)} in /workspace/data only as the text read from ${it(text)}: ${list(text.map(n => n + '.txt'))}.`,
       `Only as text, because of the privacy mask: ${list(text)}`],
+    lost.length && [`Note: ${list(lost)} could not be fetched from the Sleutel server, where ${one(lost) ? 'it is' : 'they are'} kept, so ${one(lost) ? 'it' : 'they'} did not come along to /workspace/data. If you need ${it(lost)}, try again in a moment, or ask the user to attach ${it(lost)} again.`,
+      `Not sent along, as ${one(lost) ? 'it' : 'they'} could not be fetched from the Sleutel server: ${list(lost)}`],
   ].filter(Boolean);
 }
 async function sandboxDownload(chat, m, f) {

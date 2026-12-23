@@ -36,7 +36,11 @@ export function actButton(d) {
   return b;
 }
 function actionsEl(list, ctx) { const acts = el('div', 'msg-actions'); addEach(acts, list, ctx); return acts; }
-// The files that were sent with a question: pictures as pictures, other files as a name.
+// The files that were sent with a question: pictures as pictures, other files as a name. main.js hands over what draws
+// them with what can be done with them (ui/message-parts.js questionFiles: open a picture, download a file), a function
+// of the message as the entries of the lists above.
+let filesPart = ({ m }) => attachmentsEl(m);
+export function setQuestionFiles(fn) { filesPart = fn; }
 function attachmentsEl(m) {
   const files = m.content.filter(b => b.fileName); if (!files.length) return null;
   const fw = el('div', 'msg-files');
@@ -48,7 +52,7 @@ function attachmentsEl(m) {
 }
 function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
-  const sent = attachmentsEl(m); if (sent) box.appendChild(sent);
+  const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
   const text = plainText(m);
   if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));

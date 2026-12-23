@@ -307,7 +307,9 @@ test('a run that was cut off while it put the old containers back: one that has 
 test('the data is copied with the image that was just built, before a container is touched', async () => {
   const r = await w.install([]);
   assert.equal(r.code, 0, r.out);
-  const copy = at(r, /^run --rm --user 0 --network none --entrypoint tar -v sleutel_data:\/data:ro sleutel-api czf - -C \/data \.$/);
+  // An upload to the file store that is still under way (users/<hash>/files/<chat>/<fid>.up) is left out: it is worth
+  // nothing in a backup, and its parts change while tar reads them.
+  const copy = at(r, /^run --rm --user 0 --network none --entrypoint tar -v sleutel_data:\/data:ro sleutel-api czf - --exclude=\.\/users\/\*\/files\/\*\/\*\.up -C \/data \.$/);
   assert.ok(copy > at(r, /^build -q -t sleutel-api /) && copy < at(r, /^rename /), lines(r).join('\n'));
   assert.ok(!lines(r).some(l => /alpine/.test(l)), 'no image that has to be downloaded');
   const dir = /^backup:\s+(\S+) \(page, vhost, settings and data\)/m.exec(r.out)[1];

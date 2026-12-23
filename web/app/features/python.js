@@ -10,6 +10,9 @@ import { submit } from '../chat/send.js';
 import { openChat } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
 import { keptBytes } from '../ui/attachments.js';
+import { fileBody, isStored, storedSig } from '../core/stored-rules.js';
+import { bytesOf as storedBytes } from '../core/stored.js';
+import { storedText } from './mask.js';
 
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
 export const WANTS_PY = /python|\bcode\b|bereken|reken|analy|grafiek|plot|chart|csv|excel|xlsx|tabel|data|statist|gemiddeld|simul|calculat|average|sum\b/i;
@@ -39,7 +42,7 @@ self.onmessage = async e => {
   } catch (err) { send('error', String((err && err.message) || err)); }
 };`;
 let pyWorker = null;
-const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map();
+const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
 // Base64 to bytes, once for each attached file (by its source), and only when they go somewhere: runFiles is asked
 // again for every command, and the sandbox gets a file once (sandbox/tool.js).
@@ -74,13 +77,28 @@ const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;
 // The name a file attached to a message has on the computer and in Python (/workspace/data/<name>): a text taken from a
 // Word, Excel or PowerPoint file is "<name>.txt".
 export const runName = b => { const name = String(b.fileName || '').split('/').pop().replace(/[^\w.\- ()]+/g, '_') || 'file';
-  return b.type === 'text' && /^<file [^>]*note="text extracted/.test(b.text || '') ? name + '.txt' : name; };
+  const office = isStored(b) ? b.stored.kind === 'text' && !!b.stored.how : b.type === 'text' && /^<file [^>]*note="text extracted/.test(b.text || '');
+  return office ? name + '.txt' : name; };
+// A file kept on the Sleutel server (core/stored.js) comes as { name, size, sig, load(signal) }: its bytes are fetched
+// when it goes (sandbox/tool.js and runPython wait for them), or taken from what this page holds of it. Under the mask
+// what it holds back stays out, as for a file in the chat: a picture, a file the services cannot read, a PDF whose text
+// was not read on this device; a PDF whose text was read goes as "<name>.txt".
+function storedFile(b, name, masked, { map, held, asText }) {
+  const s = b.stored, enc = new TextEncoder(), kept = s.kind === 'binary' && keptBytes(b.fileRef);
+  const one = n => ({ name: n, size: s.size, sig: storedSig(n, s), load: kept ? async () => kept : signal => storedBytes(s, { signal }) });
+  if (s.kind === 'text') { const as = runName(b); map.set(as, { ...one(as), load: async signal => enc.encode(fileBody(new TextDecoder().decode(await storedBytes(s, { signal })))) }); return; }
+  if (!masked) { map.set(name, one(name)); return; }
+  const t = s.kind === 'document' ? storedText(b) : '';
+  if (t && t.replace(/--- page \d+ ---/g, '').trim()) { map.set(name + '.txt', lazyFile(name + '.txt', undefined, storedSig(name + '.txt', s) + '.txt', () => enc.encode(t))); asText.add(name); return; }
+  held.set(name, { name, size: s.size, sig: storedSig(name, s) });
+}
 export function runFiles(chat, masked = false) {
   const map = new Map(), enc = new TextEncoder(), held = new Map(), missing = new Set(), asText = new Set();
   chat.messages.forEach(m => m.role === 'user' && (m.content || []).forEach(b => {
     if (!b.fileName || b.web) return;
     const name = runName({ fileName: b.fileName });
-    if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
+    if (isStored(b)) storedFile(b, name, masked, { map, held, asText });
+    else if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
       const bytes = b.dropped ? null : keptBytes(b.fileRef), sig = bytes && sigOf(b, name, bytes.length, bytes);
       if (!bytes) missing.add(name); else if (masked) held.set(name, { name, size: bytes.length, sig }); else map.set(name, lazyFile(name, bytes.length, sig, () => bytes));
     } else if (b.type === 'text') {
@@ -149,6 +167,20 @@ async function runPython(chat, m, key, code) {
   const live = { status: 'Starting Python…', out: '', err: '' }; RUNS.set(id, live); paintRun(chat, m, key, code);
   const repaint = () => { if (!runRaf) runRaf = requestAnimationFrame(() => { runRaf = 0; paintRun(chat, m, key, code); }); };
   const t0 = Date.now();
+  // The files of the chat; those kept on the Sleutel server are fetched first (at most 20 MB each, as the computer takes
+  // them). A file whose contents this browser no longer has, one that could not be fetched and one that is larger are not
+  // among them, and the output says so first.
+  const given = runFiles(chat), inputs = [], unfetched = [], big = [], them = (a, it, they) => a.length === 1 ? it : they;
+  if (given.some(f => f.load)) { live.status = 'Fetching the attached files from the Sleutel server…'; repaint(); }
+  for (const f of given) {
+    if (!f.load) { inputs.push({ name: f.name, bytes: f.bytes }); continue; }
+    if (f.size > RUN_MAX) { big.push(f.name); continue; }
+    try { inputs.push({ name: f.name, bytes: await f.load() }); } catch { unfetched.push(f.name); }
+  }
+  const gone = given.missing, said = [
+    gone.length ? `Not among the files of this run, as this browser no longer has ${them(gone, 'its', 'their')} contents (attach ${them(gone, 'it', 'them')} again): ${gone.join(', ')}` : '',
+    unfetched.length ? `Not among the files of this run, as ${them(unfetched, 'it', 'they')} could not be fetched from the Sleutel server: ${unfetched.join(', ')}` : '',
+    big.length ? `Not among the files of this run, as ${them(big, 'it is', 'they are')} larger than ${RUN_MAX / 1e6} MB: ${big.join(', ')}` : ''].filter(Boolean);
   let w; try { w = pyWorker || (pyWorker = new Worker(URL.createObjectURL(new Blob([PY_WORKER], { type: 'text/javascript' })))); } catch (e) { RUNS.delete(id); toast('This browser cannot run Python here.'); return; }
   const res = await new Promise(resolve => {
     let timer = 0;
@@ -157,10 +189,8 @@ async function runPython(chat, m, key, code) {
     live.stop = () => stop('You stopped the code.');
     w.onmessage = e => { const { t, x } = e.data; if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else { clearTimeout(timer); resolve(t === 'done' ? x : { error: x }); } repaint(); };
     w.onerror = e => { clearTimeout(timer); pyWorker = null; resolve({ error: (e && e.message) || 'Python stopped working.' }); };
-    // A file whose contents this browser no longer has is not among them, and the output says so first.
-    const given = runFiles(chat), gone = given.missing, one = gone.length === 1;
-    if (gone.length) { live.out = `Not among the files of this run, as this browser no longer has ${one ? 'its' : 'their'} contents (attach ${one ? 'it' : 'them'} again): ${gone.join(', ')}\n`; repaint(); }
-    w.postMessage({ code, files: given.map(f => ({ name: f.name, bytes: f.bytes })), base: PYODIDE });
+    if (said.length) { live.out = said.join('\n') + '\n'; repaint(); }
+    w.postMessage({ code, files: inputs, base: PYODIDE });
   });
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
