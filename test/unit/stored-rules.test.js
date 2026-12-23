@@ -471,3 +471,34 @@ test('files no chat uses: finished, made more than a day ago, of a chat here tha
   assert.deepStrictEqual(unusedFiles(undefined, chats, NOW), []);
   assert.deepStrictEqual(unusedFiles([{ chat: '../x', fid: 'F'.repeat(22), done: 1, made: 0, state: 'waiting' }], [], NOW), [], 'only ids');
 });
+
+test('another device moving the same picture: an upload of the same size and part, sent in the last ten minutes, that no block here refers to and this page did not make; the first one made goes on', async () => {
+  const { rivalOf } = await load();
+  const T = 100 * 60e3, P = MiB;
+  const f = (fid, extra = {}) => ({ chat: 'chat-aaaa', fid: fid.repeat(22), size: 1000016, part: P, parts: 1, made: T, at: T, done: 0, state: 'live', due: null, ...extra });
+  const mine = f('M', { made: T + 5, at: T + 5 });
+  const chat = { id: 'chat-aaaa', messages: [{ role: 'user', content: [
+    { type: 'text', fileName: 'a.png', text: 'line', stored: { ...S1, chat: 'chat-aaaa', fid: 'R'.repeat(22), kind: 'image', media_type: 'image/png', size: 1000000 } },
+    { ...image(10), upload: { v: 1, chat: 'chat-aaaa', fid: 'U'.repeat(22), size: 1000000, part: P, key: 'k'.repeat(43), sha: 'a'.repeat(64) } }] }] };
+  const fid = 'M'.repeat(22), none = new Set();
+  // Made before this one, of the same size and part, referred to nowhere: another device's upload of the same picture.
+  assert.equal(rivalOf([mine, f('A')], fid, chat, none).fid, 'A'.repeat(22));
+  assert.equal(rivalOf([mine, f('A', { done: T + 1 })], fid, chat, none).fid, 'A'.repeat(22), 'also one it just finished');
+  // The first one made goes on; at the same time, the smaller fid.
+  assert.equal(rivalOf([mine, f('Z', { made: T + 9 })], fid, chat, none), null, 'one made after this one gives way to this one');
+  assert.equal(rivalOf([f('A', { made: T + 5 }), mine], fid, chat, none).fid, 'A'.repeat(22));
+  assert.equal(rivalOf([mine, f('Z', { made: T + 5 })], fid, chat, none), null);
+  assert.equal(rivalOf([mine, f('B'), f('A', { made: T + 1 })], fid, chat, none).fid, 'B'.repeat(22), 'the first of them');
+  // Not one of another size or part, one last sent more than ten minutes before, one a block here refers to (a reference,
+  // an upload kept on a block), one this page made, nor one of another chat.
+  assert.equal(rivalOf([mine, f('A', { size: 999 })], fid, chat, none), null);
+  assert.equal(rivalOf([mine, f('A', { part: 2 * P })], fid, chat, none), null);
+  assert.equal(rivalOf([mine, f('A', { made: T - 11 * 60e3, at: T - 11 * 60e3 + 4 })], fid, chat, none), null);
+  assert.equal(rivalOf([mine, f('A', { made: T - 11 * 60e3, at: T - 60e3 })], fid, chat, none).fid, 'A'.repeat(22), 'still being sent');
+  assert.equal(rivalOf([mine, f('R'), f('U')], fid, chat, none), null);
+  assert.equal(rivalOf([mine, f('A')], fid, chat, new Set(['chat-aaaa/' + 'A'.repeat(22)])), null);
+  assert.equal(rivalOf([mine, f('A', { chat: 'chat-bbbb' })], fid, chat, none), null);
+  // Nothing to say when the server does not list this one.
+  assert.equal(rivalOf([f('A')], fid, chat, none), null);
+  assert.equal(rivalOf(undefined, fid, chat, none), null);
+});

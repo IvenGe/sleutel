@@ -266,6 +266,23 @@ export function sameFile(chat, sha, kind) {
   const b = storedBlocks(chat).find(x => x.stored.chat === chat.id && x.stored.sha === sha && x.stored.kind === kind);
   return b ? b.stored : null;
 }
+// Two devices (or two tabs) that move the same old chat at the same time would each put a copy of the same picture on the
+// server, of which the chat keeps one. Once the upload of a page is there (its create was answered), the server's list of
+// the chat's files (files, GET /api/files?chat=) says whether another like it is under way or was just finished: of the
+// same size and part, sent at most ten minutes before this one, referred to by no block of the chat here (chat: as this
+// page holds it), and not made by this page (mine: the keys of the files it made). Of those and this one (fid), the one
+// made first goes on, by made and then by fid, as every device sees it: gives that one when it is another, or null. The
+// others give way; the sync then brings the first one's upload to them, which they go on with, or its reference.
+export const RIVAL_MS = 10 * 60e3;
+export function rivalOf(files, fid, chat, mine) {
+  const list = (files || []).filter(f => f && f.chat === chat.id && isFid(f.fid)), me = list.find(f => f.fid === fid);
+  if (!me) return null;
+  const used = new Set([...storedBlocks(chat).map(b => keyOf(b.stored)), ...fileBlocks(chat).filter(b => b.upload && isFid(b.upload.fid)).map(b => chat.id + '/' + b.upload.fid)]);
+  const before = (a, b) => a.made - b.made || (a.fid < b.fid ? -1 : a.fid > b.fid ? 1 : 0);
+  const first = list.filter(f => f.fid !== fid && f.size === me.size && f.part === me.part && me.at - f.at <= RIVAL_MS && !used.has(keyOf(f)) && !(mine && mine.has(keyOf(f))))
+    .sort(before)[0];
+  return first && before(first, me) < 0 ? first : null;
+}
 // The chat without the uploads its blocks keep: an export stands on its own, and the key of a file that may never be
 // finished has nothing to do in it. The chat itself keeps them.
 export const withoutUploads = chat => mapBlocks(chat, b => { if (!b || typeof b !== 'object' || !('upload' in b)) return b; const { upload: _upload, ...rest } = b; return rest; });

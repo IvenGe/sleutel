@@ -10,8 +10,8 @@ import { apiBytes } from './server.js';
 import { saveChats } from './save.js';
 import { SYNC } from './sync.js';
 import { afterDelete, b64ToBytes, blockFrom, blocksWith, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isChatId, isFid, isStored, isUpload, keyOf,
-  kindOf, mapStored, movable, newFid, newKey, openPart, partFor, partsOf, plainRange, plainSize, referenceOf, sameFile, sealPart, sha256Hex, shouldStore,
-  sourcesOf, storedBlocks, storedRange, storedSize, swapIn, unusedFiles, unusedOf } from './stored-rules.js';
+  kindOf, mapStored, movable, newFid, newKey, openPart, partFor, partsOf, plainRange, plainSize, referenceOf, RIVAL_MS, rivalOf, sameFile, sealPart, sha256Hex,
+  shouldStore, sourcesOf, storedBlocks, storedRange, storedSize, swapIn, unusedFiles, unusedOf } from './stored-rules.js';
 
 // Locked: nothing can be read, so nothing is put on the server or fetched from it.
 const locked = () => !!S.lock && !app.vaultKey;
@@ -108,10 +108,12 @@ let speed = 0;                      // bytes per second of the last part sent: a
 // it goes from the server. onProgress({sent, parts}). resume: an object of the caller's that keeps the fid, the key (as
 // text, and as the key itself once made or read) and the part size of this file, so that a try after a dropped
 // connection, or a page loaded again, sends only the parts the server lacks (its create answers with those it has); one
-// of a file that went up whole sends none. sha: the sha-256 of the bytes, when the caller has it already. onStart(upload)
-// is awaited before the first call to the server, with what a later page needs to finish the file (see keepUpload).
-// Gives what the reference keeps: {v, chat, fid, kind, media_type, size, part, key, sha}, sha being that of the file's
-// own bytes.
+// of a file that went up whole sends none; resume.others: the upload was begun by another browser (its block kept it),
+// so that this page never removes it (the other may have finished it and its chat refer to it). sha: the sha-256 of the
+// bytes, when the caller has it already. onStart(upload) is awaited once the server holds the upload, before its first
+// part, with what a later page needs to finish the file (see keepUpload); what it throws stops the upload, and what was
+// made of it goes. Gives what the reference keeps: {v, chat, fid, kind, media_type, size, part, key, sha}, sha being
+// that of the file's own bytes.
 export async function upload(chat, bytes, meta, { signal, onProgress, resume = {}, sha: given, onStart } = {}) {
   if (!isChatId(chat)) throw fail('refused');                   // an id that is no id would make another address
   const limits = await storeOf();
@@ -125,14 +127,14 @@ export async function upload(chat, bytes, meta, { signal, onProgress, resume = {
   }
   const { fid, key, text, part, size } = resume, parts = partsOf(size, part), sha = given || await sha256Hex(bytes);
   const base = `/files/${chat}/${fid}`;
-  if (onStart) await onStart({ v: 1, chat, fid, size, part, key: text, sha });
   let ours = false;                                              // the server holds an upload of this fid, made by this call or an earlier one
   try {
     const made = await call('PUT', base, { json: { size: storedSize(size, part), part } }, signal);
     // A 404 here is an address the store does not take (a chat id of another form): trying again would not help.
     if (made.status === 404) throw fail('refused', 404);
     if (made.status !== 200 && made.status !== 201) throw refusal(made);
-    ours = true;
+    ours = true; madeHere.add(chat + '/' + fid);
+    if (onStart) await onStart({ v: 1, chat, fid, size, part, key: text, sha });
     const have = new Set((made.json && made.json.have) || []);
     let sent = have.size;
     const one = async n => {
@@ -162,12 +164,16 @@ export async function upload(chat, bytes, meta, { signal, onProgress, resume = {
   } catch (e) {
     // What was sent of a file that will not be finished is worth nothing and holds quota: it goes (best effort). What
     // a dropped connection cut short stays for the next try. A create the server refused made nothing (a fid it has with
-    // another size, say, is not this file's to remove), unless it was stopped on its way.
-    if (isAbort(e, signal) || e.kind !== 'offline') { if (ours || isAbort(e, signal)) removeLater(chat, fid); delete resume.fid; }
+    // another size, say, is not this file's to remove), unless it was stopped on its way. One another browser began is
+    // left to it, and to the server's rules.
+    if (isAbort(e, signal) || e.kind !== 'offline') { if ((ours || isAbort(e, signal)) && !resume.others) removeLater(chat, fid); delete resume.fid; }
     throw isAbort(e, signal) ? aborted() : e;
   }
 }
 function removeLater(chat, fid) { remove(chat, fid).catch(() => {}); }
+// The files this page put on the server (or went on with) while it is open, by keyOf: another device's upload of the same
+// picture is told from them (rivalOf).
+const madeHere = new Set();
 
 /* ---- the bytes back ---- */
 // The bytes of a file on the server (stored: the stored object of its reference): from the memory of this page, or
@@ -633,10 +639,23 @@ async function settled(id, signal, move) {
   }
   return false;
 }
-// Before the first part of a file goes, every block of it keeps its upload (stored-rules.js isUpload), saved with the
-// chat: a page loaded again before the swap finishes it (see moveFiles and settleUploads).
-function keepUpload(job, u) {
+// Once the server holds the upload, before its first part goes, every block of it keeps the upload (stored-rules.js
+// isUpload), saved with the chat: a page loaded again before the swap finishes it (see moveFiles and settleUploads). A
+// file of the move goes into a chat that did not change here, which this page may not have heard of for a while (a tab
+// in the background does not pull): the server's list of the chat's files, with the new upload in it, says first whether
+// it still keeps the chat. One another device deleted is not saved here again, which would put it back on the server
+// ('deleted'; the next pull takes it away here too), and one that cannot be asked waits ('later'). The same list says
+// whether another device is moving the same picture right now ('rival', see stored-rules.js rivalOf): this one gives way.
+// Either way the chat stays as it came, and what the server holds of this upload goes (see upload).
+async function keepUpload(job, u) {
+  if (job.move) {
+    const list = await listOf(job.chatId), f = list.find(x => x.fid === u.fid), now = chatOf(job.chatId);
+    if (!f) throw fail('later');
+    if (!keeps(f.state)) throw fail('deleted');
+    if (now && rivalOf(list, u.fid, now, madeHere)) throw fail('rival');
+  }
   const c = chatOf(job.chatId); if (!c || c.private) return;
+  marked(c, job);
   let changed = false;
   for (const b of blocksWith(c, job.upId)) if (!b.upload || b.upload.fid !== u.fid) { b.upload = { ...u, by: me() }; changed = true; }
   if (changed) saveChats();
@@ -665,7 +684,7 @@ function forgetUpload(chatId, upId) {
 async function run(job) {
   const { signal } = job.controller;
   if (signal.aborted) { end(job); return 'stopped'; }
-  const limits = await storeOf(), chat = chatOf(job.chatId), b = chat && findBlock(chat, job.upId);
+  const limits = await storeOf(), chat = chatOf(job.chatId), b = chat && blockOf(chat, job);
   if (!chat || !b || chat.private || !isChatId(chat.id)) { end(job); return 'gone'; }
   if (locked() || (!limits && known === undefined)) { again(job); return 'later'; }     // locked, or the server could not be asked: later
   const f = files.get(job.upId);
@@ -673,15 +692,24 @@ async function run(job) {
   try {
     const kind = kindOf(b), bytes = await bytesFor(b, kind, job.upId);
     if (!bytes) { end(job); return 'gone'; }
-    const media_type = mediaOf(b, kind), sha = await sha256Hex(bytes), now = chatOf(job.chatId), cur = now && findBlock(now, job.upId);
+    const media_type = mediaOf(b, kind), sha = await sha256Hex(bytes), now = chatOf(job.chatId), cur = now && blockOf(now, job);
     if (!cur) { end(job); return 'gone'; }
     // The chat has a file of these bytes on the server already: the block refers to that one, while the server has it
     // (a reference can be left of files a person removed).
     const same = kind !== 'binary' && sameFile(now, sha, kind);
     if (same && await whole(now.id, same.fid)) { const { how: _how, namesRead: _read, up: _up, ...file } = same; swapLater(job, file, false); return 'done'; }
-    // An upload the block kept from a page before (or another device) goes on with the same fid.
+    // An upload the block kept from a page before (or another device) goes on with the same fid. One another browser
+    // began is left to it for ten minutes: it is moving this chat too, and will swap the file in, which the sync brings
+    // here. Two devices that change the chat at the same time would undo one another (the later push wins), and the file
+    // whose swap was undone would be moved once more. After that this page goes on with it (that browser was closed, say).
     const u = cur.upload;
-    if (!job.resume.fid && isUpload(u, now.id) && u.size === bytes.length && u.sha === sha) Object.assign(job.resume, { fid: u.fid, text: u.key, part: u.part, size: u.size });
+    if (!job.resume.fid && isUpload(u, now.id) && u.size === bytes.length && u.sha === sha) {
+      if (u.by !== me()) {
+        if (!seenAt.has(u.fid)) seenAt.set(u.fid, Date.now());
+        if (Date.now() - seenAt.get(u.fid) < RIVAL_MS) { end(job); return 'rival'; }
+      }
+      Object.assign(job.resume, { fid: u.fid, text: u.key, part: u.part, size: u.size, others: u.by !== me() });
+    }
     const stored = await upload(now.id, bytes, { kind, media_type }, { signal, resume: job.resume, sha, onStart: x => keepUpload(job, x) });
     if (kind !== 'binary') remember(stored, bytes);
     if (kind === 'image' && makeThumb) {
@@ -691,6 +719,8 @@ async function run(job) {
     return 'done';
   } catch (e) {
     if (isAbort(e, signal)) { end(job); return 'stopped'; }
+    // The server no longer keeps the chat, or another device is moving the same file: the chat is not touched.
+    if (e.kind === 'deleted' || e.kind === 'rival') { end(job); return e.kind; }
     // No room, no store, or a server that will not take it: the block stays in the chat, as before.
     if (['full', 'nostore', 'refused', 'signedout', 'damaged'].includes(e.kind)) { forgetUpload(job.chatId, job.upId); end(job); return e.kind; }
     again(job);
@@ -705,11 +735,22 @@ async function whole(chat, fid) {
 // Once the chat is settled, the block becomes its reference, wherever the chat holds it, and the chat is saved (in this
 // browser, and by the sync on the server) with only the reference in it. ours: the file was put up for this block, and
 // goes when the block is no longer there to refer to it.
+// A file of the move swaps in only while the server keeps the chat (see keepUpload): the server is asked once the chat is
+// settled, and the chat must still be settled after the answer. One whose chat it no longer keeps goes; one that cannot
+// be asked stays, with the upload its block keeps, for the next move to swap in.
 async function swapLater(job, stored, ours) {
   const drop = () => { if (ours) dropFile(job.chatId, stored.fid); };
   try {
-    if (!await settled(job.chatId, job.controller.signal, job.move)) { drop(); return; }
-    const now = chatOf(job.chatId), cur = now && !now.private && findBlock(now, job.upId);
+    for (;;) {
+      if (!await settled(job.chatId, job.controller.signal, job.move)) { drop(); return; }
+      if (!job.move) break;
+      const state = await stateOf(job.chatId, stored.fid);
+      if (state === null) return;
+      if (!keeps(state)) { if (ours && !job.resume.others) removeLater(job.chatId, stored.fid); return; }
+      if (!locked() && !busyChat(job.chatId)) break;
+    }
+    const now = chatOf(job.chatId); if (now) marked(now, job);
+    const cur = now && !now.private && findBlock(now, job.upId);
     if (cur && swapIn(now, job.upId, referenceOf(cur, stored))) { saveChats(); if (job.move) moved(); }
     else drop();                                        // the chat or the block went meanwhile: nothing refers to the file
   } catch { drop(); } finally { end(job); }
@@ -748,10 +789,13 @@ function moved() {
   note('moved', MOVE.m ? { n: MOVE.n, m: MOVE.m } : undefined);
   emit('files-moving', moveState());
 }
-// Blocks the server would not take this page load (refused, or damaged), and chats whose files a person removed: the next
-// move leaves them. After the server said it has no room, the move waits a quarter of an hour (or until files went), so
-// that a chat is not saved and sent again and again with a new upload that cannot begin.
-const skipped = new Set(), removedHere = new Set();
+// Blocks the server would not take this page load (refused, or damaged: by chat and upId, or the block itself when it has
+// no upId), chats whose files a person removed, and chats the server no longer keeps (another device deleted them, and
+// this page has not heard it yet): the next move leaves them. A block another device is moving (rivalOf) waits two minutes,
+// by when that device's upload or reference has usually come here. After the server said it has no room, the move waits
+// a quarter of an hour (or until files went), so that it does not ask again and again for an upload that cannot begin.
+const skipped = new Set(), removedHere = new Set(), elsewhere = new Set(), refusedBlocks = new WeakSet(), giveWay = new WeakMap();
+const seenAt = new Map();             // fid -> when this page first saw another browser's upload of it on a block (see run)
 let fullUntil = 0;
 let moving = null, moveMore = false;
 export function moveFiles() {
@@ -782,35 +826,44 @@ async function moveOnce() {
 function toMove(limits) {
   let next = null, busy = false, slim = false, left = 0;
   for (const c of app.chats || []) {
-    if (c.private || !isChatId(c.id) || removedHere.has(c.id)) continue;
+    if (c.private || !isChatId(c.id) || removedHere.has(c.id) || elsewhere.has(c.id)) continue;
     if (c._slim) { slim = true; continue; }
     for (const b of movable(c)) {
-      if (!shouldStore(b, { account: true, limits }) || skipped.has(jobKey(c.id, b.upId || ''))) continue;
-      const job = b.upId && jobs.get(jobKey(c.id, b.upId));
+      if (!shouldStore(b, { account: true, limits }) || skipped.has(jobKey(c.id, b.upId || '')) || refusedBlocks.has(b)) continue;
+      const job = (b.upId && jobs.get(jobKey(c.id, b.upId))) || moveJobOf(b);
       if (job && !job.move) continue;                    // the queue of a sent message has it
       left++;
-      if (job) continue;                                 // moved, its swap waits
+      if (job || giveWay.get(b) > Date.now()) continue;  // moved, its swap waits; or another device moves it
       if (busyChat(c.id)) busy = true; else if (!next) next = { chat: c, block: b };
     }
   }
   return { next, busy, slim, left };
 }
-// One block of the move: it gets the id by which it is found again, as an attached one has (its chat may be replaced by
-// a sync meanwhile), and goes up as one of a sent message does (run).
+// One block of the move goes up as one of a sent message does (run). It gets the id by which it is found again, as an
+// attached one has (its chat may be replaced by a sync meanwhile), only with the first save that changes the chat for the
+// move (keepUpload, or the swap): until then the chat is as it came, so that a push meanwhile does not send it again for
+// nothing, and a delete pulled from another device still applies to it here (core/sync-merge.js deleteApplies). Until
+// then the job knows the block by itself.
 async function moveOne({ chat, block }) {
-  if (!block.upId) block.upId = 'u' + newFid();
-  const job = { chatId: chat.id, upId: block.upId, tries: 0, controller: new AbortController(), timer: 0, resume: {}, move: true };
-  jobs.set(jobKey(chat.id, block.upId), job);
+  const job = { chatId: chat.id, upId: block.upId || 'u' + newFid(), tries: 0, controller: new AbortController(), timer: 0, resume: {}, move: true, block: block.upId ? null : block };
+  jobs.set(jobKey(chat.id, job.upId), job);
   const r = await (line = line.then(() => run(job)).catch(() => 'offline'));
-  if (r === 'refused' || r === 'damaged') skipped.add(jobKey(chat.id, block.upId));
+  if (r === 'refused' || r === 'damaged') { skipped.add(jobKey(chat.id, job.upId)); refusedBlocks.add(block); }
+  if (r === 'deleted') elsewhere.add(chat.id);
+  if (r === 'rival') giveWay.set(block, Date.now() + 120e3);
   return r;
 }
+// The block of a job in a chat: by its upId, or (a block of the move that has none yet) the block itself while the chat
+// holds it; that block gets the upId of its job; and the job of the move of a block without one.
+const blockOf = (chat, job) => findBlock(chat, job.upId) || (job.block && fileBlocks(chat).includes(job.block) ? job.block : null);
+function marked(chat, job) { const b = job.block && blockOf(chat, job); if (b && !b.upId) b.upId = job.upId; }
+const moveJobOf = b => [...jobs.values()].find(j => j.move && j.block === b) || null;
 // The uploads a page closed or loaded again before their swap left on their blocks (keepUpload), with no job of this page
 // for them. A picture, PDF or text goes on with the move, with the same fid. A file the services cannot read has no bytes
 // here to send again: when the server has it whole its reference takes the block's place; what went of it goes when this
 // browser sent it (another device may still be sending), and the block forgets it. An upload that does not belong to its
 // block's chat (a branch copied the block while its file was going up) is forgotten, and so is one the move will not take
-// on: what went of it goes.
+// on: what went of it goes. Not in a chat the server no longer keeps (finishBinary).
 async function settleUploads(limits) {
   for (const c of app.chats || []) {
     if (c.private || c._slim || !isChatId(c.id)) continue;
@@ -828,6 +881,7 @@ async function finishBinary(chatId, upId, u) {
   if (r.status !== 200 || !r.json || !Array.isArray(r.json.files)) return;
   const f = r.json.files.find(x => x.fid === u.fid), now = chatOf(chatId), cur = now && findBlock(now, upId);
   if (!cur || !cur.upload || cur.upload.fid !== u.fid) return;                     // changed meanwhile
+  if (f && !keeps(f.state)) { elsewhere.add(chatId); return; }                     // deleted elsewhere: saving it here would put it back
   if (f && f.done > 0 && f.size === storedSize(u.size, u.part)) {
     if (swapIn(now, upId, referenceOf(cur, { v: 1, chat: chatId, fid: u.fid, kind: 'binary', media_type: typeIn(cur.text), size: u.size, part: u.part, key: u.key, sha: u.sha }))) saveChats();
     return;

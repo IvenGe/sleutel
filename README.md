@@ -189,7 +189,10 @@ no longer be sent (the bytes of a file the services cannot read are only in the 
 Large attachments the chats still hold in the browser (kept there by a page from before this store, or because their
 upload failed) move to the server by themselves after the first sync of a page load: one file at a time, the chat saved
 after each, so the browser's storage shrinks as they go and a reload goes on where it was. Nothing moves for a private
-chat, while Sleutel is locked, or without the store. Settings › Storage shows what the server keeps: the space used of
+chat, while Sleutel is locked, or without the store. Before it saves a chat, the move asks the server whether it still
+keeps that chat: one that another device deleted is left as it is, so that a device which has not heard of the delete
+yet does not put the chat back. When two devices move the same chat at the same time, the one that began first goes on
+and the other waits for it, so each file is kept once. Settings › Storage shows what the server keeps: the space used of
 the quota, how far such a move is, the chats with files (the largest first) and when the files of a deleted chat go. It
 removes the files of one chat, and the files no chat uses: only once this device is in sync, never one made in the last
 day, and only of a deleted chat, or of a chat this device holds that changed here after the file was last sent (another
