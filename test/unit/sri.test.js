@@ -62,12 +62,13 @@ test('every CDN script address in web/app is in HASHES, and HASHES holds nothing
 
 test('the mermaid tag of visDoc and the html-to-image script of visHelper carry the hash HASHES gives them', () => {
   // The two functions of features/visuals.js, run in node:vm with what they use: the string constants at the top of
-  // the file, HASHES (which the file imports from files/libs.js), esc and the theme of the page.
+  // the file, HASHES (which the file imports from files/libs.js), fitDoc (which the helper takes by its source), esc and
+  // the theme of the page.
   const text = read('web/app/features/visuals.js'), H = hashes();
   const fn = name => { const at = text.indexOf(`\nfunction ${name}(`); assert.ok(at >= 0, `visuals.js has ${name}`); return text.slice(at, text.indexOf('\n}\n', at) + 3); };
   const consts = [...text.matchAll(/^const (?:[A-Z_]+ = (?:'[^'\n]*'|"[^"\n]*")(?:, |;$))+/gm)].map(m => m[0]).join('\n');
   const ctx = vm.createContext({ HASHES: H, esc: s => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), document: { documentElement: { dataset: { theme: 'dark' } } } });
-  vm.runInContext(consts + '\n' + fn('visHelper') + fn('visDoc'), ctx);
+  vm.runInContext(consts + '\n' + fn('fitDoc') + fn('visHelper') + fn('visDoc'), ctx);
   const doc = ctx.visDoc('mermaid', 'graph TD; A-->B', 'v1');
   const tag = /<script src="(https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/mermaid\/[^"]+)"[^>]*>/.exec(doc);
   assert.ok(tag, 'the diagram page loads mermaid');
@@ -80,7 +81,11 @@ test('the mermaid tag of visDoc and the html-to-image script of visHelper carry 
   assert.ok(H[src[1]], `${src[1]} is in HASHES`);
   assert.equal((/\.integrity='([^']*)'/.exec(helper) || [])[1], H[src[1]]);
   assert.match(helper, /\.crossOrigin='anonymous'/);
-  for (const kind of ['html', 'svg']) assert.ok(ctx.visDoc(kind, '<p>x</p>', 'v2').includes(`.integrity='${H[src[1]]}'`), `the ${kind} page has the helper with the hash`);
+  // A page of HTML or an SVG gets the helper once it runs its scripts; a still one has no script of Sleutel at all.
+  for (const kind of ['html', 'svg']) {
+    assert.ok(ctx.visDoc(kind, '<p>x</p>', 'v2', true).includes(`.integrity='${H[src[1]]}'`), `the ${kind} page that runs has the helper with the hash`);
+    assert.doesNotMatch(ctx.visDoc(kind, '<p>x</p>', 'v2'), /<script/, `a still ${kind} page has no script of Sleutel`);
+  }
 });
 
 test('each hash matches the cached file', async t => {

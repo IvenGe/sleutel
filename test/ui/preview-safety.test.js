@@ -1,0 +1,218 @@
+'use strict';
+// The previews of a reply (web/app/features/visuals.js). A page of HTML or an SVG is drawn still: its frame has
+// sandbox allow-same-origin alone, so nothing of the page runs, and Sleutel reads and measures it. Its code runs only
+// after Run scripts, in a frame with allow-scripts alone, which has an origin of its own and sees nothing of Sleutel.
+// No frame ever has both: a page with both could take its sandbox off and read the chats and keys. A picture of a still
+// page (PNG, PowerPoint, PDF, Slides as PNG) lets the page run first, as only a page that runs can draw it.
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/preview-safety.test.js
+// A still frame is read through the page (contentDocument), as Sleutel reads it; a frame that runs scripts through
+// Playwright's frame.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const { stack, open, done, sleep } = require('./lib');
+
+// For ctx.addInitScript: what the page does to the sandbox and the page of each iframe, in the order it does it, in
+// window.__frames: every sandbox value set ({ sandbox }) and every page given ({ page, sandbox: the sandbox the frame had
+// at that moment, helper: whether the page has the script of Sleutel that measures it }). The values of a frame that
+// is put in the page with them are added as it comes in.
+function recordFrames() {
+  if (window !== top) return;
+  const log = window.__frames = [], helper = v => /sleutelFrame/.test(String(v));
+  const P = HTMLIFrameElement.prototype, E = Element.prototype, srcdoc = Object.getOwnPropertyDescriptor(P, 'srcdoc'), setAttr = E.setAttribute;
+  Object.defineProperty(P, 'srcdoc', { ...srcdoc, set(v) { log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v) }); srcdoc.set.call(this, v); } });
+  E.setAttribute = function (name, v) {
+    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'sandbox') log.push({ sandbox: String(v) });
+    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'srcdoc') log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v) });
+    return setAttr.call(this, name, v);
+  };
+  // Any other way (the sandbox property, an iframe in parsed HTML): every value it had, from a MutationObserver.
+  const seen = f => log.push({ sandbox: f.getAttribute('sandbox'), came: true });
+  new MutationObserver(rs => { for (const r of rs) {
+    if (r.type === 'attributes') log.push({ sandbox: r.oldValue, was: true });
+    else for (const n of r.addedNodes) if (n.nodeType === 1) { if (n.tagName === 'IFRAME') seen(n); n.querySelectorAll('iframe').forEach(seen); }
+  } }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['sandbox'], attributeOldValue: true });
+}
+
+let app, ui, page;
+before(async () => {
+  app = await stack(); ui = await open(app); page = ui.page; await ui.use('anthropic', 'claude-haiku-5-5');
+  await ui.ctx.addInitScript(recordFrames); await ui.reload();
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+const FENCE = '```';
+const RUN = 'Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.';
+let n = 0;
+// Puts a chat with a question and this reply in the page as if it had been stored, and opens it.
+const put = text => ui.sl(([id, text]) => {
+  const sl = window.__sl, at = Date.now();
+  sl.chats.push({ id, title: 'Preview ' + id, titled: true, createdAt: at, updatedAt: at,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Draw it.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+  sl.saveChats(); sl.openChat(id);
+}, ['ps' + (++n) + Date.now().toString(36), text]);
+// Waits until see() gives something true, and gives that; says what it waited for when it never comes.
+async function until(see, what, ms = 20000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(100); }
+}
+// The previews of the open chat, once there are count of them, each scrolled into sight once so that it loads.
+async function previews(count) {
+  await page.waitForFunction(c => document.querySelectorAll('#thread .vis-frame').length === c, count);
+  await page.evaluate(async () => { for (const f of document.querySelectorAll('#thread .vis-frame')) { f.scrollIntoView({ block: 'nearest' }); await new Promise(r => setTimeout(r, 100)); } });
+}
+const card = i => page.locator('#thread .vis').nth(i);
+// What fn gives for the page of the i-th preview, read from Sleutel's own page; fn gets null when Sleutel cannot read
+// it (a page that runs its scripts has an origin of its own) or it is not loaded yet.
+async function still(i, fn) {
+  const doc = await page.evaluateHandle(i => { const f = document.querySelectorAll('#thread .vis-frame')[i], d = f && f.contentDocument; return d && d.URL === 'about:srcdoc' ? d : null; }, i);
+  try { return await doc.evaluate(fn); } finally { await doc.dispose(); }
+}
+// The Playwright frame of the i-th preview, for a page that runs its scripts.
+const running = async i => (await page.locator('#thread .vis-frame').nth(i).elementHandle()).contentFrame();
+const sandboxOf = i => page.evaluate(i => document.querySelectorAll('#thread .vis-frame')[i].getAttribute('sandbox'), i);
+const helperIn = i => page.evaluate(i => /sleutelFrame/.test(document.querySelectorAll('#thread .vis-frame')[i].srcdoc), i);
+// The buttons above the i-th preview, with their tooltips.
+const bar = i => card(i).evaluate(c => [...c.querySelectorAll(':scope > .code-head > .code-tools > button')].map(b => b.innerText.trim() + (b.title ? ` (${b.title})` : '')));
+const runScripts = i => card(i).locator('button', { hasText: /^Run scripts$/ }).click();
+const heights = () => page.$$eval('#thread .vis-frame', fs => fs.map(f => Math.round(f.getBoundingClientRect().height)));
+const toastIs = text => page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 30000 });
+
+test('an html preview draws still: its script runs only after Run scripts', async () => {
+  await put('A page.\n\n' + FENCE + 'html run.html\n<div id="out">static</div><script>document.getElementById("out").textContent = "ran"</script>\n' + FENCE);
+  await previews(1);
+  assert.equal(await until(() => still(0, d => d && d.getElementById('out') && d.getElementById('out').textContent), 'the still page'), 'static');
+  await sleep(600);
+  assert.equal(await still(0, d => d.getElementById('out').textContent), 'static', 'the script of the page did not run');
+  assert.equal(await sandboxOf(0), 'allow-same-origin');
+  assert.equal(await helperIn(0), false, 'no script of Sleutel is put in a still page');
+  assert.equal((await bar(0))[0], `Run scripts (${RUN})`, 'Run scripts is first in the bar');
+
+  await runScripts(0);
+  assert.equal(await sandboxOf(0), 'allow-scripts');
+  const frame = await running(0);
+  assert.equal(await until(() => frame.evaluate(() => document.getElementById('out') && document.getElementById('out').textContent === 'ran').catch(() => false), 'the script to run'), true);
+  assert.equal(await still(0, d => !!d), false, 'Sleutel cannot reach into a page that runs');
+  assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'once the page runs, the button is gone');
+  assert.equal(await helperIn(0), true, 'a page that runs is measured by the script of Sleutel');
+});
+
+test('an svg with a script draws without running it', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60" onload="document.getElementById(\'t\').textContent += \' and its onload\'">'
+    + '<text id="t" x="10" y="30">static</text><script>document.getElementById("t").textContent = "ran"</script></svg>';
+  await put('A drawing.\n\n' + FENCE + 'svg\n' + svg + '\n' + FENCE);
+  await previews(1);
+  assert.equal(await until(() => still(0, d => d && d.getElementById('t') && d.getElementById('t').textContent), 'the still drawing'), 'static');
+  await sleep(600);
+  assert.deepEqual(await still(0, d => [d.getElementById('t').textContent, d.querySelectorAll('script').length]), ['static', 1], 'nothing ran, and the one script is the drawing\'s own');
+  assert.equal(await sandboxOf(0), 'allow-same-origin');
+  assert.equal((await bar(0))[0], `Run scripts (${RUN})`);
+
+  // From the keyboard: the button is gone once pressed, and the focus goes on to the next one.
+  await card(0).locator('button', { hasText: /^Run scripts$/ }).focus(); await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.code-tools') && document.activeElement.innerText.trim()), 'Code');
+  const frame = await running(0);
+  assert.equal(await until(() => frame.evaluate(() => document.getElementById('t').textContent).catch(() => ''), 'the drawing to run'), 'ran and its onload');
+  assert.equal(await sandboxOf(0), 'allow-scripts');
+});
+
+test('no frame on the page has both allow-scripts and allow-same-origin', async () => {
+  const from = await page.evaluate(() => window.__frames.length);
+  await put('Three pictures.\n\n' + FENCE + 'html page.html\n<div id="out">static</div><script>document.getElementById("out").textContent = "ran"</script>\n' + FENCE + '\n\nNext.\n\n'
+    + FENCE + 'svg\n<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><text x="10" y="40">An svg</text></svg>\n' + FENCE + '\n\nNext.\n\n'
+    + FENCE + 'mermaid\ngraph TD; Start-->Done\n' + FENCE);
+  await previews(3);
+  await until(() => still(0, d => d && !!d.getElementById('out')), 'the html page');
+  await until(() => still(1, d => d && !!d.querySelector('svg text')), 'the svg');
+  const diagram = await running(2);
+  await until(() => diagram.evaluate(() => !!document.querySelector('pre.mermaid svg')).catch(() => false), 'the diagram');
+  assert.deepEqual(await Promise.all([0, 1, 2].map(sandboxOf)), ['allow-same-origin', 'allow-same-origin', 'allow-scripts'], 'Mermaid draws with its code; the others are still');
+  // During Run scripts and after it, and when the chat is drawn again.
+  await runScripts(0); await runScripts(1);
+  const html = await running(0);
+  await until(() => html.evaluate(() => document.getElementById('out').textContent === 'ran').catch(() => false), 'the page to run');
+  await ui.sl(() => window.__sl.renderAll()); await previews(3); await sleep(800);
+  const log = await page.evaluate(f => window.__frames.slice(f), from);
+  const now = await page.evaluate(() => [...document.querySelectorAll('iframe')].map(f => f.getAttribute('sandbox')));
+  const values = [...log.map(x => x.sandbox), ...now];
+  const both = v => /(^|\s)allow-scripts(\s|$)/i.test(v || '') && /(^|\s)allow-same-origin(\s|$)/i.test(v || '');
+  assert.deepEqual(values.filter(both), [], 'no frame had both');
+  assert.ok(values.includes('allow-same-origin') && values.includes('allow-scripts'), 'the record saw a still frame and one that runs: ' + JSON.stringify(values));
+  // Each page is given to a frame that already has the sandbox for it: a still page without Sleutel's script, a page
+  // with it (that one runs) under allow-scripts alone.
+  const pages = log.filter(x => x.page);
+  assert.ok(pages.length >= 5, `the three pages and the two that run: ${pages.length}`);
+  for (const p of pages) assert.equal(p.sandbox, p.helper ? 'allow-scripts' : 'allow-same-origin', JSON.stringify(p));
+});
+
+test('a still preview has the height of its page and a wide page is fitted to the width', async () => {
+  await put('A card and a slide.\n\n' + FENCE + 'html card.html\n<div style="height:240px;background:#9bd">A card of 240 px</div>\n' + FENCE + '\n\nAnd a slide.\n\n'
+    + FENCE + 'html deck.html\n<!doctype html><html><head><style>body{margin:0}.slide{display:block;width:1280px;height:720px;overflow:hidden;background:#246;color:#fff}</style></head>'
+    + '<body><section class="slide"><h1>One</h1></section></body></html>\n' + FENCE);
+  await previews(2);
+  // What the slide's page looks like now: its zoom, its width and the frame's, and whether anything is cut off at the side.
+  const slide = () => still(1, d => d && d.body && { zoom: parseFloat(d.body.style.zoom) || 1, inner: d.defaultView.innerWidth, wide: d.documentElement.scrollWidth,
+    drawn: d.querySelector('section.slide').getBoundingClientRect().height });
+  await until(async () => { const s = await slide(); return s && s.zoom < 1; }, 'the slide to be fitted');
+  await sleep(2000);                                   // the page is fitted again after 0.4 and 1.5 s
+  assert.deepEqual([await sandboxOf(0), await sandboxOf(1)], ['allow-same-origin', 'allow-same-origin']);
+  const fitted = async () => {
+    const s = await slide(), h = await heights();
+    assert.ok(Math.abs(s.zoom - (s.inner - 2) / 1280) < 0.005, `zoomed to the width of the frame: ${JSON.stringify(s)}`);
+    assert.ok(s.wide <= s.inner, `nothing is cut off at the side: ${JSON.stringify(s)}`);
+    assert.ok(Math.abs(s.drawn - 720 * s.zoom) <= 1, `the slide is drawn at that zoom: ${JSON.stringify(s)}`);
+    assert.ok(Math.abs(h[1] - (Math.ceil(720 * s.zoom) + 2)) <= 2, `the frame is as high as the slide: ${h[1]} px for ${JSON.stringify(s)}`);
+    return s;
+  };
+  const first = await fitted(), h = await heights();
+  assert.ok(Math.abs(h[0] - (240 + 16 + 2)) <= 2, `the card of 240 px and the margins of its page: ${h[0]} px`);
+  assert.ok((await bar(1)).includes('PowerPoint (1)'), 'the slide is counted: ' + (await bar(1)).join(', '));
+  assert.ok(!(await bar(0)).some(b => b.startsWith('PowerPoint')), 'a page without slides has no PowerPoint');
+  // A narrower window, then Full screen: the page is fitted again each time.
+  const size = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: 900, height: size.height });
+    await until(async () => { const s = await slide(); return s && s.inner < first.inner - 50 && Math.abs(s.zoom - (s.inner - 2) / 1280) < 0.005; }, 'the slide to be fitted to the narrower window');
+    await sleep(300); await fitted();
+  } finally { await page.setViewportSize(size); }
+  await until(async () => { const s = await slide(); return s && Math.abs(s.inner - first.inner) <= 1 && Math.abs(s.zoom - first.zoom) < 0.005; }, 'the slide to be fitted to the window again');
+  await card(1).locator('button', { hasText: /^Full screen$/ }).click();
+  await until(async () => { const s = await slide(); return s && s.inner > first.inner + 50 && Math.abs(s.zoom - Math.min(1, (s.inner - 2) / 1280)) < 0.005; }, 'the slide to be fitted to the full screen');
+  await card(1).locator('button', { hasText: /^Close$/ }).click();
+  await until(async () => { const s = await slide(); return s && Math.abs(s.zoom - first.zoom) < 0.005; }, 'the slide to be fitted to its card again');
+});
+
+test('PNG of a still preview switches it to scripts and downloads a picture', async () => {
+  await put('A card.\n\n' + FENCE + 'html card.html\n<div style="padding:12px;font:14px sans-serif;background:#fff">A card</div>\n' + FENCE);
+  await previews(1);
+  await until(() => still(0, d => d && /A card/.test(d.body.textContent)), 'the card');
+  assert.equal(await sandboxOf(0), 'allow-same-origin');
+  const png = card(0).locator('button', { hasText: /^PNG$/ }), download = page.waitForEvent('download', { timeout: 60000 });
+  await png.click();
+  // While the picture is made, the button that was clicked says so: the bar is not drawn anew under it.
+  assert.equal(await card(0).locator('button', { hasText: /^Making PNG…$/ }).count(), 1);
+  const file = await download;
+  assert.equal(file.suggestedFilename(), 'card.png');
+  assert.deepEqual([...fs.readFileSync(await file.path()).subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'a PNG file');
+  await toastIs('card.png downloaded');
+  assert.equal(await sandboxOf(0), 'allow-scripts');
+  assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'the page runs now');
+});
+
+test('PowerPoint of a still slide deck switches it to scripts and downloads the slides', async () => {
+  await put('Slides.\n\n' + FENCE + 'html deck.html\n<!doctype html><html><head><style>body{margin:0}.slide{display:block;width:1280px;height:720px;overflow:hidden;background:#fff;margin:0 0 12px}</style></head>'
+    + '<body><section class="slide"><h1>One</h1></section><section class="slide"><h1>Two</h1></section></body></html>\n' + FENCE);
+  await previews(1);
+  const pp = card(0).locator('button', { hasText: /^PowerPoint \(2\)$/ });
+  await pp.waitFor({ timeout: 20000 });
+  assert.equal(await sandboxOf(0), 'allow-same-origin');
+  const download = page.waitForEvent('download', { timeout: 90000 });
+  await pp.click();
+  assert.equal((await download).suggestedFilename(), 'deck.pptx');
+  await toastIs('deck.pptx downloaded');
+  assert.equal(await sandboxOf(0), 'allow-scripts');
+});
+
+test('the page logged no errors', () => {
+  // A still page that has a script: the browser says it did not run it.
+  assert.deepEqual(ui.errors.filter(e => !/^Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set\.$/.test(e)), []);
+});
