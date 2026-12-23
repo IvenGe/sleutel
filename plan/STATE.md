@@ -1043,3 +1043,14 @@ Thu Dec  3 16:34:14 UTC 2026
   core/stored.js, ids checked); move existing large base64 attachments out of localStorage (queue at page load, also
   swaps/removes an upload finished before a reload = the keeps4 nit option a); Settings shows what the server keeps
   (GET /api/files usage + "Remove files no chat uses"). Design: notes plan/server-files-design.md "step3".
+- 2026-12-23 ~17:00 UTC (user request, not the batch): PHONE SEND BUTTON. Owner's screenshot (~400 px phone): the
+  send button wrapped onto its own row at the left. Fix on pkg-send-place: abfb3b6 (.composer-tools non-wrapping row
+  inside .composer-row, #modelBtn shrinks with an ellipsis) + 55f42f4 (touch: #send and #modelBtn 40 px, modelBtn side
+  padding 6; empty spacer gives its gap back; no 60% cap; below 340 px the effort word is hidden). Test-first in
+  test/ui/menus.test.js (widths 280..1280). Review wf_0e425259-906 (keeps-working + visual): nothing broken; its 3
+  points folded into 55f42f4. VM had restarted (uptime 18 min): dockerd + runner restarted. solid = 55f42f4; full
+  check running -> $S/check-logs/full-send-place.txt. Screenshot sent: $S/shots/send-knop-voor-na-390.png.
+- 2026-12-23 ~17:15 UTC: owner said "Continue": 2a STEP 3 launched: wf_dc94186c-701 (task wbg3azo6z), worktree
+  $S/pkg/server-files-3, branch pkg-server-files-3 off 55f42f4, report $S/ux/build/server-files-3. Part A deletes,
+  part B move queue + resume data on the block (closes the keeps4 nit) + Settings › Storage "On the server"; lenses
+  privacy-safety + keeps-working; repair; recheck.
