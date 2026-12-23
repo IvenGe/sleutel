@@ -67,9 +67,10 @@ async function previews(count) {
 }
 const card = i => page.locator('#thread .vis').nth(i);
 // What fn gives for the page of the i-th preview, read from Sleutel's own page; fn gets null when Sleutel cannot read
-// it (a page that runs its scripts has an origin of its own) or it is not loaded yet.
+// it (a page that runs its scripts has an origin of its own) or it is not loaded yet. The address is read from the
+// frame's location: a page can have an element named URL, which document.URL then gives.
 async function still(i, fn) {
-  const doc = await page.evaluateHandle(i => { const f = document.querySelectorAll('#thread .vis-frame')[i], d = f && f.contentDocument; return d && d.URL === 'about:srcdoc' ? d : null; }, i);
+  const doc = await page.evaluateHandle(i => { const f = document.querySelectorAll('#thread .vis-frame')[i], d = f && f.contentDocument; return d && f.contentWindow.location.href === 'about:srcdoc' ? d : null; }, i);
   try { return await doc.evaluate(fn); } finally { await doc.dispose(); }
 }
 // The Playwright frame of the i-th preview, for a page that runs its scripts.
@@ -194,7 +195,7 @@ test('a still preview has the height of its page and a wide page is fitted to th
   };
   const first = await fitted(), h = await heights();
   assert.ok(Math.abs(h[0] - (240 + 16 + 2)) <= 2, `the card of 240 px and the margins of its page: ${h[0]} px`);
-  assert.ok((await bar(1)).includes('PowerPoint (1)'), 'the slide is counted: ' + (await bar(1)).join(', '));
+  assert.ok((await bar(1)).some(b => b.startsWith('PowerPoint (1) (')), 'the slide is counted: ' + (await bar(1)).join(', '));
   assert.ok(!(await bar(0)).some(b => b.startsWith('PowerPoint')), 'a page without slides has no PowerPoint');
   // A narrower window, then Full screen: the page is fitted again each time.
   const size = page.viewportSize();
@@ -287,6 +288,79 @@ test('two chats with the same page keep their own choice', async () => {
   await openChat(b); await previews(1); await stillNow(0, 'back in the second chat');
 });
 
+// A Mermaid diagram runs at once, as Mermaid draws with code. Mermaid 10.9.1 measures a label of a sequence diagram
+// that holds $$ by putting it into the page as HTML without cleaning it: the policy of a diagram's page lets only
+// Sleutel's own two scripts and the two library files run, so such a label runs nothing. A diagram with a formula still
+// draws and still gives its picture.
+test('a Mermaid label with HTML in it runs no code of the reply, and a diagram with a formula still draws and downloads', async () => {
+  await page.evaluate(() => { window.__ran = []; addEventListener('message', e => { if (e.data && e.data.ran) window.__ran.push(e.data.ran); }); });
+  const H = what => '<img src=x onerror="parent.postMessage({ran:`' + what + '`},`*`)">';
+  await put('A diagram.\n\n' + FENCE + 'mermaid\nsequenceDiagram\n    participant A as Alice' + H('actor') + '$$x$$\n    A->>Bob: Hi' + H('message') + '$$y$$\n    Note right of Bob: N' + H('note') + '$$z$$\n' + FENCE);
+  await previews(1);
+  const frame = await running(0);
+  await until(() => frame.evaluate(() => !!document.querySelector('pre.mermaid svg')).catch(() => false), 'the diagram');
+  assert.equal(await sandboxOf(0), 'allow-scripts');
+  await sleep(1500);
+  assert.deepEqual(await page.evaluate(() => window.__ran), [], 'no label ran code');
+  await put('A formula.\n\n' + FENCE + 'mermaid\nsequenceDiagram\n    Alice->>Bob: Hi $$x^2$$\n    Bob-->>Alice: Yes\n' + FENCE);
+  await previews(1);
+  const formula = await running(0);
+  await until(() => formula.evaluate(() => !!document.querySelector('pre.mermaid svg')).catch(() => false), 'the diagram with a formula');
+  const download = page.waitForEvent('download', { timeout: 60000 });
+  await card(0).locator('button', { hasText: /^PNG$/ }).click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), 'diagram.png');
+  assert.deepEqual([...fs.readFileSync(await file.path()).subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'a PNG file');
+  await toastIs('diagram.png downloaded');
+});
+
+// A still page is read from Sleutel's own page. Its elements' names can stand in for what a document has (<img
+// name="querySelectorAll">, two <img name="body">, <img name="URL">): Sleutel reads the document as it is, so such a page
+// is measured and counted as any other, with no error in Sleutel's page.
+test('a still page with elements named as parts of a document is measured as any other', async () => {
+  const e0 = ui.errors.length;
+  await put('Three pages.\n\n' + FENCE + 'html deck.html\n<img name="querySelectorAll"><style>body{margin:0}.slide{display:block;width:1280px;height:720px;overflow:hidden;background:#246;color:#fff}</style><section class="slide">One</section>\n' + FENCE
+    + '\n\nNext.\n\n' + FENCE + 'html wide.html\n<img name="URL"><div style="height:200px;width:3000px;background:#9bd">wide</div>\n' + FENCE
+    + '\n\nNext.\n\n' + FENCE + 'html bodies.html\n<img name="body"><img name="body"><div style="height:200px;background:#fd9">two bodies</div>\n' + FENCE);
+  await previews(3);
+  await until(async () => (await bar(0)).some(b => b.startsWith('PowerPoint (1)')), 'the slide to be counted while still');
+  await until(() => still(1, d => d && d.body && parseFloat(d.body.style.zoom) < 1 && d.documentElement.scrollWidth <= d.defaultView.innerWidth), 'the wide page to be fitted while still');
+  await until(async () => (await heights())[2] < 300, 'the page with two bodies to be measured');
+  await sleep(1600);
+  assert.deepEqual(await Promise.all([0, 1, 2].map(sandboxOf)), ['allow-same-origin', 'allow-same-origin', 'allow-same-origin']);
+  await ui.sl(() => window.__sl.renderAll()); await previews(3); await sleep(1600);
+  assert.deepEqual(ui.errors.slice(e0).filter(e => /PAGE ERROR/.test(e)), [], 'no error in Sleutel\'s page, also after a redraw');
+  // Counted while still, the slide is also made into PowerPoint by the page that runs.
+  const download = page.waitForEvent('download', { timeout: 90000 });
+  await card(0).locator('button', { hasText: /^PowerPoint \(1\)$/ }).click();
+  assert.equal((await download).suggestedFilename(), 'deck.pptx');
+  await toastIs('deck.pptx downloaded');
+});
+
+// The helper of a page that runs follows its body as it grows (a ResizeObserver): a still page is followed from
+// Sleutel's page the same way, also when its width stays the same.
+test('a still page that grows later is fitted again', async () => {
+  await put('A page that grows.\n\n' + FENCE + 'html grow.html\n<style>@keyframes grow{from{height:60px}to{height:700px}}#g{height:60px;background:#9bd;animation:grow .4s 2.5s forwards}</style><div id="g">grows</div>\n' + FENCE);
+  await previews(1);
+  await until(async () => (await heights())[0] < 120, 'the page before it grows');
+  await until(async () => (await heights())[0] > 700, 'the frame to follow the page', 10000);
+  assert.equal(await sandboxOf(0), 'allow-same-origin');
+});
+
+// PNG, PowerPoint, PDF and Slides as PNG let a still page run first: the buttons say so, as Run scripts does.
+test('the picture buttons of a still page say that the page runs its code first', async () => {
+  await put('Slides.\n\n' + FENCE + 'html tips.html\n<!doctype html><html><head><style>body{margin:0}.slide{display:block;width:1280px;height:720px;overflow:hidden;background:#fff}</style></head>'
+    + '<body><section class="slide"><h1>One</h1></section></body></html>\n' + FENCE);
+  await previews(1);
+  await until(async () => (await bar(0)).some(b => b.startsWith('PowerPoint (1)')), 'the slide to be counted');
+  const FIRST = ' The page runs its code first.';
+  assert.deepEqual((await bar(0)).slice(4), [`PNG (Download as a picture.${FIRST})`, `PowerPoint (1) (Download the slides as PowerPoint.${FIRST})`,
+    `PDF (Download the slides as PDF.${FIRST})`, `Slides as PNG (Download each slide as a picture.${FIRST})`]);
+  await runScripts(0);
+  await until(async () => (await bar(0)).some(b => b.startsWith('PowerPoint (1)')), 'the slide to be counted by the page that runs');
+  assert.deepEqual((await bar(0)).slice(3), ['PNG (Download as a picture)', 'PowerPoint (1) (Download the slides as PowerPoint)', 'PDF (Download the slides as PDF)', 'Slides as PNG (Download each slide as a picture)']);
+});
+
 const NOTE = 'Previews show the page still. Run scripts lets its code run in a closed box: it cannot see your chats or keys, but it may still reach the internet. Images are made by OpenAI with your own key.';
 test('the Create menu says what Run scripts allows', async () => {
   await page.click('#attach'); await page.waitForSelector('.menu');
@@ -302,6 +376,10 @@ test('the Create menu says what Run scripts allows', async () => {
 });
 
 test('the page logged no errors', () => {
-  // A still page that has a script: the browser says it did not run it.
-  assert.deepEqual(ui.errors.filter(e => !/^Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set\.$/.test(e)), []);
+  // A still page that has a script: the browser says it did not run it. The labels of the Mermaid test above: their
+  // picture is refused and their onerror= too.
+  const said = [/^Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set\.$/,
+    /^Loading the image 'http:\/\/127\.0\.0\.1:\d+\/x' violates the following Content Security Policy directive: "img-src data: blob:"\. The action has been blocked\.$/,
+    /^Executing inline event handler violates the following Content Security Policy directive 'script-src 'nonce-[0-9a-f]{32}' https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/mermaid\/10\.9\.1\/mermaid\.min\.js https:\/\/cdn\.jsdelivr\.net\/npm\/html-to-image@1\.11\.11\/dist\/html-to-image\.js'\./];
+  assert.deepEqual(ui.errors.filter(e => !said.some(r => r.test(e))), []);
 });

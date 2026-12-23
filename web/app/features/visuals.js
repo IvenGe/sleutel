@@ -51,50 +51,64 @@ const blobOf = u => { const [h, d] = u.split(','), b = atob(d), a = new Uint8Arr
 // that does follow its frame (a body of 100vh with a margin) grows by about as much as the frame did (the frame grows in
 // steps, and a step can end on part of a pixel): such a height is the same as the last one, as is one that did not
 // change, and is not reported again. last is what was measured before ({ h: -1 } at first) and is updated here.
+// The document and its elements are read through the prototypes of the DOM: an element's name or a control in a form
+// can stand in for what a document or a form has (<img name="body">, <img name="querySelectorAll">), and the page
+// would then be measured wrong, or not at all.
 // Gives { h, slides, nh: the height before the zoom, z: the zoom, same }, or null for a page without a body.
 function fitDoc(doc, win, last) {
-  var b = doc.body, root = doc.documentElement;
-  if (!b) return null;
+  var D = Document.prototype, E = Element.prototype, get = function (o, P, k) { return Object.getOwnPropertyDescriptor(P, k).get.call(o); };
+  var b = get(doc, D, 'body'), root = get(doc, D, 'documentElement');
+  if (!b || !root) return null;
   b.style.zoom = '';
-  var nat = Math.max(root.scrollWidth, b.scrollWidth), nh = root.getBoundingClientRect().height;
-  for (var c = b.firstElementChild; c; c = c.nextElementSibling) nh = Math.max(nh, c.getBoundingClientRect().bottom + win.scrollY);
+  var nat = Math.max(root.scrollWidth, b.scrollWidth), nh = E.getBoundingClientRect.call(root).height;
+  for (var c = get(b, E, 'firstElementChild'); c; c = get(c, E, 'nextElementSibling')) nh = Math.max(nh, E.getBoundingClientRect.call(c).bottom + win.scrollY);
   nh = Math.ceil(nh);
   var z = Math.min(1, (win.innerWidth - 2) / nat);
   if (z < 0.999) b.style.zoom = z; else z = 1;
-  var h = z < 1 ? Math.ceil(nh * z) : nh, i = win.innerHeight, s = doc.querySelectorAll('section.slide').length;
+  var h = z < 1 ? Math.ceil(nh * z) : nh, i = win.innerHeight, s = D.querySelectorAll.call(doc, 'section.slide').length;
   var same = last.h >= 0 && s === last.s && (i === last.i ? h === last.h : Math.abs(h - last.h - (i - last.i)) <= 2);
   last.h = h; last.i = i; last.s = s;
   return { h: h, slides: s, nh: nh, z: z, same: same };
 }
 // Runs inside a preview that runs its scripts: reports its height and number of slides (fitDoc), and turns the page or
-// each slide into PNG on request.
-function visHelper(id) {
-  return `<script>(function(){var ID=${JSON.stringify(id)},fitDoc=(${fitDoc.toString()}),last={h:-1,i:0,s:0},busy=0;
-function fit(){if(!document.body)return;busy=1;var r=fitDoc(document,window,last);busy=0;if(r&&!r.same)parent.postMessage({sleutelFrame:ID,h:r.h,slides:r.slides},'*')}
+// each slide into PNG on request. Like fitDoc it reads the body and the slides through the prototypes, so that an
+// element's name cannot stand in for them; what goes wrong is said, rather than leaving a button that waits. nonce: the
+// one of the page's policy, for a page that runs only Sleutel's own scripts (visDoc).
+function visHelper(id, nonce = '') {
+  return `<script${nonce ? ` nonce="${nonce}"` : ''}>(function(){var ID=${JSON.stringify(id)},fitDoc=(${fitDoc.toString()}),last={h:-1,i:0,s:0},busy=0,D=Document.prototype;
+function BODY(){return Object.getOwnPropertyDescriptor(D,'body').get.call(document)}function ROOT(){return Object.getOwnPropertyDescriptor(D,'documentElement').get.call(document)}
+function fail(err){parent.postMessage({sleutelFrame:ID,error:String(err&&err.message||err)},'*')}
+function fit(){if(!BODY())return;busy=1;var r=null;try{r=fitDoc(document,window,last)}catch(e){}busy=0;if(r&&!r.same)parent.postMessage({sleutelFrame:ID,h:r.h,slides:r.slides},'*')}
 addEventListener('load',function(){fit();setTimeout(fit,400);setTimeout(fit,1500)});addEventListener('resize',fit);
-var raf=0;try{new ResizeObserver(function(){if(!busy&&!raf)raf=requestAnimationFrame(function(){raf=0;fit()})}).observe(document.body||document.documentElement)}catch(e){}
+var raf=0;try{new ResizeObserver(function(){if(!busy&&!raf)raf=requestAnimationFrame(function(){raf=0;fit()})}).observe(BODY()||ROOT())}catch(e){}
 function clear(c){return !c||c==='transparent'||/rgba\\(\\s*0,\\s*0,\\s*0,\\s*0\\s*\\)/.test(c)}
-function bg(el){var c=getComputedStyle(el).backgroundColor;if(clear(c))c=getComputedStyle(document.body).backgroundColor;if(clear(c))c=getComputedStyle(document.documentElement).backgroundColor;return clear(c)?'#ffffff':c}
-function shoot(d){var m=fitDoc(document,window,{h:-1,i:0,s:0});document.body.style.zoom='';var done0=function(){if(m.z<1)document.body.style.zoom=m.z};var els=d.slides?[].slice.call(document.querySelectorAll('section.slide')):[document.body];var out=[],i=0;
+function bg(el){var c=getComputedStyle(el).backgroundColor;if(clear(c))c=getComputedStyle(BODY()).backgroundColor;if(clear(c))c=getComputedStyle(ROOT()).backgroundColor;return clear(c)?'#ffffff':c}
+function shoot(d){try{var b=BODY(),m=fitDoc(document,window,{h:-1,i:0,s:0});b.style.zoom='';var done0=function(){if(m.z<1)b.style.zoom=m.z};var els=d.slides?[].slice.call(D.querySelectorAll.call(document,'section.slide')):[b];var out=[],i=0}catch(err){return fail(err)}
 (function next(){if(i>=els.length){done0();parent.postMessage({sleutelFrame:ID,png:out},'*');return}var el=els[i++];
-var w=d.slides?el.offsetWidth:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth),h=d.slides?el.offsetHeight:m.nh;
+try{var w=d.slides?el.offsetWidth:Math.max(ROOT().scrollWidth,b.scrollWidth),h=d.slides?el.offsetHeight:m.nh;
 htmlToImage.toPng(el,{pixelRatio:d.scale||2,backgroundColor:bg(el),skipFonts:true,width:w,height:h,style:d.slides?{margin:'0'}:{margin:'0'}})
-.then(function(u){out.push(u);next()},function(err){done0();parent.postMessage({sleutelFrame:ID,error:String(err&&err.message||err)},'*')})})()}
+.then(function(u){out.push(u);next()},function(err){done0();fail(err)})}catch(err){done0();fail(err)}})()}
 addEventListener('message',function(e){var d=e.data;if(d&&d.refit===ID)return fit();if(!d||d.capture!==ID)return;if(window.htmlToImage)return shoot(d);
 var s=document.createElement('script');s.integrity='${HASHES[HTML_TO_IMAGE]}';s.crossOrigin='anonymous';s.src='${HTML_TO_IMAGE}';s.onload=function(){shoot(d)};
-s.onerror=function(){parent.postMessage({sleutelFrame:ID,error:'the picture tool could not be loaded'},'*')};document.head.appendChild(s)})})();<\/script>`;
+s.onerror=function(){fail('the picture tool could not be loaded')};(ROOT()||document).appendChild(s)})})();<\/script>`;
 }
 // The page shown in the preview. Our security policy comes first, before anything of the page, so the page can't load
 // anything from other sites (except the allowed script and font hosts) or send data anywhere, nor look up the names of
 // the sites it links to; and the doctype before it puts the page in standards mode, whatever it starts with. With run,
 // or for a Mermaid diagram, the page gets the helper that measures it and makes its pictures; a still page gets no
 // script of ours (none of its own would run either).
+// A Mermaid diagram runs at once, without a click: Mermaid draws with code. So a fault in how Mermaid cleans the text of
+// a diagram must not run code of the reply (Mermaid 10.9.1 puts a sequence-diagram label that holds $$ into the page as
+// HTML, uncleaned, to measure it). Its page runs only Sleutel's own two scripts, by a nonce made for this page, and the
+// two library files: no other inline script and no handler on an element (onerror=, onload=).
 function visDoc(kind, raw, id, run) {
-  const meta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${VIS_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="x-dns-prefetch-control" content="off">`;
-  const helper = run || kind === 'mermaid' ? visHelper(id) : '', dark = document.documentElement.dataset.theme === 'dark';
+  const nonce = kind === 'mermaid' ? [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('') : '';
+  const policy = nonce ? VIS_CSP.replace(/script-src [^;]*/, `script-src 'nonce-${nonce}' ${MERMAID} ${HTML_TO_IMAGE}`) : VIS_CSP;
+  const meta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="x-dns-prefetch-control" content="off">`;
+  const helper = run || kind === 'mermaid' ? visHelper(id, nonce) : '', dark = document.documentElement.dataset.theme === 'dark';
   if (kind === 'svg') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:transparent}body{display:flex;justify-content:center;padding:8px}svg{max-width:100%;height:auto}</style></head><body>${raw}${helper}</body></html>`;
   if (kind === 'mermaid') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:${dark ? '#1b1a18' : '#ffffff'}}body{padding:18px;display:flex;justify-content:center;font-family:system-ui,sans-serif;color:${dark ? '#ece8df' : '#222'}}</style></head><body><pre class="mermaid">${esc(raw)}</pre>`
-    + `<script src="${MERMAID}" integrity="${HASHES[MERMAID]}" crossorigin="anonymous"><\/script><script>try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
+    + `<script src="${MERMAID}" integrity="${HASHES[MERMAID]}" crossorigin="anonymous"><\/script><script nonce="${nonce}">try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
   const doc = '<!doctype html>' + meta + raw, at = doc.toLowerCase().lastIndexOf('</body>');
   return at >= 0 ? doc.slice(0, at) + helper + doc.slice(at) : doc + helper;
 }
@@ -111,14 +125,19 @@ function setSandbox(frame, mode, page) {
   frame.setAttribute('sandbox', value);
   frame.srcdoc = page;
 }
-// A still page cannot see its frame get wider or narrower, as the helper of a page that runs does: Sleutel fits it
-// again when the width of its frame changes (a window, a panel, Full screen). The frame of a card that is taken off the
-// page is let go.
-const stillFits = new WeakMap();
-const stillWidth = new ResizeObserver(es => { for (const e of es) {
-  if (!e.target.isConnected) { stillWidth.unobserve(e.target); continue; }
-  const fit = stillFits.get(e.target); if (fit) requestAnimationFrame(fit);       // after this round of the observer: a fit changes the frame's height
+// A still page cannot see its frame get wider or narrower, nor its body grow, as the helper of a page that runs does:
+// Sleutel fits it again when the width of its frame changes (a window, a panel, Full screen) and when its body grows or
+// shrinks later (an animation, a part that opens). The body is read through the prototype, so that an element's name
+// cannot stand in for it. A frame that is taken off the page is let go, with its body.
+// stillFits: what is followed (a frame, or the body of its still page) -> { frame, fit, unwatch }.
+const stillFits = new WeakMap(), BODY = Object.getOwnPropertyDescriptor(Document.prototype, 'body').get;
+const stillSizes = new ResizeObserver(es => { for (const e of es) {
+  const s = stillFits.get(e.target);
+  if (!s || !s.frame.isConnected) { if (s) s.unwatch(); else stillSizes.unobserve(e.target); continue; }
+  requestAnimationFrame(s.fit);       // after this round of the observer: a fit changes the frame's height
 } });
+// The picture buttons of a still page let it run first (capture in visualCard): their tips say so.
+const RUNS_FIRST = 'The page runs its code first.';
 const RUN_SCRIPTS = 'Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.';
 // The pages the person let run, each by the chat and the block it is in (runKey): the thread is drawn anew for every
 // change (a message, a chat switch, a copy of the chat from a pull), and each time its cards are new, so without this
@@ -150,8 +169,8 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
   const frame = el('iframe', 'vis-frame'); frame.setAttribute('referrerpolicy', 'no-referrer'); frame.setAttribute('loading', 'lazy');
   frame.title = file; frame.style.height = kind === 'mermaid' || kind === 'svg' ? '260px' : '420px';
   // A page of HTML or an SVG starts still, and runs its code only after Run scripts, or at once when the person let this
-  // page of this chat run before in the session. Mermaid draws its diagram with code, so its frame always runs scripts
-  // (the diagram's text cannot add a script or a link of its own: securityLevel 'strict').
+  // page of this chat run before in the session. Mermaid draws its diagram with code, so its frame always runs scripts:
+  // only Sleutel's own and the library's (visDoc), and the diagram's text adds no link of its own (securityLevel 'strict').
   let mode = kind === 'mermaid' || (key && chosenRuns.has(key)) ? 'scripts' : 'still', slides = 0, pending = null, runBtn = null, reported = false, last = { h: -1 }, fitWidth = -1;
   const waiting = [];
   setSandbox(frame, mode, visDoc(kind, raw, id, mode === 'scripts'));
@@ -166,19 +185,27 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
   } };
   visFrames.set(id, rec);
   // A still page is measured from here, with the helper's rule (fitDoc): once it has loaded, again after 0.4 and 1.5 s
-  // (pictures and fonts that came later), when its frame gets wider or narrower, and on Full screen.
+  // (pictures and fonts that came later), when its frame gets wider or narrower, when its body grows or shrinks, and on
+  // Full screen.
+  let body = null;
+  const unwatch = () => { stillSizes.unobserve(frame); if (body) { stillSizes.unobserve(body); body = null; } };
   const fitStill = () => {
     const doc = mode === 'still' && frame.contentDocument;
-    if (!doc || doc.URL !== 'about:srcdoc') return;          // not loaded yet: the frame still holds its first, empty page
+    // Not loaded yet: the frame still holds its first, empty page. Its address is read from its location, which no
+    // element of the page can stand in for (document.URL can be one named URL).
+    if (!doc || frame.contentWindow.location.href !== 'about:srcdoc') return;
     fitWidth = frame.clientWidth;
-    const r = fitDoc(doc, frame.contentWindow, last);
+    let r = null;
+    try { r = fitDoc(doc, frame.contentWindow, last); } catch { return; }      // a page that cannot be measured keeps its height
     if (r && !r.same) rec.on({ h: r.h, slides: r.slides });
   };
-  stillFits.set(frame, () => { if (frame.clientWidth !== fitWidth) fitStill(); });
+  stillFits.set(frame, { frame, fit: () => { if (frame.clientWidth !== fitWidth) fitStill(); }, unwatch });
   frame.addEventListener('load', () => {
     if (mode !== 'still') return;
     last = { h: -1 }; fitStill(); setTimeout(fitStill, 400); setTimeout(fitStill, 1500);
-    stillWidth.observe(frame);
+    unwatch(); stillSizes.observe(frame);
+    try { body = BODY.call(frame.contentDocument); } catch { body = null; }
+    if (body) { stillFits.set(body, { frame, fit: fitStill, unwatch }); stillSizes.observe(body); }
   });
   const refit = () => { if (mode === 'still') fitStill(); else if (frame.contentWindow) frame.contentWindow.postMessage({ refit: id }, '*'); };
   // Lets the page run its code: its frame loads it again with allow-scripts alone and the helper, which measures it from
@@ -188,8 +215,9 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
   const toScripts = () => {
     if (mode !== 'still') return;
     if (key) chosenRuns.add(key);
-    mode = 'scripts'; reported = false; stillWidth.unobserve(frame);
+    mode = 'scripts'; reported = false; unwatch();
     setSandbox(frame, 'scripts', visDoc(kind, raw, id, true));
+    for (const [b, t] of tips) b.title = t;
     if (runBtn) { const had = document.activeElement === runBtn; runBtn.remove(); runBtn = null; if (had && tools.firstElementChild) tools.firstElementChild.focus(); }
   };
   // The helper's first report, once the page runs: a picture is asked for only when the helper is there to make it.
@@ -201,20 +229,24 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
     frame.contentWindow.postMessage({ capture: id, slides: asSlides }, '*');
     setTimeout(() => { if (pending) { pending = null; no(new Error('Making the picture took too long')); } }, 90000);
   }); };
+  // The picture buttons with their tips, which lose RUNS_FIRST once the page runs: the bar is not drawn anew then, as
+  // a button may be busy making a picture.
+  let tips = [];
+  const tip = (b, t) => { tips.push([b, t]); b.title = mode === 'still' ? `${t}. ${RUNS_FIRST}` : t; return b; };
   const btn = (label, icon, fn, title) => { const b = el('button', 'code-copy', icon + `<span>${label}</span>`); b.type = 'button'; if (title) b.title = title; b.addEventListener('click', fn); tools.appendChild(b); return b; };
   const busy = async (b, label, job) => { const was = b.innerHTML; b.disabled = true; b.innerHTML = `<span>${label}</span>`; try { await job(); } catch (e) { toast(e.message || 'That did not work'); } finally { b.disabled = false; b.innerHTML = was; } };
   function paint() {
-    tools.textContent = '';
+    tools.textContent = ''; tips = [];
     runBtn = mode === 'still' ? btn('Run scripts', I.play, toScripts, RUN_SCRIPTS) : null;
     btn('Code', I.codeIco, () => { codeWrap.hidden = !codeWrap.hidden; }, 'Show or hide the code');
     const fs = btn(card.classList.contains('is-max') ? 'Close' : 'Full screen', card.classList.contains('is-max') ? I.x : I.expand, () => { const on = card.classList.toggle('is-max'); document.body.style.overflow = on ? 'hidden' : ''; paint(); setTimeout(refit, 50); });
     const ext = { html: 'html', svg: 'svg', mermaid: 'mmd' }[kind];
     btn(ext.toUpperCase(), I.down, () => { saveFile(`${base}.${ext}`, raw + '\n', kind === 'svg' ? 'image/svg+xml' : kind === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'); toast(`${base}.${ext} downloaded`); });
-    const png = btn('PNG', I.down, () => busy(png, 'Making PNG…', async () => { const out = await capture(false); saveFile(`${base}.png`, blobOf(out[0])); toast(`${base}.png downloaded`); }), 'Download as a picture');
+    const png = tip(btn('PNG', I.down, () => busy(png, 'Making PNG…', async () => { const out = await capture(false); saveFile(`${base}.png`, blobOf(out[0])); toast(`${base}.png downloaded`); })), 'Download as a picture');
     if (slides > 0) {
-      const pp = btn(`PowerPoint (${slides})`, I.down, () => busy(pp, 'Making slides…', async () => { const out = await capture(true); await pngsToPptx(out, `${base}.pptx`); toast(`${base}.pptx downloaded`); }));
-      const pf = btn('PDF', I.down, () => busy(pf, 'Making PDF…', async () => { const out = await capture(true); await pngsToPdf(out, `${base}.pdf`); toast(`${base}.pdf downloaded`); }));
-      const zp = btn('Slides as PNG', I.down, () => busy(zp, 'Making pictures…', async () => { const out = await capture(true); if (!window.JSZip) throw new Error('Zip tool missing'); const z = new JSZip(); out.forEach((u, i) => z.file(`${base}-${String(i + 1).padStart(2, '0')}.png`, blobOf(u))); saveFile(`${base}-slides.zip`, await z.generateAsync({ type: 'blob' })); toast(`${out.length} slides downloaded`); }));
+      const pp = tip(btn(`PowerPoint (${slides})`, I.down, () => busy(pp, 'Making slides…', async () => { const out = await capture(true); await pngsToPptx(out, `${base}.pptx`); toast(`${base}.pptx downloaded`); })), 'Download the slides as PowerPoint');
+      const pf = tip(btn('PDF', I.down, () => busy(pf, 'Making PDF…', async () => { const out = await capture(true); await pngsToPdf(out, `${base}.pdf`); toast(`${base}.pdf downloaded`); })), 'Download the slides as PDF');
+      const zp = tip(btn('Slides as PNG', I.down, () => busy(zp, 'Making pictures…', async () => { const out = await capture(true); if (!window.JSZip) throw new Error('Zip tool missing'); const z = new JSZip(); out.forEach((u, i) => z.file(`${base}-${String(i + 1).padStart(2, '0')}.png`, blobOf(u))); saveFile(`${base}-slides.zip`, await z.generateAsync({ type: 'blob' })); toast(`${out.length} slides downloaded`); })), 'Download each slide as a picture');
     }
   }
   paint();

@@ -60,15 +60,22 @@ test('every CDN script address in web/app is in HASHES, and HASHES holds nothing
   for (const [url, hash] of Object.entries(H)) assert.match(hash, /^sha384-[A-Za-z0-9+/]{64}$/, url);
 });
 
-test('the mermaid tag of visDoc and the html-to-image script of visHelper carry the hash HASHES gives them', () => {
-  // The two functions of features/visuals.js, run in node:vm with what they use: the string constants at the top of
-  // the file, HASHES (which the file imports from files/libs.js), fitDoc (which the helper takes by its source), esc and
-  // the theme of the page.
-  const text = read('web/app/features/visuals.js'), H = hashes();
+// The two functions of features/visuals.js that make a preview's page, run in node:vm with what they use: the string
+// constants at the top of the file, HASHES (which the file imports from files/libs.js), fitDoc (which the helper takes
+// by its source), esc, crypto for a nonce and the theme of the page.
+function previewFns() {
+  const text = read('web/app/features/visuals.js');
   const fn = name => { const at = text.indexOf(`\nfunction ${name}(`); assert.ok(at >= 0, `visuals.js has ${name}`); return text.slice(at, text.indexOf('\n}\n', at) + 3); };
   const consts = [...text.matchAll(/^const (?:[A-Z_]+ = (?:'[^'\n]*'|"[^"\n]*")(?:, |;$))+/gm)].map(m => m[0]).join('\n');
-  const ctx = vm.createContext({ HASHES: H, esc: s => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), document: { documentElement: { dataset: { theme: 'dark' } } } });
+  const ctx = vm.createContext({ HASHES: hashes(), crypto: crypto.webcrypto, esc: s => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), document: { documentElement: { dataset: { theme: 'dark' } } } });
   vm.runInContext(consts + '\n' + fn('fitDoc') + fn('visHelper') + fn('visDoc'), ctx);
+  return ctx;
+}
+const policyOf = doc => /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(doc)[1];
+const scriptSrc = doc => /(?:^|; )script-src ([^;]*)/.exec(policyOf(doc))[1].split(' ');
+
+test('the mermaid tag of visDoc and the html-to-image script of visHelper carry the hash HASHES gives them', () => {
+  const ctx = previewFns(), H = hashes();
   const doc = ctx.visDoc('mermaid', 'graph TD; A-->B', 'v1');
   const tag = /<script src="(https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/mermaid\/[^"]+)"[^>]*>/.exec(doc);
   assert.ok(tag, 'the diagram page loads mermaid');
@@ -85,6 +92,24 @@ test('the mermaid tag of visDoc and the html-to-image script of visHelper carry 
   for (const kind of ['html', 'svg']) {
     assert.ok(ctx.visDoc(kind, '<p>x</p>', 'v2', true).includes(`.integrity='${H[src[1]]}'`), `the ${kind} page that runs has the helper with the hash`);
     assert.doesNotMatch(ctx.visDoc(kind, '<p>x</p>', 'v2'), /<script/, `a still ${kind} page has no script of Sleutel`);
+  }
+});
+
+// A Mermaid diagram runs without a click, and Mermaid 10.9.1 puts some labels into its page as HTML without cleaning
+// them: its page lets no inline code of the reply run (no 'unsafe-inline', so no onerror= either), only Sleutel's own
+// two scripts, by a nonce made anew for each page, and the two library files at their exact address.
+test('a Mermaid page runs only the scripts of Sleutel, by a nonce of its own, and its two library files', () => {
+  const ctx = previewFns(), doc = ctx.visDoc('mermaid', 'graph TD; A-->B', 'v1');
+  const src = scriptSrc(doc), nonce = (/^'nonce-([0-9a-f]{32})'$/.exec(src[0]) || [])[1];
+  assert.ok(nonce, 'a nonce of 16 random bytes: ' + src.join(' '));
+  assert.deepEqual(src.slice(1), ['https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js', 'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js']);
+  const inline = [...doc.matchAll(/<script\b([^>]*)>/g)].map(m => m[1]).filter(a => !/\ssrc=/.test(a));
+  assert.deepEqual(inline, [` nonce="${nonce}"`, ` nonce="${nonce}"`], 'the start of Mermaid and the helper carry the nonce');
+  assert.notEqual(scriptSrc(ctx.visDoc('mermaid', 'graph TD; A-->B', 'v1'))[0], src[0], 'each page has a nonce of its own');
+  // A page the person lets run runs its own code, as they chose.
+  for (const kind of ['html', 'svg']) {
+    const page = scriptSrc(ctx.visDoc(kind, '<p>x</p>', 'v2', true));
+    assert.ok(page.includes("'unsafe-inline'") && !page.some(x => x.startsWith("'nonce-")), kind + ': ' + page.join(' '));
   }
 });
 

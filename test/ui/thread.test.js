@@ -71,7 +71,7 @@ test('the blocks of a finished reply: their buttons, and the blocks that are sho
   await ui.reply(/That is all/);
   assert.deepEqual(await blocks(lastReply().locator('.prose')), [
     'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Canvas (Open in the canvas to edit with Sleutel)',
-    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture) | folded true: Copy (Copy the code), Download (Download file-2.html), Canvas (Open in the canvas to edit with Sleutel)',
+    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture. The page runs its code first.) | folded true: Copy (Copy the code), Download (Download file-2.html), Canvas (Open in the canvas to edit with Sleutel)',
     'code.doc-card | Copy (Copy the text), Download Word file, Canvas (Open in the canvas to edit with Sleutel)',
     'vis.vis-image | Description',
     'code | Copy (Copy the code), Download (Download app.js), Canvas (Open in the canvas to edit with Sleutel)',
@@ -96,7 +96,7 @@ test('a block while its reply is still being written can only be copied; once st
   await ui.reply(/You stopped this reply/);
   assert.deepEqual((await blocks(lastReply().locator('.prose'))).map(b => b.split(' | ').slice(0, 2).join(' | ')), [
     'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Canvas (Open in the canvas to edit with Sleutel)',
-    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture)',
+    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture. The page runs its code first.)',
     'vis.vis-image | Description',
   ]);
   assert.match(await lastReply().locator('.vis-image').innerText(), /Creating pictures needs an OpenAI key/,
