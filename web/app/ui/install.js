@@ -36,13 +36,16 @@ export function openWhenThere(id) {
   const now = () => ({ chat: app.currentId, text: box ? box.value : '', files: (app.pendingFiles || []).length });
   let was = now();
   const moved = () => app.currentId !== was.chat || (box ? box.value : '') !== was.text || (app.pendingFiles || []).length !== was.files;
-  let late = 0, over = false;
+  // locked: Sleutel was locked when this began, and its unlock is not taken in yet.
+  let late = 0, over = false, locked = !!(lock && lock.open);
   const stop = () => { over = true; off(); clearTimeout(late); if (lock) lock.removeEventListener('close', unlocked); };
-  const again = () => { if (!over && (moved() || go())) stop(); };
+  // The dialog says it closed with the next frame the browser draws, which can come after the news of the pull that
+  // unlocking starts: news that come once it is closed take the unlock in first.
+  const again = () => { if (over) return; if (locked && !lock.open) unlocked(); else if (moved() || go()) stop(); };
   const count = () => { clearTimeout(late); late = setTimeout(stop, 30000); };
   // At the unlock the chat opens if it is here, in place of the chat that the unlock brings back (ui/lock.js): that is
   // not the person going on. Else the person is where the unlock left them, and it opens when it comes.
-  const unlocked = () => { if (!over && go()) { stop(); return; } was = now(); if (!over) count(); };
+  const unlocked = () => { locked = false; if (!over && go()) { stop(); return; } was = now(); if (!over) count(); };
   const off = on('data-changed', again);
   if (lock) lock.addEventListener('close', unlocked);
   if (!(lock && lock.open)) count();
