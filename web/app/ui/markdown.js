@@ -209,15 +209,15 @@ function loadPicture(url) {
   return load;
 }
 // What an address carries after its site, as the person reads it under the button: what is encoded in it written out
-// (a name reads as one), but a character that prints nothing or turns the text around kept as its code, and a long
-// one cut. The tip of the button has it all.
-const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb]/gu;
+// (a name reads as one), but a character that prints nothing or turns the text around kept as its code (control and
+// format characters, tag characters, variation selectors and fillers). It is shown whole: a reply can make the start
+// long so that what goes along comes last, and a phone has no tip.
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}]/gu;
 function carried(url) {
   const rest = url.pathname + url.search;
   if (rest === '/') return '';
   let text; try { text = decodeURI(rest); } catch { text = rest; }
-  text = text.replace(UNSEEN, c => encodeURIComponent(c));
-  return text.length > 240 ? text.slice(0, 240) + '…' : text;
+  return text.replace(UNSEEN, c => { try { return encodeURIComponent(c); } catch { return 'U+' + c.codePointAt(0).toString(16).toUpperCase(); } });
 }
 const pictureButtons = new WeakMap();  // a button of askForPictures -> { url, start }
 function askForPictures(root) {

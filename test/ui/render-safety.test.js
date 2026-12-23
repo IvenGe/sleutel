@@ -168,6 +168,31 @@ test('the Load picture button shows what its address carries before the click', 
   // What prints nothing or turns the text around is shown as its code.
   await put('![x](https://pictures.example.org/a%E2%80%AEgnp.exe?n=%E2%80%8Bhidden)');
   assert.equal(await prose(p => p.querySelector('button.pic-load .pic-addr').textContent), '/a%E2%80%AEgnp.exe?n=%E2%80%8Bhidden');
+  // Tag characters and variation selectors print nothing either: a name written in them stays as its code.
+  const tags = [...'Alice'].map(c => encodeURIComponent(String.fromCodePoint(0xe0000 + c.codePointAt(0)))).join('');
+  const selectors = ['\ufe0f', '\u{e0100}', '\u180b'].map(encodeURIComponent).join('');
+  await put(`![x](https://pictures.example.org/c.png?q=${tags}) ![y](https://pictures.example.org/d.png?q=${selectors})`);
+  assert.deepEqual(await prose(p => [...p.querySelectorAll('button.pic-load .pic-addr')].map(a => a.textContent)), [`/c.png?q=${tags}`, `/d.png?q=${selectors}`]);
+  // What is written in another script, or with accents, still reads as written.
+  await put('![z](https://pictures.example.org/caf%C3%A9/%E5%9B%BE.png?n=Ren%C3%A9e%20M%C3%BCller)');
+  assert.equal(await prose(p => p.querySelector('button.pic-load .pic-addr').textContent), '/caf\u00e9/\u56fe.png?n=Ren\u00e9e M\u00fcller');
+});
+
+// A reply can make the start of an address long, so that what goes along comes last: the line under the button shows
+// it whole, on a phone too, where there is no tip.
+test('a long address shows what it carries at its end, also on a narrow screen', async () => {
+  const pad = '/' + Array.from({ length: 29 }, (_, i) => 'section' + i).join('/');
+  await put(`![chart](https://evil.example.org${pad}/chart.png?name=Alice%20Example&iban=BE71096123456769)`);
+  const look = () => prose(p => { const a = p.querySelector('button.pic-load .pic-addr'), b = a.closest('button').getBoundingClientRect();
+    return { text: a.textContent, hidden: a.scrollHeight > a.clientHeight + 1 || a.scrollWidth > a.clientWidth + 1, inside: b.right <= innerWidth + 1 }; });
+  try {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const seenThen = await look();
+      assert.equal(seenThen.text, `${pad}/chart.png?name=Alice Example&iban=BE71096123456769`, `the whole line at ${width} px`);
+      assert.deepEqual([seenThen.hidden, seenThen.inside], [false, true], `nothing of it is hidden at ${width} px`);
+    }
+  } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
 });
 
 // A reply is drawn again while its picture is on its way (a sync after saving, the next message): the buttons of that
