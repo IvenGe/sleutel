@@ -161,8 +161,9 @@ async function turnLockOff() {
   const answer = await confirmDialog('Turn encryption off?', text, n ? 'Delete passwords and turn off' : 'Turn off',
     { danger: true, alt: n ? 'Export first' : undefined });
   if (answer === 'alt') { openSettingsAt('vaultExport'); return; }
-  // The lock may have changed while the question was open (another device, the lock when idle).
-  if (answer !== true || S.lock !== lock || lockState() !== 'on') { paintLock(); return; }
+  // The lock may have changed while the question was open (another device, the lock when idle). By its salt: a pull
+  // meanwhile brings the same lock as a new object.
+  if (answer !== true || lockTag() !== lock.salt || lockState() !== 'on') { paintLock(); return; }
   // The project files are read with the key before it goes (a pull meanwhile may bring the same lock anew).
   const files = await lockFiles.read();
   if (lockTag() !== lock.salt || lockState() !== 'on') { paintLock(); return; }

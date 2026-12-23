@@ -1,7 +1,8 @@
 'use strict';
 // Settings › Security and the unlock dialog. The rows of Encryption say what is stored readable or encrypted, and name
 // the Sleutel server when there is one. Turn encryption off asks with a red button and, with saved passwords, says how
-// many are deleted on all devices and offers Export first. The unlock dialog's red button says what it does, Esc does
+// many are deleted on all devices and offers Export first; it turns encryption off also when a pull brought the same
+// lock anew while it asked. The unlock dialog's red button says what it does, Esc does
 // not close the dialog, and nothing of the lock changes while Sleutel is locked; a question open when it locks ends as
 // Cancel, and is asked anew once unlocked. A passphrase that ends in a space unlocks as it was typed, the chosen model
 // stays through a lock, a reply that ends while locked remembers nothing, and Lock when idle (with the page's own
@@ -43,6 +44,13 @@ const serverSync = () => new Promise((resolve, reject) => {
   }).on('error', reject);
 });
 const serverSettings = async () => { const j = await serverSync(); return j.settings ? j.settings.data : null; };
+// A request of the same person to the API, as another device of theirs makes it.
+const api = (method, route, body) => new Promise((resolve, reject) => {
+  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {} }, res => {
+    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
+  });
+  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
+});
 // The titles of the chats on the server, and of those in the encrypted copy that the browser of u keeps, opened with
 // the passphrase (with the app's own sealing).
 const sealing = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
@@ -194,6 +202,29 @@ test('Turn encryption off names the server and asks with a red button', async ()
   assert.deepEqual(await question(o), { ...offQuestion, text: 'Your chats, projects, keys, connectors and memory will be stored readable again on this device.' });
   await o.page.click('#cfNo');
   await closeSettings(o);
+});
+
+test('Turn encryption off turns it off also when a pull brought the lock anew while the question was open', async () => {
+  await encrypt(ui);
+  const salt = await ui.sl(() => window.__sl.S.lock.salt);
+  await until('the lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !!s.lock && s.lock.salt === salt; });
+  await press(ui, 'Turn encryption off');
+  await question(ui);
+  // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in: the lock is the one
+  // the question was asked for, as a new copy.
+  await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
+  await until('the settings of the other device taken in', async () => {
+    await push(ui);
+    await api('PUT', '/settings', { data: (await serverSync()).settings.data });
+    await ui.sl(() => window.__sl.sync.pull());
+    return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
+  });
+  assert.equal(await ui.sl(s => !!window.__sl.S.lock && window.__sl.S.lock.salt === s, salt), true, 'the same lock');
+  // Turn off: encryption is off, and the page says so.
+  await ui.page.click('#cfYes');
+  await until('encryption off', () => ui.sl(() => !window.__sl.S.lock && document.getElementById('toast').textContent === 'Encryption is off'), 10000);
+  await until('no lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !s.lock; });
+  await closeSettings(ui);
 });
 
 test('with saved passwords it names their count on all devices and offers Export first, which opens the export', async t => {
