@@ -3,6 +3,10 @@
 // the text read from it on this device, and what is still too large goes in part. When the model can run commands, the
 // files are on the computer (/workspace/data, sandbox/tool.js puts them there with the first command), and the model is
 // told to read them there in parts. Only what is sent changes: the chat keeps every file as it was attached.
+// A file kept on the Sleutel server (core/stored.js) is weighed by its size, and fetched only when it stays in the
+// request (withBytes, after fitRequest) or when the text of one of this message is needed to make it fit.
+import { isStored, sizeOfStored } from '../core/stored-rules.js';
+import { fetchedFor, heldBlock } from '../core/stored.js';
 import { pdfText } from '../features/mask.js';
 import { runName } from '../features/python.js';
 
@@ -11,7 +15,12 @@ import { runName } from '../features/python.js';
 export const FIT = { limit: 30e6 };
 const ON_COMPUTER = 20e6;                 // the largest file a command puts on the computer (sandbox/tool.js FILES_MAX)
 const sizeOf = v => JSON.stringify(v).length;
-const bytesOf = b => b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
+const bytesOf = b => isStored(b) ? b.stored.size : b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
+// What a block weighs in the request: a stored one what it will weigh with its bytes back, without fetching them.
+const weigh = b => isStored(b) ? sizeOfStored(b) : sizeOf(b);
+// Whether the computer has the file of a block. A stored picture, PDF or text is not put there yet; a stored file the
+// services cannot read is, by the bytes this page kept of it, as before.
+const onComputer = b => !isStored(b) || b.stored.kind === 'binary';
 const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
 const inner = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
 const fileText = (name, note, text) => `<file name="${name}" note="${note}">\n${text}\n</file>`;
@@ -26,14 +35,15 @@ const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${
 // sendChat: { messages } as it would be sent. computer: the model can run commands on the computer, where the attached
 // files are. masked: the privacy mask is on (a picture or a PDF that was not read as text does not go to the computer).
 // Gives { chat, size, note }: the messages to send, the size of their JSON, and what was changed, in words ('' when it
-// fitted as it was).
-export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false } = {}) {
+// fitted as it was). signal stops the fetch of a file kept on the Sleutel server.
+export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false, signal } = {}) {
   const msgs = sendChat.messages.map(m => Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
   let size = sizeOf(msgs);
+  msgs.forEach(m => m.role === 'user' && Array.isArray(m.content) && m.content.forEach(b => { if (isStored(b)) size += weigh(b) - sizeOf(b); }));
   if (size <= limit) return { chat: sendChat, size, note: '' };
   const last = msgs.map(m => m.role).lastIndexOf('user'), items = [];
   msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
-    if (b && b.fileName && !b.web) items.push({ mi, bi, b, size: sizeOf(b), old: mi !== last });
+    if (b && b.fileName && !b.web) items.push({ mi, bi, b, size: weigh(b), old: mi !== last });
   }));
   // What came with earlier messages first, then what comes with this one; the largest first.
   items.sort((x, y) => (y.old - x.old) || (y.size - x.size));
@@ -41,12 +51,14 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
   const put = (it, block) => { msgs[it.mi].content[it.bi] = block; size += sizeOf(block) - it.size; it.size = sizeOf(block); };
   for (const it of items) {
     if (size <= limit) break;
+    // A file of this message kept on the server is fetched: its text may be what still goes.
+    if (isStored(it.b) && !it.old) { put(it, it.b = (masked && heldBlock(it.b)) || await fetchedFor(it.b, signal)); if (size <= limit) continue; }
     const b = it.b, name = b.fileName, pdf = b.type === 'document';
     let text = b.type === 'text' ? inner(b.text) : '';
     if (pdf) { try { text = await pdfText(b); } catch { text = ''; } }
     text = text && text.replace(/--- page \d+ ---/g, '').trim() ? text : '';
     // Where the file is on the computer, when it is: a PDF read as text goes there as "<name>.txt" under the mask.
-    const there = computer && bytesOf(b) <= ON_COMPUTER && (b.type === 'text' || !masked || (pdf && text))
+    const there = computer && onComputer(b) && bytesOf(b) <= ON_COMPUTER && (b.type === 'text' || !masked || (pdf && text))
       ? '/workspace/data/' + runName(pdf && masked ? { fileName: name + '.txt' } : b) : '';
     const atComputer = there ? ` The whole file is on the computer at ${there}: read it there in parts with commands (for example wc, head, sed -n '200,400p' or grep).` : '';
     if (it.old) {

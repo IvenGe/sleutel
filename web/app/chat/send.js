@@ -7,6 +7,8 @@ import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { writeChatsLocal } from '../core/local.js';
+import { blockKind } from '../core/stored-rules.js';
+import { keepOnServer, withBytes } from '../core/stored.js';
 import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
@@ -85,6 +87,9 @@ export async function submit() {
   const said = text && input.dataset.dictated; delete input.dataset.dictated;
   chat.messages.push({ role: 'user', content, ...(said ? { dictated: said } : {}) });
   saveChats();
+  // Now that the chat has its id, its large files go to the Sleutel server (not those of a private chat). Each stays in
+  // the message as it is until the server has it; then the chat keeps a reference in its place (core/stored.js).
+  keepOnServer(chat, content);
   input.value = ''; autosize(); app.pendingFiles = [];
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
@@ -148,7 +153,7 @@ export async function runAssistant(chat, opts = {}) {
     else if (S.saveTokens && !PROVIDERS[prov].onDevice && ready('local') && routerModel()) {
       const lastUser = history[history.length - 1] || { content: [] };
       const rule = S.research ? 'research needs the cloud model' : S.connectors.some(c => c.on) ? 'connectors need the cloud model'
-        : lastUser.content.some(b => b.type === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => b.type === 'image') ? 'the message has an image' : '';
+        : lastUser.content.some(b => blockKind(b) === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => blockKind(b) === 'image') ? 'the message has an image' : '';
       const options = allowedOptions(), cloud = options.filter(o => !PROVIDERS[o.prov].onDevice);
       const st = step({ t: 'route', label: 'Asking your local model who should answer', reason: '' });
       let d;
@@ -222,9 +227,20 @@ export async function runAssistant(chat, opts = {}) {
     let fitSize = 0, fitSt = null;
     const fitSay = note => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSt.reason = [fitSt.reason, note].filter(Boolean).join(', '); fitSt.done = true; queue(); };
     if (!PROVIDERS[prov].onDevice) {
-      const f = await fitRequest(sendChat, { computer, masked: masking });
+      const f = await fitRequest(sendChat, { computer, masked: masking, signal: controller.signal });
       fitSize = f.size; if (f.note) { sendChat = f.chat; fitSay(f.note); }
     }
+    // The files kept on the Sleutel server that go along get their bytes back (core/stored.js withBytes). A step says
+    // so when that takes a while, and which files of earlier messages could not be fetched and were left out.
+    let fetchSt = null;
+    const slowFetch = setTimeout(() => { fetchSt = step({ t: 'route', label: 'Fetching the attached files from the Sleutel server', reason: '' }); }, 1000);
+    try {
+      const got = await withBytes(sendChat, { masked: masking, signal: controller.signal });
+      sendChat = got.chat;
+      if (got.lost.length) { fetchSt = fetchSt || step({ t: 'route', label: '', reason: '' }); fetchSt.label = 'Sent without files of earlier messages'; fetchSt.reason = `${got.lost.join(', ')}: could not be fetched from the Sleutel server`; }
+      else if (fetchSt) fetchSt.label = 'Fetched the attached files from the Sleutel server';
+    } catch (e) { if (fetchSt) fetchSt.label = 'Could not fetch the attached files from the Sleutel server'; throw e; }
+    finally { clearTimeout(slowFetch); if (fetchSt) { fetchSt.done = true; queue(); } }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
     let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
     if (councilNote) sys = [sys, councilNote].filter(Boolean).join('\n\n');

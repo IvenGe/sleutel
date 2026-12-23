@@ -5,6 +5,7 @@ import { app } from './app.js';
 import { S } from './settings.js';
 import { withoutSecrets } from './secrets.js';
 import { forgetKey, removeVault, saveVault } from './vault.js';
+import { isStored } from './stored-rules.js';
 
 // Says whether the browser kept them: false when it refused the write (its storage is full). Without encryption the
 // passwords of the vault are never written in the open, whoever put them in the settings.
@@ -16,9 +17,10 @@ export function writeSettingsLocal() {
   return true;
 }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
-// A chat with a line of text in place of each attached image or document, marked as shortened (_slim).
+// A chat with a line of text in place of each attached image or document, marked as shortened (_slim). A file kept on
+// the Sleutel server stays as it is: its reference is small, and it is the only way back to the file.
 const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
-  (b.type === 'image' || b.type === 'document') ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) });
+  (b.type === 'image' || b.type === 'document') && !isStored(b) ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) });
 // Says how much of the chats could be kept: 'all', 'text' (the attached files were left out) or 'nothing'.
 export function writeChatsLocal() {
   if (S.lock) { saveVault(); return 'all'; }

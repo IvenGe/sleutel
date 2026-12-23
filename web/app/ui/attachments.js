@@ -2,6 +2,8 @@
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
+import { holdFile } from '../core/stored.js';
 import { toast } from './toast.js';
 import { renderChips, syncSend } from './composer.js';
 
@@ -25,7 +27,9 @@ function keepBytes(bytes) {
   return ref;
 }
 export const extOf = n => ((n || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
-const sizeTxt = b => b >= MB ? `${(b / MB).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} kB`;
+// A block over INLINE_MAX may go to the Sleutel server once its chat has its id (core/stored.js keepOnServer): it gets
+// an id of its own, by which the block is found again in the chat when the server has its file.
+const withUpId = (block, bytes) => bytes > INLINE_MAX ? Object.assign(block, { upId: 'u' + newFid() }) : block;
 const TEXTY = /^(txt|md|markdown|json|jsonl|csv|tsv|js|mjs|cjs|ts|tsx|jsx|py|html?|css|scss|less|xml|svg|ya?ml|toml|ini|cfg|conf|env|sql|sh|bash|zsh|ps1|bat|cmd|log|tex|bib|java|kt|kts|scala|c|h|cpp|hpp|cc|cs|go|rs|php|rb|pl|lua|r|m|swift|dart|vue|svelte|gradle|properties|dockerfile|makefile|mk|cmake|srt|vtt|rtf|eml|ics|vcf|gitignore|lock|patch|diff)$/;
 const xmlDecode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, '&');
 const xmlText = s => xmlDecode(s.replace(/<(w|a):tab\/>|<text:tab\/>/g, '\t').replace(/<w:br\/>|<a:br\/>|<text:line-break\/>/g, '\n')
@@ -86,6 +90,20 @@ async function fitImage(f) {
   }
   return { url: out, type: 'image/jpeg' };
 }
+// A small picture of an attached one, a JPEG data URL of at most 16 KB (or '' when it cannot be drawn): the reference
+// that stands in the chat once the picture is kept on the Sleutel server carries it (core/stored.js; main.js hands this
+// in), so that the thread can show something at once, without fetching the picture.
+export async function pictureThumb(b) {
+  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('cannot decode')); i.src = `data:${b.source.media_type};base64,${b.source.data}`; });
+  for (const [side, q] of [[160, 0.7], [128, 0.6], [96, 0.5], [64, 0.4]]) {
+    const w = img.naturalWidth || side, h = img.naturalHeight || side, sc = Math.min(1, side / Math.max(w, h)), cv = el('canvas');
+    cv.width = Math.max(1, Math.round(w * sc)); cv.height = Math.max(1, Math.round(h * sc));
+    const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+    const out = cv.toDataURL('image/jpeg', q);
+    if (out.length <= 16384) return out;
+  }
+  return '';
+}
 // The line of the + menu that opens the file picker of the page. What is picked there comes in through addFiles.
 export const filesEntry = () => ({ label: 'Add files or photos', icon: I.clip, kbd: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘U' : 'Ctrl+U', run: () => $('file').click() });
 export async function addFiles(fileList) {
@@ -96,7 +114,8 @@ export async function addFiles(fileList) {
       if (f.type.startsWith('image/') && !/heic|heif/i.test(f.type + ext)) {
         try {
           const { url, type } = await fitImage(f);
-          app.pendingFiles.push({ name, preview: url, block: { type: 'image', fileName: name, source: { type: 'base64', media_type: type, data: url.split(',')[1] } } });
+          const data = url.split(',')[1];
+          app.pendingFiles.push({ name, preview: url, block: withUpId({ type: 'image', fileName: name, source: { type: 'base64', media_type: type, data } }, data.length * 0.75) });
           if (type !== f.type || f.size > IMG_BYTES) toast(`${name} was made smaller so the AI services accept it.`);
           continue;
         } catch { /* not decodable here: handled as a file below */ }
@@ -104,7 +123,7 @@ export async function addFiles(fileList) {
       if (f.type === 'application/pdf' || ext === 'pdf') {
         if (f.size > MAX_PDF) { toast(`${name} is ${sizeTxt(f.size)}. The AI services take PDFs up to about 24 MB; split it or save it smaller.`); continue; }
         const url = await readAs(f, 'readAsDataURL');
-        app.pendingFiles.push({ name, block: { type: 'document', fileName: name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } } });
+        app.pendingFiles.push({ name, block: withUpId({ type: 'document', fileName: name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }, f.size) });
         continue;
       }
       let txt = null, how = '';
@@ -116,15 +135,18 @@ export async function addFiles(fileList) {
         if (!/\u0000/.test(t.slice(0, 8000))) txt = t;
       }
       if (txt != null) {
-        app.pendingFiles.push({ name, block: { type: 'text', fileName: name, text: `<file name="${name}"${how ? ' note="text extracted from the original file"' : ''}>\n${txt}\n</file>` } });
+        const block = { type: 'text', fileName: name, text: `<file name="${name}"${how ? ' note="text extracted from the original file"' : ''}>\n${txt}\n</file>` };
+        app.pendingFiles.push({ name, block: withUpId(block, plainSize(block)) });
         if (txt.length > 600000) toast(`${name} is very long. It may not fit in what the model can read at once.`);
         continue;
       }
       // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
       // bytes stay with this page (keptBytes above) for the sandbox and Python, up to what a command takes along at once.
+      // A large one may go to the Sleutel server as it is: the file is handed over for that, to be read when it goes.
       const ref = f.size && f.size <= RUN_BYTES ? keepBytes(new Uint8Array(await readAs(f, 'readAsArrayBuffer'))) : '';
-      app.pendingFiles.push({ name, block: { type: 'text', fileName: name, text: `<file name="${name}" type="${f.type || ext || 'unknown'}" size="${sizeTxt(f.size)}">[This is a binary file. Its contents cannot be shown to you; only its name, type and size are known.]</file>`,
-        ...(ref ? { fileRef: ref } : {}) } });
+      const block = withUpId({ type: 'text', fileName: name, text: binaryLine(name, f.type || ext || 'unknown', f.size), ...(ref ? { fileRef: ref } : {}) }, f.size <= STORE_MAX ? f.size : 0);
+      if (block.upId) holdFile(block.upId, f);
+      app.pendingFiles.push({ name, block });
       toast(`${name} can't be read by the AI services. Only its name, type and size are sent.`);
     } catch { toast(`${name} could not be read.`); }
   }

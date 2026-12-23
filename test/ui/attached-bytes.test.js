@@ -58,10 +58,11 @@ const attach = async (...files) => {
 const until = async (what, check, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await check(); if (v) return v; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(100); } };
 
 // What this browser keeps of its chats (core/local.js): how long it is, and of every chat with files whether it was
-// shortened, and for each file its kind, whether its bytes are kept, and whether it was left out.
+// shortened, and for each file its kind ('stored' for one kept on the Sleutel server, core/stored.js), whether its
+// bytes are kept (in the chat, or on the server by the reference in it), and whether it was left out.
 const keptChats = () => page.evaluate(async () => {
   const { LS_CHATS } = await import('/app/core/storage.js'), raw = localStorage.getItem(LS_CHATS) || '[]';
-  const files = c => c.messages.flatMap(m => (m.content || []).filter(b => b.fileName).map(b => [b.fileName, b.type, !!(b.source && b.source.data), !!b.dropped]));
+  const files = c => c.messages.flatMap(m => (m.content || []).filter(b => b.fileName).map(b => [b.fileName, b.stored ? 'stored' : b.type, !!(b.source && b.source.data) || !!b.stored, !!b.dropped]));
   return { size: raw.length, chats: JSON.parse(raw).filter(c => files(c).length).map(c => ({ slim: !!c._slim, files: files(c) })) };
 });
 const PDF = Buffer.from('%PDF-1.4\n%' + 'x'.repeat(300000) + '\n%%EOF\n');
@@ -73,10 +74,15 @@ test('a file of a few MB that the services cannot read leaves the PDF of another
   await page.click('#newChat');
   await attach({ name: 'voice.m4a', mimeType: 'audio/mp4', buffer: crypto.randomBytes(4.5e6) });
   await ask('say: Got the recording.');
-  // Both chats are kept whole: the PDF with its bytes, the recording as the line that stands in for it, without bytes.
+  // Both chats are kept whole: the PDF with its bytes (or, once the Sleutel server has its copy, the reference to it),
+  // the recording as the line that stands in for it, without bytes.
   const kept = await until('both chats in the storage of this browser', async () => { const k = await keptChats(); return k.chats.length === 2 && k; });
   assert.deepEqual(kept.chats.map(c => c.files[0][0]).sort(), ['report.pdf', 'voice.m4a']);
-  for (const c of kept.chats) assert.deepEqual(c, { slim: false, files: [c.files[0][0] === 'report.pdf' ? ['report.pdf', 'document', true, false] : ['voice.m4a', 'text', false, false]] });
+  for (const c of kept.chats) {
+    const pdf = c.files[0][0] === 'report.pdf';
+    if (pdf) assert.ok(['document', 'stored'].includes(c.files[0][1]), c.files[0][1]);
+    assert.deepEqual(c, { slim: false, files: [pdf ? ['report.pdf', c.files[0][1], true, false] : ['voice.m4a', 'text', false, false]] });
+  }
   assert.ok(kept.size < 1e6, `the recording is not in it (${kept.size} characters)`);
 });
 

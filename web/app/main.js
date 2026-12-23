@@ -11,6 +11,7 @@ import './core/vault.js';
 import './core/chats.js';
 import './core/save.js';
 import { SYNC } from './core/sync.js';
+import { setThumbMaker } from './core/stored.js';
 import { toast } from './ui/toast.js';
 import './ui/menu.js';
 import './ui/panel.js';
@@ -36,7 +37,7 @@ import { renderList } from './ui/sidebar.js';
 import './ui/search.js';
 import { branchCommand, renderThread } from './ui/thread.js';
 import { newCommand, renderAll, setPainters } from './ui/navigation.js';
-import { filesEntry } from './ui/attachments.js';
+import { filesEntry, pictureThumb } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
 import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
 import { projectEntry, projectPill } from './features/projects.js';
@@ -113,6 +114,7 @@ on('claude-route-known', paintUser);
 on('claude-route-known', paintClaudeKey);
 on('claude-route-known', ensureModel);
 setLockFiles(kbFiles, kbKeep);                  // the text of the project files follows the lock when it changes here
+setThumbMaker(pictureThumb);                    // a picture kept on the server carries a small one of itself in its chat
 // The + menu: its lines, group by group under their headings (none above the first, a blank one above the last), and
 // the note under it.
 setPlusMenu([

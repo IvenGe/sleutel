@@ -1,0 +1,137 @@
+// The rules of the attachments Sleutel keeps on its server for as long as their chat exists: which blocks go there, how a
+// file is cut into parts and sealed (AES-GCM, a key per file, an IV per part), and the reference that stands in the
+// chat in its place. Nothing here touches the screen, the storage or the network, so Node tests it (test/unit/stored-rules.test.js).
+
+const KiB = 1024, MiB = 1024 * KiB;
+// A block keeps its bytes in the chat up to this many; a larger one goes to the server once the chat has its id.
+export const INLINE_MAX = 256 * KiB;
+// The largest file the page reads at all (ui/attachments.js MAX_FILE).
+export const MAX_FILE = 200 * MiB;
+// Every part carries the 16 bytes of its GCM tag: a part of part bytes on the server holds part - 16 bytes of the file.
+export const TAG = 16;
+const PART_BIG = 8 * MiB, PART_SLOW = MiB, PART_MIN = 65536, PART_SECS = 60;
+
+export const plainPart = part => part - TAG;
+export const partsOf = (size, part) => Math.max(1, Math.ceil(size / plainPart(part)));
+// What the server keeps of a file of size bytes: every part sealed, so 16 bytes more per part. Cut in parts of part
+// bytes it gives as many parts again (api/lib/file-rules.js partsOf), the last one the rest.
+export const storedSize = (size, part) => size + TAG * partsOf(size, part);
+// The bytes of the file in part n, [start, end) ...
+export const plainRange = (n, size, part) => { const p = plainPart(part); return [n * p, Math.min(size, (n + 1) * p)]; };
+// ... and those of the server's copy, [first, last] as a Range header asks for them.
+export const storedRange = (n, size, part) => [n * part, Math.min(storedSize(size, part), (n + 1) * part) - 1];
+// The size of the parts of a new file: 8 MiB (or what the server takes, when less), smaller when the last part sent
+// took long (bytes per second), so that every part arrives well within the 300 s the server waits for one.
+export function partFor(limits, speed) {
+  const most = Math.max(PART_MIN, Math.min(PART_BIG, (limits && limits.partMax) || PART_BIG));
+  if (!speed || most / speed <= PART_SECS) return most;
+  return Math.min(most, PART_SLOW / speed <= PART_SECS ? PART_SLOW : PART_MIN);
+}
+// The IV of part n: 4 zero bytes, then n as a 64-bit big-endian number. Every file has a key of its own, so the
+// numbers of its parts are enough to never use an IV twice with one key.
+export function ivOf(n) { const iv = new Uint8Array(12); new DataView(iv.buffer).setBigUint64(4, BigInt(n)); return iv; }
+
+/* ---- bytes as text ---- */
+export const bytesToB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+export const b64ToBytes = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+export const b64url = u => bytesToB64(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = t => b64ToBytes(t.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - t.length % 4) % 4));
+const hex = u => Array.from(u, x => x.toString(16).padStart(2, '0')).join('');
+// The id of a new file: 16 random bytes, 22 characters (the server takes 16 to 64 of A-Z a-z 0-9 _ -).
+export const newFid = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
+
+/* ---- sealing (WebCrypto: the page and Node have it alike) ---- */
+export const newKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+export const exportKey = async key => b64url(new Uint8Array(await crypto.subtle.exportKey('raw', key)));
+export const importKey = text => crypto.subtle.importKey('raw', unb64url(text), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+export const sealPart = async (key, n, plain) => new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: ivOf(n) }, key, plain));
+// GCM checks the part: a part of another number, another key or with one byte changed is refused.
+export const openPart = async (key, n, sealed) => new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivOf(n) }, key, sealed));
+export const sha256Hex = async bytes => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+
+/* ---- the blocks ---- */
+// How a size is written in the line of a file (as ui/attachments.js always wrote it).
+export const sizeTxt = b => b >= MiB ? `${(b / MiB).toFixed(1)} MB` : `${Math.max(1, Math.round(b / KiB))} kB`;
+// The line that stands in for a file the services cannot read, as it goes to the model: the name, type and size only.
+export const binaryLine = (name, type, size) => `<file name="${name}" type="${type}" size="${sizeTxt(size)}">[This is a binary file. Its contents cannot be shown to you; only its name, type and size are known.]</file>`;
+// The line features/python.js knows as the stand-in of a file whose bytes this page does not have (its STAND_IN).
+export const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;
+const attr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// The text of a reference: an older page (a cached one, another device, a way back) takes it for a file it does not
+// have, lists it as missing for the computer and keeps it in the chat untouched, so that a newer page uses it again.
+const storedLine = (name, type, size) => `<file name="${attr(name)}" type="${attr(type)}" size="${sizeTxt(size)}">[This is a binary file. It is kept on the Sleutel server; reload the page to use it.]</file>`;
+
+export const isStored = b => !!b && typeof b === 'object' && !!b.stored && b.stored.v === 1 && typeof b.stored.fid === 'string' && typeof b.stored.chat === 'string'
+  && typeof b.stored.key === 'string' && Number.isSafeInteger(b.stored.size) && Number.isSafeInteger(b.stored.part);
+// What an attachment is, as it was attached: 'image', 'document' (a PDF), 'text' (a text file or the text taken from
+// an office file), 'binary' (a file the services cannot read: its line stands in for it), or '' for anything else.
+export function kindOf(b) {
+  if (!b || typeof b !== 'object' || !b.fileName || isStored(b)) return '';
+  if ((b.type === 'image' || b.type === 'document') && b.source && typeof b.source.data === 'string') return b.type;
+  if (b.type === 'text' && typeof b.text === 'string') return STAND_IN.test(b.text) ? 'binary' : 'text';
+  return '';
+}
+// The kind of a block also when it is on the server: what the send loop asks about a message (a picture, a PDF).
+export const blockKind = b => isStored(b) ? b.stored.kind : kindOf(b) || (b && b.type) || '';
+const b64Size = d => Math.floor(d.length * 3 / 4) - (d.endsWith('==') ? 2 : d.endsWith('=') ? 1 : 0);
+// The bytes of a text in UTF-8, counted without making them: a pair of surrogates is one character of four bytes.
+function utf8Size(t) {
+  let n = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c < 0x80) n += 1; else if (c < 0x800) n += 2; else if (c >= 0xd800 && c < 0xdc00 && i + 1 < t.length) { n += 4; i++; } else n += 3;
+  }
+  return n;
+}
+// The number of bytes a block's file has: from its base64 or its text; a binary file's from size (the file read in).
+export function plainSize(b, size) {
+  const k = kindOf(b);
+  if (k === 'image' || k === 'document') return b64Size(b.source.data);
+  if (k === 'text') return b.text.length * 3 <= INLINE_MAX ? b.text.length : utf8Size(b.text);
+  if (k === 'binary') return Number.isSafeInteger(size) ? size : 0;
+  return 0;
+}
+// Does this block go to the server? Only with an account, outside a private chat, while not locked and when the server
+// keeps files (limits: its answer to GET /api/files); only an attachment of its own over INLINE_MAX that the page and
+// the server both take. size: the bytes of a binary file, which its block does not carry.
+export function shouldStore(b, { account, private: priv, locked, limits, size } = {}) {
+  if (!account || priv || locked || !limits || !b || b.web || b.dropped) return false;
+  const k = kindOf(b); if (!k) return false;
+  const n = plainSize(b, size);
+  return n > INLINE_MAX && n <= MAX_FILE && storedSize(n, PART_MIN) <= limits.maxFile;
+}
+// The block that stands in the chat for a file on the server. stored: {v: 1, chat, fid, kind, media_type, size, part,
+// key, sha, thumb?, how?, namesRead?}. The key is in it, so the chat that holds it is sealed with the lock like any
+// other. how: the note of a text taken from an office file. namesRead: the privacy mask had read the whole file for
+// names; it is kept in stored, not on the block, where the mask of today marks what it read of the line of text. The
+// bytes this page still holds for the computer stay reachable by fileRef.
+export function referenceOf(b, stored) {
+  const how = stored.kind === 'text' ? ((/^<file [^>]*\bnote="([^"]*)"/.exec(b.text || '') || [])[1] || '') : '';
+  return { type: 'text', fileName: b.fileName, text: storedLine(b.fileName, stored.media_type, stored.size),
+    stored: { ...stored, ...(how ? { how } : {}), ...(b.namesRead === true ? { namesRead: true } : {}) }, ...(b.fileRef ? { fileRef: b.fileRef } : {}) };
+}
+// What a stored block weighs in a request once its bytes are back, in characters of its JSON, without fetching it: a
+// picture or a PDF as base64, a text about as long as its bytes, a binary file as its line.
+export function sizeOfStored(b) {
+  const s = b.stored;
+  if (s.kind === 'image' || s.kind === 'document') return Math.ceil(s.size / 3) * 4 + 120;
+  if (s.kind === 'text') return Math.ceil(s.size * 1.03) + 60;
+  return binaryLine(b.fileName, s.media_type, s.size).length + 60;
+}
+
+/* ---- where a block is in a chat ---- */
+// Every list of blocks a chat holds: those of its messages and of the other versions of its answers.
+function* contents(chat) {
+  for (const m of chat.messages || []) {
+    if (Array.isArray(m.content)) yield m;
+    for (const tail of m.versions || []) for (const v of tail || []) if (v && Array.isArray(v.content)) yield v;
+  }
+}
+// The block that was attached with this upId (ui/attachments.js sets it), or null when the chat no longer has it.
+export function findBlock(chat, upId) { for (const m of contents(chat)) { const b = m.content.find(x => x && x.upId === upId); if (b) return b; } return null; }
+// Puts ref in the place of the block with this upId wherever the chat holds it; says how often.
+export function swapIn(chat, upId, ref) {
+  let n = 0;
+  for (const m of contents(chat)) if (m.content.some(x => x && x.upId === upId)) { m.content = m.content.map(x => x && x.upId === upId ? (n++, ref) : x); }
+  return n;
+}
