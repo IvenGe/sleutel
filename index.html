@@ -513,6 +513,9 @@ svg{display:block;flex:none}
 .chip button:hover{background:var(--surface-2);color:var(--text)}
 .composer-row{display:flex;align-items:center;gap:6px;margin:12px 0 0 -8px}
 .composer-row .spacer{flex:1}
+/* The buttons under the message box keep one row at every width: the + and the microphone on the left, the model and
+   the send button on the right. Where the row is too narrow, the model's name is cut short, never the row. */
+.composer-tools{display:flex;align-items:center;gap:6px;flex:1 1 100%;min-width:0}
 .model-btn{display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border-radius:8px;color:var(--text);font-size:13.5px;max-width:60%}
 .model-btn span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .model-btn svg{color:var(--muted)}
@@ -897,12 +900,13 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 /* ==== plus-menu-pills ==== */
 /* The pills have a row of their own above the buttons of the message box, at every width, and the buttons keep their
-   size next to a long model name. An empty row takes no room. The pills come first in the page too, so that Tab goes
-   from them to the buttons under them. */
+   size next to a long model name: the model button gets narrower instead, its name cut short and its effort whole. An
+   empty row takes no room. The pills come first in the page too, so that Tab goes from them to the buttons under them. */
 .composer-row{flex-wrap:wrap;row-gap:8px}
 #modes{flex-basis:100%;margin-left:8px}
 #modes:empty{display:none}
-#attach,#mic,#modelBtn,#send{flex:none}
+#attach,#mic,#send,#modelBtn svg{flex:none}
+#modelBtn{flex:0 1 auto;min-width:0}
 /* A pill: its text (with the icon of its line in the + menu) opens that line's menu, its cross turns it off. A greyed
    pill has a dashed edge instead of a fill; its reason is in its tooltip and at the top of its menu. The ring of the
    keyboard goes round the pill when its text has the focus, and round the cross when that has it. */
@@ -1314,11 +1318,13 @@ p.vm-key{line-height:1.45}
         <textarea id="input" rows="1" placeholder="How can I help you today?"></textarea>
         <div class="composer-row">
           <div class="modes" id="modes"></div>
-          <button class="icon-btn" id="attach" aria-label="Add files, web search, skills and more" title="Add files, web search, skills and more" aria-haspopup="menu"></button>
-          <button class="icon-btn" id="mic" type="button" aria-label="Speak instead of typing" title="Speak instead of typing"></button>
-          <span class="spacer"></span>
-          <button class="model-btn" id="modelBtn" aria-haspopup="menu"><span id="modelName"></span><span class="effort" id="effortName"></span></button>
-          <button class="send" id="send" aria-label="Send message" disabled></button>
+          <div class="composer-tools">
+            <button class="icon-btn" id="attach" aria-label="Add files, web search, skills and more" title="Add files, web search, skills and more" aria-haspopup="menu"></button>
+            <button class="icon-btn" id="mic" type="button" aria-label="Speak instead of typing" title="Speak instead of typing"></button>
+            <span class="spacer"></span>
+            <button class="model-btn" id="modelBtn" aria-haspopup="menu"><span id="modelName"></span><span class="effort" id="effortName"></span></button>
+            <button class="send" id="send" aria-label="Send message" disabled></button>
+          </div>
         </div>
         <input type="file" id="file" multiple hidden>
       </div>

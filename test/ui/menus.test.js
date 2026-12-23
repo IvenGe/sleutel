@@ -757,6 +757,40 @@ test('on a touch screen a tap at the end of a pill’s text opens its menu, and 
   } finally { await ctx.close(); }
 });
 
+// The buttons under the message box stay on one row on a phone: the + and the microphone on the left, the model and the
+// send button on the right. A long model name is cut short with an ellipsis instead of pushing the send button onto a
+// row of its own; the effort and the buttons keep their size. Each width opens in a browser of its own whose calls to
+// the server all fail, so it changes nothing for the other tests.
+test('on a phone the send button stays at the right end of the row next to a long model name', async () => {
+  const where = [];
+  for (const width of [320, 360, 390, 412, 1280]) {
+    const phone = width < 821;
+    const ctx = await page.context().browser().newContext({ viewport: { width, height: 800 }, hasTouch: phone, isMobile: phone });
+    try {
+      await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+      await ctx.route(/\/api\//, r => r.abort());
+      const p = await ctx.newPage(); await p.goto(app.url);
+      await p.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+      where.push(await p.evaluate(async width => {
+        const { S } = await import('/app/core/settings.js'), { paintModel } = await import('/app/ui/modelname.js');
+        S.provider = 'anthropic'; S.model = 'claude-sonnet-5-5'; S.effort = 'medium'; paintModel();
+        const box = id => document.getElementById(id).getBoundingClientRect(), mid = b => Math.round(b.top + b.height / 2);
+        const attach = box('attach'), mic = box('mic'), model = box('modelBtn'), send = box('send'), row = document.querySelector('.composer-row').getBoundingClientRect();
+        const name = document.getElementById('modelName'), effort = document.getElementById('effortName');
+        // Without the model lists of the services (all calls fail here) the name is the model's id, as long as its name.
+        return { width, long: name.textContent.length >= 15, oneRow: [mid(mic), mid(model), mid(send)].every(m => Math.abs(m - mid(attach)) <= 3),
+          sendLast: send.left >= model.right && Math.round(row.right - send.right) <= 16, sizes: [attach.width, mic.width, send.width],
+          effortWhole: effort.scrollWidth <= effort.clientWidth + 1, nameCut: name.scrollWidth > name.clientWidth + 1 };
+      }, width));
+    } finally { await ctx.close(); }
+  }
+  const want = w => ({ width: w, long: true, oneRow: true, sendLast: true, sizes: w < 821 ? [40, 40, 34] : [32, 32, 34], effortWhole: true });
+  assert.deepEqual(where.map(({ nameCut, ...w }) => w), [320, 360, 390, 412, 1280].map(want));
+  // The name is cut only where the row is too narrow for all of it, never on a computer.
+  assert.equal(where.find(w => w.width === 320).nameCut, true);
+  assert.equal(where.find(w => w.width === 1280).nameCut, false);
+});
+
 // The start screen says how to open the / list, and, with a pointer that can hover, which key shows the shortcuts: the
 // key that works from the message box, where the focus is (? there is a question mark); a chat that has begun does not
 // show it. A touch screen gets the first sentence only: it opens in a browser of its own whose calls to the server all
