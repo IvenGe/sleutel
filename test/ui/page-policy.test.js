@@ -9,7 +9,7 @@
 // securitypolicyviolation event that recordViolations keeps in the page. Later tests of this file use the same helpers.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), os = require('os'), path = require('path');
 const { stack, open, done, sleep, ROOT } = require('./lib');
 
 /* ================= what the tests share ================= */
@@ -74,6 +74,22 @@ async function previews(count) {
   return Promise.all((await page.$$('#thread .vis-frame')).map(f => f.contentFrame()));
 }
 const toastIs = text => page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 15000 });
+// The copy of a CDN file that the browser tests keep (cdn() in lib.js), or null when there is none.
+const keptCopy = url => { const f = path.join(os.tmpdir(), 'sleutel-ui-cdn', encodeURIComponent(url)); return fs.existsSync(f) ? fs.readFileSync(f) : null; };
+// The file with one byte changed, its first space made a tab: a script that still runs, but no longer the file of its
+// hash. A site answers with it, as a CDN that was broken into would.
+function oneByteChanged(bytes) {
+  const b = Buffer.from(bytes), at = b.indexOf(0x20);
+  assert.ok(at >= 0, 'the file has a space');
+  b[at] = 0x09;
+  return b;
+}
+const answerWith = body => r => r.fulfill({ body, contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' } });
+// What Chrome says when a file does not have the hash of its integrity attribute.
+const refusedLine = url => new RegExp("^Failed to find a valid digest in the 'integrity' attribute for resource '" + url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "'");
+const PURIFY = (/<script src="(https:\/\/[^"]+\/purify\.min\.js)"/.exec(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')) || [])[1];
+const PPTX = 'https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js', PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+const MERMAID = 'https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js', HTML_TO_IMAGE = 'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';
 const closeAll = async () => { for (let i = 0; i < 4 && await page.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await page.keyboard.press('Escape'); };
 
 /* ================= the tests ================= */
@@ -136,6 +152,73 @@ test('a preview cannot navigate its frame, refresh to another site or follow a l
   assert.equal(page.url(), address, 'Sleutel stays where it was');
   const v = await violationsSince(ui, m);
   assert.equal(v.lines.filter(l => /frame-src 'none'/.test(l) && /outside\.example/.test(l)).length, 3, v.lines.join('\n'));
+});
+
+// The libraries carry the hash of their file (HASHES in files/libs.js, the integrity of the tags in index.html).
+test('a library whose file was changed is refused and replies show as plain text', async t => {
+  const real = PURIFY && keptCopy(PURIFY);
+  if (!real) return t.skip('no copy of DOMPurify is kept in ' + path.join(os.tmpdir(), 'sleutel-ui-cdn'));
+  const lines = ui.errors.length, route = answerWith(oneByteChanged(real));
+  await ui.ctx.route(PURIFY, route);
+  try {
+    await ui.reload();      // the app still starts: signed in and in sync
+    assert.equal(await ui.sl(() => typeof window.DOMPurify), 'undefined', 'the changed file did not run');
+    assert.deepEqual(await ui.sl(() => [typeof window.marked.parse, typeof window.hljs.highlight]), ['function', 'function'], 'the other libraries run');
+    assert.ok(ui.errors.slice(lines).some(l => refusedLine(PURIFY).test(l)), 'the browser says it refused the file: ' + ui.errors.slice(lines).join('\n'));
+    await put([user('Show a tag.'), reply('Plain **bold** and <b>x</b>')]);
+    const prose = page.locator('#thread .msg-assistant .prose').last();
+    await prose.waitFor();
+    assert.deepEqual(await prose.evaluate(p => [p.querySelectorAll('b').length, p.querySelector('strong') && p.querySelector('strong').textContent, /<b>x<\/b>/.test(p.textContent)]), [0, 'bold', true]);
+  } finally { await ui.ctx.unroute(PURIFY, route); await ui.reload(); }
+  assert.equal(await ui.sl(() => typeof window.DOMPurify.sanitize), 'function', 'the file as it is runs again');
+});
+
+test('a library loaded when it is needed, and a file read by checkedText, are refused when changed', async t => {
+  const pptx = keptCopy(PPTX), worker = keptCopy(PDF_WORKER);
+  if (!pptx || !worker) return t.skip('PptxGenJS or the worker of pdf.js is not kept in ' + path.join(os.tmpdir(), 'sleutel-ui-cdn'));
+  const routes = [[PPTX, answerWith(oneByteChanged(pptx))], [PDF_WORKER, answerWith(oneByteChanged(worker))]];
+  for (const [u, r] of routes) await ui.ctx.route(u, r);
+  try {
+    assert.deepEqual(await page.evaluate(async ([p, w]) => {
+      const libs = await import('/app/files/libs.js'), tried = async f => { try { await f(); return 'ran'; } catch { return 'refused'; } };
+      return [await tried(() => libs.loadScript(p)), typeof window.PptxGenJS, await tried(() => libs.checkedText(w))];
+    }, [PPTX, PDF_WORKER]), ['refused', 'undefined', 'refused']);
+  } finally { for (const [u, r] of routes) await ui.ctx.unroute(u, r); }
+  // The files as they are: the library runs (a failed load is tried again) and checkedText gives the text. An address
+  // that has no hash is not even asked for.
+  const NONE = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.js', had = asked.length;
+  assert.deepEqual(await page.evaluate(async ([p, w, none]) => {
+    const libs = await import('/app/files/libs.js');
+    await libs.loadScript(p);
+    const text = await libs.checkedText(w), without = await libs.checkedText(none).then(() => 'read', () => 'refused');
+    return [typeof window.PptxGenJS, text.length, without];
+  }, [PPTX, PDF_WORKER, NONE]), ['function', worker.toString('utf8').length, 'refused']);
+  assert.equal(asked.slice(had).filter(u => u === NONE).length, 0, 'the address without a hash was not asked for');
+});
+
+test('a preview runs mermaid and html-to-image only when their file has its hash', async t => {
+  const mermaid = keptCopy(MERMAID), toImage = keptCopy(HTML_TO_IMAGE);
+  if (!mermaid || !toImage) return t.skip('mermaid or html-to-image is not kept in ' + path.join(os.tmpdir(), 'sleutel-ui-cdn'));
+  const routes = [[MERMAID, answerWith(oneByteChanged(mermaid))], [HTML_TO_IMAGE, answerWith(oneByteChanged(toImage))]];
+  for (const [u, r] of routes) await ui.ctx.route(u, r);
+  const card = page.locator('#thread .vis').last(), png = card.locator('button', { hasText: /^PNG$/ });
+  try {
+    await put([user('Draw it.'), reply('Two pictures.\n\n' + FENCE + 'mermaid\ngraph TD; Start-->Done\n' + FENCE + '\n\nAnd a card.\n\n'
+      + FENCE + 'html card.html\n<div style="padding:12px;font:14px sans-serif;background:#fff">A card</div>\n' + FENCE)]);
+    const frames = await previews(2);
+    await until(() => frames[0].evaluate(() => document.body.textContent.startsWith('This diagram could not be drawn.')).catch(() => false), 'the diagram to say it could not be drawn', 20000);
+    assert.equal(await frames[0].evaluate(() => !!document.querySelector('pre.mermaid svg')), false, 'the changed mermaid did not draw');
+    await until(() => frames[1].evaluate(() => /A card/.test(document.body.textContent)).catch(() => false), 'the card', 20000);
+    await png.click();
+    await toastIs('the picture tool could not be loaded');
+  } finally { for (const [u, r] of routes) await ui.ctx.unroute(u, r); }
+  // The files as they are: the picture is made, and the diagram is drawn.
+  const download = page.waitForEvent('download', { timeout: 60000 });
+  await png.click();
+  assert.equal((await download).suggestedFilename(), 'card.png');
+  await put([user('Draw it again.'), reply(FENCE + 'mermaid\ngraph TD; Start-->Done\n' + FENCE)]);
+  const [diagram] = await previews(1);
+  await until(() => diagram.evaluate(() => !!document.querySelector('pre.mermaid svg')).catch(() => false), 'the diagram', 20000);
 });
 
 test('walking the app makes no violation', async () => {
@@ -205,10 +288,11 @@ test('walking the app makes no violation', async () => {
 });
 
 test('the page logged no errors', () => {
-  // What the tests above cause on purpose: the picture and the three navigations that the policy refuses, and an address
-  // on this computer, should the page try one, which the test refuses.
+  // What the tests above cause on purpose: the picture and the three navigations that the policy refuses, an address
+  // on this computer, should the page try one, which the test refuses, and the changed libraries.
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: net::ERR_CONNECTION_REFUSED$/.test(e)
-    && !(/pictures\.example\.org\/x\.png/.test(e) && /img-src/.test(e)) && !(/^Framing 'https:\/\/outside\.example\/'/.test(e) && /frame-src 'none'/.test(e))), []);
+    && !(/pictures\.example\.org\/x\.png/.test(e) && /img-src/.test(e)) && !(/^Framing 'https:\/\/outside\.example\/'/.test(e) && /frame-src 'none'/.test(e))
+    && !(PURIFY && refusedLine(PURIFY).test(e)) && ![PPTX, MERMAID, HTML_TO_IMAGE].some(u => refusedLine(u).test(e))), []);
 });
 
 module.exports = { POLICY, isViolation, recordViolations, markOf, violationsSince };

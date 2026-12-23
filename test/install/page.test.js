@@ -80,12 +80,14 @@ const forThePage = answer => (req, res) => new URL(req.url, 'http://x').pathname
 before(async () => {
   w = world(); fs.writeFileSync(w.conf, 'server { location /api/ { } location /app/ { } }\n');      // --page wants a server that has Sleutel
   // The page that is installed here is the one of this repository, with one change: what it takes from other sites
-  // (the libraries of cdnjs, the stylesheet of Google Fonts) it takes from the other site of this test.
+  // (the libraries of cdnjs, the stylesheet of Google Fonts) it takes from the other site of this test. The libraries
+  // of that site are one line each, which cannot have the hash of the real file, so the copy goes without the integrity
+  // of its tags (crossorigin stays: the other site allows CORS, as cdnjs does).
   outside = await otherSite();
   copy = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-repo-'));
   fs.cpSync(REPO, copy, { recursive: true, filter: s => !/\/(\.git|node_modules|test)(\/|$)/.test(s.slice(REPO.length)) });
   const index = path.join(copy, 'index.html'), html = fs.readFileSync(index, 'utf8');
-  fs.writeFileSync(index, html.replace(/https:\/\/(cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)/g, outside.url));
+  fs.writeFileSync(index, html.replace(/https:\/\/(cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)/g, outside.url).replace(/ integrity="[^"]*"/g, ''));
   assert.equal((html.match(/<script src="https:\/\/cdnjs\.cloudflare\.com\//g) || []).length, LIBRARIES, 'the libraries index.html takes from cdnjs');
   assert.equal((html.match(/<link href="https:\/\/fonts\.googleapis\.com\/[^"]+" rel="stylesheet">/g) || []).length, OUTSIDE - LIBRARIES, 'the stylesheet of the fonts');
   nMods = fs.readdirSync(path.join(REPO, 'web', 'app'), { recursive: true }).filter(f => f.endsWith('.js')).length;
@@ -334,7 +336,7 @@ test('one visit is enough: the page is kept when the worker is installed, and th
 });
 
 test('a library the page no longer lists is no longer kept', async () => {
-  const index = path.join(copy, 'index.html'), html = fs.readFileSync(index, 'utf8'), without = html.replace(/<script src="[^"]+\/jszip\.min\.js"><\/script>\n?/, '');
+  const index = path.join(copy, 'index.html'), html = fs.readFileSync(index, 'utf8'), without = html.replace(/<script src="[^"]+\/jszip\.min\.js"[^>]*><\/script>\n?/, '');
   assert.notEqual(without, html);
   fs.writeFileSync(index, without);
   const next = await nextVersion('for the page with one library less');

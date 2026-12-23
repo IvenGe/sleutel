@@ -61,13 +61,17 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
 }
 
 // The script libraries the page loads from its CDN are kept in a folder of the temp directory after the first
-// time, so that a slow or missing connection does not fail a test.
+// time, so that a slow or missing connection does not fail a test. A kept file is answered as the CDN answers it: with
+// CORS for every site (a library with a hash is asked for with CORS, and so is a file that the page or a worker
+// fetches) and the type of its file name (a worker and WebAssembly take only their own).
 const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
+const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.ttf': 'font/ttf', '.zip': 'application/zip' };
+const typeOf = url => TYPES[path.posix.extname(new URL(url).pathname).toLowerCase()] || 'application/octet-stream';
 async function cdn(route) {
   if (process.env.SLEUTEL_NO_CDN === '1') return route.abort().catch(() => {});
   const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
   try {
-    if (fs.existsSync(file)) return await route.fulfill({ body: fs.readFileSync(file), contentType: /\.css(\?|$)/.test(url) ? 'text/css' : 'text/javascript' });
+    if (fs.existsSync(file)) return await route.fulfill({ body: fs.readFileSync(file), contentType: typeOf(url), headers: { 'access-control-allow-origin': '*' } });
     const res = await route.fetch();
     if (res.ok()) { fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
     await route.fulfill({ response: res });

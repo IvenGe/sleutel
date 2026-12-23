@@ -8,7 +8,7 @@ import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { closeMenu } from '../ui/menu.js';
 import { apiError, explain, headers } from '../chat/api.js';
-import { loadLib } from '../files/libs.js';
+import { HASHES, loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
 import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
@@ -28,6 +28,11 @@ export const VISUAL_HINT = `This app also shows pictures live and lets the user 
 Write at most one sentence outside such blocks unless the user asks for an explanation.`;
 export const WANTS_VISUAL = /diagra|schem|flow|chart|grafiek|graph|infograph|visual|tekening|teken|draw|presentat|slide|dia's|foto|photo|image|afbeeld|plaatje|illustr|logo|poster|dashboard|tijdlijn|timeline|mind ?map|kaart|overzicht|architect|netwerk|network|picture|icon/i;
 const VIS_CSP = "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net data:; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net";
+// The two libraries a preview loads: mermaid for a diagram, html-to-image for a picture (PNG, PowerPoint, PDF) of a
+// page. Each tag carries the hash of HASHES (files/libs.js), so that a changed file is refused in the preview too. The
+// hash is read when a page is made, not here: files/libs.js can be evaluated after this module (they import each other
+// through chat/system.js).
+const MERMAID = 'https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js', HTML_TO_IMAGE = 'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';
 let visSeq = 0;
 const visFrames = new Map(), imgBusy = new Set();
 window.addEventListener('message', e => {
@@ -59,7 +64,7 @@ var w=d.slides?el.offsetWidth:Math.max(document.documentElement.scrollWidth,docu
 htmlToImage.toPng(el,{pixelRatio:d.scale||2,backgroundColor:bg(el),skipFonts:true,width:w,height:h,style:d.slides?{margin:'0'}:{margin:'0'}})
 .then(function(u){out.push(u);next()},function(err){done0();parent.postMessage({sleutelFrame:ID,error:String(err&&err.message||err)},'*')})})()}
 addEventListener('message',function(e){var d=e.data;if(d&&d.refit===ID)return fit();if(!d||d.capture!==ID)return;if(window.htmlToImage)return shoot(d);
-var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';s.onload=function(){shoot(d)};
+var s=document.createElement('script');s.integrity='${HASHES[HTML_TO_IMAGE]}';s.crossOrigin='anonymous';s.src='${HTML_TO_IMAGE}';s.onload=function(){shoot(d)};
 s.onerror=function(){parent.postMessage({sleutelFrame:ID,error:'the picture tool could not be loaded'},'*')};document.head.appendChild(s)})})();<\/script>`;
 }
 // The page shown in the preview. Our security policy comes first, before anything of the page, so the page can't load
@@ -70,7 +75,7 @@ function visDoc(kind, raw, id) {
   const dark = document.documentElement.dataset.theme === 'dark';
   if (kind === 'svg') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:transparent}body{display:flex;justify-content:center;padding:8px}svg{max-width:100%;height:auto}</style></head><body>${raw}${helper}</body></html>`;
   if (kind === 'mermaid') return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:${dark ? '#1b1a18' : '#ffffff'}}body{padding:18px;display:flex;justify-content:center;font-family:system-ui,sans-serif;color:${dark ? '#ece8df' : '#222'}}</style></head><body><pre class="mermaid">${esc(raw)}</pre>`
-    + `<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"><\/script><script>try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
+    + `<script src="${MERMAID}" integrity="${HASHES[MERMAID]}" crossorigin="anonymous"><\/script><script>try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'${dark ? 'dark' : 'default'}'});mermaid.run().then(function(){dispatchEvent(new Event('resize'))}).catch(function(e){document.body.textContent='This diagram could not be drawn: '+(e&&e.message||e)})}catch(e){document.body.textContent='This diagram could not be drawn.'}<\/script>${helper}</body></html>`;
   const doc = '<!doctype html>' + meta + raw, at = doc.toLowerCase().lastIndexOf('</body>');
   return at >= 0 ? doc.slice(0, at) + helper + doc.slice(at) : doc + helper;
 }
