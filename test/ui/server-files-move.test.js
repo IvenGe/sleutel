@@ -203,6 +203,25 @@ test('Settings › Storage shows what the server keeps: used of the quota, the c
   await closeSettings();
 });
 
+test('Settings › Storage shows what this browser keeps at once, and what the server keeps once it answers', async () => {
+  // The server is slow to say what it keeps (a sweep under way, a slow line): its answer waits until the test lets it go.
+  let release; const slow = new Promise(r => { release = r; });
+  const hold = async r => { await slow; return r.fallback(); };
+  await page.route(/\/api\/files$/, hold);
+  try {
+    await ui.sl(() => { window.__filled = false; window.__sl.openSettingsTab('storage').then(() => { window.__filled = true; }); });
+    await page.waitForFunction(() => [...document.querySelectorAll('#setStorage .set-section-title')].some(h => h.textContent === 'This browser'), null, { timeout: 5000 });
+    assert.deepEqual(await page.$$eval('#setStorage .set-section-title', h => h.map(x => x.textContent)), ['This browser', 'What takes the space', 'Largest chats', 'On the server']);
+    assert.deepEqual(await serverRows(), [['Attachments', 'Asking the Sleutel server what it keeps…', '']]);
+    assert.equal(await page.evaluate(() => window.__filled), false, 'whoever waits for the page waits for the server\'s part as well');
+    release();
+    await page.waitForFunction(() => window.__filled === true);
+    assert.match((await serverRows())[0][1], / of 2\.0 GB$/);
+    assert.equal(await page.locator('#setStorage section:has(> .set-section-head #ss-storServer)').count(), 1, 'one section, in the place of the line that waited');
+  } finally { release(); await page.unroute(/\/api\/files$/, hold); }
+  await closeSettings();
+});
+
 test('Remove files no chat uses removes a file no chat refers to and spares one made less than a day ago', async () => {
   // Two files of a chat of this device that no block of it refers to (a page closed in between, say): one is old.
   const made = await page.evaluate(async ([id, a, b]) => {

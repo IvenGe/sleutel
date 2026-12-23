@@ -68,9 +68,22 @@ function chatSizes() {
   return { per, text, files, nFiles, dropped, gone };
 }
 
-async function fillStorage(box) {
+// The page, whole: once the server's part is in it too. A fill that a newer one took over from (the newer one emptied the
+// box while this one waited for the server) ends with that one, so that whoever waits for the page gets it whole.
+// drawn: called once what this browser keeps is on the page.
+const fills = new WeakMap();
+async function fillStorage(box, drawn) {
+  let run = fillOnce(box, drawn);
+  fills.set(box, run);
+  await run;
+  while (fills.get(box) !== run) { run = fills.get(box); await run; }
+}
+// What this browser keeps needs no server: it shows at once, and a line in the place of the server's part says that the
+// server is asked. The server's part takes that place once it has answered (up to 10 seconds), unless the page was drawn
+// again meanwhile.
+async function fillOnce(box, drawn) {
   loadShares();                     // Delete below names the chat's shared links, also those made on another device
-  const [estimate, kept, held, server] = await Promise.all([ask('estimate'), ask('persisted'), kbHeld(), ACCT ? serverPart(box) : null]);
+  const [estimate, kept, held] = await Promise.all([ask('estimate'), ask('persisted'), kbHeld()]);
   const chats = chatSizes(), docs = app.projects.flatMap(p => p.kb || []);
   // With sync on, a project file comes to this browser when a chat in its project needs it (features/kb.js): the
   // others are only with the account. Without sync every file is here.
@@ -79,7 +92,12 @@ async function fillStorage(box) {
   box.append(browserPart(estimate, kept), spacePart(chats, here, docs.length));
   if (chats.per.length) box.appendChild(largestPart(chats.per, box));
   // A page without an account keeps everything in this browser: there is no server part to show.
-  if (server) box.appendChild(server);
+  const asking = ACCT && settingSection({ id: 'storServer', title: 'On the server' });
+  if (asking) { asking.appendChild(settingRow({ name: 'Attachments', desc: 'Asking the Sleutel server what it keeps…' }).row); box.appendChild(asking); }
+  if (drawn) drawn();
+  if (!asking) return;
+  const server = await serverPart(box);
+  if (asking.isConnected) asking.replaceWith(server);
 }
 
 // This browser: the local storage against its limit, all the browser counts for the site, and keeping the data.
@@ -161,8 +179,8 @@ function largestPart(per, box) {
   return sec;
 }
 // The page is counted again without a chat that left it, and the focus goes to the row that took its place, or else to
-// the heading of what takes the space.
-const again = (box, at) => drawAgain(box, fillStorage, at, () => $('ss-storParts'));
+// the heading of what takes the space: once what this browser keeps is drawn, without waiting for the server's part.
+const again = (box, at) => drawAgain(box, b => new Promise(ok => { fillStorage(b, ok).catch(e => console.error(e)).finally(ok); }), at, () => $('ss-storParts'));
 // The page does not follow the chats while it is open, so a chat can have gone (on another device, say) while its row is
 // still here. Nothing is then done with it: the page says so, and is counted again without it.
 async function gone(id, box) { await again(box, placeIn(box, id)); toast('This chat was deleted.'); }
