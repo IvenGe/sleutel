@@ -61,8 +61,16 @@ const attr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').repla
 // have, lists it as missing for the computer and keeps it in the chat untouched, so that a newer page uses it again.
 const storedLine = (name, type, size) => `<file name="${attr(name)}" type="${attr(type)}" size="${sizeTxt(size)}">[This is a binary file. It is kept on the Sleutel server; reload the page to use it.]</file>`;
 
-export const isStored = b => !!b && typeof b === 'object' && !!b.stored && b.stored.v === 1 && typeof b.stored.fid === 'string' && typeof b.stored.chat === 'string'
+// The ids the store takes: a chat's own id (api/lib/ids.js isId) and a file's (api/lib/file-rules.js FID). The chat and
+// the fid of a reference go into the address of a call, and a chat can come from an import that holds any text there
+// (the browser resolves '..' in an address): a reference whose ids are not such ids is no reference.
+export const CHAT_ID = /^[A-Za-z0-9_-]{4,64}$/, FID = /^[A-Za-z0-9_-]{16,64}$/;
+export const isChatId = v => typeof v === 'string' && CHAT_ID.test(v), isFid = v => typeof v === 'string' && FID.test(v);
+export const isStored = b => !!b && typeof b === 'object' && !!b.stored && b.stored.v === 1 && isFid(b.stored.fid) && isChatId(b.stored.chat)
   && typeof b.stored.key === 'string' && Number.isSafeInteger(b.stored.size) && Number.isSafeInteger(b.stored.part);
+// The small picture of a reference as the page makes it (a JPEG data URL of at most 16 KB), or '': anything else in its
+// place, such as an address in an imported chat, is never drawn, so that showing a chat fetches nothing from elsewhere.
+export const thumbOf = s => s && typeof s.thumb === 'string' && s.thumb.length <= 16384 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s.thumb) ? s.thumb : '';
 // What an attachment is, as it was attached: 'image', 'document' (a PDF), 'text' (a text file or the text taken from
 // an office file), 'binary' (a file the services cannot read: its line stands in for it), or '' for anything else.
 export function kindOf(b) {

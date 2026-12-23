@@ -5,7 +5,7 @@
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
-import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName } from '../core/stored-rules.js';
+import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
 import { bytesOf, inMemory, materialize, whyNot } from '../core/stored.js';
 import { toast } from './toast.js';
 import { openMenu } from './menu.js';
@@ -42,7 +42,7 @@ const isPicture = b => blockKind(b) === 'image' && (isStored(b) || !!inlineSrc(b
 // what this page kept of it while it is open.
 const canSave = b => !b.dropped && !b.web && (isStored(b) || (kindOf(b) === 'binary' ? !!keptBytes(b.fileRef) : !!kindOf(b)));
 function fileEl(b) {
-  const name = b.fileName, src = isPicture(b) ? (isStored(b) ? b.stored.thumb || '' : inlineSrc(b)) : '';
+  const name = b.fileName, src = isPicture(b) ? (isStored(b) ? thumbOf(b.stored) : inlineSrc(b)) : '';
   if (src) {
     const btn = el('button', 'msg-pic'); btn.type = 'button'; btn.title = name; btn.setAttribute('aria-label', `Open ${name}`);
     const img = el('img'); img.src = src; img.alt = name; btn.appendChild(img);
@@ -97,7 +97,7 @@ function openPicture(b, opener) {
     row.appendChild(pbtn('Download', () => download(b)));
     if (!isStored(b)) img.src = inlineSrc(b);
     else {
-      if (b.stored.thumb) img.src = b.stored.thumb; else img.hidden = true;
+      if (thumbOf(b.stored)) img.src = thumbOf(b.stored); else img.hidden = true;
       if (!inMemory(b)) note.textContent = 'Fetching the picture from the Sleutel server…';
       materialize(b).then(x => { if (now !== shown || !img.isConnected) return; img.src = inlineSrc(x); img.hidden = false; note.textContent = ''; },
         e => { if (now === shown && note.isConnected) note.textContent = whyNot(b, e); });

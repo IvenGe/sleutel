@@ -100,6 +100,10 @@ export async function pdfText(b, progress, signal) {
 // fetched stops the reply (the error says why, with Retry); one of an earlier message stays a reference, which
 // chat/send.js leaves out with a line that says so. signal stops the fetching.
 const fetchFailed = e => !!e && typeof e.kind === 'string';
+// The text of each stored text file that maskFiles fetched to send, by its block: the local model reads that very text
+// for names (fileText), never a second fetch that may fail (Sleutel locked meanwhile, the connection gone) and so leave
+// what goes out unread.
+const SENT_TEXT = new WeakMap();
 export async function maskFiles(chat, sendChat, progress, signal) {
   let changed = false;
   const newest = sendChat.messages.map(m => m.role).lastIndexOf('user');
@@ -122,7 +126,7 @@ export async function maskFiles(chat, sendChat, progress, signal) {
           : `[The PDF "${b.fileName || 'document.pdf'}" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]` });
       } else if (kind === 'image') content.push({ type: 'text', fileName: b.fileName, text: `[The image "${b.fileName || 'image'}" was not sent: the privacy mask is on and images can't be masked.]` });
       else if (isStored(b)) {
-        try { content.push(await materialize(b, { signal })); }
+        try { const got = await materialize(b, { signal }); if (b.stored.kind === 'text') SENT_TEXT.set(b, got.text); content.push(got); }
         catch (e) { if (e.name === 'AbortError' || (signal && signal.aborted)) throw e; if (mi === newest) throw cannotSend(b, e); content.push(b); }
       } else content.push(b);
     }
@@ -309,12 +313,13 @@ const marksOf = b => isStored(b)
   ? { get: k => b.stored[k], set: (k, v) => { const s = { ...b.stored }; if (v === undefined) delete s[k]; else s[k] = v; b.stored = s; } }
   : { get: k => b[k], set: (k, v) => { if (v === undefined) delete b[k]; else b[k] = v; } };
 // The text of a file the local model reads: a PDF's text read on this device, a text as it is. A file kept on the server
-// as it was attached: a PDF by the text maskFiles read of it, a text fetched (or from the memory of this page), a file
+// as it was attached: a PDF by the text maskFiles read of it, a text as maskFiles sent it (else fetched), a file
 // the services cannot read by its line. One that could not be fetched is not read; it is not sent either (maskFiles).
 async function fileText(b, signal) {
   if (!isStored(b)) return b.type === 'document' ? b.localText : b.type === 'text' && b.fileName ? b.text : '';
   if (b.stored.kind === 'document') return storedText(b) || '';
   if (b.stored.kind === 'image') return '';
+  if (SENT_TEXT.has(b)) return SENT_TEXT.get(b);
   try { return (await materialize(b, { signal })).text || ''; } catch (e) { if (signal.aborted) throw e; return ''; }
 }
 // The files of the user in the chat that were not read to the end: those of the newest message first, then those of

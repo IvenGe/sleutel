@@ -145,7 +145,10 @@ the page puts a file over 256 KiB there once its chat is saved (never one of a p
 in the chat, and fetches the bytes back when a request, a preview, a download, the privacy mask or the computer needs
 them; an export holds the files themselves again. What it keeps: per account and per chat, the bytes of each file in
 parts, under `users/<hash>/files/<chat>/<file id>/` in the data folder, and nothing anywhere else. The page encrypts
-every file with a key of its own that lives only in the chat, so the server holds no file name, no type and no key.
+every file with a key of its own that lives only in the chat, so `files/` holds no file name, no type and no key. The
+chat itself holds them: without encryption (Settings › Security) the server's copy of the chat carries the key, as it
+carried the file itself before, so the server could read those files; with encryption on, the chat and its keys are
+sealed and the server holds only ciphertext.
 The routes are `GET /api/files` (what is kept, the limits, and when each file goes), `PUT /api/files/:chat/:fid`
 (start or resume an upload), `PUT /api/files/:chat/:fid/:n` (one part, `application/octet-stream` with `x-sleutel: 1`
 and `x-sha256`), `POST /api/files/:chat/:fid/done`, `GET /api/files/:chat/:fid` (a download, with `Range`), and
@@ -170,7 +173,9 @@ the server does not know yet (one still being made) go 7 days after they were la
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
 hours. The API looks right after it deletes a chat, when it starts, and every hour; what a stop in the middle of a
-removal left goes at the next start.
+removal left goes at the next start. A page closed or reloaded right after a file went up, before the chat took its
+reference (while the reply is still being written), keeps the file in the chat as before; the copy on the server is
+then one no chat refers to, and it stays, counted in the quota, until its chat is deleted.
 
 The backups of `install.sh` copy the whole data volume, these files too (but not an upload still under way), so every
 backup grows by what they take.

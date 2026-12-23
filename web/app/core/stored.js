@@ -7,8 +7,8 @@ import { S } from './settings.js';
 import { ACCT } from './storage.js';
 import { apiBytes } from './server.js';
 import { saveChats } from './save.js';
-import { b64ToBytes, blockFrom, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isStored, keyOf, kindOf, mapStored, newFid, newKey, openPart, partFor, partsOf,
-  plainRange, plainSize, referenceOf, sealPart, sha256Hex, shouldStore, sourcesOf, storedBlocks, storedRange, storedSize, swapIn } from './stored-rules.js';
+import { b64ToBytes, blockFrom, exportKey, fileBlocks, findBlock, importKey, INLINE_MAX, isChatId, isFid, isStored, keyOf, kindOf, mapStored, newFid, newKey, openPart,
+  partFor, partsOf, plainRange, plainSize, referenceOf, sealPart, sha256Hex, shouldStore, sourcesOf, storedBlocks, storedRange, storedSize, swapIn } from './stored-rules.js';
 
 // Locked: nothing can be read, so nothing is put on the server or fetched from it.
 const locked = () => !!S.lock && !app.vaultKey;
@@ -99,6 +99,7 @@ let speed = 0;                      // bytes per second of the last part sent: a
 // create answers with those it has). Gives what the reference keeps: {v, chat, fid, kind, media_type, size, part, key,
 // sha}, sha being that of the file's own bytes.
 export async function upload(chat, bytes, meta, { signal, onProgress, resume = {} } = {}) {
+  if (!isChatId(chat)) throw fail('refused');                   // an id that is no id would make another address
   const limits = await storeOf();
   if (!limits) throw fail('nostore');
   if (locked()) throw fail('locked');
@@ -255,6 +256,7 @@ export async function withBytes(sendChat, { masked = false, signal } = {}) {
 // there (keep the old reference or upload again) and 'full' when it does not fit.
 export async function copy(s, toChat, { signal } = {}) {
   if (!isStored({ stored: s })) throw fail('damaged');
+  if (!isChatId(toChat)) throw fail('refused');                 // an id that is no id (an import) would make another address
   const fid = newFid(), r = await call('PUT', `/files/${toChat}/${fid}`, { json: { from: { chat: s.chat, fid: s.fid } } }, signal);
   if (r.status !== 200 && r.status !== 201) throw refusal(r);
   const out = { ...s, chat: toChat, fid }, hit = recall(s);
@@ -269,7 +271,9 @@ export async function copy(s, toChat, { signal } = {}) {
 // { chat, failed }: the chat with the references to its own copies.
 export async function copyRefs(chat, { signal } = {}) {
   const need = sourcesOf(chat), made = new Map(), failed = [];
-  if (!need.size || !ACCT) return { chat, failed };
+  // A chat whose id the store does not take (an import can hold any text there) gets no copies: it keeps the references
+  // to the files of the other chat, as a file that could not be copied does, and the server keeps no such chat.
+  if (!need.size || !ACCT || !isChatId(chat.id)) return { chat, failed };
   for (const [k, s] of need) {
     try { made.set(k, await copy(s, chat.id, { signal })); }
     catch (e) {
@@ -309,6 +313,7 @@ export async function withFilesBack(chats, { signal } = {}) {
 }
 // One file of a chat goes from the server (it is tried again while a part of it is on its way); true when it was there.
 export async function remove(chat, fid) {
+  if (!isChatId(chat) || !isFid(fid)) return false;          // no such file on the server, and no address to ask
   KEPT.delete(chat + '/' + fid);
   for (let i = 0; ; i++) {
     const r = await call('DELETE', `/files/${chat}/${fid}`, { json: {} });
@@ -321,6 +326,7 @@ export async function remove(chat, fid) {
 // Every file of a chat goes from the server, and its uploads here stop. Gives how many went.
 export async function removeChat(chat) {
   cancelUploads(chat); forgetChat(chat);
+  if (!isChatId(chat)) return 0;
   let removed = 0;
   for (let i = 0; ; i++) {
     const r = await call('DELETE', `/files/${chat}`, { json: {} });
@@ -361,7 +367,6 @@ function later(job, ms) { clearTimeout(job.timer); job.timer = setTimeout(() => 
 function end(job) { clearTimeout(job.timer); if (jobs.get(job.upId) === job) jobs.delete(job.upId); files.delete(job.upId); }
 function again(job) { if (job.tries >= AGAIN.length) { end(job); return; } later(job, AGAIN[job.tries++]); }
 const chatOf = id => (app.chats || []).find(c => c.id === id) || null;
-const CHAT_ID = /^[A-Za-z0-9_-]{4,64}$/;      // the chat ids the store takes (api/lib/ids.js): those this page makes
 // The type a file the services cannot read was attached as, from the line that stands in for it.
 const typeIn = text => (/^<file [^>]*\btype="([^"]*)"/.exec(text) || [])[1] || 'application/octet-stream';
 async function bytesFor(b, kind, upId) {
@@ -383,7 +388,7 @@ async function run(job) {
   const { signal } = job.controller;
   if (signal.aborted) { end(job); return; }
   const limits = await storeOf(), chat = chatOf(job.chatId), b = chat && findBlock(chat, job.upId);
-  if (!chat || !b || chat.private || !CHAT_ID.test(chat.id)) { end(job); return; }
+  if (!chat || !b || chat.private || !isChatId(chat.id)) { end(job); return; }
   if (locked() || (!limits && known === undefined)) { again(job); return; }     // locked, or the server could not be asked: later
   const f = files.get(job.upId);
   if (!shouldStore(b, { account: !!ACCT, private: !!chat.private, locked: false, limits, size: f ? f.size : undefined })) { end(job); return; }

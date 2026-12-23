@@ -169,7 +169,7 @@ test('which blocks go to the server: pictures, PDFs, texts and binary files over
   assert.ok(!shouldStore({ ...text(big), web: true }, ON));
   assert.ok(!shouldStore({ ...text(big), dropped: true }, ON));
   assert.ok(!shouldStore({ type: 'text', text: 'x'.repeat(big) }, ON));
-  assert.ok(!shouldStore({ type: 'text', fileName: 'a.png', text: 'x', stored: { v: 1, chat: 'c', fid: 'F'.repeat(22), kind: 'image', size: big, part: MiB, key: 'k' } }, ON));
+  assert.ok(!shouldStore({ type: 'text', fileName: 'a.png', text: 'x', stored: { v: 1, chat: 'chat-0001', fid: 'F'.repeat(22), kind: 'image', size: big, part: MiB, key: 'k' } }, ON));
   assert.ok(!shouldStore(null, ON));
 });
 
@@ -270,4 +270,32 @@ test('what a text file holds without the line that names it, and the name a file
   assert.strictEqual(saveName({ type: 'image' }), 'file');
   // The computer knows a file by its signature: for a stored file its name, its size and the start of its sha-256.
   assert.strictEqual(storedSig('a.bin', { size: 5, sha: '0123456789abcdef'.repeat(4) }), 'a.bin:5:0123456789abcdef');
+});
+
+/* ---- what the checks of step 2 found: ids from a chat, the small picture, the text of a PDF, the computer ---- */
+test('a reference whose chat or file is not an id the store takes is no reference: its ids would go into the address of a call', async () => {
+  const { isStored, CHAT_ID, FID } = await load();
+  const ok = { type: 'text', fileName: 'photo.png', text: 'x', stored: { ...S1, kind: 'image', media_type: 'image/png', size: 5 } };
+  assert.ok(isStored(ok));
+  // An imported chat can hold any text there: a path the browser resolves ('..'), a query, a slash, an escape.
+  for (const chat of ['../x', '../tasks?', 'abc', 'a'.repeat(65), 'chat 0001', 'chat%2F01', 'chat/0001', '', 42])
+    assert.ok(!isStored({ ...ok, stored: { ...ok.stored, chat } }), `chat ${chat}`);
+  for (const fid of ['a/b', 'F'.repeat(15), 'F'.repeat(65), '..%2F' + 'F'.repeat(20), 'F'.repeat(21) + '?', '../../spend', null])
+    assert.ok(!isStored({ ...ok, stored: { ...ok.stored, fid } }), `fid ${fid}`);
+  // The same ids as the server's (api/lib/ids.js isId, api/lib/file-rules.js FID).
+  const ids = fs.readFileSync(path.join(APP, '..', '..', 'api', 'lib', 'ids.js'), 'utf8'), rules = fs.readFileSync(path.join(APP, '..', '..', 'api', 'lib', 'file-rules.js'), 'utf8');
+  assert.ok(ids.includes(CHAT_ID.source), 'the chat ids of api/lib/ids.js');
+  assert.ok(rules.includes(FID.source), 'the file ids of api/lib/file-rules.js');
+});
+
+test('the small picture of a reference is drawn only when it is a JPEG data URL of at most 16 KB, as the page makes it', async () => {
+  const { thumbOf } = await load();
+  const jpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  assert.strictEqual(thumbOf({ thumb: jpeg }), jpeg);
+  // An address would make the browser fetch it as soon as the chat is shown (a picture that tells another site who looked).
+  for (const thumb of ['http://127.0.0.1:9/pixel.gif?who=me', 'https://example.com/a.jpg', '//example.com/a.jpg', '/api/files/x', 'blob:https://example.com/1',
+    'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/jpeg;base64,AAAA" onerror="x', 'data:image/jpeg;base64,' + 'A'.repeat(16384), 42, undefined])
+    assert.strictEqual(thumbOf({ thumb }), '', String(thumb).slice(0, 40));
+  assert.strictEqual(thumbOf(null), '');
+  assert.strictEqual(thumbOf({}), '');
 });
