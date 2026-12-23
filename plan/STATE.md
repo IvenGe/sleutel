@@ -1084,3 +1084,12 @@ Thu Dec  3 16:34:14 UTC 2026
   run); after: 14/14 at 0.4 s and 1.5 s, 14/14 plain. Probe: $S/ux/build/flaky-waits/zz-probe-version.test.js
   (PROBE_SLOW=ms). Workflow wf_817090e3-4fd (task wkuy2v4br): fixer + adversarial checker for notify.test.js:307 and
   security.test.js:599. security-render-1 (wf_1ed1e8e8-332) still building.
+- 2026-12-23 ~23:20 UTC: SECURITY-RENDER part 1 BUILT (wf_1ed1e8e8-332, 7 agents): 545278a hashes (files/libs.js
+  HASHES, 11 URLs, checkedText; sri.test.js), 983d635 previews still, a70926a run-scripts holds, e416d29 + 2b4671d
+  repairs (mermaid nonce CSP = the one must; fitStill names; capture titles; Load picture address line, shared load,
+  30 s limit, language class, reasons, video links). 2 shoulds left open -> main session faef64c (UNSEEN widened to
+  \p{C} + tags + selectors; the address line whole, no 240 cut / line clamp; render-safety +1 test, both failed
+  before; 18/18 after). solid ff to faef64c; full check running -> $S/check-logs/full-sr1.log (includes test/install,
+  page.test.js changed). Flaky-waits fixer found 2 real page races: 3534bba (lock.js turnLockOff compares the salt,
+  a pull during the question made Turn off do nothing) and 717c83a (install.js openWhenThere: data-changed before the
+  dialog close). Checker running. Merge pkg-flaky-waits after sr1 is on main, with its own full check.
