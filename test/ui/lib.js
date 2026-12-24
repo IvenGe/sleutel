@@ -14,7 +14,7 @@
 // SLEUTEL_RUNNER_URL and SLEUTEL_RUNNER_TOKEN point at a running sandbox runner. With SLEUTEL_NO_CDN=1 the script
 // libraries of the CDN are not loaded at all (a machine without a connection): the page goes on without them.
 const { spawn } = require('child_process');
-const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), http = require('http');
+const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), http = require('http'), https = require('https'), tls = require('tls');
 const { chromium } = require('playwright');
 const mock = require('../mock/server');
 
@@ -67,14 +67,43 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
 const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
 const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.ttf': 'font/ttf', '.zip': 'application/zip' };
 const typeOf = url => TYPES[path.posix.extname(new URL(url).pathname).toLowerCase()] || 'application/octet-stream';
+// A machine that reaches the internet only through a proxy names it in HTTPS_PROXY, and the browser's route.fetch()
+// would go around it: there a file of the CDN is fetched by this process, through a tunnel of that proxy, with the
+// certificate checked as always. Gives { status, body } once the whole file is in, or throws after ms.
+const PROXY = process.env.HTTPS_PROXY || process.env.https_proxy || '';
+class Tunnel extends https.Agent {
+  createConnection(opts, done) {
+    const p = new URL(PROXY), to = `${opts.host}:${opts.port || 443}`;
+    http.request({ host: p.hostname, port: p.port || 80, method: 'CONNECT', path: to, headers: { host: to } })
+      .once('connect', (res, socket) => { if (res.statusCode !== 200) { socket.destroy(); done(new Error(`the proxy answered ${res.statusCode} for ${to}`)); } else done(null, tls.connect({ socket, servername: opts.servername || opts.host })); })
+      .once('error', done).end();
+  }
+}
+function viaProxy(url, ms = 60000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { agent: new Tunnel() }, res => {
+      const parts = []; res.on('data', d => parts.push(d)); res.on('error', reject);
+      res.on('end', () => { clearTimeout(timer); resolve({ status: res.statusCode, body: Buffer.concat(parts) }); });
+    }).on('error', e => { clearTimeout(timer); reject(e); });
+    const timer = setTimeout(() => req.destroy(new Error(`no answer from ${new URL(url).host} within ${ms / 1000} s`)), ms);
+  });
+}
 async function cdn(route) {
   if (process.env.SLEUTEL_NO_CDN === '1') return route.abort().catch(() => {});
   const url = route.request().url(), file = path.join(CDN, encodeURIComponent(url));
+  const keep = body => { fs.mkdirSync(CDN, { recursive: true }); const part = `${file}.${process.pid}.part`; fs.writeFileSync(part, body); fs.renameSync(part, file); };
   try {
-    if (fs.existsSync(file)) return await route.fulfill({ body: fs.readFileSync(file), contentType: typeOf(url), headers: { 'access-control-allow-origin': '*' } });
-    const res = await route.fetch();
-    if (res.ok()) { fs.mkdirSync(CDN, { recursive: true }); fs.writeFileSync(file, await res.body()); }
-    await route.fulfill({ response: res });
+    if (!fs.existsSync(file) && !PROXY) {
+      const res = await route.fetch();
+      if (res.ok()) keep(await res.body());
+      return await route.fulfill({ response: res });
+    }
+    if (!fs.existsSync(file)) {
+      const res = await viaProxy(url);
+      if (res.status !== 200) return await route.fulfill({ status: res.status, body: '', headers: { 'access-control-allow-origin': '*' } });
+      keep(res.body);
+    }
+    await route.fulfill({ body: fs.readFileSync(file), contentType: typeOf(url), headers: { 'access-control-allow-origin': '*' } });
   } catch { await route.abort().catch(() => {}); }
 }
 
@@ -147,4 +176,8 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
 // Closes the browser; call it once, when a test file is done.
 async function done() { if (browser) { await browser.close(); browser = null; } }
 
-module.exports = { stack, open, done, sleep, post, freePort, ROOT };
+// A file of the CDN as cdn() gets it when it is not kept yet: { status, body }, or it throws after ms. For a test that
+// first asks whether the CDN can be reached at all.
+const fromCdn = (url, ms) => PROXY ? viaProxy(url, ms) : fetch(url, { signal: AbortSignal.timeout(ms) }).then(async r => ({ status: r.status, body: Buffer.from(await r.arrayBuffer()) }));
+
+module.exports = { stack, open, done, sleep, post, freePort, ROOT, fromCdn, CDN };

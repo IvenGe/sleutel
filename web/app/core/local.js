@@ -17,9 +17,13 @@ export function writeSettingsLocal() {
   return true;
 }
 export function writeProjectsLocal() { if (S.lock) saveVault(); else { try { localStorage.setItem(LS_PROJ, JSON.stringify(app.projects)); } catch {} } }
-// A chat with a line of text in place of each attached image or document, marked as shortened (_slim). A file kept on
-// the Sleutel server stays as it is: its reference is small, and it is the only way back to the file.
-const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, content: m.content.map(b =>
+// The Python runs of a message (features/python.js) without the charts and files they keep, each saying so.
+const runsWithout = runs => runs && Object.fromEntries(Object.entries(runs).map(([k, r]) =>
+  [k, r && ((r.imgs || []).length || (r.files || []).some(f => f.b64)) ? { ...r, imgs: [], files: (r.files || []).map(({ b64, ...f }) => f), slim: true } : r]));
+// A chat with a line of text in place of each attached image or document, marked as shortened (_slim), and its runs
+// without their charts and files. A file kept on the Sleutel server stays as it is: its reference is small, and it is
+// the only way back to the file.
+const withoutFiles = c => ({ ...c, _slim: true, messages: c.messages.map(m => ({ ...m, ...(m.runs ? { runs: runsWithout(m.runs) } : {}), content: m.content.map(b =>
   (b.type === 'image' || b.type === 'document') && !isStored(b) ? { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, fileName: b.fileName, dropped: true } : b) })) });
 // Says how much of the chats could be kept: 'all', 'text' (the attached files were left out) or 'nothing'.
 export function writeChatsLocal() {
