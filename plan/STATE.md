@@ -1230,3 +1230,8 @@ Thu Dec  3 16:34:14 UTC 2026
   lint 0e/4w, arch 10, unit 426 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1258 pass 2 fail
   1 skip; the 2 fails (vault.test.js two-device pulls) were load (UI_CONC=2 + the SYNC page agent): vault.test.js
   alone 10/10. Next: MASK-AFTER part 3 (linear, panel, as-sent; lens panel-texts-speed) beside SYNC page A.
+- ~16:45 UTC: MASK-AFTER PART 3 launched: worktree $S/pkg/mask-after-3 (branch pkg-mask-after-3 off 5734192), steps
+  linear, panel, as-sent, lens panel-texts-speed. Generator $S/mask-after-3-plan/make.py 5734192 ->
+  $S/wf-pkg-mask-after-3.js; run wf_9b17e7b5-c5c (task w1n06wamo). SYNC's lines from it (main.js chat-menu entry,
+  send.js noteSent, fieldKind maskKeep as a set) wait for the SYNC page merge; ui/backup.js chatForFile maskKeep goes
+  in at part 3's own merge.
