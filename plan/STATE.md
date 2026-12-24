@@ -1235,3 +1235,9 @@ Thu Dec  3 16:34:14 UTC 2026
   $S/wf-pkg-mask-after-3.js; run wf_9b17e7b5-c5c (task w1n06wamo). SYNC's lines from it (main.js chat-menu entry,
   send.js noteSent, fieldKind maskKeep as a set) wait for the SYNC page merge; ui/backup.js chatForFile maskKeep goes
   in at part 3's own merge.
+
+## 2026-12-24 SYNC page part A done, B launched
+- Run A wf_30ff9e27-ac8 done: 8 steps (941f74b..09aee55) on pkg-sync-page, pushed as claude/wip-sync-page. earlier-A.json in sync-page-plan/.
+- Part B launched: wf_caa9714c-7c5 (task wni78sg9f), steps e1-chat-round e1b-redraw-old-rules e2-settings-projects e3-busy-by-id e4-old-pages-tasks u1-status-line (offset 8, total 27).
+- A's notDone to carry: 5 P1 sim seeds (2861 3718 4033 4265 lost text, 3473 device differs) of 301-4300 unanalysed; Release-1 limit restoreDeletes (tombstone has no base: needs server to send delete base + p1Tombstone row, main-session design decision); server-work 176 setup impossible on P1 (needs record file placed directly); mask-plan-agents cascade on branch is expected until page part lands.
+- MASK-AFTER part 3 still running: wf_9b17e7b5-c5c (task w1n06wamo).
