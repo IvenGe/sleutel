@@ -124,6 +124,58 @@ test('a title that is no string and an updatedAt that is no number are given', a
   assert.strictEqual(got.chats[2].updatedAt, 7);
 });
 
+// The list of chats draws and sorts the labels of every chat at each start (ui/sidebar.js), and a chat that opens draws
+// its canvas and its work plan: a file with labels as one string, a label that is no string, or a canvas or a plan of
+// another shape stopped the start of the page, on every device of the account, or the opening of that chat.
+test('labels come in as names, and a canvas and a work plan only with their lists, as the list and the opening of a chat read them', async () => {
+  const cv = extra => ({ kind: 'doc', title: 'Notes', lang: '', file: '', open: true, vi: 0, versions: [{ text: 'first', at: 1, note: 'Start' }], ...extra });
+  const plan = extra => ({ title: 'Plan', state: 'paused', created: 1, steps: [{ title: 'one', detail: '', status: 'todo' }, { title: 'two', detail: '', status: 'todo' }], ...extra });
+  const got = await read([
+    chat('c-l1', [user('x')], { labels: 'work' }), chat('c-l2', [user('x')], { labels: [5, 'a', '', null, ['b'], 'b'] }), chat('c-l3', [user('x')], { labels: [] }),
+    chat('c-p1', [user('x')], { canvas: 'x', plan: 'x' }), chat('c-p2', [user('x')], { canvas: cv({ versions: 5 }), plan: plan({ steps: 'x' }) }),
+    chat('c-p3', [user('x')], { canvas: cv({ versions: [null, { text: 'a' }, { text: 5 }, { text: 'b', at: 2 }], vi: 3 }), plan: plan({ steps: [{ title: 'one', status: 'todo' }, null, 'two', [{ title: 'x' }]] }) }),
+    chat('c-p4', [user('x')], { canvas: cv({ versions: [{ text: 'a' }, { text: 'b' }], vi: 7 }) }), chat('c-p5', [user('x')], { canvas: cv({ versions: [{ note: 'no text' }] }) }),
+    chat('c-p6', [user('x')], { canvas: cv({ title: 5, vi: '0' }) }), chat('c-p7', [user('x')], { canvas: [cv()], plan: [plan()] }),
+    chat('c-ok', [user('x')], { labels: ['work', 'home'], canvas: cv(), plan: plan() })]);
+  const by = id => got.chats.find(c => c.id === id);
+  assert.deepStrictEqual(got.chats.map(c => c.id), ['c-l1', 'c-l2', 'c-l3', 'c-p1', 'c-p2', 'c-p3', 'c-p4', 'c-p5', 'c-p6', 'c-p7', 'c-ok'], 'every chat comes in');
+  assert.ok(!('labels' in by('c-l1')));
+  assert.deepStrictEqual(by('c-l2').labels, ['a', 'b']);
+  assert.deepStrictEqual(by('c-l3').labels, []);
+  for (const id of ['c-p1', 'c-p2', 'c-p5', 'c-p7']) assert.ok(!('canvas' in by(id)), id + ' canvas');
+  for (const id of ['c-p1', 'c-p2', 'c-p7']) assert.ok(!('plan' in by(id)), id + ' plan');
+  // The version that was shown stays the one shown; a vi that names none shows the newest.
+  assert.deepStrictEqual(by('c-p3').canvas, cv({ versions: [{ text: 'a' }, { text: 'b', at: 2 }], vi: 1 }));
+  assert.deepStrictEqual(by('c-p3').plan, plan({ steps: [{ title: 'one', status: 'todo' }] }));
+  assert.deepStrictEqual(by('c-p4').canvas, cv({ versions: [{ text: 'a' }, { text: 'b' }], vi: 1 }));
+  assert.deepStrictEqual(by('c-p6').canvas, cv({ title: 'Untitled', vi: 0 }));
+  assert.deepStrictEqual(by('c-ok'), chat('c-ok', [user('x')], { labels: ['work', 'home'], canvas: cv(), plan: plan() }), 'a chat as Sleutel writes it stays as it is');
+  assert.deepStrictEqual(got.skipped, { chats: 0, messages: 0 });
+});
+
+// A private chat is never kept (core/local.js): one that came in private was counted as imported and was gone once left.
+// _slim marks a chat this browser had to shorten, which is never synced: an older export can hold it.
+test('a chat that comes in private comes in as an ordinary chat, and without the mark of a shortened chat', async () => {
+  const got = await read([chat('c-priv', [user('x')], { private: true }), chat('c-slim', [user('[picture a.png, not kept here]')], { _slim: true }), chat('c-no', [user('x')], { private: false })]);
+  assert.deepStrictEqual(got.chats, [chat('c-priv', [user('x')]), chat('c-slim', [user('[picture a.png, not kept here]')]), chat('c-no', [user('x')])]);
+});
+
+// The thread draws the reasoning of a reply as text and its steps, sources, answers of other models and computer files
+// as lists: one of another shape lost the reply its steps, sources and buttons (it was shown as raw text only).
+test('a message keeps its reasoning only as text, and its steps, sources, compare and sandboxFiles only as lists of objects', async () => {
+  const src = { url: 'https://example.org/', title: 'Example' }, other = { id: 'x1', prov: 'openai', model: 'gpt-5', text: 'other' }, file = { path: 'out.txt', size: 3 };
+  const got = await read([chat('c-m', [user('q'),
+    reply('a', { reasoning: 5, steps: 'x', sources: 'x', compare: 'x', sandboxFiles: 'x' }),
+    reply('b', { reasoning: 'why', steps: [null, { t: 'cmd', text: 'ls' }, 'x'], sources: [src, null, 5], compare: [null, other], sandboxFiles: [file, 'x', [file]] }),
+    reply('c', { reasoning: { text: 'x' }, steps: { 0: { t: 'think' } }, sources: null, compare: [], sandboxFiles: [] }),
+    reply('d', { versions: [[reply('d0', { steps: 'x', reasoning: [] })], [reply('d1', { sources: [src] })]], vi: 1 })])]);
+  assert.deepStrictEqual(got.chats[0].messages.slice(1), [reply('a'),
+    reply('b', { reasoning: 'why', steps: [{ t: 'cmd', text: 'ls' }], sources: [src], compare: [other], sandboxFiles: [file] }),
+    reply('c', { compare: [], sandboxFiles: [] }),
+    reply('d', { versions: [[reply('d0')], [reply('d1', { sources: [src] })]], vi: 1 })]);
+  assert.deepStrictEqual(got.skipped, { chats: 0, messages: 0 });
+});
+
 test('a project needs a string id and a string name; the first of an id counts', async () => {
   const { readChatsFile } = await load();
   const got = readChatsFile({ chats: [], projects: [{ id: 'p1', name: 'Garden', instructions: 'Answer briefly.' }, { id: 'p2' }, { id: 'p3', name: 5 }, { name: 'No id' }, { id: 4, name: 'Number' },

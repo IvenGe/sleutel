@@ -23,12 +23,18 @@ function readRun(r) {
 // A message as it may come in, or null; left counts each message left out. Text in place of the list of blocks becomes
 // one text block. A reply still being written when the file was made comes in as written so far. The versions of a
 // message (chat/versions.js) are each a list of messages read the same way; a version that holds none goes, and vi has
-// to name one of them, else the message comes in as it is shown, without its other versions. Every other field stays.
+// to name one of them, else the message comes in as it is shown, without its other versions. The thread draws the
+// reasoning of a reply as text and its steps, sources, answers of other models and files of a computer as lists of
+// objects (ui/steps.js, ui/message-parts.js, features/compare.js, sandbox/tool.js): one of another shape lost the reply
+// those and its buttons, as it could then be shown only as raw text, so each stays only in that shape. Every other
+// field stays.
 function readMessage(m, left) {
   if (!isObj(m) || (m.role !== 'user' && m.role !== 'assistant')) { left.messages++; return null; }
   const content = isText(m.content) ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? m.content.filter(readable) : [];
   if (!content.length) { left.messages++; return null; }
-  const { pending: _pending, versions, vi, runs, ...rest } = m, out = { ...rest, content };
+  const { pending: _pending, versions, vi, runs, reasoning, steps, sources, compare, sandboxFiles, ...rest } = m, out = { ...rest, content };
+  if (isText(reasoning)) out.reasoning = reasoning;
+  for (const [k, list] of Object.entries({ steps, sources, compare, sandboxFiles })) if (Array.isArray(list)) out[k] = list.filter(isObj);
   if (isObj(runs)) {
     const kept = Object.entries(runs).map(([k, r]) => [k, readRun(r)]).filter(([, r]) => r);
     if (kept.length) out.runs = Object.fromEntries(kept);         // fromEntries: a key such as __proto__ stays a key
@@ -45,11 +51,27 @@ function readMessage(m, left) {
   }
   return out;
 }
+// A canvas as features/canvas.js reads one: its versions a list of texts, of which vi is the one shown (when it names
+// none, the newest), and a title. A canvas with no text in it is left out.
+function readCanvas(cv) {
+  if (!isObj(cv) || !Array.isArray(cv.versions)) return null;
+  const versions = cv.versions.filter(v => isObj(v) && isText(v.text));
+  if (!versions.length) return null;
+  const at = Number.isInteger(cv.vi) ? versions.indexOf(cv.versions[cv.vi]) : -1;
+  return { ...cv, title: isText(cv.title) ? cv.title : 'Untitled', versions, vi: at > -1 ? at : versions.length - 1 };
+}
+// A work plan as features/plan.js reads one: its steps a list of objects.
+const readPlan = p => isObj(p) && Array.isArray(p.steps) ? { ...p, steps: p.steps.filter(isObj) } : null;
 // The chats and projects of a file (the parsed JSON, or its text) that are new here: { chats, projects, skipped }, or
 // null when it holds no list of chats. haveId(id) says whether a chat with that id is here already. A chat needs an id
 // (a string) that is not here and not earlier in the file, and a list of messages of which at least one can be read; it
-// gets a title and a time when it has none. Every other field of it stays as it is: those of several computers
-// (computers, envId) as well. skipped counts the chats and messages that are left out because they could not be read:
+// gets a title and a time when it has none. What the list of chats and the opening of a chat read of it comes in as
+// they read it, as one of another shape stopped the start of the page on every device of the account (the list draws
+// and sorts the labels of every chat), or the opening of the chat: labels as names, a canvas and a work plan with their
+// lists (readCanvas, readPlan), else without them. It comes in as an ordinary chat: one marked private is never kept
+// (core/local.js) and would be gone once left, and _slim marks a chat that this browser had to shorten, which is never
+// synced. Every other field of it stays as it is: those of several computers (computers, envId) as well. skipped
+// counts the chats and messages that are left out because they could not be read:
 // not those of a chat that is here already, nor a chat that had no messages to begin with. A project needs an id and a
 // name; whether one is here already is for the caller.
 export function readChatsFile(json, haveId = () => false) {
@@ -67,7 +89,9 @@ export function readChatsFile(json, haveId = () => false) {
     try { messages = c.messages.map(m => readMessage(m, left)).filter(Boolean); } catch { messages = null; }
     if (!messages || !messages.length) { left.messages = had; if (!messages || c.messages.length) left.chats++; continue; }
     taken.add(c.id);
-    chats.push({ ...c, title: isText(c.title) ? c.title : 'Imported chat', updatedAt: isNum(c.updatedAt) ? c.updatedAt : now, messages });
+    const { private: _private, _slim, labels, canvas, plan, ...rest } = c, cv = readCanvas(canvas), pl = readPlan(plan);
+    chats.push({ ...rest, ...(Array.isArray(labels) ? { labels: labels.filter(l => isText(l) && l) } : {}), ...(cv ? { canvas: cv } : {}), ...(pl ? { plan: pl } : {}),
+      title: isText(c.title) ? c.title : 'Imported chat', updatedAt: isNum(c.updatedAt) ? c.updatedAt : now, messages });
   }
   const projects = [], pids = new Set();
   for (const p of isObj(j) && Array.isArray(j.projects) ? j.projects : []) {

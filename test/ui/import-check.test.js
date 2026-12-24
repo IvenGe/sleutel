@@ -55,6 +55,34 @@ test('an import with a string message and a null message keeps the rest and name
     listed: true, again: 'Nothing new to import. 1 chat Sleutel could not read was left out.', errors: [] });
 });
 
+// The list draws and sorts the labels of every chat at each start, and a chat that opens draws its canvas and its work
+// plan: labels as one string stopped the import before its toast and every start after it, on each device of the
+// account, a canvas or a plan of another shape the opening of the chat; a private chat was said to be imported and was
+// gone after a reload.
+test('chats with labels as one string, a canvas and a plan of another shape, or marked private come in, are listed, open and stay after a reload', async () => {
+  const n = ui.errors.length, now = Date.now(), got = {};
+  const q = text => ({ role: 'user', content: [{ type: 'text', text }] }), a = text => ({ role: 'assistant', content: [{ type: 'text', text }] });
+  const chat = (id, title, extra) => ({ id, title, updatedAt: now, messages: [q('Question for ' + title), a('Answer for ' + title)], ...extra });
+  const file = { chats: [chat('imp-lab', 'Labels as text', { labels: 'work' }), chat('imp-lab2', 'Labels mixed', { labels: [5, 'garden'] }),
+    chat('imp-cv', 'Canvas as text', { canvas: 'x', plan: 'x' }), chat('imp-cv2', 'Canvas without versions', { canvas: { kind: 'doc', title: 'T', open: true, vi: 0, versions: 5 }, plan: { steps: 'x' } }),
+    chat('imp-priv', 'Was private', { private: true })] };
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await importJson(file);
+  got.toast = await within(() => /import/.test(document.getElementById('toast').textContent)) ? await toastNow() : '';
+  got.listed = (await titles()).filter(t => file.chats.some(c => t.includes(c.title))).length;
+  got.opened = [];
+  for (const c of file.chats) {
+    got.opened.push(await ui.sl(([id, title]) => { try { window.__sl.openChat(id); } catch (e) { return 'threw ' + e.message; } const t = document.getElementById('thread');
+      return t.querySelectorAll('.msg').length === 2 && t.innerText.includes('Answer for ' + title) && !t.querySelector('.is-raw') ? 'open' : t.innerText.slice(0, 80); }, [c.id, c.title]));
+  }
+  await page.reload();
+  got.started = await ui.ready().then(() => true, () => false);
+  got.kept = got.started ? await ui.sl(ids => ids.filter(id => window.__sl.chats.some(c => c.id === id && !c.private)).length, file.chats.map(c => c.id)) : null;
+  got.listedAfter = got.started ? (await titles()).filter(t => file.chats.some(c => t.includes(c.title))).length : null;
+  got.errors = errorsSince(n);
+  assert.deepEqual(got, { toast: '5 chats imported', listed: 5, opened: ['open', 'open', 'open', 'open', 'open'], started: true, kept: 5, listedAfter: 5, errors: [] });
+});
+
 test('an export holds in each chat only the hidden names that occur in it, and the chats of the page keep theirs', async () => {
   // As the privacy mask leaves them: a name from a remembered fact goes into the hidden names of every chat it sends
   // that fact with, also of a chat that never names her.
