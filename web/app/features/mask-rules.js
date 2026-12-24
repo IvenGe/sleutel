@@ -418,7 +418,7 @@ const NO_KEEP = new Set();
 // A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
 const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
 // A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
-const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u;
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u, AN = /^[\p{L}\p{N}]$/u;
 const OTHER = 0, LOW = 1, CAP = 2;
 // The letter at i, and the one that ends right before i, as whole code points.
 const cpAt = (t, i) => { const c = t.codePointAt(i); return c === undefined ? '' : String.fromCodePoint(c); };
@@ -580,10 +580,18 @@ function unshield(st, map, text, held, mark) {
   if (!spans.length) return text;
   plain += text.slice(at);
   const free = new Set();
-  const over = (a, b) => {
+  // The patterns of numbers (all but the one of addresses) read groups split by one space, dot, slash or dash as one
+  // value, so a kept number with another number one such gap before or after it is one hit. Such a hit holds the kept
+  // value only where it goes on from it inside a group: a letter or digit right before or right after it (0475 12 34 567
+  // holds 0475 12 34 56). Across a gap the other number is a neighbour, which (3) hides whole next to the kept value.
+  // An address goes on from a kept one over a dash or a dot as well (sales-info@numonix.be), a word over a space.
+  const goesOn = (s, a, b) => (s[0] > a && AN.test(cpBefore(plain, s[0]))) || (s[1] < b && AN.test(cpAt(plain, s[1])));
+  const over = (a, b, byGroups) => {
     let lo = 0, hi = spans.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][0] < a) lo = mid + 1; else hi = mid; }
-    for (let k = lo; k < spans.length && spans[k][1] <= b; k++) if (spans[k][1] - spans[k][0] < b - a) free.add(spans[k][2]);   // not the kept value itself
+    for (let k = lo; k < spans.length && spans[k][1] <= b; k++) {
+      if (spans[k][1] - spans[k][0] < b - a && (!byGroups || goesOn(spans[k], a, b))) free.add(spans[k][2]);   // not the kept value itself
+    }
   };
   const re = st.wordRe;
   if (re) {
@@ -595,7 +603,7 @@ function unshield(st, map, text, held, mark) {
   }
   for (const [kind, r, kindOf] of MASK_RE) {
     if (kind === 'ORG') continue;
-    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length);
+    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length, kind !== 'EMAIL');
   }
   return free.size ? text.replace(mark, (m, k) => free.has(+k) ? held[+k] : m) : text;
 }

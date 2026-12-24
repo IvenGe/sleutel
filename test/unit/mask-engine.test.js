@@ -198,6 +198,46 @@ test('a longer value that holds a kept value is hidden whole, or goes whole when
     ['Mail jan.peeters@voorbeeld.be, ⟦NAME-2⟧ ⟦NAME-1⟧.', { '⟦EMAIL-1⟧': 'jan.peeters@voorbeeld.be', '⟦NAME-1⟧': 'Peeters', '⟦NAME-2⟧': 'Jan' }]);
 });
 
+// A kept number with another number one gap before or after it (a space, a slash, a dash): the patterns of numbers
+// read groups split by one such character as one number, so the kept value and its neighbour were one hit, and that
+// hit counted as a longer value that holds the kept one. Before, the kept value was then hidden along with as much of
+// the neighbour as the pattern reaches (a long number stops after five groups), and the rest of the neighbour went to
+// the cloud model: 'Call ⟦PHONE-2⟧ 567 today.'. A number that goes on from the kept value inside a group, a digit right
+// before or after it, is still a longer value, hidden whole.
+test('a kept number next to another number goes as it is, and the other number is hidden whole', async () => {
+  const { masker, maskWith } = await load();
+  // [what, the kept value's placeholder, the kept value, the text, the other value, the placeholder it gets]
+  const apart = [
+    ['a phone after a space', '⟦PHONE-1⟧', '+32 475 12 34 56', 'Call +32 475 12 34 56 0475 12 34 567 today.', '0475 12 34 567', '⟦PHONE-2⟧'],
+    ['a phone after a slash', '⟦PHONE-1⟧', '+32 475 12 34 56', 'Call +32 475 12 34 56/0475 12 34 567 today.', '0475 12 34 567', '⟦PHONE-2⟧'],
+    ['a phone after a dash', '⟦PHONE-1⟧', '0475 12 34 56', 'Tel 0475 12 34 56-02 123 45 67 now.', '02 123 45 67', '⟦PHONE-2⟧'],
+    ['a card number after a kept phone', '⟦PHONE-1⟧', '0475 12 34 56', 'Card 0475 12 34 56 4111 1111 1111 1111 ok.', '4111 1111 1111 1111', '⟦NUMBER-1⟧'],
+    ['an account number after a kept one', '⟦IBAN-1⟧', 'BE68 5390 0754 7034', 'Pay BE68 5390 0754 7034 BE71 0961 2345 6769 now.', 'BE71 0961 2345 6769', '⟦IBAN-2⟧'],
+    ['a national number after a kept one', '⟦NUMBER-1⟧', '123-45-6789', 'Ids 123-45-6789 987-65-4321 end.', '987-65-4321', '⟦NUMBER-2⟧'],
+    ['a national number before a kept one', '⟦NUMBER-1⟧', '123-45-6789', 'Ids 987-65-4321 123-45-6789 end.', '987-65-4321', '⟦NUMBER-2⟧'],
+    ['a phone before a kept phone', '⟦PHONE-1⟧', '0475 12 34 56', 'Tel 02 123 4567 0475 12 34 56 now.', '02 123 4567', '⟦PHONE-2⟧'],
+  ];
+  for (const [what, keptPh, kept, text, other, ph] of apart) {
+    const map = { [keptPh]: kept }, out = maskWith(masker(), map, [], text, new Set([kept.toLowerCase()]));
+    assert.equal(out, text.replace(other, ph), `${what}: the kept value goes as it is and the other is hidden whole`);
+    assert.deepEqual(map, { [keptPh]: kept, [ph]: other }, `${what}: one new row, the other value alone`);
+    // nothing of the other value is left in the text: no group of its digits outside the kept value
+    const rest = out.replace(kept, '');
+    assert.deepEqual(other.match(/\d+/g).filter(g => rest.includes(g)), [], `${what}: part of the other value went out: ${out}`);
+  }
+  // a longer number that holds the kept value inside a group, from the right or from the left: hidden whole
+  const inside = (text, map, kept) => { const m = { ...map }; return [maskWith(masker(), m, [], text, new Set([kept.toLowerCase()])), m]; };
+  assert.deepEqual(inside('Call 0475 12 34 567 or 0475 12 34 56.', { '⟦PHONE-1⟧': '0475 12 34 56' }, '0475 12 34 56'),
+    ['Call ⟦PHONE-2⟧ or 0475 12 34 56.', { '⟦PHONE-1⟧': '0475 12 34 56', '⟦PHONE-2⟧': '0475 12 34 567' }]);
+  assert.deepEqual(inside('Ref 10475 12 34 56 and 0475 12 34 56.', { '⟦PHONE-1⟧': '0475 12 34 56' }, '0475 12 34 56'),
+    ['Ref ⟦NUMBER-1⟧ and 0475 12 34 56.', { '⟦PHONE-1⟧': '0475 12 34 56', '⟦NUMBER-1⟧': '10475 12 34 56' }]);
+  assert.deepEqual(inside('Pay BE68 5390 0754 70345 or BE68 5390 0754 7034.', { '⟦IBAN-1⟧': 'BE68 5390 0754 7034' }, 'BE68 5390 0754 7034'),
+    ['Pay ⟦IBAN-2⟧ or BE68 5390 0754 7034.', { '⟦IBAN-1⟧': 'BE68 5390 0754 7034', '⟦IBAN-2⟧': 'BE68 5390 0754 70345' }]);
+  // an address still holds a kept address across a dash, as before: there the dash is part of the address
+  assert.deepEqual(inside('Write to sales-info@numonix.be and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be' }, 'info@numonix.be'),
+    ['Write to ⟦EMAIL-2⟧ and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be', '⟦EMAIL-2⟧': 'sales-info@numonix.be' }]);
+});
+
 // What a kept value holds is decided in time linear in the text, also with many kept values and many words in it.
 test('a text with many kept values and many longer values is masked in time linear in its length', async () => {
   const { masker, maskWith } = await load();

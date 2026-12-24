@@ -256,6 +256,26 @@ test('a kept surname does not send a double name the chat hides that ends with i
   assert.deepEqual(await rows(), [['Peeters', '⟦NAME-1⟧', 'Sent as it is', 'Hide again'], ['Claes-Peeters', '⟦NAME-2⟧', '', 'Do not hide this']]);
   await close();
 });
+// A number sent as it is with another number one space after it: the pattern of numbers reads the two as one, which is
+// no longer value that holds the kept one. The kept number goes as it is, the other is hidden whole, with its own row.
+// Before, both were hidden as one new value as far as the pattern reaches, and the last group of the other went out.
+test('a kept phone number with another phone number right after it goes as it is, and the other is hidden whole', async () => {
+  const next = await keptInLonger(null, 'say: Call +32 475 12 34 56 today.', '⟦PHONE-1⟧', 'say: Call +32 475 12 34 56 0475 12 34 567 today.');
+  assert.equal(next, 'say: Call +32 475 12 34 56 ⟦PHONE-2⟧ today.');
+  assert.deepEqual((await chat()).maskMap, { '⟦PHONE-1⟧': '+32 475 12 34 56', '⟦PHONE-2⟧': '0475 12 34 567' });
+  assert.doesNotMatch(raw(sent('chat').pop()), /12 34 567|\b567\b/, 'part of the other number went out');
+  await openHidden();
+  assert.deepEqual(await rows(), [['+32 475 12 34 56', '⟦PHONE-1⟧', 'Sent as it is', 'Hide again'], ['0475 12 34 567', '⟦PHONE-2⟧', '', 'Do not hide this']]);
+  await close();
+});
+test('a kept account number with another account number right after it goes as it is, and the other is hidden whole', async () => {
+  const next = await keptInLonger(null, 'say: Pay BE68 5390 0754 7034 today.', '⟦IBAN-1⟧', 'say: Pay BE68 5390 0754 7034 BE71 0961 2345 6769 today.');
+  assert.equal(next, 'say: Pay BE68 5390 0754 7034 ⟦IBAN-2⟧ today.');
+  assert.deepEqual((await chat()).maskMap, { '⟦IBAN-1⟧': 'BE68 5390 0754 7034', '⟦IBAN-2⟧': 'BE71 0961 2345 6769' });
+  await openHidden();
+  assert.deepEqual(await rows(), [['BE68 5390 0754 7034', '⟦IBAN-1⟧', 'Sent as it is', 'Hide again'], ['BE71 0961 2345 6769', '⟦IBAN-2⟧', '', 'Do not hide this']]);
+  await close();
+});
 
 test('Also hide… adds a word that is hidden from the next message on', async () => {
   await fresh();
