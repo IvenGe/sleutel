@@ -1,6 +1,8 @@
 // Turns the text of a reply into what is shown: Markdown to safe HTML, code blocks, files in a reply.
 import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
+import { bounded } from '../core/bounded.js';
+import { on } from '../core/events.js';
 import { toast } from './toast.js';
 import { parseCsv } from '../files/xlsx.js';
 import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
@@ -70,12 +72,31 @@ if (window.marked) marked.use({ renderer: {
   // A task list is read, not filled in: its boxes are characters, so that no control of a reply stands in the thread.
   checkbox(checked) { return checked ? '☑ ' : '☐ '; },
 } });
+// What a redraw would otherwise make again. The thread is drawn anew for every change (a message, a sync, a switch of
+// chats), and a finished text reads the same each time, so what is costly to make of it is kept by what it is made
+// from: the sanitized HTML of a text, by the text and the pictures option (the hooks above give the same HTML for the
+// same two), and the highlighted HTML of a block of code, by its language and its code. What the page adds after that
+// (tables, buttons, pictures, previews) is made on each draw, as it depends on the session. A text that is still being
+// written is never kept: it is another text with every piece. The limits hold a long chat (100 replies are some 100
+// texts and 200 blocks) and keep the memory at a few MB, however many chats are opened.
+const madeHtml = bounded(400, 4e6), litCode = bounded(300, 2e6);
+// What was kept of a text goes with its chat: a chat deleted (here or on another device) leaves nothing of its words
+// in the page. A lock puts away every chat, so lockNow (ui/lock.js) calls this too.
+export function forgetDrawn() { madeHtml.clear(); litCode.clear(); }
+on('chats-deleted', forgetDrawn);
 // pictures: keep the address of a picture from elsewhere, for a file of the person's own (files/save.js mdToPage);
-// on the page such a picture waits for a click (renderProse).
-export function mdToHtml(text, { pictures = false } = {}) {
+// on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
+// next time it is drawn.
+export function mdToHtml(text, { pictures = false, keep = false } = {}) {
   if (window.marked && purifies()) {
+    const key = (pictures ? 'p' : '-') + text, had = keep ? madeHtml.get(key) : undefined;
+    if (had !== undefined) return had;
     keepPictures = pictures;
-    try { return DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE); } catch {} finally { keepPictures = false; }
+    try {
+      const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE);
+      if (keep) madeHtml.set(key, html);
+      return html;
+    } catch {} finally { keepPictures = false; }
   }
   // Offline fallback: code fences, inline code, bold, paragraphs.
   return esc(text).split(/```/).map((part, i) => {
@@ -110,7 +131,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw);
+  } else body.innerHTML = mdToHtml(raw, { keep: final });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -124,12 +145,32 @@ function codeFrame(pre, code, b, kinds) {
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
-  if (final && window.hljs) { try { if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(raw, { language: lang }).value; else if (raw.length < 20000) code.innerHTML = hljs.highlightAuto(raw).value; } catch {} }
+  if (final && window.hljs) { const html = highlighted(lang, raw); if (html !== null) code.innerHTML = html; }
+}
+// A block without a language (or with one highlight.js does not know) is guessed among the languages a reply mostly
+// has, as highlight.js tries each one it is given: all of them would take long. A long block is shown as it is, as a
+// guess at it costs more than it gives. Only the names this build of highlight.js knows are given.
+const AUTO_NAMES = ['python', 'javascript', 'typescript', 'json', 'bash', 'sql', 'xml', 'css', 'java', 'c', 'cpp', 'csharp', 'go', 'rust', 'php', 'ruby', 'yaml', 'markdown'];
+const AUTO_MAX = 5000;
+let AUTO = null;
+// The highlighted HTML of a block, or null when it is shown as it is.
+function highlighted(lang, raw) {
+  const known = !!lang && !!hljs.getLanguage(lang);
+  if (!known && raw.length >= AUTO_MAX) return null;
+  const key = (known ? lang : '') + '\n' + raw, had = litCode.get(key);
+  if (had !== undefined) return had;
+  let html;
+  try {
+    if (known) html = hljs.highlight(raw, { language: lang }).value;
+    else { if (!AUTO) AUTO = AUTO_NAMES.filter(n => hljs.getLanguage(n)); html = hljs.highlightAuto(raw, AUTO).value; }
+  } catch { return null; }
+  litCode.set(key, html);
+  return html;
 }
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
-  target.innerHTML = mdToHtml(text);
+  target.innerHTML = mdToHtml(text, { keep: final });
   wrapTables(target);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
