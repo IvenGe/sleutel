@@ -1,5 +1,6 @@
 // What the privacy mask asks the local model and reads in its answer (its list of names, in every shape it gives one),
-// and where a name stands in a text however the text writes it. No imports and no page: test/unit/mask-names.test.js runs it.
+// where a name stands in a text however the text writes it, and how a text is masked (what is found without a model,
+// and the placeholders). No imports and no page: test/unit/mask-names, mask-phone and mask-engine.test.js run it.
 
 // The answer without the thinking a model may do first: what it thinks is no answer, also when it was cut off there.
 // Only a block at the very start is thinking: one anywhere else is words around the list.
@@ -353,4 +354,445 @@ export function nameIn(x) {
     return cut && isKind(y) ? null : y;
   };
   return strip(String(x), false);
+}
+
+/* ---- what is found without a model ---- */
+// A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
+const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
+// A long number: digits in groups split by a space, dot, dash or slash (on one line: a number per line is a list), maybe
+// with a + and a first group in brackets in front. It stands after anything but a letter or a digit ("tel:0475…"), and
+// not inside another number (978-3-16-…, the 5 of 0,5). A date is passed over whole, so that a number right after it is
+// still found.
+const GAP = String.raw`[\p{Zs}./-]`;
+const NUM = String.raw`(?:\+\d{1,3}${GAP}?)?(?:\(?0?\d{1,4}\)?${GAP}?)\d{2,4}(?:${GAP}?\d{2,4}){1,5}`;
+const LONG = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<!\p{N}[.,/-])(?:(${DATE})(?!\p{N})|${NUM}(?![\p{L}\p{N}]))`, 'gu');
+// What a long number is. A phone number has at least 8 digits and starts with + or 0 (+32 475…, 0032 475…, 0475…,
+// (02) …), or has the form of the United States (555-123-4567, 1-800-555-1234). Any other number of 9 digits or more is
+// hidden as well: a card, account or national number (4111 1111 1111 1111, 123-45-6789, 85.07.30-033.28). A date, a
+// decimal (3.14159265), an amount in thousands (12.500.000) and a time in seconds or milliseconds (1733241600) are none.
+function numberKind(m, date) {
+  const n = m.replace(/\D/g, '').length;
+  if (date || /^(?:0|[1-9]\d*)\.\d+$/.test(m)) return '';
+  if (n >= 8 && (/^(?:\+|\(?0)/.test(m) || /^(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(m))) return 'PHONE';
+  return n >= 9 && !/^\d{1,3}(?:\.\d{3})+$/.test(m) && !/^1\d{9}(?:\d{3})?$/.test(m) ? 'NUMBER' : '';
+}
+// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. A line
+// with a function gets the kind of each match from it, and leaves a match for which it gives ''.
+const MASK_RE = [
+  ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
+  ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
+  ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
+  ['EMAIL', /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],                                 // tried at the start of a word only: a long token stays fast
+  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
+  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
+  ['PHONE', LONG, numberKind],                                                            // or NUMBER
+];
+// The text with each value found replaced by what put(kind, value) gives for it.
+export function valuesIn(text, put) {
+  for (const [kind, re, kindOf] of MASK_RE) text = text.replace(re, (m, ...g) => { const k = kindOf ? kindOf(m, ...g) : kind; return k ? put(k, m) : m; });
+  return text;
+}
+
+/* ---- masking a text (features/mask.js maskText) ---- */
+// Masking a text of a chat takes time in proportion to its length, also when the chat knows thousands of values: what
+// it needs of the chat's map and words is kept in a state of its own (masker()), made again only when they change,
+// never once for each value. The state is not saved or synced: features/mask.js keeps one per chat, in the page.
+//
+// maskWith(state, map, words, text, keep) masks text, in four parts:
+//   (1) its index of map (placeholder → real value, the chat's maskMap, which it fills): the lower-cased real value →
+//       placeholder, and per kind the highest number in use. A new placeholder is ⟦KIND-n⟧ with n the highest + 1, so
+//       never one that exists, also when two devices merged their maps with a gap.
+//   (2) the values the map knows, wherever they stand, in one pass;
+//   (3) what valuesIn finds;
+//   (4) the words (strings) it hides as names, in one pass, as one RegExp of all of them.
+// keep: lower-cased real values left as they are (features/mask.js fills it from the chat's maskKeep). A kept value
+// goes whole: where (2) or (3) finds it, it stands under a mark of its own while the later parts run, which they pass
+// over as they pass over a placeholder, and the mark is put back at the end. So a word or a pattern inside it (the
+// surname in a kept e-mail address, a name in a kept company) does not break it, and what is around it is masked as it
+// would be around its placeholder. A word that is kept is found as a word still, and left as the text writes it. It
+// shields only what stands inside it, never a longer value that holds it and is not kept: see unshield.
+export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', keep: new Set(), back: new Map(), top: new Map(),
+  edges: new Map(), ends: new Map(), nodes: 1, exact: new Map(), kept: new Set(), keptLow: false, keptAs: new Set(), hold: null,
+  wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [], slow: new Map() });
+const NO_KEEP = new Set();
+// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
+const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
+// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u, AN = /^[\p{L}\p{N}]$/u, HAS_AN = /[\p{L}\p{N}]/u;
+// What a run goes on with past a hit (unshield): a gap of a long number (GAP, one UTF-16 unit) between digits, a space
+// and a group of four of an account number; and what it does not go on from: a date that ends the text before a gap,
+// and digits that a letter follows.
+const DATE_END = new RegExp(String.raw`(?<!\d)(?:${DATE})$`), GAP_AT = new RegExp(`^${GAP}$`, 'u'), DIGIT_AT = /^\d$/, LETTER_AT = /^\p{L}$/u;
+const IBAN_ON = /^\s[A-Z0-9]{4}/;
+const OTHER = 0, LOW = 1, CAP = 2;
+// The letter at i, and the one that ends right before i, as whole code points.
+const cpAt = (t, i) => { const c = t.codePointAt(i); return c === undefined ? '' : String.fromCodePoint(c); };
+const cpBefore = (t, i) => { const lo = t.charCodeAt(i - 1); return i >= 2 && lo >= 0xdc00 && lo <= 0xdfff && t.charCodeAt(i - 2) >= 0xd800 && t.charCodeAt(i - 2) <= 0xdbff ? t.slice(i - 2, i) : t.charAt(i - 1); };
+// After a name, as (?=s?(?!\p{Ll})) says it: no small letter, or an s and then none.
+const nameEnds = (t, e) => t.charCodeAt(e) === 0x73 ? !LL.test(cpAt(t, e + 1)) : !LL.test(cpAt(t, e));
+
+// (1) The index, made again when the map holds other entries than when it was made: another object (a pull gives
+// one), or another number of entries or another newest one. The entries are counted once each time the page's code
+// runs, not for each text of a request: while it runs nothing but this engine adds to the map (the page does one thing
+// at a time), and a pull or a merge comes in a run of its own.
+function indexOf(st, map, keep) {
+  const keepKey = keep.size ? [...keep].join('\n') : '';
+  if (st.map === map && st.sure && st.keepKey === keepKey) return;
+  const keys = Object.keys(map), last = keys.length ? keys[keys.length - 1] : '';
+  if (!st.sure) { st.sure = true; queueMicrotask(() => { st.sure = false; }); }
+  if (st.map === map && st.size === keys.length && st.last === last && st.lastVal === map[last] && st.keepKey === keepKey) return;
+  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 1, exact: new Map(), kept: new Set(), keptLow: false, keptAs: new Set() });
+  for (const ph of keys) {
+    const real = map[ph], m = PH_KEY.exec(ph);
+    if (m && +m[2] > (st.top.get(m[1]) || 0)) st.top.set(m[1], +m[2]);
+    if (typeof real !== 'string' || !real) continue;
+    st.back.set(real.toLowerCase(), ph);                                // the last one with this value, as before
+    know(st, real, ph, keep);
+  }
+}
+// A value the map knows goes into a tree of its letters, which finds every known value in a text in one pass. Before,
+// the text was gone over once for each value, which made a long request with many known values slow. A placeholder
+// that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace. A value the
+// chat sends as it is goes into the tree as well, marked kept: found there it is held whole (masker), and a longer
+// known value that holds it still wins, as a hidden 'Jan Peeters' does with only 'Peeters' kept. A longer value that
+// the map does not know yet wins as well, by unshield. A kept value that is no name (an address, a number, an account
+// number) goes into a tree of its own (node 1 is its root) in small letters, so that (2) holds it in any capitals, as
+// the text writes it (JAN@X.BE, be68 5390 0754 7034). Before, the tree held a kept value only in the capitals the map
+// writes it, so in others only a pattern found it, and the pattern of account numbers takes capitals only: a kept
+// account number in small letters was hidden in part ('Pay be68 ⟦NUMBER-1⟧'). A kept name is held as it is written,
+// and (4) finds it in any capitals, as a word. A value that is not kept is found as the map writes it, as before.
+const LOW_ROOT = 1, LOWER = new Map();
+// A letter of a kept value in small letters, one UTF-16 unit for one, as small() makes a letter of a word.
+const lowUnit = c => {
+  if (c < 0x80) return c >= 0x41 && c <= 0x5a ? c + 32 : c;
+  let l = LOWER.get(c);
+  if (l === undefined) { const s = String.fromCharCode(c).toLowerCase(); LOWER.set(c, l = s.length === 1 ? s.charCodeAt(0) : c); }
+  return l;
+};
+function know(st, real, ph, keep) {
+  if (PH_WHOLE.test(real)) return;
+  const kept = keep.has(real.toLowerCase()), name = WORDLIKE.test(real), low = kept && !name;
+  if (!kept && !st.exact.has(real)) st.exact.set(real, ph);            // the first one with this value, as before
+  let node = low ? LOW_ROOT : 0;
+  for (let i = 0; i < real.length; i++) {
+    const c = real.charCodeAt(i), k = node * 0x10000 + (low ? lowUnit(c) : c);
+    let next = st.edges.get(k); if (next === undefined) st.edges.set(k, next = ++st.nodes); node = next;
+  }
+  st.ends.set(node, name ? HAS_LL.test(real) ? LOW : CAP : OTHER);
+  if (kept) st.kept.add(node);
+  if (low) { st.keptLow = true; st.keptAs.add(real); }
+}
+// (2) The known values, matched in their case exactly. A value made of letters (a name) is not replaced where a small
+// letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
+// gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
+// escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
+// follow (JanssensBV). The price: a name glued to a small word after it (Janssenslaan) stays. A name in capitals (ING,
+// KBC) is not replaced after a capital either (WARNING, logging.WARNING), unless a value replaced right before it ends
+// there. Any other value (an address, a number) is replaced wherever it stands. A placeholder the text already holds
+// stays whole (the sandbox's form when it is one of this chat), so that a name in capitals (AME) does not make
+// ⟦NAME-1⟧ into ⟦N⟦NAME-2⟧-1⟧. Where two known values overlap, the one that starts first wins, and of two that start at
+// the same place the longer; before, each value was replaced in turn, the longest first, wherever it started. A name
+// glued to a value replaced right after it ('Janssensjan@x.be') no longer has a small letter after it: the text is gone
+// over once more, as the value after it was replaced first before. A kept value that is no name is held in any
+// capitals (know).
+function known(st, map, text, again = true) {
+  if (!st.ends.size) return text;
+  const n = text.length, edges = st.edges, ends = st.ends;
+  let out = '', from = 0, after = -1, glued = null, retry = false;
+  for (let i = 0; i < n;) {
+    const c = text.charCodeAt(i);
+    if (c === 0x27e6 || c === 0x5f) {
+      PH_AT.lastIndex = i; const m = PH_AT.exec(text);
+      if (m && (c === 0x27e6 || map[`⟦${m[0].slice(1, -1)}⟧`])) { i += m[0].length; continue; }
+    }
+    let node = edges.get(c), best = -1, at = 0, low = false;
+    for (let j = i + 1; node !== undefined; j++) {
+      const kind = ends.get(node);
+      if (kind === OTHER) { best = j; at = node; }
+      else if (kind !== undefined && (kind === LOW || i === after || !LU.test(cpBefore(text, i)))) { if (nameEnds(text, j)) { best = j; at = node; } else (glued || (glued = new Set())).add(j); }
+      if (j >= n) break;
+      node = edges.get(node * 0x10000 + text.charCodeAt(j));
+    }
+    // a kept value that is no name, in any capitals; the longer one wins, as above
+    node = st.keptLow ? edges.get(LOW_ROOT * 0x10000 + lowUnit(c)) : undefined;
+    for (let j = i + 1; node !== undefined; j++) {
+      if (j > best && ends.has(node)) { best = j; at = node; low = true; }
+      if (j >= n) break;
+      node = edges.get(node * 0x10000 + lowUnit(text.charCodeAt(j)));
+    }
+    if (best < 0) { i++; continue; }
+    if (glued && glued.has(i)) retry = true;
+    const real = text.slice(i, best);
+    // held in other capitals than the map writes it: without keep no value of the map stands there (unshield)
+    out += text.slice(from, i) + (st.kept.has(at) ? st.hold(real, low && !st.keptAs.has(real)) : st.exact.get(real));
+    from = i = after = best;
+  }
+  out = from ? out + text.slice(from) : text;
+  return retry && again ? known(st, map, out, false) : out;
+}
+// (4) The words, in one RegExp: a tree of their letters (in small letters; any space between their parts is one, and
+// stands for any white space), which the browser goes through in one pass whatever their number. Each word is matched
+// as before: not after a letter or a digit, then an optional s and no letter, in any case; an s or digits glued to its
+// end (the Dutch possessive "Sofies", a file name "offerte_Janssens2024") stay after the placeholder. A word the chat
+// sends as it is stays in the pattern, and where it is found it is left as the text writes it: so a shorter word inside
+// it (the surname of a kept full name) does not break it, also where it is written in capitals.
+const small = c => { const l = c.toLowerCase(); return l.length === c.length ? l : c; };
+const keyOfWord = w => [...w.replace(/\s+/g, ' ')].map(small).join('');
+function wordsOf(st, words) {
+  if (st.wordsIn === words || (st.wordsIn && st.wordsIn.length === words.length && st.wordsIn.every((w, i) => w === words[i]))) return;
+  st.wordsIn = words;
+  // yours, those found in the chat, those of your own texts: each once, the longest first, as features/mask.js gives them
+  const list = [...new Set(words.filter(w => typeof w === 'string').map(w => w.trim()).filter(w => w.length > 1))]
+    .sort((a, b) => b.length - a.length);
+  st.wordList = list; st.rank = new Map(list.map((w, i) => [w, i])); st.wordOf = new Map(); st.slow = new Map();
+  const root = new Map();
+  for (const w of list) {
+    const key = keyOfWord(w);
+    if (st.wordOf.has(key)) continue;                                  // written otherwise only in case or space: the first one counts
+    st.wordOf.set(key, w);
+    let node = root;
+    for (const ch of key) { if (!node.has(ch)) node.set(ch, new Map()); node = node.get(ch); }
+    node.set('', null);
+  }
+  const src = node => {
+    const alts = []; let end = false;
+    for (const [ch, next] of node) if (ch === '') end = true; else alts.push((ch === ' ' ? '\\s+' : esc(ch)) + src(next));
+    if (!alts.length) return '';
+    const one = alts.length === 1 && !end ? alts[0] : `(?:${alts.join('|')})`;
+    return end ? `${one}?` : one;
+  };
+  // a placeholder comes first, so that a word that is also a kind (Name, Phone) does not break one the text holds
+  st.wordRe = root.size ? new RegExp(`(⟦[A-Z]+-\\d+⟧|_[A-Z]+-\\d+_)|(?<![\\p{L}\\p{N}])(?:${src(root)})(?=s?(?![\\p{L}]))`, 'giu') : null;
+}
+// The word a match is: the one written as it is, in small letters and with one space. A letter that only the browser's
+// rules of case take for another (ſ for s, the Greek final ς in capitals) is looked up word by word, and what is found
+// anyway is hidden as it stands. That look-up is done once for each way a hit is written, not for each place it stands:
+// it makes a pattern of every word, and a text that writes such a name many times would take the time of hits × words.
+const wordFor = (st, hit) => {
+  const w = st.wordOf.get(keyOfWord(hit)); if (w !== undefined) return w;
+  let s = st.slow.get(hit);
+  if (s === undefined) st.slow.set(hit, s = st.wordList.find(x => new RegExp(`^${x.split(/\s+/).map(esc).join('\\s+')}$`, 'iu').test(hit)) || hit);
+  return s;
+};
+function hidden(st, map, text, put) {
+  const re = st.wordRe; if (!re) return text;
+  const hits = []; re.lastIndex = 0;
+  for (let m; (m = re.exec(text));) {
+    if (m[1] === undefined) { const w = wordFor(st, m[0]); if (!st.keep.has(w.toLowerCase())) hits.push([m.index, m[0], w]); }   // a kept word stays as it is written
+    else if (m[1][0] !== '⟦' && !map[`⟦${m[1].slice(1, -1)}⟧`]) re.lastIndex = m.index + 1;      // not one of this chat: read on inside it
+  }
+  if (!hits.length) return text;
+  // The words new to the map get their placeholders the longest first, as when each word was looked for in turn.
+  const rank = w => st.rank.has(w) ? st.rank.get(w) : Infinity;
+  [...new Set(hits.map(h => h[2]))].sort((a, b) => rank(a) - rank(b)).forEach(w => put('NAME', w));
+  let out = '', at = 0;
+  for (const [i, hit, w] of hits) { out += text.slice(at, i) + put('NAME', w); at = i + hit.length; }
+  return out + text.slice(at);
+}
+// (2b) A kept value shields what stands inside it, never a longer value that holds it: a full name the chat hides
+// that starts with a kept first name (Jan Willemsen, with Jan kept), another address or a longer number that holds a
+// kept one (sales-info@numonix.be), a double name with a kept surname (Claes-Peeters). (2) marks a kept value before (3)
+// and (4) run, so they would no longer see such a longer value: it went out whole, or, kept itself, lost a word the
+// chat hides in the rest of it. So the words and the patterns are tried on the text with the kept values put back, and
+// where one finds a longer value that holds a kept one, that kept value is put back before (3) and (4), which then take
+// the longer value whole, as they did before the shorter value was kept: hidden, or left as it is when it is kept too.
+// A company (ORG) does not count here: its pattern takes a word in capitals before the company as well (Pay Numonix BV),
+// which would break a kept company. The kept values lie in the text in order and apart, so each hit looks for those
+// it overlaps by halving, and the time stays in proportion to the text.
+function unshield(st, map, text, held, mark, other) {
+  const spans = [];                         // [start, end, number of the mark, held in other capitals] in plain
+  let plain = '', at = 0;
+  mark.lastIndex = 0;
+  for (let m; (m = mark.exec(text));) {
+    plain += text.slice(at, m.index);
+    const real = held[+m[1]];
+    spans.push([plain.length, plain.length + real.length, +m[1], other.has(+m[1])]);
+    plain += real; at = m.index + m[0].length;
+  }
+  if (!spans.length) return text;
+  plain += text.slice(at);
+  const free = new Set();
+  // The patterns of numbers (all but the one of addresses) read groups split by one space, dot, slash or dash as one
+  // value, so a kept number with another number one such gap before or after it is one hit. Such a hit holds the kept
+  // value only where it goes on from it inside a group: a letter or digit right before or right after it (0475 12 34 567
+  // holds 0475 12 34 56). Across a gap the other number is a neighbour, which (3) hides whole next to the kept value.
+  // An address goes on from a kept one over a dash or a dot as well (sales-info@numonix.be), a word over a space. An
+  // address that adds no letter or digit to the kept one is that address with a dot or a dash glued to it, as the next
+  // message reads 'Tel ⟦PHONE-1⟧.info@numonix.be' when it masks the earlier ones again: the kept address goes as it is.
+  const goesOn = (s, a, b) => (s[0] > a && AN.test(cpBefore(plain, s[0]))) || (s[1] < b && AN.test(cpAt(plain, s[1])));
+  const adds = (lo, end, a, b) => {                                    // a letter or digit of the hit outside spans[lo..end)
+    let at = a;
+    for (let k = lo; k < end; k++) { if (HAS_AN.test(plain.slice(at, Math.max(at, spans[k][0])))) return true; at = Math.max(at, spans[k][1]); }
+    return at < b && HAS_AN.test(plain.slice(at, b));
+  };
+  // A hit that is cut off from a run lets nothing go. With the kept value let go (3) would hide the hit and leave the
+  // rest of the run, too short to be a value on its own, as it is ('Call ⟦PHONE-2⟧ 678 now.'), where without keep it is
+  // hidden. Held, the text is masked as it is around the kept value's placeholder, so nothing goes out that goes out
+  // without keep. A hit of any kind is cut off from a run of numbers where it starts or ends with digits that a gap and
+  // two digits, a group the pattern of numbers takes, stand next to: a long number goes on further than its pattern
+  // reaches (seven groups, eight with a country code), an account number goes on with a dash, an IP address with a
+  // fifth group, an address holds a group of a phone number glued to it (02 123 45 67.info@numonix.be). A lone digit
+  // is no such group: 'Call 0475 12 34 567 3 times' holds the kept 0475 12 34 56, and is hidden whole. Nor are digits
+  // glued to a letter of the hit that is not the kept value's ('02 123 45 67xjan@x.be'): around the placeholder the
+  // pattern of numbers would not take them either, and the hit, let go, hides them. Nor is a date or an amount that ends
+  // right before the gap a run that a number, an account number or an IP address goes on from ('On 03.12.2026 0475 12 34
+  // 567', 'Pay 1.250,00 …'): the pattern of numbers reads a date on its own and ends no run with the cents of an amount,
+  // so such a hit holds nothing of the text before the gap, and is hidden whole. After other digits it is cut off, also
+  // where it starts with the kept value: let go, the kept value can be read otherwise by a run before it, one that starts
+  // after another kept value or an account number glued to it. Nor, at its end, are two digits that a letter follows
+  // ('12x', '25th', '10am') more of a run: the pattern of numbers does not take them. Digits that are a kept value's
+  // still count, as the run meets its placeholder there. An account number is cut off where a space and a group of four
+  // follow it as well, an address where the @ of another address glued to it does: such a hit (jan@x.be-info) is the
+  // front of that address, not an address that holds the kept one.
+  const inKept = (lo, end, i) => { for (let k = lo; k < end; k++) if (spans[k][0] <= i && i < spans[k][1]) return true; return false; };
+  const keptIn = (x, y) => {                                           // a kept value stands in plain[x..y)
+    let lo = 0, hi = spans.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][1] <= x) lo = mid + 1; else hi = mid; }
+    return lo < spans.length && spans[lo][0] < y;
+  };
+  const dated = a => {                                                 // a date or an amount ends right before the gap at a - 1
+    let h = a - 2; while (DIGIT_AT.test(plain.charAt(h - 1))) h--;     // the digits before the gap start at h
+    const w = Math.max(0, a - 12);
+    return !keptIn(Math.min(w, h - 2), a - 1)
+      && (DATE_END.test(plain.slice(w, a - 1)) || (plain.charAt(h - 1) === ',' && DIGIT_AT.test(plain.charAt(h - 2))));
+  };
+  const cut = (kind, a, b, lo, end) => {
+    let j = a, i = b;                                                  // the digits the hit starts with, and those it ends with
+    while (j < b && DIGIT_AT.test(plain.charAt(j))) j++;
+    while (i > a && DIGIT_AT.test(plain.charAt(i - 1))) i--;
+    if (j - a >= 2 && GAP_AT.test(plain.charAt(a - 1)) && DIGIT_AT.test(plain.charAt(a - 2)) && DIGIT_AT.test(plain.charAt(a - 3))
+      && (!AN.test(cpAt(plain, j)) || inKept(lo, end, j)) && (kind === 'EMAIL' || !dated(a))) return true;
+    if (i < b && GAP_AT.test(plain.charAt(b)) && DIGIT_AT.test(plain.charAt(b + 1)) && DIGIT_AT.test(plain.charAt(b + 2))
+      && (!AN.test(cpBefore(plain, i)) || inKept(lo, end, i - 1))) {
+      let k = b + 3; while (DIGIT_AT.test(plain.charAt(k))) k++;       // the digits after the gap end at k
+      if (!LETTER_AT.test(cpAt(plain, k)) || keptIn(b, k + 1)) return true;
+    }
+    return kind === 'EMAIL' ? plain.charCodeAt(b) === 0x40 : kind === 'IBAN' && IBAN_ON.test(plain.slice(b, b + 5));
+  };
+  // A kept value held in other capitals than the map writes it (be68 5390 0754 7034) stands where, without keep, no
+  // value of the map stands: there the patterns read it as the text writes it, and a pattern hit that runs into it or
+  // out of it (be68 5390 0754 7034 12 34, a long number from 5390 on) hides what it takes of the text around it. Held,
+  // that hit would be broken at the kept value, and the rest of it could go out as it is. So such a hit is masked as it
+  // is without keep: each kept value in other capitals it touches goes, also one that it holds and that would have made
+  // it a cut-off front ('JAN@X.BE-JAN' of JAN@X.BE-JAN@X.BE-info@numonix.be), and one in the map's capitals is held.
+  // A kept value that a hit cut off from a run holds is held, also where another hit holds it too and would let it go:
+  // let go, (3) can read it into the hit that is cut off all the same, where that hit's pattern comes first, and leave
+  // the rest of the run as it is ('els@x.be_780123.456.789-sales-info' of a kept 0123.456.789, and '@numonix.be' went
+  // out). Only a hit that runs into a kept value in other capitals lets that value go all the same: as without keep.
+  // kind: the kind of the pattern that found the hit, none for a word
+  const pinned = new Set(), asWithout = new Set();
+  const over = (a, b, kind) => {
+    let lo = 0, hi = spans.length;                                     // the first kept value that ends after a
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][1] <= a) lo = mid + 1; else hi = mid; }
+    let end = lo, other = false;                                       // spans[lo..end) touch the hit
+    for (; end < spans.length && spans[end][0] < b; end++) {
+      const s = spans[end];
+      if (s[3] && (s[0] < a || s[1] > b) && !(s[0] <= a && b <= s[1])) other = true;
+    }
+    if (kind && other) {
+      for (let k = lo; k < end; k++) if (spans[k][3] && !(spans[k][0] <= a && b <= spans[k][1])) asWithout.add(spans[k][2]);
+      return;
+    }
+    let isCut, own;
+    for (let k = lo; k < end; k++) {
+      const s = spans[k];
+      if (s[0] <= a && b <= s[1]) continue;                            // the hit stands in the kept value, or is it
+      if (s[0] < a || s[1] > b) continue;                              // the hit runs into it or out of it: held
+      if (kind === 'EMAIL') { if (own === undefined) own = adds(lo, end, a, b); if (!own) continue; }   // the kept address with a dot or a dash
+      else if (kind && !goesOn(s, a, b)) continue;                     // a number next to it across a gap
+      if (isCut === undefined) isCut = !!kind && cut(kind, a, b, lo, end);
+      if (isCut) { pinned.add(s[2]); continue; }
+      free.add(s[2]);
+    }
+  };
+  const re = st.wordRe;
+  if (re) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(plain));) {
+      if (m[1] === undefined) over(m.index, m.index + m[0].length);
+      else if (m[1][0] !== '⟦' && !map[`⟦${m[1].slice(1, -1)}⟧`]) re.lastIndex = m.index + 1;   // as hidden() reads it
+    }
+  }
+  for (const [kind, r, kindOf] of MASK_RE) {
+    if (kind === 'ORG') continue;
+    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length, kind);
+  }
+  for (const k of pinned) free.delete(k);
+  for (const k of asWithout) free.add(k);
+  return free.size ? text.replace(mark, (m, k) => free.has(+k) ? held[+k] : m) : text;
+}
+export function maskWith(st, map, words, text, keep = NO_KEEP) {
+  if (!text) return text;
+  indexOf(st, map, keep);
+  wordsOf(st, words);
+  // What the chat sends as it is stands under a mark of its own while the text is masked (masker), one the text does not
+  // hold already, and is put back at the end as the text wrote it.
+  let tag = 'KEPT'; while (text.includes(`⟦${tag}-`)) tag += 'X';
+  const held = [];
+  const other = new Set();                                             // the marks of kept values held in other capitals
+  st.keep = keep; st.hold = (real, odd) => { if (odd) other.add(held.length); held.push(real); return `⟦${tag}-${held.length - 1}⟧`; };
+  const put = (kind, real) => {
+    const low = real.toLowerCase();
+    if (keep.has(low)) return st.hold(real);
+    let ph = st.back.get(low);
+    if (ph === undefined) {
+      let n = (st.top.get(kind) || 0) + 1;
+      while (map[`⟦${kind}-${n}⟧`] !== undefined) n++;
+      ph = `⟦${kind}-${n}⟧`; map[ph] = real;
+      // the index knows it at once
+      st.top.set(kind, n); st.back.set(low, ph); know(st, real, ph, keep);
+      st.size++; st.last = ph; st.lastVal = real;
+    }
+    return ph;
+  };
+  let out = known(st, map, text), mark = null;
+  const marks = () => mark || (mark = new RegExp(`⟦${tag}-(\\d+)⟧`, 'g'));
+  if (held.length) out = unshield(st, map, out, held, marks(), other);
+  out = hidden(st, map, valuesIn(out, put), put);
+  return held.length ? out.replace(marks(), (m, k) => held[+k]) : out;
+}
+
+/* ---- what a chat hides (features/mask.js openMaskPanel) ---- */
+// The kinds in the order its panel shows them: names and companies first, then the ways to reach someone, then the
+// numbers; a kind the page does not know yet comes after these, by its name.
+const KIND_ORDER = ['NAME', 'ORG', 'EMAIL', 'PHONE', 'IBAN', 'NUMBER', 'VAT', 'COMPANYNR', 'IP'];
+const rankOfKind = k => { const i = KIND_ORDER.indexOf(k); return i < 0 ? KIND_ORDER.length : i; };
+// The entries of a chat's map as the rows of its panel, { ph, kind, n, real, kept }: by kind, then by number (NAME-10
+// after NAME-2). kept: the chat sends the value as it is (keep, in small letters, as maskWith gets it). An entry that
+// hides nothing has no row: a placeholder that stands for itself (an export keeps one whose value the chat does not
+// name), an empty value, a key that is no placeholder.
+export function hiddenRows(map, keep = NO_KEEP) {
+  const rows = [];
+  for (const [ph, real] of Object.entries(map || {})) {
+    const m = PH_KEY.exec(ph);
+    if (m && typeof real === 'string' && real && !PH_WHOLE.test(real)) rows.push({ ph, kind: m[1], n: +m[2], real, kept: keep.has(real.toLowerCase()) });
+  }
+  return rows.sort((a, b) => rankOfKind(a.kind) - rankOfKind(b.kind) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.n - b.n);
+}
+
+/* ---- what a chat sent under the mask (features/mask.js openMaskPanel, What the model received) ---- */
+// A request as its panel shows it: each message as its role and its text, in the shape the service takes it in
+// (chat/formats: the blocks of anthropic, the parts of chat/completions, the input of responses). A picture or a file is
+// its name in brackets, never what it holds: under the mask the page sends none (features/mask.js maskFiles puts a line
+// in their place), and the panel must not be the place that shows their data. Of a large request only the last
+// SENT_LAST messages, with how many came before (before), so that the panel stays light.
+export const SENT_LAST = 20;
+const PICTURE = new Set(['image', 'image_url', 'input_image']), FILE = new Set(['document', 'file', 'input_file']);
+const fileName = p => p.filename || p.fileName || p.title || (p.file && p.file.filename) || '';
+const partText = p => {
+  if (typeof p === 'string') return p;
+  if (Array.isArray(p)) return p.map(partText).filter(Boolean).join('\n\n');
+  if (!p || typeof p !== 'object') return '';
+  if (PICTURE.has(p.type)) return `[${fileName(p) || 'picture'}]`;
+  if (FILE.has(p.type)) return `[${fileName(p) || 'file'}]`;
+  if (typeof p.text === 'string') return p.text;
+  if (p.content != null) return partText(p.content);
+  // what a later round of a reply hands back: the output of a command, the command itself
+  if (typeof p.output === 'string') return p.output;
+  if (typeof p.arguments === 'string') return p.arguments;
+  return p.input != null ? JSON.stringify(p.input) : '';
+};
+export function sentView(msgs, last = SENT_LAST) {
+  const all = Array.isArray(msgs) ? msgs : [], shown = all.slice(Math.max(0, all.length - last));
+  return { before: all.length - shown.length, messages: shown.map(m => ({ role: String((m && (m.role || m.type)) || ''), text: partText(m) })) };
 }

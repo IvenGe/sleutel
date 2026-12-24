@@ -1,16 +1,22 @@
 // The privacy mask: private values are replaced before a message leaves this device, and put back in the reply.
 import { I } from '../core/icons.js';
+import { app } from '../core/app.js';
+import { current } from '../core/chats.js';
+import { $, el } from '../core/dom.js';
+import { PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
-import { saveSettings } from '../core/save.js';
+import { saveChats, saveSettings } from '../core/save.js';
 import { on } from '../core/events.js';
 import { blockKind, INLINE_MAX, isStored, keyOf } from '../core/stored-rules.js';
 import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { checkedText, loadScript } from '../files/libs.js';
-import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { afterArticle, alsoSurnames, asName, hiddenRows, isFiller, isKind, listIn, lowNear, masker, maskWith, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, sentView, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
+import { openPanel, pbtn } from '../ui/panel.js';
+import { toast } from '../ui/toast.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -19,43 +25,6 @@ import { renderModes } from '../ui/modes.js';
 
 if (!S.mask || typeof S.mask !== 'object') S.mask = { on: false, words: [], detect: true };
 export const MASK_HINT = 'Privacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one.';
-/* ---- what is found without a model: these lines need no page (test/unit/mask-phone.test.js runs them on their own) ---- */
-// A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
-const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
-// A long number: digits in groups split by a space, dot, dash or slash (on one line: a number per line is a list), maybe
-// with a + and a first group in brackets in front. It stands after anything but a letter or a digit ("tel:0475…"), and
-// not inside another number (978-3-16-…, the 5 of 0,5). A date is passed over whole, so that a number right after it is
-// still found.
-const GAP = String.raw`[\p{Zs}./-]`;
-const NUM = String.raw`(?:\+\d{1,3}${GAP}?)?(?:\(?0?\d{1,4}\)?${GAP}?)\d{2,4}(?:${GAP}?\d{2,4}){1,5}`;
-const LONG = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<!\p{N}[.,/-])(?:(${DATE})(?!\p{N})|${NUM}(?![\p{L}\p{N}]))`, 'gu');
-// What a long number is. A phone number has at least 8 digits and starts with + or 0 (+32 475…, 0032 475…, 0475…,
-// (02) …), or has the form of the United States (555-123-4567, 1-800-555-1234). Any other number of 9 digits or more is
-// hidden as well: a card, account or national number (4111 1111 1111 1111, 123-45-6789, 85.07.30-033.28). A date, a
-// decimal (3.14159265), an amount in thousands (12.500.000) and a time in seconds or milliseconds (1733241600) are none.
-function numberKind(m, date) {
-  const n = m.replace(/\D/g, '').length;
-  if (date || /^(?:0|[1-9]\d*)\.\d+$/.test(m)) return '';
-  if (n >= 8 && (/^(?:\+|\(?0)/.test(m) || /^(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(m))) return 'PHONE';
-  return n >= 9 && !/^\d{1,3}(?:\.\d{3})+$/.test(m) && !/^1\d{9}(?:\d{3})?$/.test(m) ? 'NUMBER' : '';
-}
-// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. A line
-// with a function gets the kind of each match from it, and leaves a match for which it gives ''.
-const MASK_RE = [
-  ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
-  ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
-  ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
-  ['EMAIL', /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],                                 // tried at the start of a word only: a long token stays fast
-  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
-  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
-  ['PHONE', LONG, numberKind],                                                            // or NUMBER
-];
-// The text with each value found replaced by what put(kind, value) gives for it.
-function valuesIn(text, put) {
-  for (const [kind, re, kindOf] of MASK_RE) text = text.replace(re, (m, ...g) => { const k = kindOf ? kindOf(m, ...g) : kind; return k ? put(k, m) : m; });
-  return text;
-}
-/* ---- (end of what is found without a model) ---- */
 const PH_RE = /⟦[A-Z]+-\d+⟧/g;
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let pdfWorker = null;
@@ -376,8 +345,13 @@ export function forgetSeen(texts) {
 on('own-text-gone', t => { if (forgetSeen([].concat(t))) saveSettings(); });
 // Locked (ui/settings.js empties the key fields then): what is remembered and the names found in it are sealed and
 // leave the settings (core/secrets.js), and the names of your own texts leave the chats here as well. The first
-// reading after unlocking gives them back from the settings.
-on('keys-emptied', () => ownNames.clear());
+// reading after unlocking gives them back from the settings. What the chats last sent under the mask goes as well, and
+// so does the panel of what a chat hides (openMaskPanel), which lists the chat's real values and what it last sent: the
+// lock closes it, and nothing of it stays in the page while it is locked (ui/lock.js empties the other boxes).
+on('keys-emptied', () => {
+  ownNames.clear(); sentAs = new WeakMap(); sentBy.clear();
+  if (document.getElementById('maskSent')) $('pnBody').textContent = '';
+});
 // Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
 // stands for all that was left.
 function tells(tally, why) {
@@ -454,54 +428,69 @@ async function readFiles(chat, signal, tally, say) {
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
 // The words a chat hides as names, the longest first: yours, those the local model found in it, those of your own texts.
 const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
-// What masking a text in a chat depends on, as a short key: its map (how many entries, the newest one) and the words it
-// hides. Under the same key a text is masked as it was before, so a copy masked then can be used again: the sandbox
-// keeps its files by it (sandbox/tool.js), which would otherwise mask every file again for every command.
-export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
-// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
-const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u;
-// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
-const PH_FORMS = /(⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_)/;
+// What a chat sends as it is (chat.maskKeep, set in its panel, openMaskPanel): real values the mask leaves in its texts,
+// found as a known value, by a pattern or as a word alike, compared in small letters. Their placeholders stay in the
+// chat's map, so that the replies that used them still show the values. A chat without the list keeps nothing; one
+// that came with something else than a list of texts (a file of chats) keeps what is a text in it.
+const KEEP_NONE = new Set();
+const keepList = chat => chat && Array.isArray(chat.maskKeep) ? chat.maskKeep.filter(v => typeof v === 'string' && v) : [];
+const keepOf = chat => { const list = keepList(chat); return list.length ? new Set(list.map(v => v.toLowerCase())) : KEEP_NONE; };
+// What masking a text in a chat depends on, as a short key: its map (how many entries, the newest one), the words it
+// hides and the values it sends as they are. Under the same key a text is masked as it was before, so a copy masked
+// then can be used again: the sandbox keeps its files by it (sandbox/tool.js), which would otherwise mask every file
+// again for every command.
+export const maskState = chat => {
+  const keys = Object.keys((chat && chat.maskMap) || {});
+  return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}|${chat ? textMark([...keepOf(chat)].join('\n')) : ''}`;
+};
+// How a text of a chat is masked (features/mask-rules.js maskWith), with what it keeps of the chat's map and words to
+// do that fast: one for each chat, only in this page.
+const MASKERS = new WeakMap();
+const maskerOf = chat => { let m = MASKERS.get(chat); if (!m) MASKERS.set(chat, m = masker()); return m; };
+// The words a chat hides as names: yours, those the local model found in it, those of your own texts (hiddenWords).
+const wordsOf = chat => [...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)];
 export function maskText(chat, text) {
   if (!text) return text;
-  const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
-  // the number after the highest one in use: an entry left out of the map (an export, a merge) leaves a gap, and a
-  // count of the entries would give a new value the placeholder of another
-  const next = kind => { const re = new RegExp(`^⟦${kind}-(\\d+)⟧$`); return `⟦${kind}-${Math.max(0, ...Object.keys(map).map(k => +(re.exec(k) || [0, 0])[1])) + 1}⟧`; };
-  const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
-  let out = text;
-  const words = hiddenWords(chat);
-  // Already known values first, wherever they stand. A value made of letters (a name) is not replaced where a lowercase
-  // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
-  // gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
-  // escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
-  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. A name in capitals
-  // (AME, ONE) can be part of a placeholder the text already holds: it is replaced only outside those (the sandbox's form
-  // counted when it is one of this chat), so that ⟦NAME-1⟧ does not become ⟦N⟦NAME-2⟧-1⟧; a name with a lowercase letter
-  // cannot stand inside one. Any other value (an address, a number) is replaced wherever it stands, as it always was. A
-  // value the text does not hold is passed over first: a pattern made for each value of each text would make a long
-  // request slow.
-  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
-    if (!out.includes(real)) return;
-    if (!WORDLIKE.test(real)) { out = out.split(real).join(ph); return; }
-    // A name in capitals (ING, KBC) is not replaced after a capital either: inside a word in capitals (WARNING, STRING)
-    // it is no name, and a file the sandbox gets would no longer work (logging.WARNING).
-    const low = /\p{Ll}/u.test(real);
-    const re = new RegExp(`${low ? '' : '(?<!\\p{Lu})'}${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
-    out = low ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
-  });
-  out = valuesIn(out, put);
-  // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
-  // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
-  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?=s?(?![\\p{L}]))`, 'giu'), () => put('NAME', w)); });
-  return out;
+  return maskWith(maskerOf(chat), maskMap(chat), wordsOf(chat), text, keepOf(chat));
 }
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
 export const maskOn = (chat, prov) => !!(S.mask.on && prov !== 'local' && chat);
 export function maskMessages(chat, prov, msgs) {                                   // walk any request shape and mask every text field
+  // the instructions noted for this request go with it or with none: a note never waits for a later request
+  const system = chat ? noted.get(chat) : undefined; if (chat) noted.delete(chat);
   if (!maskOn(chat, prov)) return msgs;
   const walk = v => typeof v === 'string' ? maskText(chat, v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'data' || k === 'image_url' || k === 'file_data' || k === 'source' ? x : walk(x)])) : v;
-  return walk(msgs);
+  const out = walk(msgs);
+  keepSent(chat, prov, out, system);
+  return out;
+}
+/* ---- what the chat sent under the mask ---- */
+// The last request each chat sent under the mask, as the cloud model got it (a reply, an agent's turn, a canvas change,
+// a work plan: every request goes through maskMessages once), for the panel's What the model received: { at, to,
+// before, messages, system } (features/mask-rules.js sentView). Only in this page, by chat: never saved, never synced,
+// and gone after a reload or a lock. system: the instructions that went with it, as its caller noted them (noteSent);
+// an entry without them says that they are not shown.
+let sentAs = new WeakMap();
+const noted = new WeakMap();
+// The masked instructions of the chat's next request: its caller notes them right before the request is masked, in the
+// same run of the page's code, so that they cannot go with another request of the chat that is masked meanwhile (the
+// agents of a round are asked at the same time).
+export const noteSent = (chat, system) => { if (chat) noted.set(chat, String(system == null ? '' : system)); };
+// A pull that brings another device's newer copy of a chat puts a new object in the list (core/sync.js takeChat): the
+// last request goes over to it, or the panel would say that nothing was sent. By chat id, the chat object that holds it,
+// weakly, so that a chat that goes takes its entry along.
+const sentBy = new Map();
+on('data-changed', () => sentBy.forEach((ref, id) => {
+  const was = ref.deref(), now = app.chats.find(c => c.id === id);
+  if (!was || !now || !sentAs.has(was)) sentBy.delete(id);
+  else if (now !== was) { if (!sentAs.has(now)) sentAs.set(now, sentAs.get(was)); sentBy.set(id, new WeakRef(now)); }
+}));
+function keepSent(chat, prov, msgs, system) {
+  sentAs.set(chat, { at: Date.now(), to: (PROVIDERS[prov] || {}).name || String(prov), ...sentView(msgs), ...(system !== undefined ? { system } : {}) });
+  if (chat.id) sentBy.set(chat.id, new WeakRef(chat));
+  // the panel of this chat shows it at once when it is open (an agent's turn while the reply is under way)
+  const d = document.getElementById('maskSent');
+  if (d && d.dataset.chat === chat.id && $('panel').open) fillSent(d, chat);
 }
 // Asks the local model which names appear in text: the names it found (where they occur in allowed, or else in text,
 // however they are written, with whatever space in them, and the surname of a full name where it stands alone), or why
@@ -650,20 +639,168 @@ function editWords(save = words => { S.mask.words = words; saveSettings(); rende
     onSave: v => save(v.words.split('\n').map(x => x.trim()).filter(Boolean)) });
 }
 // Its menu: the mask and the reading for names are switches; without a local model that line leads to connecting one.
+// With a chat open, its last line opens the panel of what that chat hides.
 export function openMaskMenu() {
-  const local = ready('local');
+  const local = ready('local'), chat = current(), n = chat ? hiddenRows(chat.maskMap).length : 0;
   subMenu([
     { label: 'Privacy mask', sub: 'Hide names, companies, e-mails, phone, company and account numbers from cloud models, also inside PDFs', icon: I.shield, on: !!S.mask.on, run: () => { S.mask.on = !S.mask.on; saveSettings(); renderModes(); openMaskMenu(); } },
     local ? { label: 'Let your local model spot names', sub: 'It reads each message first and adds the names it finds', icon: I.leaf, on: !!S.mask.detect, run: () => { S.mask.detect = !S.mask.detect; saveSettings(); openMaskMenu(); } }
       : { label: 'Let your local model spot names', sub: 'Needs a local model', icon: I.leaf, dialog: true, run: () => openKeyFor('local') },
     { label: 'Words to always hide', sub: S.mask.words.length ? S.mask.words.slice(0, 5).join(', ') + (S.mask.words.length > 5 ? '…' : '') : 'Names, companies, project code names…', icon: I.pen, dialog: true, run: () => editWords() },
+    ...(chat ? [{ label: 'Hidden in this chat', sub: n ? `${n} value${n === 1 ? '' : 's'}` : 'Nothing yet', icon: I.list, dialog: true, run: () => openMaskPanel(chat) }] : []),
   ], { note: 'The real values stay in this browser; cloud models only see placeholders and are told to keep them as they are. PDFs are read on your device and sent as masked text; images are not sent while the mask is on. The connection itself is already encrypted (HTTPS). Local models see the real text.' });
 }
 // The line of the + menu that opens the menu above.
 export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : '', menu: true, run: openMaskMenu });
 // Privacy mask as a pill.
 export const maskPill = () => S.mask.on && { text: 'Privacy mask', title: 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', remove() { S.mask.on = false; saveSettings(); renderModes(); } };
-export function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
+// The values a chat hides: the entries of its map, less those it sends as they are (maskKeep), so that the step of the
+// mask (maskLabel) never says that it masked a value that went out as it is.
+export function maskCount(chat) {
+  if (!chat || !chat.maskMap) return 0;
+  const keep = keepOf(chat);
+  return keep.size ? Object.values(chat.maskMap).filter(v => typeof v !== 'string' || !keep.has(v.toLowerCase())).length : Object.keys(chat.maskMap).length;
+}
+/* ---- the panel of what a chat hides ---- */
+// Hidden in this chat: each placeholder of the chat's map with the real value it stands for, which only this device
+// shows (as text, never as markup), and ways to send a value as it is (maskKeep) or to hide more words in this chat
+// (its maskWords), from the next message on; under them What the model received. Each change saves the chat and draws
+// the panel again, with the focus on the row it was on and the fold as it was. It works on the chat as the list has it
+// now: a pull can put a new copy there while it is open. The menu of a chat in the list opens it for that chat while
+// another one is open (main.js setChatMenu): then it says which chat it shows first. For a screen reader the rows are a
+// list, and each button names the value it is for. focus: the placeholder of a row, a word that waits, or 'maskAlso'.
+const chatNow = chat => app.chats.find(c => c.id === chat.id) || chat;
+export function openMaskPanel(chat, focus = '') {
+  const c = chatNow(chat), was = document.getElementById('maskSent');
+  const unfolded = !!(was && was.open && was.dataset.chat === c.id && $('panel').open);
+  openPanel('Hidden in this chat', b => {
+    const note = t => { const p = el('p', 'pn-note'); p.textContent = t; b.appendChild(p); return p; };
+    if (c.id !== app.currentId) note(`In the chat “${c.title || 'New chat'}”.`);
+    note('The real values stay on this device. Cloud models see the placeholders. Changes apply from the next message on.');
+    if (!S.mask.on) note('The privacy mask is off now, so cloud models get the real values until it is on again.');
+    const rows = hiddenRows(c.maskMap, keepOf(c));
+    if (rows.length) { const list = el('div', 'mask-rows'); list.setAttribute('role', 'list'); rows.forEach(r => list.appendChild(hiddenRow(c, r))); b.appendChild(list); }
+    else note('Nothing is hidden in this chat yet.');
+    const waits = waitingWords(c, rows);
+    if (waits.length) {
+      note('Hidden from the next message on, once a text holds them:');
+      const list = el('div', 'mask-rows mask-waiting'); list.setAttribute('role', 'list');
+      waits.forEach((w, i) => list.appendChild(waitingRow(c, w, waits[i + 1] || waits[i - 1] || 'maskAlso')));
+      b.appendChild(list);
+    }
+    b.appendChild(sentFold(c, unfolded));
+    const foot = el('div', 'pn-foot'), also = pbtn('Also hide…', () => alsoHide(c)); also.id = 'maskAlso';
+    foot.appendChild(also); b.appendChild(foot);
+  });
+  const body = $('pnBody'), to = focus && ([...body.querySelectorAll('.mask-row')].find(r => r.dataset.key === focus)
+    || [...body.querySelectorAll('.mask-wait')].find(r => r.dataset.word === focus));
+  if (to) to.querySelector('button').focus();
+  else if (focus === 'maskAlso') $('maskAlso').focus();
+}
+// Also hide…'s trace: the words of this chat (its maskWords) that no row holds yet, as a word gets its placeholder only
+// once a text that is sent holds it. Without them the panel would look the same after Also hide…, and a word added by
+// mistake could not be seen or taken back. A word every chat hides (Words to always hide) is changed in Settings, so it
+// is not one of them.
+const flatWord = w => w.trim().replace(/\s+/g, ' ').toLowerCase();
+function waitingWords(c, rows) {
+  const held = new Set([...rows.map(r => flatWord(r.real)), ...(S.mask.words || []).filter(w => typeof w === 'string').map(flatWord)]), out = [];
+  for (const w of Array.isArray(c.maskWords) ? c.maskWords : []) {
+    if (typeof w !== 'string' || w.trim().length < 2 || held.has(flatWord(w))) continue;
+    held.add(flatWord(w)); out.push(w);
+  }
+  return out;
+}
+// A word that waits: the word and Do not hide this, which takes it out of the chat's words again; the focus goes to the
+// word after it, or Also hide… when it was the last (next).
+function waitingRow(chat, word, next) {
+  const row = el('div', 'pn-row mask-wait'), main = el('div', 'pn-main'), value = el('b', 'mask-value');
+  row.setAttribute('role', 'listitem'); row.dataset.word = word; value.textContent = word; main.appendChild(value);
+  const acts = el('div', 'pn-acts'), btn = pbtn('Do not hide this', () => takeBack(chat, word, next));
+  btn.setAttribute('aria-label', `Do not hide this: ${word}`);
+  acts.appendChild(btn); row.append(main, acts);
+  return row;
+}
+function takeBack(chat, word, next) {
+  const c = chatNow(chat), low = flatWord(word);
+  c.maskWords = (Array.isArray(c.maskWords) ? c.maskWords : []).filter(w => typeof w !== 'string' || flatWord(w) !== low);
+  saveChats();
+  openMaskPanel(c, next);
+}
+// What the model received: the last request the chat sent under the mask (sentAs), as the cloud model got it, in a fold
+// that is closed when the panel opens. Its texts are shown as text, never as markup; a picture or a file by its name.
+function sentFold(chat, open) {
+  const d = el('details', 'mask-sent'), sum = el('summary');
+  d.id = 'maskSent'; d.dataset.chat = chat.id; d.open = open; sum.textContent = 'What the model received';
+  d.appendChild(sum); fillSent(d, chat);
+  return d;
+}
+const ROLES = { user: 'User', assistant: 'Assistant', system: 'System', tool: 'Tool' };
+const sentPart = (label, text) => { const box = el('div', 'mask-sent-msg'), role = el('b', 'mask-sent-role'), pre = el('pre', 'mask-sent-text'); role.textContent = label; pre.textContent = text; box.append(role, pre); return box; };
+// Of the chat as the list has it now and the chat the panel was opened for, the newer entry: a pull can put a new copy
+// of the chat in the list while the panel is open.
+const sentOf = chat => { const a = sentAs.get(chatNow(chat)), b = sentAs.get(chat); return !a ? b : !b || a.at >= b.at ? a : b; };
+function fillSent(d, chat) {
+  const had = d.contains(document.activeElement) && document.activeElement.tagName !== 'SUMMARY';
+  [...d.children].forEach(x => { if (x.tagName !== 'SUMMARY') x.remove(); });
+  const body = el('div', 'mask-sent-body'), e = sentOf(chat);
+  const note = t => { const p = el('p', 'mask-sent-note'); p.textContent = t; body.appendChild(p); };
+  if (!e) note('Nothing was sent under the mask since this page was loaded.');
+  else {
+    note(`Sent to ${e.to} at ${new Date(e.at).toLocaleTimeString()}.`);
+    if (e.system === undefined) note('The instructions that went with it are not shown here.');
+    else if (!e.system) note('No instructions were sent along.');
+    else body.appendChild(sentPart('Instructions', e.system));
+    if (e.before) note(`${e.before} earlier message${e.before === 1 ? ' is' : 's are'} not shown.`);
+    e.messages.forEach(m => body.appendChild(sentPart(ROLES[m.role] || m.role || 'Message', m.text)));
+  }
+  d.appendChild(body);
+  // what had the focus in the fold went with what it showed
+  if (had) d.querySelector('summary').focus();
+}
+// A row: the real value, its placeholder under it, and the one button, whose name for a screen reader is what it says
+// and the value it is for, as each row's button says the same.
+function hiddenRow(chat, r) {
+  const row = el('div', 'pn-row mask-row' + (r.kept ? ' is-kept' : '')), main = el('div', 'pn-main');
+  const value = el('b', 'mask-value'), line = el('span'), ph = el('code', 'mask-ph');
+  row.setAttribute('role', 'listitem'); row.dataset.key = r.ph; value.textContent = r.real; ph.textContent = r.ph;
+  line.appendChild(ph); main.append(value, line);
+  if (r.kept) { const kept = el('span', 'mask-kept'); kept.textContent = 'Sent as it is'; main.appendChild(kept); }
+  const label = r.kept ? 'Hide again' : 'Do not hide this', acts = el('div', 'pn-acts'), btn = pbtn(label, () => keepValue(chat, r.real, !r.kept, r.ph));
+  btn.setAttribute('aria-label', `${label}: ${r.real}`);
+  acts.appendChild(btn); row.append(main, acts);
+  return row;
+}
+// Do not hide this (kept) and Hide again: the value, in whatever case it was written, joins the chat's maskKeep or
+// leaves it. A chat that keeps nothing goes without the list, as before.
+function keepValue(chat, real, kept, focus) {
+  const c = chatNow(chat), low = real.toLowerCase(), others = keepList(c).filter(v => v.toLowerCase() !== low);
+  setKeep(c, kept ? [...others, real] : others);
+  saveChats();
+  openMaskPanel(c, focus);
+}
+const setKeep = (c, list) => { if (list.length) c.maskKeep = list; else delete c.maskKeep; };
+// Also hide…: more words this chat hides as names, one per line, as in Words to always hide. A word it sent as it is
+// is hidden again.
+function alsoHide(chat) {
+  openEditor({ title: 'Also hide in this chat', saveLabel: 'Hide', values: { words: '' },
+    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Iven\nNumonix\nProject Falcon',
+      help: 'These are replaced by ⟦NAME-n⟧ in what this chat sends to a cloud model, from the next message on.' }],
+    onSave: v => {
+      const words = v.words.split('\n').map(x => x.trim()).filter(Boolean);
+      // the mask hides no word of one character (mask-rules.js wordsOf): saying so beats a word that is never hidden
+      if (words.some(w => w.length < 2)) return ['words', 'A word to hide needs at least two characters.'];
+      if (!words.length) return;
+      // a word the chat hides already, in whatever case, is not added twice
+      const c = chatNow(chat), had = Array.isArray(c.maskWords) ? c.maskWords : [], known = new Set(had.map(w => String(w).toLowerCase())), added = [];
+      for (const w of words) if (!known.has(w.toLowerCase())) { known.add(w.toLowerCase()); added.push(w); }
+      c.maskWords = [...had, ...added];
+      const low = new Set(words.map(w => w.toLowerCase()));
+      setKeep(c, keepList(c).filter(x => !low.has(x.toLowerCase())));
+      saveChats();
+      openMaskPanel(c);
+      toast(words.length === 1 ? 'Hidden in this chat from the next message on' : `${words.length} words hidden in this chat from the next message on`);
+    } });
+}
 /* ---- its part of Settings (Modes › Privacy mask): the same switches as its menu, and the words to always hide ---- */
 const ON = { label: 'Privacy mask', el: { id: 'maskOn' }, get: () => !!S.mask.on, set: v => { S.mask.on = !!v; renderModes(); } };
 const DETECT = { label: 'Let your local model spot names', el: { id: 'maskDetect' }, get: () => !!S.mask.detect, set: v => { S.mask.detect = !!v; } };

@@ -1308,6 +1308,38 @@ p.vm-key{line-height:1.45}
 /* The frame that Python runs in (features/python.js) shows nothing: what a run prints goes to the page by message. */
 .py-frame{display:none}
 
+/* ==== mask-after ==== */
+/* The panel of what the privacy mask hides in a chat (features/mask.js openMaskPanel): a row per value, the real value
+   above its placeholder. A value can be long (an address, a long e-mail address) and wraps, so that the panel is never
+   wider than a phone. A value sent as it is says so in the colour of a switch that is on. On a touch screen a row is
+   as high as its button, which is a 40px touch target there (--h-s), as is Also hide… (--h-m). A word that waits for a
+   text to hide it in (Also hide…) has a row of the same kind, without a placeholder yet. */
+.mask-rows{margin:0 0 4px}
+.mask-row,.mask-wait{align-items:center}
+.mask-row .pn-main b,.mask-wait .pn-main b{font-weight:500;overflow-wrap:anywhere}
+.mask-row .pn-main .mask-ph{font-size:12.5px;color:var(--muted)}
+.mask-row .mask-kept{color:var(--accent)}
+.mask-row .pn-acts .btn,.mask-wait .pn-acts .btn{white-space:nowrap}
+@media (pointer:coarse){.mask-row,.mask-wait{min-height:40px}}
+/* The close button of the panel keeps its size when the title takes two lines (Hidden in this chat, 320px wide), as
+   the title may shrink and the button may not: else it would be a smaller touch target than 40px. */
+#pnClose{flex:none}
+/* What the model received (openMaskPanel sentFold): a fold under the rows, closed when the panel opens, as the folds of
+   the editor are. Each part of the request is its role above its text, which keeps its line breaks and wraps, so that a
+   long line never makes the panel wider than a phone; a long text scrolls inside its box. On a touch screen the line
+   that opens it is a 40px touch target. */
+.mask-sent{margin:14px 0 0;padding-top:12px;border-top:1px solid var(--line)}
+.mask-sent > summary{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;font-weight:600;cursor:pointer;list-style:none}
+.mask-sent > summary::-webkit-details-marker{display:none}
+.mask-sent > summary::before{content:'';flex:none;width:7px;height:7px;margin-left:2px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+.mask-sent[open] > summary::before{transform:rotate(45deg)}
+.mask-sent-body{margin-top:10px}
+.mask-sent-note{color:var(--muted);font-size:13px;margin:0 0 10px}
+.mask-sent-msg{margin:0 0 12px}
+.mask-sent-role{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin:0 0 4px}
+.mask-sent-text{margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 var(--mono);color:var(--text);background:var(--surface-2);border-radius:8px;padding:8px 10px}
+@media (pointer:coarse){.mask-sent > summary{min-height:40px}}
+
 </style>
 </head>
 <body>

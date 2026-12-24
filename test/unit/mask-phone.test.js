@@ -1,26 +1,19 @@
 'use strict';
-// What the privacy mask finds without a model (web/app/features/mask.js): phone numbers however they are written, other
-// long numbers (cards, accounts, national numbers), and the numbers that are none of those (dates, amounts, decimals,
-// times). Those lines of mask.js need no page: they run here in node:vm on their own, as the browser runs them.
+// What the privacy mask finds without a model (web/app/features/mask-rules.js valuesIn): phone numbers however they
+// are written, other long numbers (cards, accounts, national numbers), and the numbers that are none of those (dates,
+// amounts, decimals, times). mask-rules.js needs no page: it is loaded here as the browser loads it.
 //   node --test test/unit/mask-phone.test.js
-const { test } = require('node:test');
+const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path'), vm = require('vm');
+const path = require('path'), { pathToFileURL } = require('url');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'features', 'mask.js'), 'utf8');
-// The lines between the two marks of mask.js, run in a context of their own. They give valuesIn(text, put), which hands
-// each value it finds to put(kind, value) and puts what that gives in its place.
-function patterns() {
-  const m = /\/\* ---- what is found without a model[^\n]*\n([\s\S]*?)\n\/\* ---- \(end of what is found without a model\) ---- \*\//.exec(SRC);
-  assert.ok(m, 'mask.js marks the lines that find values without a model');
-  const ctx = vm.createContext({});
-  vm.runInContext(m[1] + '\nthis.valuesIn = valuesIn;', ctx);
-  return ctx.valuesIn;
-}
+// valuesIn(text, put) hands each value it finds to put(kind, value) and puts what that gives in its place.
+let valuesIn;
+before(async () => { ({ valuesIn } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'features', 'mask-rules.js')))); });
 // The text as a cloud model gets it: each value is ⟦KIND-n⟧, counted per kind, the same value the same placeholder.
 function masked(text) {
   const seen = new Map(), count = {};
-  return patterns()(text, (kind, real) => {
+  return valuesIn(text, (kind, real) => {
     if (!seen.has(real)) { count[kind] = (count[kind] || 0) + 1; seen.set(real, `⟦${kind}-${count[kind]}⟧`); }
     return seen.get(real);
   });

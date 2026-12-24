@@ -13,7 +13,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { ownTexts, systemText } from '../chat/system.js';
-import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
+import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -107,7 +107,9 @@ async function askModel(chat, sendChat, prov, model, system, signal, maxTokens =
   const masked = maskOn(chat, prov);
   if (masked) { sendChat = await maskFiles(chat, sendChat); const last = sendChat.messages.filter(m => m.role === 'user').pop(); if (last) last.content.forEach(b => { if (b.type === 'text') maskText(chat, b.text); }); }
   const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;
-  const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => maskMessages(chat, prov, part), room: maxTokens, signal });
+  // Its instructions go with this very request (features/mask.js noteSent), noted as it is masked: the agents of a round
+  // are asked at the same time, and chat/api.js ask waits before it masks, so a note made before ask could go with another.
+  const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => { if (masked) noteSent(chat, sys); return maskMessages(chat, prov, part); }, room: maxTokens, signal });
   try { addSpend(prov, model, usage); } catch {}
   if (tally) { tally.n++; tally.in += (usage && usage.in) || 0; tally.out += (usage && usage.out) || 0; }
   return text.trim();
