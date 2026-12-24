@@ -24,14 +24,16 @@
 //   merge an earlier batch carried. A pull sends what changed after since, the tab's own writes as "same" (no echo),
 //   the chats named in ids= whatever since is, with list=1 every id and its revision, with legacy=1 the proposals
 //   that wait, and what the page needs to know besides: boot (when this process started), the proposals' count,
-//   oldSeen, the lock and maxChat. One answer holds everything for now (more: false); the pages of 3.3 come next.
+//   oldSeen, the lock and maxChat. It comes in pages of PAGE_MB (pageOf: more says another follows, now is the
+//   cursor), built from the files' text: only the records of the page are read, and their data is copied into the
+//   answer as the text it is, never parsed (first-sync-oom).
 //   Its settings and projects are saved as today's routes save them for now (the base and the lock word of 3.3 come
 //   in the step after); a pull already sends them with their heads.
 // Not here: where a user's records are and how a change is written (accounts.js), the rules of a record and of a
 // proposal (sync-rules.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRev, labelOf, writerTag, headOf, lockOf, envelopeOk, secretsPlain, lockGuardP0, oldRoute, proposal, addProposal, applyPut, applyDelete } = require('./sync-rules');
+const { nextRev, labelOf, writerTag, headOf, lockOf, envelopeOk, secretsPlain, lockGuardP0, oldRoute, proposal, addProposal, applyPut, applyDelete, pageOf } = require('./sync-rules');
 
 const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
 const TAB = /^[A-Za-z0-9_-]{1,64}$/;      // the id of a tab of the page of Release 1 (the design names no rule: decision c)
@@ -47,18 +49,44 @@ const mb = bytes => (bytes / 1048576).toFixed(1) + ' MB';
 // Sealed projects as today's page sends them under a lock: {enc}, with no other key but k, and k absent or the lock's
 // (3.3 PUT /api/projects; applyDoc holds the labelled half of the same rule).
 const sealedProjects = (data, fp) => isObject(data) && !!data.enc && Object.keys(data).every(key => key === 'enc' || key === 'k') && (data.k === undefined || data.k === fp);
+// A labelled pull is answered with the text it is built as (3.3: the data of each record copied out of its file, never
+// parsed and stringified again), with the headers of every JSON answer of the API (http.js send). Its text is kept as
+// pieces, in order: short texts, and the data of each record as the text its file holds. They are written one after
+// the other into the one buffer that is sent (bufferOf), so no text of the whole answer is ever made: a page of
+// records is held once as the files' texts and once as the answer's bytes.
+const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+// A record (or a proposal) as a pull sends it, in pieces: the fields of its head, then its data as the text the file holds.
+const withData = (fields, text) => [JSON.stringify(fields).slice(0, -1) + ',"data":', text, '}'];
+// The pieces of a JSON list of items, each item itself pieces.
+const listOf = items => ['[', ...items.flatMap((item, i) => (i ? [',', ...item] : item)), ']'];
+// The pieces of a JSON object, from its members in order: [key, the pieces of its value]; a member without them is left out.
+const objectOf = members => {
+  const out = [];
+  for (const [key, value] of members) if (value !== undefined) out.push((out.length ? ',' : '{') + JSON.stringify(key) + ':', ...value);
+  out.push(out.length ? '}' : '{}');
+  return out;
+};
+// The bytes of the answer whose text these pieces are: their lengths counted in UTF-8, then each written in its place.
+function bufferOf(pieces) {
+  let size = 0;
+  for (const p of pieces) size += Buffer.byteLength(p);
+  const buf = Buffer.allocUnsafe(size);
+  let at = 0;
+  for (const p of pieces) at += buf.write(p, at);
+  return buf;
+}
 
 // now(): the clock. boot: when this API process started (a pull tells it: a page that sees it change runs its start
 // check, as after a restore from a backup). log(...): where a skipped upload is written down. sync: the limits and the
 // state of old pages, as config.js reads them: {old: 'auto' | 'closed' (SYNC_OLD), maxChat: the largest chat in bytes
-// (MAX_CHAT_MB), maxProposals: what an account's proposals may hold in bytes (PROPOSALS_MAX_MB)}; a limit not given is
-// none.
+// (MAX_CHAT_MB), maxProposals: what an account's proposals may hold in bytes (PROPOSALS_MAX_MB), page: what one answer
+// of a pull holds in bytes (PAGE_MB)}; a limit not given is none.
 // chatDeleted(account, id): told of every chat a user deleted, once its delete is written, for what else has to go with
 // it (its public links, its files on the server). settingsSaved(account, data): told of every save of the settings, once
 // it is written, for what follows from them elsewhere (with encryption switched on, the sandbox log keeps no commands).
 // Neither is told of an old page's upload: a proposal changes no record.
 module.exports = function createStorage({ files, now, boot = 0, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {} }) {
-  const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals);
+  const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
   const seen = new Map();
@@ -230,72 +258,92 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
     }
     return { status: 200, body: { revs, conflicts, refused, now: Number.isFinite(idx.rev) ? idx.rev : 0 }, gone };
   }
-  // The proposals that wait, as a labelled pull with legacy=1 sends them: oldest first, each with its content (a del has
-  // none). A file that cannot be read is passed over.
-  function legacyItems(a, w) {
-    const items = [];
-    for (const { pid } of w.list) {
-      const p = files.readJson(path.join(a.dir, 'legacy', pid + '.json'), null);
-      if (!isObject(p) || typeof p.kind !== 'string') continue;
-      const item = { pid, kind: p.kind, id: p.id, by: p.by, at: p.at, k: p.k };
-      if (p.kind !== 'del') item.data = p.data;
-      items.push(item);
-    }
-    return items;
+  // One proposal that waits, as a labelled pull with legacy=1 sends it, in pieces: {pid, kind, id, by, at, k, data}, its
+  // data the text of its file (a del has none). Null for a file that cannot be read: it is passed over.
+  function legacyItem(a, pid) {
+    const f = path.join(a.dir, 'legacy', pid + '.json'), head = files.readHead(f);
+    if (head && typeof head.kind === 'string') return withData({ pid, kind: head.kind, id: head.id, by: head.by, at: head.at, k: head.k }, head.text);
+    const p = files.readJson(f, null);      // a del: no data, so no record's head
+    if (!isObject(p) || typeof p.kind !== 'string') return null;
+    return [JSON.stringify({ pid, kind: p.kind, id: p.id, by: p.by, at: p.at, k: p.k })];
   }
-  // A labelled pull (3.3). since: the page's cursor; tag: its tab's ('p1:' + its tab), whose own writes come as same.
-  // query: ids= (those records whatever since is, always with data; the names settings and projects are those two),
-  // list=1 (every live and deleted id with its revision: the content-free list the page's start check asks for, 5.12
-  // p1Start, so it comes instead of what changed after since), legacy=1 (the proposals that wait, with their content).
-  // Built from the heads of the files (files.readHead), the data out of its text. The account was opened for this
-  // request, so its index is as it is now.
+  // The proposals that wait, as legacy=1 sends them (3.3, 5.12): oldest first, after the pid legacyAfter names (the last
+  // of the page before), as many as fit in room (what the records of the answer left of the page; at least one when the
+  // answer holds no record), and left: how many come after them.
+  function legacyPage(a, w, after, room, atLeastOne) {
+    const rest = typeof after === 'string' && after ? w.list.filter(p => p.pid > after) : w.list, items = [];
+    let used = 0, n = 0;
+    for (const p of rest) {
+      const size = Number(p.size) || 0;
+      if (used + size > room && !(atLeastOne && n === 0)) break;
+      n++; used += size;
+      const item = legacyItem(a, p.pid);
+      if (item) items.push(item);
+    }
+    return objectOf([['items', listOf(items)], ['left', [String(rest.length - n)]]]);
+  }
+  // A labelled pull (3.3), as the pieces of the text of its answer. since: the page's cursor; tag: its tab's ('p1:' +
+  // its tab), whose own writes come as same. query: ids= (those records whatever since is, always with data; the names
+  // settings and projects are those two), list=1 (every live and deleted id with its revision: the content-free list
+  // the page's start check asks for, 5.12 p1Start, so it comes instead of what changed after since), legacy=1 (the
+  // proposals that wait, with their content; legacyAfter=<pid>: those after it).
+  // In pages (pageOf, PAGE_MB): the records that changed after since (chats, tombstones, the settings and the projects
+  // together) in rising revisions while the sizes of their files add up to at most a page, at least one, and never two
+  // pages for one revision. now is the cursor: the revision of the last record of the page while more follow, else the
+  // account's (the highest revision it holds, when its index lost its counter). ids= comes in pages the same way: the
+  // ids that did not fit are in left (more says there are), and its now stays at since; so does that of list=1.
+  // Only the files of the records of the page are read, by their heads (files.readHead), and the data of each goes into
+  // the answer as the text it is in the file: the process holds about one page of records at a time, however large
+  // the account. The account was opened for this request, so its index is as it is now.
   function p1Pull(a, since, tag, query) {
     const idx = isObject(a.idx) ? a.idx : {}, chats = isObject(idx.chats) ? idx.chats : {}, deleted = isObject(idx.deleted) ? idx.deleted : {};
     const named = query.has('ids') ? new Set(String(query.get('ids')).split(',').filter(x => isId(x) || WHOLE.includes(x))) : null;
     const listOnly = !named && query.get('list') === '1';
     const wanted = (id, rev) => (named ? named.has(id) : !listOnly && rev > since);
+    const asDoc = id => WHOLE.includes(id) && !!named;      // in ids=, these names are the settings and the projects
     let top = Number.isFinite(idx.rev) ? idx.rev : 0;
     const seenRev = rev => { if (Number.isFinite(rev) && rev > top) top = rev; };
-    const dataOf = head => { try { return { ok: true, data: JSON.parse(head.text) }; } catch { return { ok: false }; } };
-    const out = { now: 0, more: false, boot, legacy: 0, oldSeen: 0, chats: [], deleted: [] };
+    // the settings and the projects: their heads (small); the settings' data is read for the lock they hold
     const docs = {};
+    let settings = null;
     for (const name of WHOLE) {
-      const head = files.readHead(a.blob(name)), got = head ? dataOf(head) : { ok: false };
-      if (!head || !got.ok || !Number.isFinite(head.rev)) continue;
-      docs[name] = { head, data: got.data }; seenRev(head.rev);
+      const head = files.readHead(a.blob(name));
+      if (!head || !Number.isFinite(head.rev)) continue;
+      if (name === 'settings') { try { settings = JSON.parse(head.text); } catch { continue; } }
+      docs[name] = head; seenRev(head.rev);
     }
     const live = [], tombs = [];
     for (const [id, rev] of Object.entries(chats)) { seenRev(rev); live.push([id, rev]); }
     for (const [id, rev] of Object.entries(deleted)) { seenRev(rev); tombs.push([id, rev]); }
     const byRev = (x, y) => x[1] - y[1];
     live.sort(byRev); tombs.sort(byRev);
-    for (const [id, rev] of live) {
-      if (WHOLE.includes(id) && named) continue;      // in ids=, these names are the settings and the projects
-      if (!wanted(id, rev)) continue;
-      const head = files.readHead(a.chatFile(id));
+    // what this pull sends, each with the size of its file (a tombstone: of its pair), in rising revisions
+    const entries = [];
+    for (const [id, rev] of live) if (!asDoc(id) && wanted(id, rev)) entries.push({ kind: 'chat', id, rev, size: files.size(a.chatFile(id)) });
+    for (const [id, rev] of tombs) if (!asDoc(id) && wanted(id, rev)) entries.push({ kind: 'tomb', id, rev, size: Buffer.byteLength(JSON.stringify([id, rev])) });
+    for (const name of WHOLE) if (docs[name] && wanted(name, docs[name].rev)) entries.push({ kind: 'doc', id: name, rev: docs[name].rev, size: files.size(a.blob(name)) });
+    entries.sort((x, y) => x.rev - y.rev);
+    const page = pageOf(entries, pageMax);
+    const chatItems = [], tombItems = [], docItems = {};
+    for (const e of page.take) {
+      if (e.kind === 'tomb') { tombItems.push([JSON.stringify([e.id, e.rev])]); continue; }
+      const head = e.kind === 'doc' ? docs[e.id] : files.readHead(a.chatFile(e.id));
       if (!head) continue;      // listed, but its record is gone: the repair of the next start takes it out
-      if (!named && head.by === tag) { out.chats.push({ id, rev, same: 1 }); continue; }
-      const got = dataOf(head);
-      if (got.ok) out.chats.push({ id, rev, k: head.k, hist: head.hist, data: got.data });
+      const same = !named && head.by === tag, fields = e.kind === 'doc' ? { rev: e.rev } : { id: e.id, rev: e.rev };
+      const item = same ? [JSON.stringify({ ...fields, same: 1 })] : withData({ ...fields, k: head.k, hist: head.hist }, head.text);
+      if (e.kind === 'doc') docItems[e.id] = item; else chatItems.push(item);
     }
-    for (const [id, rev] of tombs) if (!(WHOLE.includes(id) && named) && wanted(id, rev)) out.deleted.push([id, rev]);
-    for (const name of WHOLE) {
-      const doc = docs[name];
-      if (!doc || !wanted(name, doc.head.rev)) continue;
-      out[name] = !named && doc.head.by === tag ? { rev: doc.head.rev, same: 1 } : { rev: doc.head.rev, k: doc.head.k, hist: doc.head.hist, data: doc.data };
-    }
-    // The cursor: the revision of the account (the highest revision it holds, when its index lost its counter). An
-    // answer to ids= or to list=1 is no page of what changed: its now stays at since.
-    out.now = named || listOnly ? since : top;
-    const w = waitingIn(a, reader(a));
-    out.legacy = query.get('legacy') === '1' ? { items: legacyItems(a, w), left: 0 } : w.list.length;
-    out.oldSeen = Math.max(seen.get(a.dir) || 0, Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
-    out.lock = lockOf(docs.settings ? docs.settings.data : null).fp;
-    if (query.get('list') === '1') {
-      out.list = { chats: live, deleted: tombs, settings: docs.settings ? docs.settings.head.rev : 0, projects: docs.projects ? docs.projects.head.rev : 0 };
-    }
-    out.maxChat = Number.isFinite(maxChat) ? maxChat : null;
-    return out;
+    const w = waitingIn(a, reader(a)), used = page.take.reduce((n, e) => n + e.size, 0);
+    const legacy = query.get('legacy') === '1' ? legacyPage(a, w, query.get('legacyAfter'), pageMax - used, !page.take.length) : [String(w.list.length)];
+    const list = query.get('list') === '1' ? [JSON.stringify({ chats: live, deleted: tombs, settings: docs.settings ? docs.settings.rev : 0, projects: docs.projects ? docs.projects.rev : 0 })] : undefined;
+    // the cursor: an answer to ids= or to list=1 is no page of what changed, so its now stays at since
+    const now = named || listOnly ? since : page.more ? page.cursor : top;
+    const oldSeen = Math.max(seen.get(a.dir) || 0, Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
+    const json = v => [JSON.stringify(v)];
+    return objectOf([['now', json(now)], ['more', json(page.more)], ['left', named ? json(entries.slice(page.take.length).map(e => e.id)) : undefined],
+      ['boot', json(boot)], ['legacy', legacy], ['oldSeen', json(oldSeen)], ['chats', listOf(chatItems)], ['deleted', listOf(tombItems)],
+      ['settings', docItems.settings], ['projects', docItems.projects], ['lock', json(lockOf(settings).fp)], ['list', list],
+      ['maxChat', json(Number.isFinite(maxChat) ? maxChat : null)]]);
   }
   // What a pull reads of the folder of an account outside a change, as io has it in one.
   const reader = a => ({ dir: a.dir, names: sub => files.names(path.join(a.dir, sub)), readHead: f => files.readHead(f), readFile: (f, d) => files.readJson(f, d) });
@@ -306,7 +354,7 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
   const p0Refused = idx => { const how = oldRoute(idx, 'p0', syncOld); return how.status ? how : null; };
 
   const routes = [
-    ['GET', '/sync', ({ account: a, query, reply }) => {
+    ['GET', '/sync', ({ account: a, query, reply, res }) => {
       const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label, by } = whoSent('/sync', query, null, {});
       if (label === 'p0') {
         markSeen(a);
@@ -317,7 +365,9 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
       if (!by) return reply(400, { error: 'tab' });      // a labelled pull names its tab: its own writes come as same
       const no = p1Refused(a.idx);
       if (no) return reply(no.status, no.body);
-      return reply(200, p1Pull(a, since, by, query));
+      const answer = bufferOf(p1Pull(a, since, by, query));      // built first: a failure is answered as one, before anything is sent
+      res.writeHead(200, JSON_HEADERS);
+      return res.end(answer);
     }],
     ['PUT', new RegExp('^/(' + WHOLE.join('|') + ')$'), async ({ account: a, match, query, body, reply, ua, addr }) => {
       const b = await body(), name = match[1];

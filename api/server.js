@@ -58,7 +58,8 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // (chat-files.js settles them right after the delete, and the hourly sweep once its trash entry is gone); settings with
 // encryption on take the commands out of the sandbox log. Every change goes through the account's change. Today's page
 // (unlabelled) is served as SYNC_OLD says, its uploads kept aside as proposals up to PROPOSALS_MAX_MB per account, and a
-// chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started.
+// chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started,
+// and comes in pages of PAGE_MB (config.sync.page).
 const storage = createStorage({ files, now, boot: started, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute

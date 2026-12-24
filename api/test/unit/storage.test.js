@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const createStorage = require('../../lib/storage');
 const R = require('../../lib/sync-rules');
 const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
+const { headOfText } = require('../../lib/files');
 
 const ANN = '/users/ann', INDEX = ANN + '/index.json', chatAt = id => `${ANN}/chats/${id}.json`, trashAt = name => `${ANN}/trash/${name}.json`;
 function setup(more = {}) {
@@ -24,8 +25,11 @@ function setup(more = {}) {
 // A labelled request (the page of Release 1): pv=1 and its tab in the query, as call takes a query.
 const LABEL = 'pv=1&tab=tab-1';
 const send = (part, method, route, opts = {}) => call(part, method, route, { ...opts, query: opts.query ? opts.query + '&' + LABEL : LABEL });
+// What a route answered: through reply, or, as a labelled pull answers (its text built from the files' text, not
+// stringified again), written into the answer itself (res): its status, its headers and its JSON read back.
+const answerOf = r => (r.status !== undefined ? { status: r.status, body: r.body } : { status: r.res.status, headers: r.res.headers, text: r.res.text, body: r.res.text === null ? undefined : JSON.parse(r.res.text) });
 // A labelled pull of another tab (tab-2), which is sent what tab-1 wrote with its data; query: since, ids, list, legacy.
-const pull = async (part, account, query = '', tab = 'tab-2') => (await call(part, 'GET', '/sync', { account, query: (query ? query + '&' : '') + 'pv=1&tab=' + tab })).body;
+const pull = async (part, account, query = '', tab = 'tab-2') => answerOf(await call(part, 'GET', '/sync', { account, query: (query ? query + '&' : '') + 'pv=1&tab=' + tab })).body;
 // What every labelled pull says besides the records, as a storage of setup() says it: one answer (more: false), boot 0
 // (none given), no proposals, no old page seen, no lock, no limit on a chat (null: none given).
 const BESIDES = { more: false, boot: 0, legacy: 0, oldSeen: 0, lock: '', maxChat: null };
@@ -307,8 +311,8 @@ test('GET /sync, labelled: everything after since, the records with their lock, 
   await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'], base: { 'chat-2': 1002 } } });      // 1003
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', n: 2 }], base: { 'chat-1': 1001 } } });      // 1004
   clock.set(5000);
-  const r = await call(storage, 'GET', '/sync', { account: account(), query: 'pv=1&tab=tab-2' });
-  assert.equal(r.status, 200); assert.equal(r.bodyReads, 0);
+  const c = await call(storage, 'GET', '/sync', { account: account(), query: 'pv=1&tab=tab-2' }), r = answerOf(c);
+  assert.equal(r.status, 200); assert.equal(c.bodyReads, 0);
   assert.deepEqual(r.body, { now: 1004, ...BESIDES, chats: [{ id: 'chat-1', rev: 1004, k: '', hist: [[1001, '']], data: { id: 'chat-1', n: 2 } }], deleted: [['chat-2', 1003]], settings: { rev: 1000, k: '', hist: [], data: { theme: 'dark' } } });
 });
 
@@ -339,16 +343,16 @@ test('GET /sync, labelled: a tab is sent its own writes as same, without the dat
   assert.deepEqual([ids.chats, ids.settings], [[{ id: 'chat-mine', rev: 1000, k: '', hist: [], data: { id: 'chat-mine' } }], { rev: 1002, k: '', hist: [], data: { theme: 'dark' } }], 'what a tab asks for by name comes with its data, its own too');
 });
 
-test('GET /sync, labelled: ids= brings those records whatever since is, always with data, the tombstones of those deleted, settings and projects by name; its now stays at since (3.3)', async () => {
+test('GET /sync, labelled: ids= brings those records whatever since is, always with data, the tombstones of those deleted, settings and projects by name; its now stays at since, and left names those that did not fit (none here) (3.3)', async () => {
   const { storage, account } = setup();
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }, { id: 'chat-3' }] } });      // 1000-1002
   await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'], base: { 'chat-2': 1001 } } });      // 1003
   await send(storage, 'PUT', '/settings', { account: account(), body: { data: { theme: 'dark' } } });      // 1004
   await send(storage, 'PUT', '/projects', { account: account(), body: { data: [] } });      // 1005
   const got = await pull(storage, account(), 'since=1005&ids=chat-1,chat-2,settings,projects,chat-none,a/b,x');
-  assert.deepEqual(got, { now: 1005, ...BESIDES, chats: [{ id: 'chat-1', rev: 1000, k: '', hist: [], data: { id: 'chat-1' } }], deleted: [['chat-2', 1003]],
+  assert.deepEqual(got, { now: 1005, ...BESIDES, left: [], chats: [{ id: 'chat-1', rev: 1000, k: '', hist: [], data: { id: 'chat-1' } }], deleted: [['chat-2', 1003]],
     settings: { rev: 1004, k: '', hist: [], data: { theme: 'dark' } }, projects: { rev: 1005, k: '', hist: [], data: [] } });
-  assert.deepEqual(await pull(storage, account(), 'since=0&ids=chat-3'), { now: 0, ...BESIDES, chats: [{ id: 'chat-3', rev: 1002, k: '', hist: [], data: { id: 'chat-3' } }], deleted: [] }, 'only those named: nothing else that changed');
+  assert.deepEqual(await pull(storage, account(), 'since=0&ids=chat-3'), { now: 0, ...BESIDES, left: [], chats: [{ id: 'chat-3', rev: 1002, k: '', hist: [], data: { id: 'chat-3' } }], deleted: [] }, 'only those named: nothing else that changed');
   assert.deepEqual((await pull(storage, account(), 'ids=')).chats, []);
 });
 
@@ -395,6 +399,97 @@ test('GET /sync, labelled: boot is when the API process started, as server.js ha
   await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });
   assert.equal((await pull(storage, account())).lock, 'F');
   assert.equal((await pull(createStorage({ files, now: () => 2000, boot: 1764000009999 }), account())).boot, 1764000009999, 'another process, another boot');
+});
+
+/* ---- a labelled pull in pages (PAGE_MB, 3.3 pageOf), built from the files' text ---- */
+// A page here is 2600 bytes: two records of about 1.1 KB fit it, with a tombstone besides, and three do not.
+const PAD = 'x'.repeat(1000), PAGE = 2600;
+
+test('GET /sync, labelled, in pages (3.3 pageOf): chats, tombstones, settings and projects together in rising revisions while they fit; now is the revision of the last entry of a page while more follow, the account\'s on the last page', async () => {
+  const { files, storage, account } = setup({ sync: { page: PAGE } });
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { pad: PAD } } });      // 1000
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-a', pad: PAD }, { id: 'chat-b', pad: PAD }] } });      // 1001, 1002
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-b'], base: { 'chat-b': 1002 } } });      // 1003: a tombstone
+  await send(storage, 'PUT', '/projects', { account: account(), body: { data: [PAD] } });      // 1004
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-c', pad: PAD }] } });      // 1005
+  for (const f of [ANN + '/settings.json', chatAt('chat-a'), ANN + '/projects.json', chatAt('chat-c')]) assert.ok(files.size(f) > 1000 && files.size(f) < 1300, f);
+  const chatOf = (id, rev) => ({ id, rev, k: '', hist: [], data: { id, pad: PAD } });
+  assert.deepEqual(await pull(storage, account()), { ...BESIDES, now: 1003, more: true, chats: [chatOf('chat-a', 1001)], deleted: [['chat-b', 1003]], settings: { rev: 1000, k: '', hist: [], data: { pad: PAD } } });
+  assert.deepEqual(await pull(storage, account(), 'since=1003'), { ...BESIDES, now: 1005, more: false, chats: [chatOf('chat-c', 1005)], deleted: [], projects: { rev: 1004, k: '', hist: [], data: [PAD] } });
+  assert.deepEqual(await pull(storage, account(), 'since=1005'), { ...BESIDES, now: 1005, chats: [], deleted: [] });
+  assert.deepEqual(await pull(storage, account(), 'since=1000'), { ...BESIDES, now: 1004, more: true, chats: [chatOf('chat-a', 1001)], deleted: [['chat-b', 1003]], projects: { rev: 1004, k: '', hist: [], data: [PAD] } }, 'a page ends on the projects as well');
+  // a tab's own writes come as same; they take the room they take on the disk, so its pages end where another tab's do
+  const mine = await pull(storage, account(), '', 'tab-1');
+  assert.deepEqual([mine.now, mine.more, mine.chats, mine.deleted, mine.settings], [1003, true, [{ id: 'chat-a', rev: 1001, same: 1 }], [['chat-b', 1003]], { rev: 1000, same: 1 }]);
+});
+
+test('GET /sync, labelled, in pages: a record larger than a page comes alone on its page, every page holds at least one entry, and the entries of one revision are never split over two pages (3.3 pageOf)', async () => {
+  const { storage, account } = setup({ sync: { page: PAGE } });
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', pad: PAD }, { id: 'chat-big', pad: 'x'.repeat(5000) }, { id: 'chat-2', pad: PAD }] } });      // 1000-1002
+  const pages = [];
+  for (let since = 0, i = 0; i < 5; i++) { const p = await pull(storage, account(), 'since=' + since); pages.push([p.chats.map(c => c.id), p.now, p.more]); since = p.now; if (!p.more) break; }
+  assert.deepEqual(pages, [[['chat-1'], 1000, true], [['chat-big'], 1001, true], [['chat-2'], 1002, false]]);
+  // a folder of the version before whose index holds two chats of one revision (a page must not end between them:
+  // the next one, from that revision, would never send the other)
+  const old = setup({ sync: { page: PAGE } });
+  old.files.disk.set(INDEX, { chats: { 'chat-x': 900, 'chat-y': 900, 'chat-z': 901 }, deleted: {} });
+  for (const [id, rev] of [['chat-x', 900], ['chat-y', 900], ['chat-z', 901]]) old.files.disk.set(chatAt(id), { rev, data: { id, pad: 'x'.repeat(2000) } });
+  const one = await pull(old.storage, old.account());
+  assert.deepEqual([one.chats.map(c => c.id).sort(), one.now, one.more], [['chat-x', 'chat-y'], 900, true]);
+  const two = await pull(old.storage, old.account(), 'since=900');
+  assert.deepEqual([two.chats.map(c => c.id), two.now, two.more], [['chat-z'], 901, false]);
+});
+
+test('GET /sync, labelled: ids= comes in pages too, in rising revisions; the ids that did not fit are in left, more says so, and its now stays at since (3.3)', async () => {
+  const { storage, account } = setup({ sync: { page: PAGE } });
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { pad: PAD } } });      // 1000
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', pad: PAD }, { id: 'chat-2', pad: PAD }, { id: 'chat-3', pad: PAD }] } });      // 1001-1003
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'], base: { 'chat-2': 1002 } } });      // 1004
+  const chatOf = (id, rev) => ({ id, rev, k: '', hist: [], data: { id, pad: PAD } });
+  const got = await pull(storage, account(), 'since=1004&ids=chat-3,chat-2,chat-1,chat-none,settings');
+  assert.deepEqual(got, { ...BESIDES, now: 1004, more: true, left: ['chat-3', 'chat-2'], chats: [chatOf('chat-1', 1001)], deleted: [], settings: { rev: 1000, k: '', hist: [], data: { pad: PAD } } });
+  const rest = await pull(storage, account(), 'since=1004&ids=' + got.left.join(','));
+  assert.deepEqual(rest, { ...BESIDES, now: 1004, left: [], chats: [chatOf('chat-3', 1003)], deleted: [['chat-2', 1004]] }, 'a tombstone named comes in rising revisions with the rest');
+});
+
+test('GET /sync, labelled: legacy=1 comes in pages too, oldest first, in the room the records of the answer left (at least one when it holds none); left counts the proposals after them, and legacyAfter=<pid> brings those (3.3, 5.12)', async () => {
+  const { files, storage, account, clock } = setup({ sync: { page: PAGE } });
+  clock.set(2000); await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', pad: PAD }, { id: 'chat-2', pad: PAD }, { id: 'chat-3', pad: PAD }], del: ['chat-9'] } });
+  const pids = pidsIn(files), by = P0(), item = (i, id) => ({ pid: pids[i], kind: 'chat', id, by, at: 2000, k: '', data: { id, pad: PAD } });
+  assert.equal(pids.length, 4);
+  const first = await pull(storage, account(), 'legacy=1');
+  assert.deepEqual(first.legacy, { items: [item(0, 'chat-1'), item(1, 'chat-2')], left: 2 });
+  assert.equal(first.more, false, 'more is of the records; left is of the proposals');
+  const next = await pull(storage, account(), 'legacy=1&legacyAfter=' + pids[1]);
+  assert.deepEqual(next.legacy, { items: [item(2, 'chat-3'), { pid: pids[3], kind: 'del', id: 'chat-9', by, at: 2000, k: '' }], left: 0 });
+  assert.deepEqual((await pull(storage, account(), 'legacy=1&legacyAfter=' + pids[3])).legacy, { items: [], left: 0 });
+  assert.equal((await pull(storage, account())).legacy, 4, 'without legacy=1 the count of all that wait');
+  // a record of about 2.1 KB in the same answer leaves no room for one of them; an answer with no record holds one however big
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-r', pad: 'x'.repeat(2000) }] } });      // 2000
+  const both = await pull(storage, account(), 'legacy=1');
+  assert.deepEqual([both.chats.map(c => c.id), both.legacy], [['chat-r'], { items: [], left: 4 }]);
+  const tiny = setup({ sync: { page: 100 } });
+  await call(tiny.storage, 'POST', '/batch', { account: tiny.account(), body: { put: [{ id: 'chat-1', pad: PAD }, { id: 'chat-2' }] } });
+  const alone = await pull(tiny.storage, tiny.account(), 'legacy=1');
+  assert.deepEqual([alone.legacy.items.map(p => p.id), alone.legacy.left], [['chat-1'], 1]);
+});
+
+test('GET /sync, labelled: the answer is built from the files\' text: the data of a record is copied out as it is on the disk, never parsed and written again; it carries the headers of every JSON answer of the API (3.3)', async () => {
+  const { files, storage, account } = setup();
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }] } });      // 1000
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { theme: 'dark' } } });      // 1001
+  // as a file can hold them (written by hand, or by a version before): white space, a number as it was written, an
+  // escape, and text of more bytes than characters
+  const raw = new Map([[chatAt('chat-1'), '{"rev":1000,"by":"p1:tab-1","wid":"w","k":"","hist":[[999,"v"]],"shas":[],"at":1000,"data":{ "id" : "chat-1", "n": 1.50, "s": "\\u00e9", "t": "é中🎉" }}'],
+    [ANN + '/settings.json', '{"rev":1001,"data":{ "theme" : "dark" }}']]);
+  const readHead = files.readHead;
+  files.readHead = f => (raw.has(f) ? headOfText(raw.get(f)) : readHead(f));
+  const r = answerOf(await call(storage, 'GET', '/sync', { account: account(), query: 'pv=1&tab=tab-2' }));
+  assert.equal(r.status, 200);
+  assert.ok(r.text.includes('"data":{ "id" : "chat-1", "n": 1.50, "s": "\\u00e9", "t": "é中🎉" }'), r.text);
+  assert.ok(r.text.includes('"data":{ "theme" : "dark" }'), r.text);
+  assert.deepEqual(r.body, { now: 1001, ...BESIDES, chats: [{ id: 'chat-1', rev: 1000, k: '', hist: [[999, 'v']], data: { id: 'chat-1', n: 1.5, s: '\u00e9', t: 'é中🎉' } }], deleted: [], settings: { rev: 1001, k: '', hist: [], data: { theme: 'dark' } } });
+  assert.deepEqual(r.headers, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
 });
 
 test('GET /sync: "now" is the revision of the account, never a reading of the clock, so a change in the same millisecond comes in the next sync (index-race)', async () => {
@@ -650,7 +745,7 @@ test('an account whose old pages are closed (idx.p0) answers every unlabelled re
     assert.equal(r.status, 401, route); assert.deepEqual(r.body, { error: 'old-page' }, route);
   }
   assert.deepEqual(files.log, []); assert.deepEqual(proposals(files), []);
-  assert.equal((await send(storage, 'GET', '/sync', { account: account() })).status, 200);
+  assert.equal(answerOf(await send(storage, 'GET', '/sync', { account: account() })).status, 200);
   assert.equal((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }] } })).status, 200);
   assert.deepEqual(files.disk.get(INDEX), { rev: 1000, chats: { 'chat-1': 1000 }, deleted: {}, p0: 'closed', oldSeen: 1000 }, 'the refused requests were seen');
 });
@@ -662,7 +757,7 @@ test('with SYNC_OLD=closed every unlabelled request gets 401, in any account; a 
     assert.equal(r.status, 401, route); assert.deepEqual(r.body, { error: 'old-page' }, route);
   }
   assert.deepEqual(files.log, [], 'a refusal writes nothing');
-  assert.equal((await send(storage, 'GET', '/sync', { account: account() })).status, 200);
+  assert.equal(answerOf(await send(storage, 'GET', '/sync', { account: account() })).status, 200);
   assert.equal((await send(storage, 'PUT', '/settings', { account: account(), body: { data: {} } })).status, 200);
   assert.equal(files.disk.get(INDEX).p0, 'closed');
   const auto = createStorage({ files, now: () => 2000 });      // SYNC_OLD back to auto: the account stays closed

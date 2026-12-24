@@ -40,8 +40,10 @@ module.exports = function readConfig(env) {
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
     // Sync (lib/storage.js, SYNC-DESIGN 3.7), in bytes: today's page served or closed (SYNC_OLD), the largest chat
-    // (MAX_CHAT_MB, at least 1) and what the proposals of old pages may hold per account (PROPOSALS_MAX_MB, at least 1).
-    sync: { old: syncOld(env.SYNC_OLD), maxChat: whole(env.MAX_CHAT_MB, 32, 1) * MB, maxProposals: whole(env.PROPOSALS_MAX_MB, 256, 1) * MB },
+    // (MAX_CHAT_MB, at least 1), what the proposals of old pages may hold per account (PROPOSALS_MAX_MB, at least 1),
+    // and what one answer of a pull holds at most (PAGE_MB, at least 1; a record larger than that comes alone).
+    sync: { old: syncOld(env.SYNC_OLD), maxChat: whole(env.MAX_CHAT_MB, 32, 1) * MB, maxProposals: whole(env.PROPOSALS_MAX_MB, 256, 1) * MB,
+      page: whole(env.PAGE_MB, 16, 1) * MB },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

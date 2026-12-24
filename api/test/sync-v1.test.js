@@ -53,6 +53,9 @@
 // the tombstones as [id, rev]. 66 tests, 57 pass, 9 todo, 0 fail, and node exits 0; on the code before this part, the
 // 17 fail. Still todo: /api/me, settings and projects with a base and the lock word (the next part), the pages of 16 MB
 // and the memory of a first sync (the part after), the 413 at 40 MB, and the rollback of a Release 1 folder.
+// Step 1, the part for the pull in pages (PAGE_MB, built from the files' text), 24 December 2026: the pages of 16 MB
+// and the memory of a first sync switch on, and ids= and legacy=1 in pages under PAGE_MB=1 are a new test. 67 tests,
+// 60 pass, 7 todo, 0 fail, and node exits 0; on the code before this part, the 3 fail.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -511,7 +514,7 @@ test('Release 1: ids= brings those records whatever since is, always with data, 
   assert.ok(!JSON.stringify(list).includes('Hello'), 'the list has no content');
 });
 
-test('Release 1: a labelled pull comes in pages of 16 MB, in rising revisions, with at least one record a page (3.3 pageOf)', { todo: STEP1 + ': today one answer holds everything' }, async t => {
+test('Release 1: a labelled pull comes in pages of 16 MB, in rising revisions, with at least one record a page (3.3 pageOf)', async t => {
   const api = await apiFor(t), tab = p1(api, 'tab-up'), other = p1(api, 'tab-down');
   const big = (id, mb) => chat(id, ['x'.repeat(mb * MB)]);
   for (const id of ['chat-a', 'chat-b', 'chat-c', 'chat-d']) await p1put(tab, big(id, 6));
@@ -523,6 +526,22 @@ test('Release 1: a labelled pull comes in pages of 16 MB, in rising revisions, w
   const revs = pages.flatMap(p => p.chats.map(c => c.rev));
   assert.deepEqual(revs, [...revs].sort((a, b) => a - b));
   assert.equal(pages[0].now, pages[0].chats[1].rev, 'the cursor of a page is the revision of its last record');
+});
+
+test('Release 1: with PAGE_MB=1, ids= and legacy=1 come in pages as well: the ids that did not fit are in left, and the proposals after a page are counted in left and come with legacyAfter (3.3)', async t => {
+  const api = await apiFor(t, { env: { PAGE_MB: '1' } }), tab = p1(api), big = id => chat(id, ['x'.repeat(700 * 1024)]);
+  await p1put(tab, big('chat-1')); const r2 = await p1put(tab, big('chat-2'));      // two of 700 KB: one a page
+  const got = await ok(tab.pull(0, '&ids=chat-2,chat-1'));
+  assert.deepEqual([got.chats.map(c => c.id), got.left, got.more, got.now], [['chat-1'], ['chat-2'], true, 0]);
+  const rest = await ok(tab.pull(0, '&ids=' + got.left.join(',')));
+  assert.deepEqual([rest.chats.map(c => [c.id, c.rev, !!c.data]), rest.left, rest.more], [[['chat-2', r2, true]], [], false]);
+  await ok(p0(api).batch({ put: [big('chat-3'), big('chat-4')] }));      // an old page's: two proposals
+  let since = 0;
+  for (let i = 0; i < 5; i++) { const r = await ok(tab.pull(since)); since = r.now; if (!r.more) break; }
+  const first = await ok(tab.pull(since, '&legacy=1'));
+  assert.deepEqual([first.chats, first.legacy.items.map(p => p.id), first.legacy.left], [[], ['chat-3'], 1]);
+  const next = await ok(tab.pull(since, '&legacy=1&legacyAfter=' + first.legacy.items[0].pid));
+  assert.deepEqual([next.legacy.items.map(p => [p.id, p.data.messages.length]), next.legacy.left], [[['chat-4', 1]], 0]);
 });
 
 test('Release 1: boot is the start of the API process; it changes with a restart (3.3)', async t => {
@@ -743,7 +762,9 @@ test('Release 1: an old page\'s upload after a task\'s run is a proposal; the re
 /* ======================================================================================================== */
 // The bounds below are the most the API may grow while it handles the request. Measured on this machine before
 // step 1 (Linux, Node 22): a 60 MB upload grew the API by 361 MB and was taken in; a first sync of 60 MB grew it by
-// 240 MB and came as one answer.
+// 240 MB and came as one answer. With the pull in pages (24 December 2026, Node 22.23): the first sync of the 80 MB
+// account below grows the API by 49 MB in 10 pages (one chat of 8 MB a page), 80 MB in 400 chats of 200 KB by 72 MB
+// in 5 pages of 16 MB; the code before grew by 346 MB for the 80 MB below.
 const BOUND_REFUSED = 96 * MB, BOUND_FIRST_SYNC = 128 * MB;
 const MEASURE = process.platform === 'linux' ? false : 'the memory of a process is read from /proc';
 
@@ -790,7 +811,7 @@ test('Release 1: an old page\'s chat over MAX_CHAT_MB is skipped and logged, and
   assert.deepEqual(disk(api).chats, {});
 });
 
-test('Release 1: the first labelled sync of an 80 MB account comes in pages, and the API holds no more than a few pages at a time (first-sync-oom)', { skip: MEASURE, todo: STEP1 + ': today one answer holds all 80 MB' }, async t => {
+test('Release 1: the first labelled sync of an 80 MB account comes in pages, and the API holds no more than a few pages at a time (first-sync-oom)', { skip: MEASURE }, async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-')), ids = [];
   const chats = Array.from({ length: 10 }, (_, i) => { const id = 'chat-big-' + i; ids.push(id); return { rev: 1764000000000 + i, data: chat(id, ['x'.repeat(8 * MB)]) }; });
   folder.today(dir, { chats });                      // written by the version before: the API has never held it
