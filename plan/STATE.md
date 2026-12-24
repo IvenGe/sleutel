@@ -1169,3 +1169,12 @@ Thu Dec  3 16:34:14 UTC 2026
   system sentence, then held. Remove NOT_LISTED/noteMore/FINDS_NONE/SORRY/echoes/phrasesIn & co. Plus namesAs fixes R4/R5.
   Workflow wf_6c44da8f-8f1 (task wrd8hkbh0): build -> check leaks -> check usable (sequential) -> repair -> recheck.
   Reports under $S/ux/build/mask-after-1/strict/. Runs beside SYNC B (wf_61892fc9-a7f): 2 agents at once.
+- 2026-12-24 ~11:20 UTC: SYNC SERVER PART B DONE (wf_61892fc9-a7f, no lenses): pkg-sync-server = 1961376 + 1deadc3 (s1d)
+  9ca69b9 (s1e) 11a1332 (s1f) 278b6be (s1f2) 4137b15 (s1g); pushed as claude/wip-sync-server-B. NOT on main (from s1e
+  today's page breaks; ships with C and the sync page). earlier-B.json from its journal; earlier-AB.json = A slimmed
+  (done items cut to 400 chars) + B full. make-args-main.js bug fixed: String.replace read "$`" in a report as a
+  pattern (now a replacer function). SYNC SERVER PART C launched: wf_131d4a5b-50a (task w553ct5bq), script
+  $S/wf-pkg-sync-C2.js (B note in common, lenses two at a time via inPairs); steps s1h s2 s3, lenses data-loss,
+  today-page, limits-memory, upgrade-rollback, then repair/recheck (up to 2 rounds).
+  Open from B (for C or the page part): sync-v1 862/930 and 172/199/257 todos switch on with P1 pull shape; sync-rules
+  applyPut/applyDelete own-property ids; k strict in labelled projects; MAX_BODY_MB='lots' gives NaN; README PAGE_MB.
