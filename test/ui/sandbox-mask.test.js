@@ -11,6 +11,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const crypto = require('crypto');
 const { stack, open, done } = require('./lib');
 
 const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
@@ -305,6 +306,55 @@ test('with the mask on, a file named after a person with letters the sandbox rep
     assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['_NAME-1_.txt', 'Call ⟦NAME-1⟧ at home.\n']]);
     assert.deepEqual(results(), ['Note: because of the privacy mask, ⟦NAME-1⟧.txt is in /workspace/data as _NAME-1_.txt.\n' + ok('_NAME-1_.txt\n')]);
     assert.deepEqual(await notes(), ['In the sandbox as _NAME-1_.txt: Zoë Lefèvre.txt']);
+  } finally { await maskOff(); await hide([]); }
+});
+
+// The names and contents of the files in a tar archive, as tar reads them: a header of 512 bytes (the name at 0, the
+// size in octal at 124), then the contents in blocks of 512.
+function tarFiles(buf) {
+  const out = [], field = (h, at, n) => h.subarray(at, at + n).toString('latin1').replace(/\0[\s\S]*$/, '').trim();
+  for (let at = 0; at + 512 <= buf.length;) {
+    const h = buf.subarray(at, at + 512);
+    if (h.every(b => b === 0)) break;
+    const size = parseInt(field(h, 124, 12), 8);
+    if (!(size >= 0)) { out.push(['(no header)', '']); break; }
+    out.push([field(h, 0, 100), buf.subarray(at + 512, at + 512 + size).toString()]);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+// A tar of text files is valid UTF-8 (its headers are ASCII, its padding NUL bytes): putting the real values into it
+// would make its sizes no longer fit. A file with a NUL byte is no text, so it downloads as the sandbox has it.
+test('under the mask, a tar of text files and a file with a NUL byte download byte for byte', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Sofie Janssens']);
+  await maskOn();
+  try {
+    await ask('run: mkdir -p /workspace/out && cd /workspace/out && printf "Dear Sofie Janssens\\n" > a.txt && printf "second file\\n" > b.txt && tar cf pack.tar a.txt b.txt && rm a.txt b.txt && printf "a\\0 Sofie Janssens" > nul.dat && sha256sum pack.tar nul.dat');
+    const [hashes] = (await shownSteps()).map(s => s.output);
+    const tar = await download('pack.tar'), nul = await download('nul.dat');
+    assert.deepEqual(tarFiles(tar.bytes), [['a.txt', 'Dear ⟦NAME-1⟧\n'], ['b.txt', 'second file\n']]);
+    assert.deepEqual(nul.bytes, Buffer.concat([Buffer.from('a\0 '), Buffer.from('⟦NAME-1⟧')]));
+    assert.equal(hashes, `${sha(tar.bytes)}  pack.tar\n${sha(nul.bytes)}  nul.dat\n`, 'both files are as the sandbox has them');
+  } finally { await maskOff(); await hide([]); }
+});
+
+// JSON as Python and pandas write it by default holds a placeholder as \u27e6NAME-1\u27e7, XML and HTML can hold it as
+// &#10214;NAME-1&#10215;: those come back with the real value too, written the way the file writes text. A placeholder
+// the chat does not know stays as it is.
+test('under the mask, a JSON or XML file that writes a placeholder escaped downloads with the real value', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Sofie Janssens', 'Smith & Jones']);
+  await maskOn();
+  try {
+    await ask('run: mkdir -p /workspace/out && cd /workspace/out && python3 -c "import json; json.dump({\'name\': \'Sofie Janssens\', \'firm\': \'Smith & Jones\', \'other\': \'⟦NAME-9⟧\'}, open(\'people.json\', \'w\'))" && printf \'<t>Sofie Janssens</t>\' | sed \'s/⟦/\\&#10214;/; s/⟧/\\&#10215;/\' > a.xml && printf \'<t>Smith & Jones</t>\' | sed \'s/⟦/\\&#x27E6;/; s/⟧/\\&#x27E7;/\' > b.xml && cat people.json a.xml b.xml');
+    assert.match(runs.pop().command, /'name': '⟦NAME-1⟧', 'firm': '⟦NAME-2⟧'/);
+    // The model got what the files hold: the placeholders, escaped.
+    assert.match(results()[0], /"name": "\\u27e6NAME-1\\u27e7", "firm": "\\u27e6NAME-2\\u27e7"[^\n]*<t>&#10214;NAME-1&#10215;<\/t><t>&#x27E6;NAME-2&#x27E7;<\/t>/);
+    assert.deepEqual((await download('people.json')).bytes.toString(), '{"name": "Sofie Janssens", "firm": "Smith & Jones", "other": "\\u27e6NAME-9\\u27e7"}');
+    assert.deepEqual((await download('a.xml')).bytes.toString(), '<t>Sofie Janssens</t>');
+    assert.deepEqual((await download('b.xml')).bytes.toString(), '<t>Smith &#38; Jones</t>');
   } finally { await maskOff(); await hide([]); }
 });
 

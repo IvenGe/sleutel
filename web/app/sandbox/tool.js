@@ -426,12 +426,21 @@ function fileNotes(all, known, sig, big = [], lost = []) {
 const realName = (chat, p) => { const map = (chat && chat.maskMap) || {};
   return hideSecrets(unmaskText(chat, String(p)).replace(/_([A-Z]+-\d+)_/g, (x, k) => map[`⟦${k}⟧`] || x), allSecrets()); };
 // A file of under 20 MB that is text and holds a placeholder of the chat comes with the real values, for the same
-// reason; bytes that are no text come as they are.
+// reason; bytes that are no text come as they are (the model's hint says that such a file keeps the placeholders).
+// A placeholder escaped as JSON writes it by default (Python's json.dump, pandas: \u27e6NAME-1\u27e7) or as XML and HTML
+// can write it (&#10214;NAME-1&#10215;) gets its value written the same way, so that the file still reads; one the
+// chat's map does not hold stays as it is.
+const XML_CHAR = c => `&#${c.charCodeAt(0)};`;
 async function realFile(chat, blob) {
   if (!chat.maskMap || blob.size >= 20e6) return blob;
   let t;
   try { t = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await blob.arrayBuffer()); } catch { return blob; }
-  const real = unmaskText(chat, t);
+  // A NUL byte is in no text: such a file (a tar of text files) is valid UTF-8, but its sizes would no longer fit.
+  if (t.includes('\0')) return blob;
+  const map = chat.maskMap, back = (x, k, write) => typeof map[`⟦${k}⟧`] === 'string' ? write(map[`⟦${k}⟧`]) : x;
+  const real = unmaskText(chat, t)
+    .replace(/\\u27e6([A-Z]+-\d+)\\u27e7/gi, (x, k) => back(x, k, v => JSON.stringify(v).slice(1, -1)))
+    .replace(/&#(?:10214|x27e6);([A-Z]+-\d+)&#(?:10215|x27e7);/gi, (x, k) => back(x, k, v => v.replace(/[&<>"']/g, XML_CHAR)));
   return real === t ? blob : new Blob([real], { type: blob.type });
 }
 async function sandboxDownload(chat, m, f) {
