@@ -108,9 +108,10 @@ const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
 if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
 // The clean-up of the trash: once now, before anyone can list it; then from the interval below.
 trash.cleanUp();
-// Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), and the clean-up of the trash once its hour
-// has come (also with NO_SCHEDULER: that stops the tasks, not the trash).
-setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); }, 30000);
+// Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), the clean-up of the trash once its hour
+// has come (also with NO_SCHEDULER: that stops the tasks, not the trash), and the shared links a delete could not take
+// back yet (shares.retry).
+setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); }, 30000);
 // A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
 // when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });

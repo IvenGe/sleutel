@@ -26,8 +26,16 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   }
 
   // The list a user has of their own links. A file that is not there, or that holds something else than a list of
-  // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back.
-  function listOf(a) { const kept = files.readJson(a.blob('shares'), null), list = kept && kept.list; return Array.isArray(list) ? list.filter(x => x && typeof x === 'object') : []; }
+  // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back. A
+  // read the disk refuses for a moment (EMFILE, EIO) throws: taken for an empty list, the list written after it would
+  // hold only the new link, and the person's other links could never be taken back.
+  function listOf(a) {
+    const text = files.readText(a.blob('shares'));
+    let kept = null;
+    try { kept = text === null ? null : JSON.parse(text); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    const list = kept && kept.list;
+    return Array.isArray(list) ? list.filter(x => x && typeof x === 'object') : [];
+  }
   const saveList = (a, list) => files.writeJson(a.blob('shares'), { list });
   // Takes back the links of this user that pass a test: the copies and their lines in the list. Gives how many
   // there were; when there were none, nothing is written.
@@ -39,8 +47,23 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     return gone.length;
   }
   // Takes back every link to one chat of this user. For when that chat is deleted: who deletes a chat means it to
-  // be gone, also for the people who have a link to it.
-  const dropChat = (a, chatId) => (chatId ? drop(a, x => x.chatId === chatId) : 0);
+  // be gone, also for the people who have a link to it. A disk that refuses the list for a moment does not stop the
+  // delete: it is logged, and the links stay owed until retry() (every half minute, server.js) takes them back.
+  const owed = new Map();
+  function dropChat(a, chatId) {
+    if (!chatId) return 0;
+    try { return drop(a, x => x.chatId === chatId); } catch (e) {
+      owed.set(a.dir + '\0' + chatId, { a, chatId });
+      log('the shared links of chat', chatId, 'in', a.dir, 'could not be taken back yet, they will be soon:', e.message);
+      return 0;
+    }
+  }
+  // Takes back the links that a delete could not take along yet. Gives how many went; what fails again stays owed.
+  function retry() {
+    let n = 0;
+    for (const [key, { a, chatId }] of [...owed]) try { n += drop(a, x => x.chatId === chatId); owed.delete(key); } catch { /* still owed */ }
+    return n;
+  }
   // Is this chat of the user deleted? The index says so, the chat was not sent again since, and its file is gone.
   // (A file that is still there may be a chat that came back after all: its links stay.)
   const has = (o, id) => !!o && typeof o === 'object' && Object.hasOwn(o, id);
@@ -63,9 +86,10 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       // A device that has not heard of the delete yet would make a link that nothing takes back any more.
       if (deleted(a, c.id)) return reply(409, { error: 'This chat was deleted, so it cannot be shared.' });
       const clean = { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) };
-      const id = crypto.randomBytes(15).toString('base64url'), at = now();
+      // the list is read before the copy is written: a copy without a line in the list could never be taken back
+      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now();
       files.writeJson(path.join(sharesDir, id + '.json'), { at, owner: path.basename(a.dir), chat: clean });
-      saveList(a, [...listOf(a), { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }]);
+      saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }]);
       return reply(200, { id, url: '/share/' + id });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {
@@ -75,5 +99,5 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     }],
   ];
   // The page is public: server.js decides that it is answered without signing in.
-  return { publicPage: { under: '/share/', serve: servePublic }, dropChat, dropDeleted, routes };
+  return { publicPage: { under: '/share/', serve: servePublic }, dropChat, dropDeleted, retry, routes };
 };
