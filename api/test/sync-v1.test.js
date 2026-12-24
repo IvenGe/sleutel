@@ -46,6 +46,13 @@
 // The tests of today's routes (the relist, the trash, the repair at a pull) send labelled requests (stand()). The
 // SYNC_OLD=closed test ends with a labelled request that is served, not 409 sync2 (the main session's decision 1).
 // 66 tests, 40 pass, 26 todo, 0 fail, and node exits 0; on the code before this part, 29 of the 40 fail.
+// Step 1, the part for the chats of the page of Release 1 (the rules of 3.3 for GET /api/sync and POST /api/batch), 24
+// December 2026: the labelled routes take a base, give conflicts, refusals, same, ids=, list=1, legacy=1, done, boot
+// and oldSeen, so the twins that read a labelled pull and the labelled tests of 3.3 for chats switch on (17 tests with
+// both pages); the tests of what is on disk (the relist, the trash, the repair at a pull) send their bases and read
+// the tombstones as [id, rev]. 66 tests, 57 pass, 9 todo, 0 fail, and node exits 0; on the code before this part, the
+// 17 fail. Still todo: /api/me, settings and projects with a base and the lock word (the next part), the pages of 16 MB
+// and the memory of a first sync (the part after), the 413 at 40 MB, and the rollback of a Release 1 folder.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -105,9 +112,7 @@ const p1 = (api, tab = 'tab-1') => ({ tab,
   settings: body => call(api, 'PUT', '/api/settings', { pv: 1, tab, ...body }),
   projects: body => call(api, 'PUT', '/api/projects', { pv: 1, tab, ...body }),
 });
-// Today's answers as a labelled request still gets them in step 1, for the tests of today's routes below (the relist,
-// the trash and the repair): a stand-in that the rules of 3.3 replace in the next part of the step. An unlabelled
-// request no longer gets them since step 1: its uploads become proposals and its pulls get nothing new (3.5).
+// The tab of the page of Release 1 in the tests of what is on disk below (the relist, the trash and the repair).
 const stand = api => p1(api, 'tab-today');
 // One chat put by a P1 tab on the base it gives (0: new). Gives its revision.
 const p1put = async (tab, c, base = 0) => { const r = await ok(tab.batch({ put: [c], base: { [c.id]: base } })); assert.ok(r.revs[c.id], 'stored: ' + JSON.stringify(r)); return r.revs[c.id]; };
@@ -169,7 +174,7 @@ async function lockFor(pass, salt = P0.b64(crypto.getRandomValues(new Uint8Array
 /* 1. Today's answers, and what step 1 makes of each: today's page (unlabelled) since step 1                */
 /* ======================================================================================================== */
 
-pages('Release 1: an unlabelled pull gets "nothing new": no record, no tombstone, no settings and no projects (3.5)', { todo: STEP1 + ': today it gets every record' }, async (t, M) => {
+pages('Release 1: an unlabelled pull gets "nothing new": no record, no tombstone, no settings and no projects (3.5)', async (t, M) => {
   const api = await apiFor(t), tab = p1(api);
   const r = await p1put(tab, chat('chat-p1-gone'));
   await ok(tab.batch({ del: ['chat-p1-gone'], base: { 'chat-p1-gone': r } }));
@@ -196,7 +201,7 @@ pages('Release 1: today\'s page: an unlabelled pull gets "nothing new" whatever 
   assert.deepEqual(disk(api).legacy, [], 'a pull keeps nothing');
 });
 
-test('Release 1: an unlabelled upload becomes a proposal answered as done, and the record does not change (3.5)', { todo: STEP1 + ': today it is written into the record' }, async t => {
+test('Release 1: an unlabelled upload becomes a proposal answered as done, and the record does not change (3.5)', async t => {
   const api = await apiFor(t), tab = p1(api);
   const r1 = await p1put(tab, chat('chat-1', ['q', 'a']));
   const before = records(api), sent = chat('chat-1', ['q', 'a', 'from an old page']), fresh = chat('chat-new');
@@ -254,7 +259,7 @@ test('Release 1: unlabelled settings and projects become proposals, answered wit
   assert.deepEqual(disk(api).legacy.find(p => p.kind === 'projects').data, [{ id: 'proj-2', name: 'Kitchen' }]);
 });
 
-pages('Release 1: two old pages that change the same chat both become proposals; the record keeps what it had (chat-overwrite-two-devices)', { todo: STEP1 + ': today the last upload replaces the other' }, async (t, M) => {
+pages('Release 1: two old pages that change the same chat both become proposals; the record keeps what it had (chat-overwrite-two-devices)', async (t, M) => {
   const api = await apiFor(t), tab = p1(api), base = chat('chat-1', ['q', 'a']);
   const r = await p1put(tab, base);
   const A = device(M, api, { store: storeOf(M, [base], r) }), B = device(M, api, { store: storeOf(M, [base], r) });      // both had chat-1 as the server has it
@@ -437,7 +442,7 @@ pages('Release 1: a page of today whose store lost chats deletes nothing on the 
 /* 2. Release 1: the labelled routes (3.3)                                                                  */
 /* ======================================================================================================== */
 
-test('Release 1: a labelled put or delete on an old base gets a conflict and changes nothing (3.3 applyPut, applyDelete)', { todo: STEP1 + ': today there is no base' }, async t => {
+test('Release 1: a labelled put or delete on an old base gets a conflict and changes nothing (3.3 applyPut, applyDelete)', async t => {
   const api = await apiFor(t), laptop = p1(api, 'tab-laptop'), phone = p1(api, 'tab-phone');
   const r1 = await p1put(laptop, chat('chat-1', ['q']));
   const r2 = await p1put(phone, chat('chat-1', ['q', 'phone']), r1);
@@ -461,7 +466,7 @@ test('Release 1: a labelled put or delete on an old base gets a conflict and cha
   assert.equal(disk(api).index.deleted['chat-1'], undefined);
 });
 
-test('Release 1: data equal to the stored data writes nothing and keeps its revision (3.2 applyPut)', { todo: STEP1 }, async t => {
+test('Release 1: data equal to the stored data writes nothing and keeps its revision (3.2 applyPut)', async t => {
   const api = await apiFor(t), tab = p1(api), c = chat('chat-1');
   const r = await p1put(tab, c), file = path.join(api.user, 'chats', 'chat-1.json'), mtime = fs.statSync(file).mtimeMs;
   assert.deepEqual((await ok(tab.batch({ put: [c], base: { 'chat-1': r } }))).revs, { 'chat-1': r });
@@ -480,7 +485,7 @@ test('Release 1: settings and projects take a base too; an old one gets 409 conf
   assert.deepEqual(disk(api).settings.data, { theme: 'dark' });
 });
 
-test('Release 1: a labelled pull sends a tab its own writes as "same", without the data (3.3, own-push-echo)', { todo: STEP1 }, async t => {
+test('Release 1: a labelled pull sends a tab its own writes as "same", without the data (3.3, own-push-echo)', async t => {
   const api = await apiFor(t), mine = p1(api, 'tab-mine'), other = p1(api, 'tab-other');
   const r = await p1put(mine, chat('chat-1')), s = (await ok(mine.settings({ base: 0, data: { theme: 'light' } }))).rev, p = (await ok(mine.projects({ base: 0, data: [] }))).rev;
   const own = await ok(mine.pull(0));
@@ -492,7 +497,7 @@ test('Release 1: a labelled pull sends a tab its own writes as "same", without t
   assert.equal(theirs.more, false); assert.equal(theirs.now, Math.max(r, s, p)); assert.equal(theirs.lock, ''); assert.equal(theirs.legacy, 0); assert.equal(theirs.maxChat, 32 * MB);
 });
 
-test('Release 1: ids= brings those records whatever since is, always with data, settings and projects by name; list=1 lists every id (3.3)', { todo: STEP1 }, async t => {
+test('Release 1: ids= brings those records whatever since is, always with data, settings and projects by name; list=1 lists every id (3.3)', async t => {
   const api = await apiFor(t), tab = p1(api);
   const r1 = await p1put(tab, chat('chat-1')), r2 = await p1put(tab, chat('chat-2'));
   await ok(tab.batch({ del: ['chat-2'], base: { 'chat-2': r2 } }));
@@ -520,7 +525,7 @@ test('Release 1: a labelled pull comes in pages of 16 MB, in rising revisions, w
   assert.equal(pages[0].now, pages[0].chats[1].rev, 'the cursor of a page is the revision of its last record');
 });
 
-test('Release 1: boot is the start of the API process; it changes with a restart (3.3)', { todo: STEP1 }, async t => {
+test('Release 1: boot is the start of the API process; it changes with a restart (3.3)', async t => {
   const api = await apiFor(t), tab = p1(api);
   const a = (await ok(tab.pull(0))).boot, b = (await ok(tab.pull(0))).boot;
   assert.equal(a, b); assert.ok(a > 0);
@@ -562,7 +567,7 @@ test('Release 1: a lock change waits while proposals with content wait; the page
   assert.equal(r.status, 409); assert.deepEqual(r.json, { error: 'proposals', n: 1 });
 });
 
-test('Release 1: proposals are merged by the page and removed only when a later batch names them done (3.5, 5.12)', { todo: STEP1 }, async t => {
+test('Release 1: proposals are merged by the page and removed only when a later batch names them done (3.5, 5.12)', async t => {
   const api = await apiFor(t), tab = p1(api), base = chat('chat-1', ['q', 'a']);
   const r = await p1put(tab, base);
   await p1put(tab, chat('chat-2'));
@@ -643,7 +648,7 @@ test('the README says to run one API process per data folder, where the API and 
   }
 });
 
-test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', { todo: STEP1 + ': today there is no labelled pull (both uploads arrive: today\'s /batch reads the index once its body is in)' }, async t => {
+test('Release 1: two labelled batches that overlap, one with a slow body, both arrive, and the delete of the other stays (index-race)', async t => {
   const api = await apiFor(t), laptop = p1(api, 'tab-laptop'), phone = p1(api, 'tab-phone');
   const r = await p1put(phone, chat('chat-old'));
   const slow = slowUpload(api, '/api/batch', { pv: 1, tab: 'tab-laptop', put: [chat('chat-of-the-laptop')], base: { 'chat-of-the-laptop': 0 } });
@@ -670,7 +675,7 @@ test('Release 1: two unlabelled batches that overlap both become proposals, and 
   assert.deepEqual(Object.keys(disk(api).index.chats), ['chat-old']);
 });
 
-test('Release 1: a change in the same millisecond as a labelled sync is in the next sync (index-race)', { todo: STEP1 + ': the change comes in the next sync (today\'s routes do so since the revisions are the account\'s: the test on today\'s routes in section 3.1, 3.2 below), the labelled pull is not there' }, async t => {
+test('Release 1: a change in the same millisecond as a labelled sync is in the next sync (index-race)', async t => {
   const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))); clock.set('2030-01-01T00:00:00Z');      // the clock stands still
   const api = await apiFor(t, { clock }), reader = p1(api, 'tab-reader'), writer = p1(api, 'tab-writer');
   const first = await ok(reader.pull(0));
@@ -707,7 +712,7 @@ async function withTask(t) {
   return { api, model, run, answered };
 }
 
-test('Release 1: a task that writes while a labelled upload of its chat is on its way: the upload gets a conflict (stale-upload-overwrites, task-result-lost-while-chat-answers)', { todo: STEP1 + ': today the upload writes over the task\'s answer' }, async t => {
+test('Release 1: a task that writes while a labelled upload of its chat is on its way: the upload gets a conflict (stale-upload-overwrites, task-result-lost-while-chat-answers)', async t => {
   const { api, run } = await withTask(t), tab = p1(api);
   const r = await p1put(tab, chat('chat-task', ['q', 'a']));
   const slow = slowUpload(api, '/api/batch', { pv: 1, tab: 'tab-1', put: [chat('chat-task', ['q', 'a', 'a follow-up from the phone'])], base: { 'chat-task': r } });
@@ -753,7 +758,7 @@ test('Release 1: a body over 40 MB gets 413, and the API holds no more of it tha
   assert.equal((await call(api, 'GET', '/api/me')).status, 200, 'and it is still there');
 });
 
-test('Release 1: a chat over 32 MB is refused: a labelled batch says too-big and takes the rest; an unlabelled one skips it and logs it', { todo: STEP1 + ': today any chat under 100 MB is stored' }, async t => {
+test('Release 1: a chat over 32 MB is refused: a labelled batch says too-big and takes the rest; an unlabelled one skips it and logs it', async t => {
   const api = await apiFor(t), big = chat('chat-big', ['x'.repeat(33 * MB)]);
   const r = await ok(p1(api).batch({ put: [big, chat('chat-small')], base: {} }));
   assert.deepEqual(r.refused, [{ id: 'chat-big', why: 'too-big' }]); assert.deepEqual(Object.keys(r.revs), ['chat-small']);
@@ -815,7 +820,7 @@ test('Release 1: a record is a head with data last: rev, by, wid, k, hist, shas,
   for (const d of [api.user, path.join(api.user, 'chats')]) assert.deepEqual(fs.readdirSync(d).filter(f => /\.tmp$|\.new$/.test(f)), [], 'no half-written file is left in ' + d);
 });
 
-test('Release 1: a delete moves the record to the trash, and the tombstone is kept for good (3.1)', { todo: STEP1 + ': the trash and the tombstone are there (the test of today\'s routes below), the labelled pull with deleted as [id, rev] is not' }, async t => {
+test('Release 1: a delete moves the record to the trash, and the tombstone is kept for good (3.1)', async t => {
   const api = await apiFor(t), tab = p1(api);
   const r = await p1put(tab, chat('chat-1'));
   const d = (await ok(tab.batch({ del: ['chat-1'], base: { 'chat-1': r } }))).revs['chat-1'];
@@ -847,21 +852,21 @@ test('a chat file the index lacked (POST /batch\'s race) is listed at the first 
   assert.equal(api.log.join('').match(/listed chat-unlisted/g).length, 1);
 });
 
-test('on today\'s routes a delete moves the record whole to trash/<id>@<rev>.json as { at, by, rec }, and its tombstone is still in the pull after three more writes and a restart (3.1)', async t => {
+test('a labelled delete moves the record whole to trash/<id>@<rev>.json as { at, by, rec }, byte for byte, and its tombstone is still in the pull after three more writes and a restart (3.1)', async t => {
   const api = await apiFor(t), c = chat('chat-1', ['q', 'a']);
   const r = (await ok(stand(api).batch({ put: [c] }))).revs['chat-1'], file = path.join(api.user, 'chats', 'chat-1.json'), kept = fs.readFileSync(file, 'utf8');
-  const d = (await ok(stand(api).batch({ del: ['chat-1'] }))).revs['chat-1'];
+  const d = (await ok(stand(api).batch({ del: ['chat-1'], base: { 'chat-1': r } }))).revs['chat-1'];
   assert.ok(d > r); assert.equal(fs.existsSync(file), false, 'the file of the chat left chats/');
   const text = fs.readFileSync(path.join(api.user, 'trash', `chat-1@${r}.json`), 'utf8'), entry = JSON.parse(text);
   assert.deepEqual(Object.keys(entry), ['at', 'by', 'rec']); assert.equal(entry.by, 'p1:tab-today'); assert.ok(entry.at > 0);
   assert.equal(text, `{"at":${entry.at},"by":${JSON.stringify(entry.by)},"rec":${kept}}`, 'the record whole, byte for byte');
   for (let i = 0; i < 3; i++) await ok(stand(api).batch({ put: [chat('chat-x' + i)] }));
   await api.restart();
-  assert.deepEqual((await ok(stand(api).pull(0))).deleted, ['chat-1']); assert.deepEqual(disk(api).index.deleted, { 'chat-1': d });
+  assert.deepEqual((await ok(stand(api).pull(0))).deleted, [['chat-1', d]]); assert.deepEqual(disk(api).index.deleted, { 'chat-1': d });
   assert.deepEqual(disk(api).trash, [`chat-1@${r}.json`]);
 });
 
-test('on today\'s routes the first request after a start, a pull, repairs what a crash left: never a tombstone for a missing file; its now is the revision of the account, so a write in the same millisecond comes in the next pull (3.2, index-race)', async t => {
+test('the first request after a start, a labelled pull, repairs what a crash left: never a tombstone for a missing file; its now is the revision of the account, so a write in the same millisecond comes in the next pull (3.2, index-race)', async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const user = folder.today(dir, { chats: [{ rev: 100, data: chat('chat-ok') }, { rev: 150, data: chat('chat-moved') }],
     files: { 'chats/chat-unlisted.json': JSON.stringify({ rev: 120, data: chat('chat-unlisted') }), 'trash/chat-trashed@170.json': JSON.stringify({ at: 1, by: 'p0:0123456789ab', rec: { rev: 170, data: chat('chat-trashed') } }) } });
@@ -871,7 +876,7 @@ test('on today\'s routes the first request after a start, a pull, repairs what a
   const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))), at = clock.set('2030-01-01T00:00:00Z');      // the clock stands still from here
   const api = await apiFor(t, { dir, clock });
   const s = await ok(stand(api).pull(0)), d = disk(api);
-  assert.deepEqual(s.chats.map(c => c.data.id).sort(), ['chat-moved', 'chat-ok', 'chat-unlisted']); assert.deepEqual(s.deleted, ['chat-trashed']);
+  assert.deepEqual(s.chats.map(c => c.data.id).sort(), ['chat-moved', 'chat-ok', 'chat-unlisted']); assert.deepEqual(s.deleted.map(([id]) => id), ['chat-trashed']);
   assert.ok(d.index.rev >= at, 'the revision floor: at least the clock of the first request');
   assert.equal(d.index.chats['chat-ok'], 100);
   for (const id of ['chat-moved', 'chat-unlisted']) { assert.ok(d.index.chats[id] > at, id); assert.equal(d.chats[id].rev, d.index.chats[id], id); }
@@ -880,10 +885,11 @@ test('on today\'s routes the first request after a start, a pull, repairs what a
   assert.equal(s.now, d.index.rev, 'the cursor is the revision of the account, not the clock');
   const w = (await ok(stand(api).batch({ put: [chat('chat-same-ms')] }))).revs['chat-same-ms'];
   assert.ok(w > s.now, `${w} > ${s.now}`);
-  assert.deepEqual((await ok(stand(api).pull(s.now))).chats.map(c => c.data.id), ['chat-same-ms']);
+  assert.deepEqual((await ok(p1(api, 'tab-other').pull(s.now))).chats.map(c => c.data.id), ['chat-same-ms'], 'another tab gets it');
+  assert.deepEqual((await ok(stand(api).pull(s.now))).chats, [{ id: 'chat-same-ms', rev: w, same: 1 }], 'the tab that wrote it hears it as its own');
 });
 
-test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', { todo: STEP1 + ': the repair is there (the test of today\'s routes above), the labelled pull with list=1 is not' }, async t => {
+test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const user = folder.today(dir, {
     chats: [{ rev: 100, data: chat('chat-ok') }, { rev: 300, data: chat('chat-after-delete') }, { rev: 150, data: chat('chat-deleted-late') }],

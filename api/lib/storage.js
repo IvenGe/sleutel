@@ -17,14 +17,21 @@
 //   (lockGuardP0, envelopeOk) answer 401 to what would drop or go around the account's lock. An account whose old
 //   pages are closed (idx.p0, or SYNC_OLD=closed) answers every unlabelled request 401. Every unlabelled request is
 //   noted (oldSeen), in memory, and written with the next index write.
-//   Labelled (P1, pv: 1 and the id of its tab): for now still today's answers, as step 1's first part made them (a
-//   stand-in): a put is written whatever it brings, a delete goes through, a pull gets every record. The rules of 3.3
-//   (bases, conflicts, the lock word) replace it in the next part; its label already names the writer ('p1:' + tab).
+//   Labelled (P1, pv: 1 and the id of its tab): the rules of 3.3. A batch names the base of every chat it puts or
+//   deletes (the revision it last had of it): a put or a delete on another base is a conflict and changes nothing, a
+//   put that does not fit the lock or is over MAX_CHAT_MB is refused, data equal to the stored data writes nothing, a
+//   delete moves the record to the trash and leaves a tombstone for good, and done takes away the proposals whose
+//   merge an earlier batch carried. A pull sends what changed after since, the tab's own writes as "same" (no echo),
+//   the chats named in ids= whatever since is, with list=1 every id and its revision, with legacy=1 the proposals
+//   that wait, and what the page needs to know besides: boot (when this process started), the proposals' count,
+//   oldSeen, the lock and maxChat. One answer holds everything for now (more: false); the pages of 3.3 come next.
+//   Its settings and projects are saved as today's routes save them for now (the base and the lock word of 3.3 come
+//   in the step after); a pull already sends them with their heads.
 // Not here: where a user's records are and how a change is written (accounts.js), the rules of a record and of a
 // proposal (sync-rules.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRev, labelOf, writerTag, headOf, lockOf, envelopeOk, secretsPlain, lockGuardP0, oldRoute, proposal, addProposal } = require('./sync-rules');
+const { nextRev, labelOf, writerTag, headOf, lockOf, envelopeOk, secretsPlain, lockGuardP0, oldRoute, proposal, addProposal, applyPut, applyDelete } = require('./sync-rules');
 
 const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
 const TAB = /^[A-Za-z0-9_-]{1,64}$/;      // the id of a tab of the page of Release 1 (the design names no rule: decision c)
@@ -41,14 +48,16 @@ const mb = bytes => (bytes / 1048576).toFixed(1) + ' MB';
 // (3.3 PUT /api/projects; applyDoc holds the labelled half of the same rule).
 const sealedProjects = (data, fp) => isObject(data) && !!data.enc && Object.keys(data).every(key => key === 'enc' || key === 'k') && (data.k === undefined || data.k === fp);
 
-// now(): the clock. log(...): where a skipped upload is written down. sync: the limits and the state of old pages, as
-// config.js reads them: {old: 'auto' | 'closed' (SYNC_OLD), maxChat: the largest chat in bytes (MAX_CHAT_MB),
-// maxProposals: what an account's proposals may hold in bytes (PROPOSALS_MAX_MB)}; a limit not given is none.
+// now(): the clock. boot: when this API process started (a pull tells it: a page that sees it change runs its start
+// check, as after a restore from a backup). log(...): where a skipped upload is written down. sync: the limits and the
+// state of old pages, as config.js reads them: {old: 'auto' | 'closed' (SYNC_OLD), maxChat: the largest chat in bytes
+// (MAX_CHAT_MB), maxProposals: what an account's proposals may hold in bytes (PROPOSALS_MAX_MB)}; a limit not given is
+// none.
 // chatDeleted(account, id): told of every chat a user deleted, once its delete is written, for what else has to go with
 // it (its public links, its files on the server). settingsSaved(account, data): told of every save of the settings, once
 // it is written, for what follows from them elsewhere (with encryption switched on, the sandbox log keeps no commands).
 // Neither is told of an old page's upload: a proposal changes no record.
-module.exports = function createStorage({ files, now, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {} }) {
+module.exports = function createStorage({ files, now, boot = 0, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {} }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
@@ -165,43 +174,131 @@ module.exports = function createStorage({ files, now, log = () => {}, sync = {},
     return { status: 200, body: { rev: cur && Number.isFinite(cur.rev) ? cur.rev : 0 } };
   }
 
-  /* ---- labelled requests: today's routes, as a stand-in for the rules of 3.3 ---- */
-  // A chat put as today's routes take it: written whatever it brings, under the next revision of the account. Its head
-  // goes on from the version it replaces, live or deleted, as applyPut's does; a chat put twice in one request goes on
-  // from the first of the two (written: what this change writes, by id).
-  function putChat(idx, io, data, { t, by, fp, written }) {
-    const id = data.id, live = own(idx.chats, id), cur = live ? idx.chats[id] : revOf(idx.deleted, id) || 0;
-    const prev = written.get(id) || (live ? io.readHead(io.chatFile(id)) : null);
-    const rev = nextRev(idx, t), head = headOf(cur ? { rev: cur, wid: prev && prev.wid, hist: prev && prev.hist, shas: prev && prev.shas } : null, data, { rev, by, wid: '', now: t, fp });
-    io.write(io.chatFile(id), head); written.set(id, head);
-    put(idx.chats, id, rev); delete idx.deleted[id];
-    return rev;
-  }
-  // A delete as today's routes take it: a live chat's record goes to the trash whole, named by the version that was
-  // deleted; a tombstone under the next revision of the account, also for a chat the server never had (devices that
-  // hold it hear of it). The tombstone is kept for good.
-  function deleteChat(idx, io, id, { t, by }) {
-    if (own(idx.chats, id)) io.moveToTrash({ name: `${id}@${idx.chats[id]}`, id, at: t, by });
-    const rev = nextRev(idx, t);
-    delete idx.chats[id]; put(idx.deleted, id, rev);
-    return rev;
-  }
-  // What changed after since: whole records cut down to their rev and data, the ids of the chats deleted, and now: the
-  // revision of the account (the highest revision it holds, when its index lost its counter), as the cursor of the next
-  // pull. The account was opened for this request, so its index is as it is now.
-  function pull(a, since) {
-    const idx = a.idx || {}, out = { now: 0, chats: [], deleted: [] };
-    let top = Number.isFinite(idx.rev) ? idx.rev : 0;
-    const later = rev => { if (Number.isFinite(rev) && rev > top) top = rev; return rev > since; };
-    for (const name of WHOLE) {
-      const b = files.readJson(a.blob(name), null);
-      if (isObject(b) && later(b.rev)) out[name] = { rev: b.rev, data: b.data };
+  /* ---- labelled requests: the page of Release 1 (3.3) ---- */
+  // The index's lists of chats and tombstones as maps without a prototype, for the rules of sync-rules (applyPut,
+  // applyDelete), which read idx.chats[id]: a chat named constructor or __proto__ is then only what the index holds.
+  // The index is written as JSON, which is the same either way.
+  const bare = o => Object.assign(Object.create(null), isObject(o) ? o : {});
+  // A put on a tombstone's revision brings a deleted chat back (the person kept it on purpose): its head goes on from
+  // the version in the trash, the newest trash/<id>@<rev>.json, so its history says where it came from.
+  function trashedHead(io, id) {
+    let best = null, rev = -1;
+    for (const name of io.names('trash')) {
+      const m = /^(.+)@(\d+)\.json$/.exec(name);
+      if (m && m[1] === id && +m[2] > rev) { rev = +m[2]; best = name; }
     }
-    for (const [id, rev] of Object.entries(isObject(idx.chats) ? idx.chats : {})) if (later(rev)) { const c = files.readJson(a.chatFile(id), null); if (isObject(c)) out.chats.push({ rev: c.rev, data: c.data }); }
-    for (const [id, rev] of Object.entries(isObject(idx.deleted) ? idx.deleted : {})) if (later(rev)) out.deleted.push(id);
-    out.now = top;
+    if (!best) return null;
+    const entry = io.readFile(path.join(io.dir, 'trash', best), null);
+    return isObject(entry) && isObject(entry.rec) ? entry.rec : null;
+  }
+  // A labelled batch, in the change of the account: each put through applyPut on its base (base[id], 0 when it names
+  // none: a new chat), each delete through applyDelete on its base, then the proposals named done are taken away. A
+  // chat that comes twice in one request goes on from what the request wrote of it before: a delete after a put of
+  // the same chat deletes what was put. Gives the answer and the chats it deleted (moved to the trash).
+  function p1Batch(a, idx, io, b, puts, dels, by) {
+    const t = now(), fp = lockIn(io), base = isObject(b.base) ? b.base : {}, wrote = new Map(), revs = {}, conflicts = [], refused = [], gone = [];
+    idx.chats = bare(idx.chats); idx.deleted = bare(idx.deleted);
+    const baseOf = id => (wrote.has(id) ? wrote.get(id).rev : revOf(base, id));
+    const headNow = id => (wrote.has(id) ? wrote.get(id) : io.readHead(io.chatFile(id)));
+    for (const c of puts) {
+      const id = c.id, at = baseOf(id) ?? 0, live = idx.chats[id] !== undefined;
+      const prev = live ? headNow(id) : at !== 0 && idx.deleted[id] === at ? trashedHead(io, id) : null;
+      const r = applyPut(idx, id, at, c, { now: t, by, wid: '', fp, maxChat, prev });
+      if (r.refused) refused.push({ id, why: r.refused });
+      else if (r.conflict) conflicts.push(r.conflict);
+      else { if (r.head) { io.write(io.chatFile(id), r.head); wrote.set(id, r.head); } put(revs, id, r.rev); }
+    }
+    for (const id of dels) {
+      const live = idx.chats[id] !== undefined;
+      const r = applyDelete(idx, id, baseOf(id), { now: t, by, fp, prev: live ? headNow(id) : null });
+      if (r.refused) refused.push({ id, why: r.refused });
+      else if (r.conflict) conflicts.push(r.conflict);
+      else {
+        put(revs, id, r.rev); wrote.delete(id);
+        if (r.trash) { io.moveToTrash({ name: r.trash.name, id, at: r.trash.at, by: r.trash.by }); gone.push(id); }
+      }
+    }
+    const done = (Array.isArray(b.done) ? b.done : []).filter(pid => typeof pid === 'string');
+    if (done.length) {
+      const w = waitingIn(a, io);
+      for (const pid of new Set(done)) {
+        const i = w.list.findIndex(p => p.pid === pid);
+        if (i < 0) continue;      // not one that waits (taken away before, or never there): done all the same
+        io.removeProposal(pid); w.list.splice(i, 1);
+      }
+      pending.set(a.dir, w);
+    }
+    return { status: 200, body: { revs, conflicts, refused, now: Number.isFinite(idx.rev) ? idx.rev : 0 }, gone };
+  }
+  // The proposals that wait, as a labelled pull with legacy=1 sends them: oldest first, each with its content (a del has
+  // none). A file that cannot be read is passed over.
+  function legacyItems(a, w) {
+    const items = [];
+    for (const { pid } of w.list) {
+      const p = files.readJson(path.join(a.dir, 'legacy', pid + '.json'), null);
+      if (!isObject(p) || typeof p.kind !== 'string') continue;
+      const item = { pid, kind: p.kind, id: p.id, by: p.by, at: p.at, k: p.k };
+      if (p.kind !== 'del') item.data = p.data;
+      items.push(item);
+    }
+    return items;
+  }
+  // A labelled pull (3.3). since: the page's cursor; tag: its tab's ('p1:' + its tab), whose own writes come as same.
+  // query: ids= (those records whatever since is, always with data; the names settings and projects are those two),
+  // list=1 (every live and deleted id with its revision: the content-free list the page's start check asks for, 5.12
+  // p1Start, so it comes instead of what changed after since), legacy=1 (the proposals that wait, with their content).
+  // Built from the heads of the files (files.readHead), the data out of its text. The account was opened for this
+  // request, so its index is as it is now.
+  function p1Pull(a, since, tag, query) {
+    const idx = isObject(a.idx) ? a.idx : {}, chats = isObject(idx.chats) ? idx.chats : {}, deleted = isObject(idx.deleted) ? idx.deleted : {};
+    const named = query.has('ids') ? new Set(String(query.get('ids')).split(',').filter(x => isId(x) || WHOLE.includes(x))) : null;
+    const listOnly = !named && query.get('list') === '1';
+    const wanted = (id, rev) => (named ? named.has(id) : !listOnly && rev > since);
+    let top = Number.isFinite(idx.rev) ? idx.rev : 0;
+    const seenRev = rev => { if (Number.isFinite(rev) && rev > top) top = rev; };
+    const dataOf = head => { try { return { ok: true, data: JSON.parse(head.text) }; } catch { return { ok: false }; } };
+    const out = { now: 0, more: false, boot, legacy: 0, oldSeen: 0, chats: [], deleted: [] };
+    const docs = {};
+    for (const name of WHOLE) {
+      const head = files.readHead(a.blob(name)), got = head ? dataOf(head) : { ok: false };
+      if (!head || !got.ok || !Number.isFinite(head.rev)) continue;
+      docs[name] = { head, data: got.data }; seenRev(head.rev);
+    }
+    const live = [], tombs = [];
+    for (const [id, rev] of Object.entries(chats)) { seenRev(rev); live.push([id, rev]); }
+    for (const [id, rev] of Object.entries(deleted)) { seenRev(rev); tombs.push([id, rev]); }
+    const byRev = (x, y) => x[1] - y[1];
+    live.sort(byRev); tombs.sort(byRev);
+    for (const [id, rev] of live) {
+      if (WHOLE.includes(id) && named) continue;      // in ids=, these names are the settings and the projects
+      if (!wanted(id, rev)) continue;
+      const head = files.readHead(a.chatFile(id));
+      if (!head) continue;      // listed, but its record is gone: the repair of the next start takes it out
+      if (!named && head.by === tag) { out.chats.push({ id, rev, same: 1 }); continue; }
+      const got = dataOf(head);
+      if (got.ok) out.chats.push({ id, rev, k: head.k, hist: head.hist, data: got.data });
+    }
+    for (const [id, rev] of tombs) if (!(WHOLE.includes(id) && named) && wanted(id, rev)) out.deleted.push([id, rev]);
+    for (const name of WHOLE) {
+      const doc = docs[name];
+      if (!doc || !wanted(name, doc.head.rev)) continue;
+      out[name] = !named && doc.head.by === tag ? { rev: doc.head.rev, same: 1 } : { rev: doc.head.rev, k: doc.head.k, hist: doc.head.hist, data: doc.data };
+    }
+    // The cursor: the revision of the account (the highest revision it holds, when its index lost its counter). An
+    // answer to ids= or to list=1 is no page of what changed: its now stays at since.
+    out.now = named || listOnly ? since : top;
+    const w = waitingIn(a, reader(a));
+    out.legacy = query.get('legacy') === '1' ? { items: legacyItems(a, w), left: 0 } : w.list.length;
+    out.oldSeen = Math.max(seen.get(a.dir) || 0, Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
+    out.lock = lockOf(docs.settings ? docs.settings.data : null).fp;
+    if (query.get('list') === '1') {
+      out.list = { chats: live, deleted: tombs, settings: docs.settings ? docs.settings.head.rev : 0, projects: docs.projects ? docs.projects.head.rev : 0 };
+    }
+    out.maxChat = Number.isFinite(maxChat) ? maxChat : null;
     return out;
   }
+  // What a pull reads of the folder of an account outside a change, as io has it in one.
+  const reader = a => ({ dir: a.dir, names: sub => files.names(path.join(a.dir, sub)), readHead: f => files.readHead(f), readFile: (f, d) => files.readJson(f, d) });
   // A labelled request is refused by its account's state only once it is on version 2 (idx.v2: 409 sync2), which
   // nothing in Release 1 sets; under SYNC_OLD=closed it is served (the main session's decision 1).
   const p1Refused = idx => { const how = oldRoute(idx, 'p1', syncOld); return how.status ? how : null; };
@@ -210,16 +307,17 @@ module.exports = function createStorage({ files, now, log = () => {}, sync = {},
 
   const routes = [
     ['GET', '/sync', ({ account: a, query, reply }) => {
-      const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label } = whoSent('/sync', query, null, {});
+      const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label, by } = whoSent('/sync', query, null, {});
       if (label === 'p0') {
         markSeen(a);
         const no = p0Refused(a.idx);
         if (no) return reply(no.status, no.body);
         return reply(200, { now: since, chats: [], deleted: [] });      // "nothing new": no record, no lock change (3.5)
       }
+      if (!by) return reply(400, { error: 'tab' });      // a labelled pull names its tab: its own writes come as same
       const no = p1Refused(a.idx);
       if (no) return reply(no.status, no.body);
-      return reply(200, pull(a, since));
+      return reply(200, p1Pull(a, since, by, query));
     }],
     ['PUT', new RegExp('^/(' + WHOLE.join('|') + ')$'), async ({ account: a, match, query, body, reply, ua, addr }) => {
       const b = await body(), name = match[1];
@@ -238,8 +336,9 @@ module.exports = function createStorage({ files, now, log = () => {}, sync = {},
       if (label === 'p1' && out.status === 200 && name === 'settings') settingsSaved(a, b.data);
       return reply(out.status, out.body);
     }],
-    // Chats that changed (put) and chats that were thrown away (del), in one request, puts first. The change reads the
-    // index once the body is in: another request of the account may have changed it while this one waited for its body.
+    // Chats that changed (put) and chats that were thrown away (del), in one request, puts first, each on its base, and
+    // the proposals a page merged (done). The change reads the index once the body is in: another request of the
+    // account (or a scheduled task) may have changed it while this one waited for its body, and the bases tell.
     ['POST', '/batch', async ({ account: a, query, body, reply, ua, addr }) => {
       const b = await body();
       const { label, by } = whoSent('/batch', query, b, { ua, addr });
@@ -250,12 +349,11 @@ module.exports = function createStorage({ files, now, log = () => {}, sync = {},
         if (label === 'p0') return p0Refused(idx) || oldBatch(a, idx, io, puts, dels, by);
         const no = p1Refused(idx);
         if (no) return no;
-        const t = now(), revs = {}, ctx = { t, by, fp: puts.length ? lockIn(io) : '', written: new Map() };
-        for (const c of puts) put(revs, c.id, putChat(idx, io, c, ctx));
-        for (const id of dels) put(revs, id, deleteChat(idx, io, id, ctx));
-        return { status: 200, body: { revs, now: Number.isFinite(idx.rev) ? idx.rev : 0 } };
+        return p1Batch(a, idx, io, b, puts, dels, by);
       }));
-      if (label === 'p1' && out.status === 200) for (const id of dels) chatDeleted(a, id);
+      // told of the chats whose delete was carried out (moved to the trash), once it is written; not of a delete that
+      // met a conflict or was refused, nor of one of a chat that was gone already
+      if (label === 'p1' && out.status === 200) for (const id of out.gone) chatDeleted(a, id);
       return reply(out.status, out.body);
     }],
   ];

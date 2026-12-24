@@ -42,12 +42,13 @@ const now = () => Date.now();
 const webFetch = (url, options) => fetch(url, options);
 const log = (...a) => console.error(...a);
 
+const started = now();      // when this process started: a pull tells the page (boot), and the repair tells its own temporary files by it
 const files = createFiles({ now, pid: process.pid });
 // The revisions of the knowledge files: one counter for the process. The records of an account (chats, settings,
 // projects) count their revisions in the account itself (its index, through accounts.change: SYNC-DESIGN 3.2).
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
-const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started: now() });
+const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started });
 const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
@@ -57,8 +58,8 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // (chat-files.js settles them right after the delete, and the hourly sweep once its trash entry is gone); settings with
 // encryption on take the commands out of the sandbox log. Every change goes through the account's change. Today's page
 // (unlabelled) is served as SYNC_OLD says, its uploads kept aside as proposals up to PROPOSALS_MAX_MB per account, and a
-// chat over MAX_CHAT_MB it sends is skipped and logged.
-const storage = createStorage({ files, now, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
+// chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started.
+const storage = createStorage({ files, now, boot: started, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });

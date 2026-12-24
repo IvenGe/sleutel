@@ -34,8 +34,18 @@ const filesOf = (api, ...p) => path.join(api.user, 'files', ...p);
 const dropTrash = (api, chatId) => { for (const n of fs.readdirSync(path.join(api.user, 'trash'))) if (n.startsWith(chatId + '@')) fs.rmSync(path.join(api.user, 'trash', n)); };
 
 // The requests of the page. A batch of sync is sent labelled, as the page of Release 1 sends it (pv=1 and its tab): since
-// SYNC step 1 an unlabelled one (today's page) becomes a proposal and changes no chat (SYNC-DESIGN 3.5).
-const batch = (api, body) => call(api, 'POST', '/api/batch?pv=1&tab=tab-files', body);
+// SYNC step 1 an unlabelled one (today's page) becomes a proposal and changes no chat (SYNC-DESIGN 3.5). Like that page,
+// it names as the base of each chat it puts or deletes the revision the API last gave it (3.3: a put or a delete on
+// another base is a conflict and changes nothing); a base the test gives goes first.
+const held = new WeakMap();      // api -> (chat id -> the revision of its last put or delete)
+async function batch(api, body) {
+  const revs = held.get(api) || new Map(), base = {};
+  held.set(api, revs);
+  for (const id of [...(body.put || []).map(c => c.id), ...(body.del || [])]) if (revs.has(id)) base[id] = revs.get(id);
+  const r = await call(api, 'POST', '/api/batch?pv=1&tab=tab-files', { ...body, base: { ...base, ...body.base } });
+  if (r.status === 200) for (const [id, rev] of Object.entries(r.json.revs || {})) revs.set(id, rev);
+  return r;
+}
 const create = (api, chatId, fid, size, part) => call(api, 'PUT', `/api/files/${chatId}/${fid}`, { size, part });
 async function sendPart(api, chatId, fid, n, buf, headers = {}) {
   const res = await fetch(`${api.url}/api/files/${chatId}/${fid}/${n}`, { method: 'PUT', body: buf, signal: AbortSignal.timeout(60000),
@@ -266,7 +276,7 @@ test('a chat put again within the grace keeps its files', async t => {
   await batch(api, { put: [chat('chat-back')] });
   await upload(api, 'chat-back', FID, Buffer.alloc(1000, 7), K);
   const d = (await batch(api, { del: ['chat-back'] })).json.revs['chat-back'];
-  await batch(api, { put: [chat('chat-back')] });      // a device that had not heard of the delete
+  assert.ok((await batch(api, { put: [chat('chat-back')], base: { 'chat-back': d } })).json.revs['chat-back'] > d, 'put on the revision of its delete: a device that kept it on purpose (it had changed it since)');
   assert.equal((await entry(api, 'chat-back', FID)).state, 'live');
   clock.set(d + 30 * DAY); await api.restart();
   assert.equal((await download(api, 'chat-back', FID)).status, 200);
