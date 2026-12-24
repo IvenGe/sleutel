@@ -1258,3 +1258,8 @@ Thu Dec  3 16:34:14 UTC 2026
 - solid: 9b10b6b merge part 3, 5110dbf lines C (chat-file maskKeep, test failed before), f5c4c32 example texts without the user's name.
 - Full check with ui+install running: check-logs/mask-after-3-merge.log. Then scan 5734192..HEAD, push main/eloquent/claude/wip-mask-after-3.
 - Lines A, B, D, E of MASK-AFTER-3 still wait for SYNC page merge.
+
+## 2026-12-24 MASK-AFTER 3 ON MAIN (f5c4c32)
+- Full check: lint 0e/4w, arch 10, unit 449+1todo, api 711, runner 445, install 123, ui 1290 pass 0 fail 1 skip 3 todo (the 3 todos wait for SYNC lines A/D). Scan clean. Pushed main, eloquent, claude/wip-mask-after-3 at f5c4c32.
+- SYNC page base is 9eab3ab; at SYNC final merge into solid take main's mask lines (P) and MASK-AFTER-3 lines A, B, D, E (see summary/linesForMerge).
+- Next: SYNC page C running (wf_30f72a16-15b / wenkzlviq), then D, E; then multi-computer page part.
