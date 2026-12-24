@@ -2,7 +2,8 @@
 // server differ, what a delete on another device does here, and what is too big to send. And the rules of Release 1
 // (SYNC-DESIGN 5.1): the signature of a value, a chat as it travels, the kind of each field of a chat, what a chat's
 // base keeps, how two lists of a set become one, whether the server's copy grew from this device's, the digest of the
-// live chats and which chats changed here.
+// live chats and which chats changed here; the merges (5.2, 5.3), and the page of Release 1 on them (5.9, 5.12, 6.6):
+// the start check, the pull, the push and its answers, the shortened copy, sign-out, another account and the lock.
 
 // Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
 // the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
@@ -365,15 +366,18 @@ export function mergeChat(base, mine, theirs, ctx) {
 }
 
 // A run of Python output as core/local.js keeps it in a shortened copy (runsWithout): no charts, no bytes of its files.
+// A run with charts and no list of files gets an empty one, as runsWithout gives it.
 const runShort = r => isObj(r) && ((Array.isArray(r.imgs) && r.imgs.length) || (Array.isArray(r.files) && r.files.some(x => isObj(x) && x.b64)))
-  ? { ...r, imgs: [], files: r.files.map(x => { if (!isObj(x)) return x; const { b64: _b, ...rest } = x; return rest; }), slim: true } : r;
+  ? { ...r, imgs: [], files: (Array.isArray(r.files) ? r.files : []).map(x => { if (!isObj(x)) return x; const { b64: _b, ...rest } = x; return rest; }), slim: true } : r;
 // An attached file (an image or a PDF): a block that carries its bytes (source) or the reference to them on the
 // Sleutel server (stored, core/stored-rules.js).
 const attached = b => isObj(b) && b.type !== 'text' && (isObj(b.source) || isObj(b.stored));
 // Is m the shortened copy core/local.js made of t (withoutFiles)? Every attached file of t is in m a line of text with
 // its file name, marked dropped, at the same place; every other block is the same; its runs are the same or shortened;
-// and nothing else of the message differs.
+// and nothing else of the message differs. Or is it what slimChat makes of t (Release 1's shortened copy, below)?
 function shortOf(m, t) {
+  const made = slimMessage(t);
+  if (made !== t && canon(m) === canon(made)) return true;
   if (!isObj(m) || !isObj(t) || !Array.isArray(m.content) || !Array.isArray(t.content) || m.content.length !== t.content.length) return false;
   const blocks = m.content.every((x, k) => { const y = t.content[k];
     return isObj(x) && x.dropped === true ? attached(y) && y.fileName === x.fileName : canon(x) === canon(y); });
@@ -392,6 +396,61 @@ export function unslim(local, server) {
   const { _slim: _s, ...rest } = local, T = isObj(server) && Array.isArray(server.messages) ? server.messages : [];
   if (!Array.isArray(local.messages)) return rest;
   return { ...rest, messages: local.messages.map((m, i) => (shortOf(m, T[i]) ? T[i] : m)) };
+}
+
+// What a browser whose storage is full keeps of a chat (p1WriteLocal's shortened copy, 5.12; pictures-fill-storage,
+// chat-store-overflow-deletes-on-server, storage-full-deletes-chats). As today (core/local.js withoutFiles), each
+// attached picture or document becomes a line of text with its file name, marked dropped, and the runs of Python lose
+// their charts and the bytes of their files. In addition:
+//   a picture that was made (m.images[*], features/visuals.js) loses its data; what it was stays, marked dropped, with
+//     a line that says why, so that the page shows that line and does not make the picture again by itself;
+//   the messages inside m.versions are shortened in the same way;
+//   a text block over 256 KB (an attached text file, a long paste) becomes a line that says so, with its file name.
+// A file kept on the Sleutel server stays: its reference is small, and it is the only way back to the file. unslim
+// gives every one of these back from the server's copy (shortOf).
+const KEEP_TEXT = 256 * 1024;                     // characters, as the browser's storage counts them
+const PICTURE_GONE = 'This picture was not kept, as this browser\'s storage was full.';
+const nameOf = b => (typeof b.fileName === 'string' ? { fileName: b.fileName } : {});
+function slimBlock(b) {
+  if (attached(b) && !isObj(b.stored)) return { type: 'text', text: `[Attachment "${b.fileName || 'file'}" was not kept in storage]`, ...nameOf(b), dropped: true };
+  if (isObj(b) && b.type === 'text' && typeof b.text === 'string' && b.text.length > KEEP_TEXT) {
+    return { type: 'text', text: `[A text of ${Math.ceil(b.text.length / 1024)} KB was not kept in storage]`, ...nameOf(b), dropped: true };
+  }
+  return b;
+}
+// A list or a map whose values are each given to fn: the same one when fn changed none of them.
+function eachOf(v, fn) {
+  if (Array.isArray(v)) { const out = v.map(fn); return out.some((x, i) => x !== v[i]) ? out : v; }
+  if (!isObj(v)) return v;
+  let out = null;
+  for (const k of Object.keys(v)) { const x = fn(v[k]); if (x !== v[k]) { out = out || { ...v }; put(out, k, x); } }
+  return out || v;
+}
+const slimPicture = x => { if (!isObj(x) || typeof x.data !== 'string') return x; const { data: _d, ...rest } = x; return { ...rest, dropped: true, error: PICTURE_GONE }; };
+const slimMessages = list => eachOf(list, slimMessage);
+function slimMessage(m) {
+  if (!isObj(m)) return m;
+  let out = null;
+  const set = (k, v) => { if (v !== m[k]) { out = out || { ...m }; put(out, k, v); } };
+  if (Array.isArray(m.content)) set('content', eachOf(m.content, slimBlock));
+  if (own(m, 'images')) set('images', eachOf(m.images, slimPicture));
+  if (own(m, 'runs') && isObj(m.runs)) set('runs', eachOf(m.runs, runShort));
+  if (Array.isArray(m.versions)) set('versions', eachOf(m.versions, tail => (Array.isArray(tail) ? slimMessages(tail) : tail)));
+  return out || m;
+}
+// The shortened copy of a chat: the chat itself when nothing in it is heavy. Otherwise it is marked _slim with what it
+// was made from: of, the signature of the chat (ctx.lockTag, as the notes' sig), and sig, the signature of the copy as
+// it travels. So a shortened copy that nobody changed since (sig) of the chat as it was last synced (of is sig[id])
+// is known as unchanged here (p1Push), also after a reload. A copy shortened while it held a change that never went up,
+// a copy changed since, and a copy today's page shortened (_slim: true) count as changed: they are fetched and merged
+// before they go up. A shortened copy is shortened again only when something heavy came in since.
+export function slimChat(chat, ctx) {
+  if (!isObj(chat) || !Array.isArray(chat.messages)) return chat;
+  const messages = slimMessages(chat.messages);
+  if (messages === chat.messages) return chat;
+  const out = { ...chat, messages };
+  put(out, '_slim', { of: signature(tagOf(ctx), chat), sig: sigOf(wire(out)) });
+  return out;
 }
 
 /* ---- Release 1: the settings and the projects, path by path (SYNC-DESIGN 5.3) ---- */
@@ -944,6 +1003,242 @@ export function p1Legacy(items, local, meta, ctx) {
   }
   for (const [who, g] of ask) notices.push({ code: 'old-page-deleted', by: who, ids: g.ids, pids: g.pids });
   return { changed, fetchIds, notices, done, carried, waiting };
+}
+
+/* ---- Release 1: the push, sign-out, another account and the lock (SYNC-DESIGN 5.9, 5.12, 6.6) ---- */
+
+// The size of a text in bytes as UTF-8, as the server counts a body and a chat (maxChat, maxBody).
+function utf8Bytes(text) {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+const jsonBytes = v => utf8Bytes(JSON.stringify(v));
+// A chat as it goes up, in bytes: as it travels (wire), or, with a lock, as core/wire.js seals it: {id, updatedAt,
+// enc: {iv, data}, k}, the data the base64 of the ciphertext (16 bytes more than the text), the rest at most 160 bytes
+// besides its id and the lock's salt.
+const SEALED_EXTRA = 160;
+function wireBytes(c, tag) {
+  const n = jsonBytes(wire(c));
+  return tag ? 4 * Math.ceil((n + 16) / 3) + SEALED_EXTRA + jsonBytes(c.id) + utf8Bytes(tag) : n;
+}
+const posNum = x => (Number.isFinite(x) && x > 0 ? x : undefined);
+const BATCH = 8e6;              // bytes of a batch, as today's uploadBatches
+const CUT = 95e6;               // today's limit for one chat (Cloudflare lets 100 MB through), when /api/me names no maxChat
+const ENVELOPE = 256;           // {"pv":1,"tab":"…","put":[…],"base":{…},"del":[…],"done":[…]} around what a batch carries
+const busyOf = busy => (typeof busy === 'function' ? id => !!busy(id) : busy instanceof Set ? id => busy.has(id) : Array.isArray(busy) ? id => busy.includes(id) : () => false);
+// A shortened copy (slimChat) that nobody changed since, of the chat as this device last synced it.
+const slimClean = (c, m) => isObj(c._slim) && typeof c._slim.of === 'string' && c._slim.of === at(m.sig, c.id) && c._slim.sig === sigOf(wire(c));
+
+// What goes up in a round (5.12), and in which requests. chats: the chats here. meta: the notes. limits: {maxChat,
+// maxBody} of /api/me, in bytes (a missing maxBody leaves the batches at 8 MB; a missing maxChat keeps today's 95 MB).
+// busy: a function of the id, or a set of ids, of the chats whose reply is being written (5.7). ctx: {lockTag ('' when
+// missing, as the probes call it), now (for a hold), sizeOf (the bytes a chat takes as it goes up; by default as
+// above), settings (the settings as they sync, whose signature the notes keep in set), projects (the list, proj)}.
+// For each chat, the first row that holds:
+//   deleted here (meta.del: a copy left in a stale store)   not sent: the delete goes
+//   private, or busy                                       not sent (as today)
+//   shortened (_slim) and changed here                     needIds: fetched and merged (p1Incoming row 6, with unslim)
+//                                                          in this round, then sent whole
+//   shortened and not changed (slimChat's mark)            not sent (as today)
+//   its signature is meta.sig[id]                          not sent: the server has it
+//   refused as too big with this signature (meta.held)     held 'too-big' (not sent again until it changes)
+//   held for its conflicts until a time not yet reached    held 'conflict' (without now the hold stands)
+//   over maxChat, or too big for a body of maxBody alone   held 'too-big' (the status line names it; a toast once)
+//   otherwise                                              put: the chat as it travels (wire; the engine seals it and
+//                                                          adds k), base[id] = meta.rev[id] ?? 0, sigs[id] its signature
+// Deletes: del = the ids of meta.del, base[id] = meta.del[id]. Nothing else is ever deleted (H1).
+// steps: the requests in their order: the settings ({kind: 'settings', base: meta.setRev ?? 0, sig, fp: the lock tag})
+// when their signature is not meta.set, the projects ({kind: 'projects', base: meta.projRev ?? 0, sig}) likewise, then
+// the batches {kind: 'batch', put: [ids], sigs, del: [ids], base, done: [pids], bytes}: each at most 8 MB and never
+// over maxBody (bytes is the body's size, an upper bound); a chat larger than a batch goes alone; the deletes in the
+// last batch (in more than one at the end when they do not fit); meta.legacyDone in the first (p1Legacy: never in the
+// batch that carries the merge), also alone when nothing else goes.
+// Gives {put, base, del, held, needIds, sigs, steps}.
+export function p1Push(chats, meta, limits, busy, ctx) {
+  const m = isObj(meta) ? meta : {}, l = isObj(limits) ? limits : {}, c = isObj(ctx) ? ctx : {}, tag = tagOf(c);
+  const busyHere = busyOf(busy), sizeOf = typeof c.sizeOf === 'function' ? c.sizeOf : x => wireBytes(x, tag);
+  const maxChat = posNum(l.maxChat) ?? CUT, maxBody = posNum(l.maxBody), cap = maxBody ? Math.min(BATCH, maxBody) : BATCH;
+  const room = maxBody ? maxBody - ENVELOPE : Infinity;
+  const sent = [], base = {}, held = {}, needIds = [], sigs = {}, items = [];
+  const baseBytes = (id, rev) => jsonBytes(id) + 1 + String(rev).length + 1;
+  for (const x of chatsIn(chats)) {
+    const id = x.id;
+    if ((isObj(m.del) && own(m.del, id)) || x.private || busyHere(id)) continue;
+    if (x._slim) { if (!slimClean(x, m)) needIds.push(id); continue; }
+    const s = signature(tag, x);
+    if (s === at(m.sig, id)) continue;
+    const h = at(m.held, id);
+    if (isObj(h) && h.why === 'too-big' && h.sig === s) { put(held, id, 'too-big'); continue; }
+    if (isObj(h) && h.why === 'conflict' && !(c.now >= (Number.isFinite(h.until) ? h.until : -Infinity))) { put(held, id, 'conflict'); continue; }
+    const rev = revAt(m.rev, id) ?? 0, n = sizeOf(x), bytes = n + 1 + baseBytes(id, rev);
+    if (!(n <= maxChat) || !(bytes <= room)) { put(held, id, 'too-big'); continue; }
+    sent.push(wire(x)); put(base, id, rev); put(sigs, id, s);
+    items.push({ id, bytes });
+  }
+  const del = Object.keys(isObj(m.del) ? m.del : {}).filter(id => revAt(m.del, id) !== undefined);
+  for (const id of del) put(base, id, m.del[id]);
+  const steps = [];
+  for (const [name, set, rev, extra] of [['settings', 'set', 'setRev', { fp: tag }], ['projects', 'proj', 'projRev', {}]]) {
+    if (c[name] === undefined) continue;
+    const sig = signature(tag, c[name]);
+    if (sig !== m[set]) steps.push({ kind: name, base: Number.isFinite(m[rev]) ? m[rev] : 0, sig, ...extra });
+  }
+  const done = [...new Set(Array.isArray(m.legacyDone) ? m.legacyDone.filter(p => typeof p === 'string') : [])];
+  const fresh = () => ({ kind: 'batch', put: [], sigs: {}, del: [], base: {}, done: [], bytes: ENVELOPE });
+  let cur = null;
+  // the batch these bytes go in: the current one, or a new one when they would take a batch that holds something
+  // over the cap (alone, a chat may be larger than a batch: room above kept it within maxBody)
+  const startIfFull = bytes => {
+    if (cur && (cur.put.length || cur.del.length || cur.done.length) && cur.bytes + bytes > cap) { steps.push(cur); cur = null; }
+    if (!cur) cur = fresh();
+    cur.bytes += bytes;
+  };
+  if (done.length) { cur = fresh(); for (const pid of done) { cur.done.push(pid); cur.bytes += jsonBytes(pid) + 1; } }
+  for (const { id, bytes } of items) { startIfFull(bytes); cur.put.push(id); put(cur.sigs, id, sigs[id]); put(cur.base, id, base[id]); }
+  for (const id of del) { startIfFull(jsonBytes(id) + 1 + baseBytes(id, base[id])); cur.del.push(id); put(cur.base, id, base[id]); }
+  if (cur) steps.push(cur);
+  return { put: sent, base, del, held, needIds, sigs, steps };
+}
+
+// The answer to one request of p1Push's steps (sent: that step; for a batch, carried: p1Legacy's carried may come
+// along), and the notes after it. answer: {status, body} as it came, or the body of a 200 alone. now: the time it came
+// (for the conflicts; the rules do not read the clock). The rows (5.12):
+//   200 batch: revs[id] of a put            rev[id] = rev, sig[id] = the signature sent (sigs); its hold and its
+//                                           conflicts are over
+//              revs[id] of a delete         del[id], sig[id] and rev[id] go
+//              conflicts, of a put          fetchIds += id: fetched, merged (row 6), sent again in the next round; the
+//                                           third conflict on one chat within a minute holds it 'conflict' a minute
+//                                           (meta.held[id] = {why, until})
+//              conflicts, of a delete       del[id] goes, fetchIds += id, the notice changed-after-delete: the chat
+//                                           comes back, as it was changed elsewhere
+//              refused too-big              held: meta.held[id] = {why: 'too-big', sig}, not sent again until it changes
+//              refused lock                 lock: {}: the next pull says the account's lock, and p1Lock runs first
+//              done                         its pids leave meta.legacyDone; a carried proposal whose record got its
+//                                           revision goes in (done with the next batch, never with this one)
+//   200 settings or projects {rev}          set / proj = the signature sent, setRev / projRev = rev; the settings also
+//                                           lockSeen = the lock tag they carried; carried proposals of that kind go in
+//   409 conflict (settings or projects)     fetchIds settings and projects: GET ids=settings,projects, merge3 without a
+//                                           base, then they go up again
+//   409 lock                                lock: {fp}: p1Lock with the account's lock
+//   409 proposals (a lock change)           legacy: n: p1Legacy first, a round, then the change again
+//   409 sync2                               state 'sync2': P1 stops syncing; nothing is removed (status row 3)
+//   409 old-pages                           state 'old-pages' with oldSeen: the question of 6.6
+//   401                                     state 'expired' (status row 10, as today)
+//   413 of a batch with one chat            that chat held too-big, as a refusal
+//   anything else                           state 'offline': nothing changes, the round is tried again later
+// Gives {meta, fetchIds, held, notices} and, where a row says so, state, oldSeen, lock, legacy. The notes are new
+// objects (sig, rev, del, held, conflicts and legacyDone copied).
+export function p1AfterPush(meta, sent, answer, now) {
+  const m = isObj(meta) ? meta : {}, s = isObj(sent) ? sent : {}, t = Number.isFinite(now) ? now : 0;
+  const out = { ...m, sig: mapOf(m.sig), rev: mapOf(m.rev), del: mapOf(m.del), held: mapOf(m.held), conflicts: mapOf(m.conflicts) };
+  if (Array.isArray(m.legacyDone)) out.legacyDone = [...m.legacyDone];
+  const res = { meta: out, fetchIds: [], held: {}, notices: [] };
+  const a = isObj(answer) ? answer : {}, withStatus = Number.isFinite(a.status);
+  const status = withStatus ? a.status : 200, body = withStatus ? (isObj(a.body) ? a.body : isObj(a.json) ? a.json : {}) : a;
+  const kind = s.kind === 'settings' || s.kind === 'projects' ? s.kind : 'batch';
+  const puts = idsOf(s.put), dels = new Set(idsOf(s.del)), sigs = isObj(s.sigs) ? s.sigs : {};
+  const carried = (Array.isArray(s.carried) ? s.carried : []).filter(x => isObj(x) && typeof x.pid === 'string');
+  const accept = pid => { out.legacyDone = out.legacyDone || []; if (!out.legacyDone.includes(pid)) out.legacyDone.push(pid); };
+  const holdBig = id => { put(res.held, id, 'too-big'); put(out.held, id, { why: 'too-big', sig: at(sigs, id) }); };
+  if (status === 401) return { ...res, state: 'expired' };
+  if (status === 409) {
+    const error = body.error;
+    if (error === 'sync2') return { ...res, state: 'sync2' };
+    if (error === 'old-pages') return { ...res, state: 'old-pages', ...(Number.isFinite(body.oldSeen) ? { oldSeen: body.oldSeen } : {}) };
+    if (error === 'lock') return { ...res, lock: typeof body.lock === 'string' ? { fp: body.lock } : {} };
+    if (error === 'proposals') return { ...res, legacy: Number.isFinite(body.n) && body.n > 0 ? body.n : 1 };
+    if (error === 'conflict' && kind !== 'batch') return { ...res, fetchIds: ['settings', 'projects'] };
+    return { ...res, state: 'offline' };
+  }
+  if (status === 413 && kind === 'batch' && puts.length === 1) { holdBig(puts[0]); return res; }
+  if (status !== 200) return { ...res, state: 'offline' };
+  if (kind !== 'batch') {
+    if (!Number.isFinite(body.rev) || typeof s.sig !== 'string') return res;
+    if (kind === 'settings') { out.set = s.sig; out.setRev = body.rev; if (typeof s.fp === 'string') out.lockSeen = s.fp; }
+    else { out.proj = s.sig; out.projRev = body.rev; }
+    for (const x of carried) if (x.kind === kind) accept(x.pid);
+    return res;
+  }
+  const revs = isObj(body.revs) ? body.revs : {}, forget = id => { delete out.held[id]; delete out.conflicts[id]; };
+  for (const id of puts) {
+    const rev = revAt(revs, id);
+    if (rev === undefined) continue;
+    put(out.rev, id, rev);
+    if (typeof at(sigs, id) === 'string') put(out.sig, id, sigs[id]); else delete out.sig[id];
+    forget(id);
+  }
+  for (const id of dels) if (revAt(revs, id) !== undefined) { delete out.del[id]; delete out.sig[id]; delete out.rev[id]; forget(id); }
+  for (const x of Array.isArray(body.conflicts) ? body.conflicts : []) {
+    if (!isObj(x) || typeof x.id !== 'string') continue;
+    const id = x.id;
+    if (!res.fetchIds.includes(id)) res.fetchIds.push(id);
+    if (dels.has(id)) { delete out.del[id]; res.notices.push({ code: 'changed-after-delete', id }); continue; }
+    const before = at(out.conflicts, id), times = (Array.isArray(before) ? before : []).filter(x2 => Number.isFinite(x2) && t - x2 < 60000).concat(t);
+    put(out.conflicts, id, times);
+    if (times.length >= 3) { put(res.held, id, 'conflict'); put(out.held, id, { why: 'conflict', until: t + 60000 }); }
+  }
+  for (const x of Array.isArray(body.refused) ? body.refused : []) {
+    if (!isObj(x) || typeof x.id !== 'string') continue;
+    if (x.why === 'lock') { res.lock = res.lock || {}; continue; }
+    if (x.why === 'too-big') holdBig(x.id); else put(res.held, x.id, typeof x.why === 'string' ? x.why : 'refused');
+  }
+  const sentDone = idsOf(s.done);
+  if (sentDone.length && out.legacyDone) out.legacyDone = out.legacyDone.filter(pid => !sentDone.includes(pid));
+  for (const x of carried) if (x.kind === 'chat' && puts.includes(x.id) && revAt(revs, x.id) !== undefined) accept(x.pid);
+  return res;
+}
+
+// Sign-out (5.9; P1 counts as 5.12 says: chats whose signature differs, meta.del, settings and projects changed,
+// meta.stale). unsent: that count, after a round the engine ran and waited for (at most 20 s); reason: why they are not
+// on the server (offline, signed out, ...). With nothing unsent: 'go' (this browser forgets its copy, then the
+// session ends). Otherwise the page asks "N changes are not on the server yet (reason)" with Stay signed in, Download
+// them first and Sign out and remove them, and only the last removes them (local-copy-dropped-unsynced). A count that
+// is not known is not 0: it asks too (count null).
+export function signOutPlan(arg) {
+  const a = isObj(arg) ? arg : {};
+  if (a.unsent === 0) return 'go';
+  return { ask: { count: Number.isFinite(a.unsent) && a.unsent > 0 ? a.unsent : null, reason: typeof a.reason === 'string' ? a.reason : '' } };
+}
+// Another address signed in than the one this browser holds the data of (5.9). prevUnsent: the count of the previous
+// account, as for sign-out. Nothing unsent: 'drop-prev', its copy is removed, as today, for privacy. Something unsent,
+// or a count that is not known: 'keep-prev', its keys stay untouched and the new account's page offers to send,
+// download or remove them.
+export const switchPlan = arg => (isObj(arg) && arg.prevUnsent === 0 ? 'drop-prev' : 'keep-prev');
+
+// The lock in P1 (6.6), on every pull before anything of it is applied or sent (lock-dropped-by-stale-device).
+// server: the account's lock as the answer says it (its salt; '' without one), device: this device's (lockTag(S)),
+// hasKey: the key is in memory (unlocked), meta: the notes (lockSeen: the account's lock as this device last saw it).
+// A lock object stands for its salt. The actions:
+//   the same lock                                    'go'             go on
+//   a lock on the account, none here                 'ask-on'         pause, keep everything, meta.lockWait = the
+//                                                                     account's lock, ask for its passphrase
+//   another lock on the account, the key here        'ask-changed'    pause, ask for the new passphrase
+//   another lock on the account, locked here         'ask-both'       ask both passphrases
+//   no lock on the account, the key here, and the    'follow'         turned off elsewhere: steps 2 and 3 of turning
+//     lock here is the one it had (lockSeen)                          off, then go on
+//   no lock on the account, the key here, and the    'ask-on-or-off'  this device's lock never reached the account:
+//     account never had it                                            Turn it on for the account / Turn it off here
+//   no lock on the account, locked here              'ask-off'        ask once, open vault.v1, then as the two above
+// An answer that does not say the account's lock decides nothing: 'go' (the server refuses what does not fit its lock,
+// and that answer brings it). There is no action that removes data here: P1 never wipes for a lock change. The table
+// is the design's; the engine takes 'follow' only once L3b's proof holds, and asks until then.
+const fpOf = x => (typeof x === 'string' ? x : isObj(x) && typeof x.salt === 'string' ? x.salt : undefined);
+export function p1Lock(server, device, hasKey, meta) {
+  const s = fpOf(server);
+  if (s === undefined) return 'go';
+  const d = fpOf(device) ?? '';
+  if (s === d) return 'go';
+  if (d === '') return 'ask-on';
+  if (s !== '') return hasKey ? 'ask-changed' : 'ask-both';
+  if (!hasKey) return 'ask-off';
+  return at(meta, 'lockSeen') === d ? 'follow' : 'ask-on-or-off';
 }
 
 /* ---- The settings ---- */

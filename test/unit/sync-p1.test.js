@@ -2,7 +2,10 @@
 // The pull of Release 1 (P1, the page on today's routes): what the start check does with the content-free list, what a
 // record of a pull does here, where the cursor goes, what a tombstone does, how an old page's proposals are taken,
 // and what a delete here writes into the notes (web/app/core/sync-rules.js: p1Start, p1Incoming, p1Cursor,
-// p1Tombstone, p1Legacy, p1Delete; SYNC-DESIGN 4.1, 5.4's planLegacy and 5.12), checked without a browser.
+// p1Tombstone, p1Legacy, p1Delete; SYNC-DESIGN 4.1, 5.4's planLegacy and 5.12). And its push: what goes up in which
+// requests and what the answers do to the notes (p1Push, p1AfterPush), what a full browser keeps of a chat (slimChat,
+// and unslim that gives it back), sign-out and another account (signOutPlan, switchPlan, 5.9) and the lock (p1Lock,
+// 6.6). Checked without a browser.
 //   node --test test/unit/sync-p1.test.js
 // meta is the notes sync.v1: today's {since, sig, set, proj} and P1's {pv, rev, del, setRev, projRev, boot, stale,
 // legacyDone}. sig[id] is today's signature, legacyHash(lockTag + JSON(chat)), of the copy last synced. The rules
@@ -518,4 +521,482 @@ test('none of them reads the clock', async () => {
   } finally { globalThis.Date = RealDate; }
   same(merged.asides.map(x => [x.at, x.dev]), [[0, '']], 'without now and dev an aside has at 0 and dev \'\'');
   is(legacy.changed.length, 2);
+});
+
+/* ================= the push of Release 1 (5.12): p1Push, p1AfterPush, slimChat ================= */
+
+// A picture attached to a message, and the line core/local.js puts in its place in a shortened copy.
+const pic = (name, data = 'PIXELS-' + name) => ({ type: 'image', fileName: name, source: { type: 'base64', media_type: 'image/png', data } });
+const limits = { maxChat: 32 << 20 };
+const never = () => false;
+// The request a batch step stands for, as the engine sends it (pv, a tab id of the longest kind, the chats as they
+// travel, their bases, the deletes and done), in bytes. sealed: each chat as wire.js seals it, with base64 of the
+// right length in place of the ciphertext.
+const bodyOf = (step, byId, sealed = '') => Buffer.byteLength(JSON.stringify({ pv: 1, tab: 't'.repeat(64),
+  put: step.put.map(id => { const c = byId[id]; if (!sealed) return c;
+    const n = Buffer.byteLength(JSON.stringify(c));
+    return { id: c.id, updatedAt: c.updatedAt, enc: { iv: 'x'.repeat(16), data: 'A'.repeat(4 * Math.ceil((n + 16) / 3)) }, k: sealed }; }),
+  base: step.base, del: step.del, ...(step.done.length ? { done: step.done } : {}) }));
+const batches = plan => plan.steps.filter(s => s.kind === 'batch');
+
+test('p1Push row 1: a private chat and a chat that is being answered are not sent', async () => {
+  const r = await rules();
+  const priv = chat('p', ['q', 'x'], { private: true }), live = chat('l', ['q', 'y']), other = chat('o', ['q', 'z']);
+  const meta = notes(r, 10, []);
+  const out = r.p1Push(frozen([priv, live, other]), frozen(meta), frozen(limits), id => id === 'l');
+  same(out.put.map(c => c.id), ['o']); same(out.needIds, []); same(out.held, {});
+  is(Object.prototype.hasOwnProperty.call(out.base, 'p'), false); is(Object.prototype.hasOwnProperty.call(out.base, 'l'), false);
+  // busy as the engine may keep it: a set of ids
+  same(r.p1Push([priv, live, other], meta, limits, new Set(['l'])).put.map(c => c.id), ['o']);
+});
+
+test('p1Push row 2: a shortened copy changed here is fetched first (needIds) and never sent while shortened', async () => {
+  const r = await rules();
+  const full = chat('s', [msg('user', 'see', { content: [pic('p.png'), { type: 'text', text: 'see' }] }), 'a cat']);
+  const meta = notes(r, 10, [[full, 5]]);
+  const slim = r.slimChat(full);
+  const edited = { ...slim, messages: [...slim.messages, msg('user', 'written offline')] };
+  const out = r.p1Push(frozen([edited]), frozen(meta), limits, never);
+  same(out.needIds, ['s']); same(out.put, []); same(out.held, {});
+  // a shortened copy that today's page made (_slim: true) does not say what it was made from: it counts as changed
+  same(r.p1Push([{ ...copy(full), _slim: true }], meta, limits, never).needIds, ['s']);
+  // a copy shortened while it held a change that never went up counts as changed too: the change must reach the server
+  const unsent = r.slimChat({ ...full, title: 'Renamed here' });
+  same(r.p1Push([unsent], meta, limits, never).needIds, ['s']);
+});
+
+test('p1Push row 3: a shortened copy not changed here is not sent and not fetched', async () => {
+  const r = await rules();
+  const full = chat('s', [msg('user', 'see', { content: [pic('p.png'), { type: 'text', text: 'see' }] }), 'a cat']);
+  const slim = r.slimChat(full), meta = notes(r, 10, [[full, 5]]);
+  assert.ok(slim._slim);
+  const out = r.p1Push(frozen([slim]), frozen(meta), limits, never);
+  same(out.put, []); same(out.needIds, []); same(out.held, {}); same(out.del, []);
+  // read back from the browser's storage as JSON, it is still the same copy
+  same(r.p1Push([JSON.parse(JSON.stringify(slim))], meta, limits, never).needIds, []);
+});
+
+test('p1Push row 4: a changed chat over maxChat is held too-big, measured in bytes as it travels, sealed when there is a lock', async () => {
+  const r = await rules();
+  const big = chat('b', ['q', 'x'.repeat(5000)]), wide = chat('w', ['q', 'é'.repeat(3000)]), ok = chat('o', ['q', 'x'.repeat(3400)]);
+  const meta = notes(r, 10, []);
+  const out = r.p1Push([big, wide, ok], meta, { maxChat: 5000 }, never);
+  same(out.held, { b: 'too-big', w: 'too-big' }, 'é is two bytes: 6,000 bytes is over 5,000, though it is 3,000 characters');
+  same(out.put.map(c => c.id), ['o']);
+  // with a lock the chat goes sealed: base64 makes it a third larger
+  const sealed = r.p1Push([ok], meta, { maxChat: 4000 }, never, { lockTag: 'c2FsdA==' });
+  same(sealed.held, { o: 'too-big' }); same(sealed.put, []);
+  same(r.p1Push([ok], meta, { maxChat: 4000 }, never).held, {}, 'the same chat plain fits');
+  // the bytes are counted as the server counts them, to the byte: é two, 中 three, 😀 four
+  const mixed = chat('x', ['q', 'aé中😀'.repeat(500)]), exact = Buffer.byteLength(JSON.stringify(mixed));
+  same(r.p1Push([mixed], meta, { maxChat: exact }, never).held, {});
+  same(r.p1Push([mixed], meta, { maxChat: exact - 1 }, never).held, { x: 'too-big' });
+  // sealed, the whole record counts: {id, updatedAt, enc: {iv, data}, k}, never less than it takes
+  const record = { id: ok.id, updatedAt: 1700000000000, enc: { iv: 'x'.repeat(16), data: 'A'.repeat(4 * Math.ceil((Buffer.byteLength(JSON.stringify(ok)) + 16) / 3)) }, k: 'c2FsdA==' };
+  const sealedBytes = Buffer.byteLength(JSON.stringify(record));
+  same(r.p1Push([ok], meta, { maxChat: sealedBytes - 1 }, never, { lockTag: 'c2FsdA==' }).held, { o: 'too-big' });
+  same(r.p1Push([ok], meta, { maxChat: sealedBytes + 200 }, never, { lockTag: 'c2FsdA==' }).held, {});
+  // a chat that did not change here is not measured and not held: the server has it
+  const synced = notes(r, 10, [[big, 3]]);
+  same(r.p1Push([big], synced, { maxChat: 10 }, never), { put: [], base: {}, del: [], held: {}, needIds: [], sigs: {}, steps: [] });
+  // the engine may measure itself (a cache, E6)
+  same(r.p1Push([ok], meta, { maxChat: 100 }, never, { sizeOf: () => 101 }).held, { o: 'too-big' });
+  // without maxChat (an older /api/me) today's limit of 95 MB stays
+  same(r.p1Push([ok], meta, {}, never, { sizeOf: () => 96e6 }).held, { o: 'too-big' });
+  same(r.p1Push([ok], meta, {}, never, { sizeOf: () => 94e6 }).held, {});
+  // a chat the server refused as too big is not sent again until it changes (p1AfterPush notes its signature)
+  const refused = { ...meta, held: { o: { why: 'too-big', sig: sig(r, ok) } } };
+  same(r.p1Push([ok], refused, limits, never).held, { o: 'too-big' });
+  same(r.p1Push([{ ...ok, title: 'Shorter now' }], refused, limits, never).held, {});
+});
+
+test('p1Push row 5: a chat whose signature differs goes up as it travels, on meta.rev[id], 0 when it has none', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'a']), b = chat('b', ['q']), c = chat('c', ['q', 'c']);
+  const meta = notes(r, 100, [[a, 40], [c, 60]]);
+  const a2 = { ...copy(a), _local: 1, messages: [...a.messages, msg('user', 'more', { pending: true })] };
+  const out = r.p1Push(frozen([a2, b, c]), frozen(meta), limits, never);
+  same(out.put.map(x => x.id), ['a', 'b'], 'c is unchanged here');
+  same(out.base, { a: 40, b: 0 });
+  is('_local' in out.put[0], false, 'no local mark travels'); is('pending' in out.put[0].messages[2], false, 'nor pending');
+  same(out.sigs, { a: sig(r, a2), b: sig(r, b) }, 'the signature of the copy as it is held here, which the notes keep once it is accepted');
+  same(out.del, []); same(out.held, {}); same(out.needIds, []);
+  // the lock tag is part of every signature: a new lock sends everything again
+  same(r.p1Push([a, b, c], meta, limits, never, { lockTag: 'c2FsdA==' }).put.map(x => x.id), ['a', 'b', 'c']);
+});
+
+test('p1Push: the deletes come from meta.del alone, each on its revision; a chat that is only missing here is not deleted (H1)', async () => {
+  const r = await rules();
+  const a = chat('a', ['q']), b = chat('b', ['q']), d = chat('d', ['q', 'a copy left in a stale store']);
+  const meta = notes(r, 100, [[a, 40], [b, 50]]);
+  same(r.p1Push([a], meta, limits, never).del, [], 'b is gone from the list, but nobody deleted it');
+  const del = { ...meta, del: { d: 30, e: 70 } };
+  const out = r.p1Push([a, d], del, limits, never);
+  same(out.del, ['d', 'e']); same(out.base, { d: 30, e: 70 });
+  same(out.put, [], 'a chat deleted here is not put, even when a copy of it is still here');
+});
+
+test('p1Push: a chat held for its conflicts waits until its minute has passed', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'changed']);
+  const meta = { ...notes(r, 100, []), held: { a: { why: 'conflict', until: 61000 } } };
+  same(r.p1Push([a], meta, limits, never, { now: 60999 }).held, { a: 'conflict' });
+  same(r.p1Push([a], meta, limits, never, { now: 60999 }).put, []);
+  same(r.p1Push([a], meta, limits, never, { now: 61000 }).put.map(x => x.id), ['a']);
+  same(r.p1Push([a], meta, limits, never).held, { a: 'conflict' }, 'without the time the hold stands');
+});
+
+test('p1Push: settings first, then the projects, then the chats; done goes with the first batch', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'x']);
+  const settings = { theme: 'dark' }, projects = [{ id: 'p', name: 'Home' }];
+  const meta = { ...notes(r, 100, []), set: 'old', proj: 'old', setRev: 80, projRev: 81, legacyDone: ['1700000000000-000001', '1700000000000-000001'] };
+  const out = r.p1Push([a], meta, limits, never, { lockTag: 'c2FsdA==', settings, projects });
+  same(out.steps.map(s => s.kind), ['settings', 'projects', 'batch']);
+  same(out.steps[0], { kind: 'settings', base: 80, sig: r.legacyHash('c2FsdA==' + JSON.stringify(settings)), fp: 'c2FsdA==' });
+  same(out.steps[1], { kind: 'projects', base: 81, sig: r.legacyHash('c2FsdA==' + JSON.stringify(projects)) });
+  same(out.steps[2].put, ['a']); same(out.steps[2].done, ['1700000000000-000001']);
+  // unchanged settings and projects make no request; done alone makes one batch
+  const synced = { ...meta, set: r.legacyHash(JSON.stringify(settings)), proj: r.legacyHash(JSON.stringify(projects)), setRev: undefined };
+  const quiet = r.p1Push([], synced, limits, never, { settings, projects });
+  same(quiet.steps.map(s => [s.kind, s.put, s.del, s.done]), [['batch', [], [], ['1700000000000-000001']]]);
+  // a first save of the settings names base 0
+  same(r.p1Push([], { sig: {}, rev: {} }, limits, never, { settings }).steps, [{ kind: 'settings', base: 0, sig: r.legacyHash(JSON.stringify(settings)), fp: '' }]);
+});
+
+test('batches stay under maxBody with the deletes in the last one', async () => {
+  const r = await rules();
+  const mb = n => chat('c' + n, ['q', 'x'.repeat(1.5e6)]);
+  const chats = Array.from({ length: 11 }, (_, i) => mb(i)), byId = Object.fromEntries(chats.map(c => [c.id, c]));
+  const gone = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ['deleted-chat-with-a-long-id-' + i, 1700000000000 + i]));
+  const meta = { ...notes(r, 100, []), del: gone, legacyDone: ['1700000000000-000007'] };
+  const check = (plan, maxBody, sealed = '') => {
+    const bs = batches(plan);
+    for (const b of bs) {
+      const real = bodyOf(b, byId, sealed);
+      assert.ok(real <= maxBody, `a batch of ${real} bytes is over ${maxBody}`);
+      assert.ok(b.bytes >= real, `the estimate ${b.bytes} is below the real ${real}`);
+    }
+    same(bs.flatMap(b => b.put).sort(), plan.put.map(c => c.id).sort(), 'every chat goes once');
+    same(bs.flatMap(b => b.del), plan.del, 'every delete goes once');
+    const firstDel = bs.findIndex(b => b.del.length);
+    assert.ok(bs.slice(firstDel + 1).every(b => !b.put.length), 'no chat goes after a delete');
+    assert.ok(bs[bs.length - 1].del.length > 0, 'the deletes are in the last batch');
+    same(bs[0].done, ['1700000000000-000007']); assert.ok(bs.slice(1).every(b => !b.done.length), 'done goes once, in the first');
+    for (const b of bs) for (const id of [...b.put, ...b.del]) is(b.base[id], plan.base[id]);
+    return bs;
+  };
+  // maxBody 4 MB: two chats of 1.5 MB fit, a third does not
+  const four = check(r.p1Push(chats, meta, { maxChat: 32e6, maxBody: 4e6 }, never), 4e6);
+  assert.ok(four.every(b => b.put.length <= 2)); is(four.length, 6);
+  // sealed, a chat is a third larger: two of them still fit in 4.2 MB, and the estimate stays above the real size
+  check(r.p1Push(chats, meta, { maxChat: 32e6, maxBody: 4.2e6 }, never, { lockTag: 'c2FsdA==' }), 4.2e6, 'c2FsdA==');
+  // without maxBody the batches are 8 MB: five chats of 1.5 MB fit
+  const eight = check(r.p1Push(chats, meta, { maxChat: 32e6 }, never), 8e6);
+  assert.ok(eight.some(b => b.put.length === 5)); assert.ok(eight.every(b => b.put.length <= 5));
+  // a batch is at most 8 MB: three chats of 2.1 MB, never four
+  const sized = Array.from({ length: 6 }, (_, i) => chat('z' + i, ['q', String(i)]));
+  const by8 = batches(r.p1Push(sized, notes(r, 100, []), { maxChat: 32e6 }, never, { sizeOf: () => 2.1e6 }));
+  same(by8.map(b => b.put.length), [3, 3]); assert.ok(by8.every(b => b.bytes <= 8e6));
+  // a chat larger than a batch goes alone, as long as it fits maxBody; one that cannot fit maxBody is held
+  const huge = chat('h', ['q', 'x'.repeat(5e6)]), over = chat('o', ['q', 'x'.repeat(6.5e6)]);
+  Object.assign(byId, { h: huge, o: over });
+  const lone = r.p1Push([chats[0], huge, chats[1], over], meta, { maxChat: 32e6, maxBody: 6e6 }, never);
+  same(lone.held, { o: 'too-big' });
+  const ls = check(lone, 6e6);
+  assert.ok(ls.some(b => b.put.length === 1 && b.put[0] === 'h'));
+});
+
+test('p1AfterPush row 1: a put that has its revision: the notes keep the revision and the signature that was sent', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, [[chat('a', ['q']), 40]]), held: { a: { why: 'too-big', sig: 'old' } }, conflicts: { a: [5] } };
+  const step = { kind: 'batch', put: ['a', 'b'], sigs: { a: 'SA', b: 'SB' }, del: [], base: { a: 40, b: 0 }, done: [] };
+  const out = r.p1AfterPush(frozen(meta), frozen(step), frozen({ revs: { a: 41, b: 42 }, conflicts: [], refused: [], now: 42 }), 1000);
+  same(out.meta.rev, { a: 41, b: 42 }); same(out.meta.sig, { a: 'SA', b: 'SB' });
+  same(out.meta.held, {}, 'what held it is over'); same(out.meta.conflicts, {});
+  same(out.fetchIds, []); same(out.held, {}); same(out.notices, []);
+  is(out.state, undefined); is(out.lock, undefined);
+  // the same answer with its status
+  same(r.p1AfterPush(meta, step, { status: 200, body: { revs: { a: 41, b: 42 }, conflicts: [], refused: [] } }, 1000).meta.rev, { a: 41, b: 42 });
+});
+
+test('p1AfterPush row 2: a delete that has its revision: meta.del, sig and rev of the chat go', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, [[chat('d', ['q']), 30]]), del: { d: 30, e: 31 } };
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: [], sigs: {}, del: ['d'], base: { d: 30 }, done: [] }, { revs: { d: 77 }, conflicts: [], refused: [] }, 1);
+  same(out.meta.del, { e: 31 }); is(Object.prototype.hasOwnProperty.call(out.meta.sig, 'd'), false); is(Object.prototype.hasOwnProperty.call(out.meta.rev, 'd'), false);
+  same(out.fetchIds, []); same(out.notices, []);
+});
+
+test('p1AfterPush row 3: a conflict is fetched and merged; three on one chat within a minute hold it for a minute', async () => {
+  const r = await rules();
+  const step = { kind: 'batch', put: ['a'], sigs: { a: 'SA' }, del: [], base: { a: 40 }, done: [] };
+  const answer = { revs: {}, conflicts: [{ id: 'a', rev: 45, gone: false }], refused: [] };
+  let meta = notes(r, 100, [[chat('a', ['q']), 40]]);
+  const one = r.p1AfterPush(meta, step, answer, 1000);
+  same(one.fetchIds, ['a']); same(one.held, {}); is(one.meta.rev.a, 40, 'the revision stays: the merge goes up on the fetched one');
+  is(one.meta.sig.a, meta.sig.a);
+  meta = one.meta;
+  const two = r.p1AfterPush(meta, step, answer, 20000);
+  same(two.held, {});
+  const three = r.p1AfterPush(two.meta, step, answer, 50000);
+  same(three.fetchIds, ['a']); same(three.held, { a: 'conflict' });
+  same(three.meta.held.a, { why: 'conflict', until: 110000 });
+  const a = chat('a', ['q', 'changed']);
+  same(r.p1Push([a], three.meta, limits, never, { now: 109999 }).held, { a: 'conflict' });
+  same(r.p1Push([a], three.meta, limits, never, { now: 110000 }).put.map(x => x.id), ['a']);
+  // conflicts older than a minute do not count
+  const slow = [0, 70000, 140000].reduce((m, t) => r.p1AfterPush(m, step, answer, t).meta, notes(r, 100, []));
+  is(slow.held && slow.held.a, undefined);
+});
+
+test('p1AfterPush row 4: a delete in conflicts: the delete goes, the chat is fetched and comes back with changed-after-delete', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, [[chat('d', ['q']), 30]]), del: { d: 30 } };
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: [], sigs: {}, del: ['d'], base: { d: 30 }, done: [] },
+    { revs: {}, conflicts: [{ id: 'd', rev: 35, gone: false }], refused: [] }, 1);
+  same(out.meta.del, {}); same(out.fetchIds, ['d']);
+  same(out.notices, [{ code: 'changed-after-delete', id: 'd' }]);
+  same(out.held, {}, 'a delete is never held for its conflicts');
+});
+
+test('p1AfterPush row 5: a put refused as too big is held, with its signature, so that it is not sent again until it changes', async () => {
+  const r = await rules();
+  const out = r.p1AfterPush(notes(r, 100, []), { kind: 'batch', put: ['b'], sigs: { b: 'SB' }, del: [], base: { b: 0 }, done: [] },
+    { revs: {}, conflicts: [], refused: [{ id: 'b', why: 'too-big' }] }, 1);
+  same(out.held, { b: 'too-big' }); same(out.meta.held, { b: { why: 'too-big', sig: 'SB' } });
+  same(out.fetchIds, []); is(out.meta.rev.b, undefined); is(out.meta.sig.b, undefined);
+  // a body over the server's limit (413) with one chat in it says the same
+  const big = r.p1AfterPush(notes(r, 100, []), { kind: 'batch', put: ['b'], sigs: { b: 'SB' }, del: [], base: { b: 0 }, done: [] }, { status: 413, body: { error: 'too large' } }, 1);
+  same(big.held, { b: 'too-big' }); same(big.meta.held, { b: { why: 'too-big', sig: 'SB' } });
+});
+
+test('p1AfterPush row 6: a put refused for the lock, or 409 lock, hands the lock to p1Lock', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, []);
+  const refused = r.p1AfterPush(meta, { kind: 'batch', put: ['a'], sigs: { a: 'SA' }, del: [], base: { a: 0 }, done: [] },
+    { revs: {}, conflicts: [], refused: [{ id: 'a', why: 'lock' }] }, 1);
+  same(refused.lock, {}, 'the batch does not say the lock: the next pull does, and p1Lock runs before anything else');
+  same(refused.held, {}); is(refused.meta.sig.a, undefined);
+  const doc = r.p1AfterPush(meta, { kind: 'settings', base: 3, sig: 'SS', fp: '' }, { status: 409, body: { error: 'lock', lock: 'F2' } }, 1);
+  same(doc.lock, { fp: 'F2' }); is(doc.meta.set, meta.set, 'the settings stay changed here');
+});
+
+test('p1AfterPush: settings or projects 409 conflict: both are fetched by ids= and merged without a base', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, []);
+  for (const kind of ['settings', 'projects']) {
+    const out = r.p1AfterPush(meta, { kind, base: 3, sig: 'X' }, { status: 409, body: { error: 'conflict', rev: 9 } }, 1);
+    same(out.fetchIds, ['settings', 'projects']);
+    is(out.meta.set, 'S'); is(out.meta.proj, 'P'); is(out.meta.setRev, 0); is(out.meta.projRev, 0);
+    is(out.state, undefined);
+  }
+});
+
+test('p1AfterPush: settings and projects that have their revision: the notes keep it, the signature, and the lock the server now has', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, []), legacyDone: ['P0'] };
+  const s = r.p1AfterPush(meta, { kind: 'settings', base: 0, sig: 'SS', fp: 'c2FsdA==' }, { status: 200, body: { rev: 50 } }, 1);
+  is(s.meta.set, 'SS'); is(s.meta.setRev, 50); is(s.meta.lockSeen, 'c2FsdA==');
+  const p = r.p1AfterPush(meta, { kind: 'projects', base: 0, sig: 'PP' }, { rev: 51 }, 1);
+  is(p.meta.proj, 'PP'); is(p.meta.projRev, 51); is(p.meta.lockSeen, undefined);
+  // the proposals whose merge the settings carried are done now, with the next batch (p1Legacy's carried)
+  const carried = [{ pid: 'P1', kind: 'settings' }, { pid: 'P2', kind: 'chat', id: 'a' }];
+  same(r.p1AfterPush(meta, { kind: 'settings', base: 0, sig: 'SS', fp: '', carried }, { rev: 50 }, 1).meta.legacyDone, ['P0', 'P1']);
+});
+
+test('p1AfterPush: done leaves the notes once its batch is answered; a carried proposal waits for the revision of its record', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, []), legacyDone: ['P0', 'P9'] };
+  const carried = [{ pid: 'P1', kind: 'chat', id: 'a' }, { pid: 'P2', kind: 'chat', id: 'b' }];
+  const step = { kind: 'batch', put: ['a', 'b'], sigs: { a: 'SA', b: 'SB' }, del: [], base: { a: 0, b: 0 }, done: ['P0'], carried };
+  const out = r.p1AfterPush(meta, step, { revs: { a: 5 }, conflicts: [{ id: 'b', rev: 6, gone: false }], refused: [] }, 1);
+  same(out.meta.legacyDone, ['P9', 'P1'], 'P0 went with this batch; P1 is done with the next; P2 waits, as b met a conflict');
+  same(r.p1AfterPush(meta, step, { status: 401, body: {} }, 1).meta.legacyDone, ['P0', 'P9'], 'a batch that was not taken changes nothing');
+});
+
+test('p1AfterPush: 409 sync2 stops P1 and removes nothing', async () => {
+  const r = await rules();
+  const meta = { ...notes(r, 100, [[chat('a', ['q']), 40]]), del: { d: 3 } };
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: ['a'], sigs: { a: 'SA' }, del: ['d'], base: { a: 40, d: 3 }, done: [] }, { status: 409, body: { error: 'sync2' } }, 1);
+  is(out.state, 'sync2'); same(out.meta, { ...meta, held: {}, conflicts: {} }); same(out.fetchIds, []);
+});
+
+test('p1AfterPush: 409 old-pages asks the question of 6.6, and 409 proposals merges them first', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, []);
+  const old = r.p1AfterPush(meta, { kind: 'settings', base: 0, sig: 'SS', fp: 'F' }, { status: 409, body: { error: 'old-pages', oldSeen: 1234 } }, 1);
+  is(old.state, 'old-pages'); is(old.oldSeen, 1234); is(old.meta.set, 'S');
+  const props = r.p1AfterPush(meta, { kind: 'settings', base: 0, sig: 'SS', fp: 'F' }, { status: 409, body: { error: 'proposals', n: 2 } }, 1);
+  is(props.legacy, 2); is(props.meta.set, 'S');
+});
+
+test('p1AfterPush: 401 is signed out', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, []);
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: ['a'], sigs: { a: 'SA' }, del: [], base: { a: 0 }, done: [] }, { status: 401, body: { error: 'old-page' } }, 1);
+  is(out.state, 'expired'); same(out.meta.sig, meta.sig); same(out.fetchIds, []);
+});
+
+test('p1AfterPush: any other answer leaves everything as it was, to be tried again', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, []);
+  for (const answer of [{ status: 500, body: { error: 'x' } }, { status: 0 }, { status: 413, body: {} }, { status: 409, body: { error: 'what' } }]) {
+    const out = r.p1AfterPush(meta, { kind: 'batch', put: ['a', 'b'], sigs: { a: 'SA', b: 'SB' }, del: [], base: { a: 0, b: 0 }, done: [] }, answer, 1);
+    is(out.state, 'offline', JSON.stringify(answer)); same(out.held, {}); same(out.meta.sig, meta.sig);
+  }
+});
+
+test('signOutPlan: nothing unsent: go', async () => {
+  const r = await rules();
+  is(r.signOutPlan({ unsent: 0 }), 'go');
+  is(r.signOutPlan({ unsent: 0, reason: 'offline' }), 'go');
+});
+
+test('signOutPlan: something unsent: ask with the count and the reason', async () => {
+  const r = await rules();
+  same(r.signOutPlan({ unsent: 3, reason: 'offline' }), { ask: { count: 3, reason: 'offline' } });
+  same(r.signOutPlan({ unsent: 1 }), { ask: { count: 1, reason: '' } });
+  same(r.signOutPlan({}), { ask: { count: null, reason: '' } }, 'a count that is not known is not 0');
+  same(r.signOutPlan(), { ask: { count: null, reason: '' } });
+});
+
+test('switchPlan: nothing unsent of the previous account: drop-prev', async () => {
+  const r = await rules();
+  is(r.switchPlan({ prevUnsent: 0 }), 'drop-prev');
+});
+
+test('switchPlan: something unsent of the previous account, or not known: keep-prev', async () => {
+  const r = await rules();
+  is(r.switchPlan({ prevUnsent: 2 }), 'keep-prev');
+  is(r.switchPlan({}), 'keep-prev'); is(r.switchPlan(), 'keep-prev');
+});
+
+/* ================= p1Lock (6.6): one test per row ================= */
+
+test('p1Lock row 1: the same lock on the account and here: go on', async () => {
+  const r = await rules();
+  is(r.p1Lock('', '', false, {}), 'go'); is(r.p1Lock('F', 'F', true, {}), 'go'); is(r.p1Lock('F', 'F', false, { lockSeen: '' }), 'go');
+});
+test('p1Lock row 2: the account has a lock and this device none: ASK-ON', async () => {
+  const r = await rules();
+  is(r.p1Lock('F', '', false, {}), 'ask-on'); is(r.p1Lock('F', '', true, { lockSeen: 'F' }), 'ask-on');
+});
+test('p1Lock row 3: another lock on the account, this device unlocked: ASK-CHANGED', async () => {
+  const r = await rules();
+  is(r.p1Lock('F2', 'F', true, { lockSeen: 'F' }), 'ask-changed');
+});
+test('p1Lock row 4: another lock on the account, this device locked: ask both passphrases', async () => {
+  const r = await rules();
+  is(r.p1Lock('F2', 'F', false, { lockSeen: 'F' }), 'ask-both');
+});
+test('p1Lock row 5: no lock on the account, the one here was seen there, the key in memory: turned off elsewhere, follow', async () => {
+  const r = await rules();
+  is(r.p1Lock('', 'F', true, { lockSeen: 'F' }), 'follow');
+});
+test('p1Lock row 6: no lock on the account, the one here never reached it, the key in memory: ask on or off', async () => {
+  const r = await rules();
+  is(r.p1Lock('', 'F', true, { lockSeen: '' }), 'ask-on-or-off'); is(r.p1Lock('', 'F', true, {}), 'ask-on-or-off');
+  is(r.p1Lock('', 'F', true, { lockSeen: 'F0' }), 'ask-on-or-off');
+});
+test('p1Lock row 7: no lock on the account, this device locked: ASK-OFF', async () => {
+  const r = await rules();
+  is(r.p1Lock('', 'F', false, { lockSeen: 'F' }), 'ask-off'); is(r.p1Lock('', 'F', false, {}), 'ask-off');
+});
+
+test('p1Lock: every pair of account lock, device lock and key gives an action of the table, never a wipe', async () => {
+  const r = await rules();
+  const ACTIONS = new Set(['go', 'ask-on', 'ask-changed', 'ask-both', 'follow', 'ask-on-or-off', 'ask-off']);
+  const expect = (s, d, k, seen) => s === d ? 'go' : d === '' ? 'ask-on' : s !== '' ? (k ? 'ask-changed' : 'ask-both') : !k ? 'ask-off' : seen === d ? 'follow' : 'ask-on-or-off';
+  let n = 0;
+  for (const s of ['', 'F', 'G']) for (const d of ['', 'F', 'G']) for (const k of [true, false]) for (const seen of [undefined, '', 'F', 'G']) {
+    const meta = seen === undefined ? {} : { lockSeen: seen };
+    const a = r.p1Lock(s, d, k, frozen(meta));
+    assert.ok(ACTIONS.has(a), `${a} for ${JSON.stringify([s, d, k, seen])}`);
+    is(a, expect(s, d, k, seen), JSON.stringify([s, d, k, seen]));
+    n++;
+  }
+  is(n, 72);
+  // an answer that does not say the account's lock decides nothing: never follow, never ask
+  for (const s of [undefined, null, 3, {}]) for (const d of ['', 'F']) for (const k of [true, false]) is(r.p1Lock(s, d, k, { lockSeen: 'F' }), 'go');
+  // no meta, or the lock objects themselves: the salts are compared
+  is(r.p1Lock('F', 'F', true), 'go'); is(r.p1Lock('', 'F', true), 'ask-on-or-off');
+  is(r.p1Lock({ salt: 'F' }, { salt: 'F' }, true, {}), 'go'); is(r.p1Lock('', { salt: 'F' }, true, { lockSeen: 'F' }), 'follow');
+});
+
+/* ================= slimChat: what a full browser keeps of a chat (p1WriteLocal, 5.12) ================= */
+
+const BIG = 256 * 1024;
+const heavy = () => chat('h', [
+  msg('user', '', { content: [pic('a.png'), { type: 'text', text: 'what is this?' }] }),
+  msg('assistant', 'A cat.', { images: { k1: { data: 'IMAGEDATA', mime: 'image/png', model: 'gpt-image-1', size: '1024x1024', masked: false, at: 3 }, k2: { error: 'No key', at: 4 } },
+    runs: { r1: { out: 'done', err: '', imgs: ['data:image/png;base64,CHART'], files: [{ name: 'x.csv', size: 3, b64: 'YWJj' }], ms: 5, at: 6 }, r2: { out: '', imgs: ['data:image/png;base64,C2'] } },
+    versions: [[msg('assistant', 'old', { content: [pic('old.png'), { type: 'text', text: 'old' }] })], [msg('assistant', 'A cat.')]], vi: 1 }),
+  msg('user', '', { content: [{ type: 'text', text: 'T'.repeat(BIG + 1), fileName: 'log.txt' }, { type: 'text', text: 'S'.repeat(BIG) }] }),
+  msg('assistant', 'stored', { content: [{ type: 'image', fileName: 'kept.png', stored: { v: 1, fid: 'f', chat: 'h', key: 'k', size: 3, part: 1 } }] })]);
+
+test('slimChat drops each of the four kinds and keeps text under 256 KB', async () => {
+  const r = await rules();
+  const full = heavy(), slim = r.slimChat(frozen(copy(full)));
+  assert.ok(slim._slim, 'marked as shortened');
+  const [m0, m1, m2, m3] = slim.messages;
+  // an attachment, as today
+  same(m0.content[0], { type: 'text', text: '[Attachment "a.png" was not kept in storage]', fileName: 'a.png', dropped: true });
+  same(m0.content[1], full.messages[0].content[1]);
+  // 1: a picture that was made: its data goes, and what it was stays; a picture that failed stays as it was
+  is(m1.images.k1.data, undefined); is(m1.images.k1.model, 'gpt-image-1'); is(m1.images.k1.dropped, true);
+  assert.ok(m1.images.k1.error, 'it says why it is not shown, so that the page does not make it again by itself');
+  same(m1.images.k2, full.messages[1].images.k2);
+  // 2: an attachment inside a version
+  same(m1.versions[0][0].content[0], { type: 'text', text: '[Attachment "old.png" was not kept in storage]', fileName: 'old.png', dropped: true });
+  same(m1.versions[1], full.messages[1].versions[1]); is(m1.vi, 1);
+  // 3: a text block over 256 KB goes; one of 256 KB stays
+  is(m2.content[0].dropped, true); is(m2.content[0].fileName, 'log.txt'); assert.ok(m2.content[0].text.length < 200);
+  assert.match(m2.content[0].text, /not kept in storage/);
+  same(m2.content[1], full.messages[2].content[1]);
+  // 4: the output of a run: its charts and the bytes of its files (a run with charts and no files too)
+  same(m1.runs.r1, { out: 'done', err: '', imgs: [], files: [{ name: 'x.csv', size: 3 }], ms: 5, at: 6, slim: true });
+  same(m1.runs.r2, { out: '', imgs: [], files: [], slim: true });
+  // a file kept on the Sleutel server stays: its reference is small
+  same(m3, full.messages[3]);
+  assert.ok(JSON.stringify(slim).length < BIG + 3000, 'what is left is the text of 256 KB and little else');
+  // nothing heavy: the chat itself, without a mark
+  const light = chat('l', ['q', 'a']);
+  is(r.slimChat(light), light); is('_slim' in r.slimChat(light), false);
+  // shortened again, a shortened copy stays as it is
+  same(r.slimChat(slim), slim);
+});
+
+test('unslim gives back each of the four kinds from the server\'s copy, and keeps what was written here', async () => {
+  const r = await rules();
+  const full = heavy(), slim = r.slimChat(full);
+  same(r.unslim(slim, full), full, 'everything comes back');
+  const later = { ...slim, messages: [...slim.messages, msg('user', 'written offline')] };
+  same(r.unslim(later, full).messages, [...full.messages, msg('user', 'written offline')]);
+  // through p1Incoming: a shortened copy changed here is merged, and nothing of the server's copy is lost
+  const inc = r.p1Incoming(later, { id: 'h', rev: 9, hist: [], data: full }, { sig: undefined, rev: 5 });
+  is(inc.action, 'merge'); same(inc.chat.messages, [...full.messages, msg('user', 'written offline')]);
+});
+
+test('the push rules change nothing they are given and never read the clock', async () => {
+  const r = await rules();
+  const full = heavy(), a = chat('a', ['q', 'x']), b = chat('b', ['q']);
+  const meta = { ...notes(r, 100, [[full, 5], [a, 6]]), del: { d: 3 }, held: { b: { why: 'conflict', until: 10 } }, conflicts: { a: [1] }, legacyDone: ['P0'] };
+  const all = [full, a, b, meta];
+  const before = JSON.stringify(all);
+  frozen(all);
+  const RealDate = globalThis.Date, stop = () => { throw new Error('the clock was read'); };
+  const Fake = function () { stop(); }; Fake.now = stop;
+  globalThis.Date = Fake;
+  let plan, after;
+  try {
+    const slim = r.slimChat(full);
+    plan = r.p1Push([slim, { ...a, title: 'x' }, b], meta, frozen({ maxChat: 1e6, maxBody: 2e6 }), never, frozen({ now: 11, settings: frozen({ theme: 'x' }) }));
+    after = r.p1AfterPush(meta, plan.steps.find(s => s.kind === 'batch'), frozen({ revs: { a: 7 }, conflicts: [{ id: 'b', rev: 8 }], refused: [] }), 12);
+    r.p1AfterPush(meta, frozen({ kind: 'settings', base: 0, sig: 'S', fp: '' }), frozen({ status: 409, body: { error: 'conflict' } }), 12);
+    r.p1Lock('', 'F', true, meta); r.signOutPlan(frozen({ unsent: 2 })); r.switchPlan(frozen({ prevUnsent: 0 }));
+  } finally { globalThis.Date = RealDate; }
+  is(JSON.stringify(all), before);
+  same(plan.put.map(c => c.id).sort(), ['a', 'b']);
+  assert.notStrictEqual(after.meta, meta); assert.notStrictEqual(after.meta.rev, meta.rev); assert.notStrictEqual(after.meta.held, meta.held);
 });
