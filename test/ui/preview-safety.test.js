@@ -11,19 +11,20 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const { stack, open, done, sleep } = require('./lib');
+const { fakePyodide } = require('./fake-pyodide');
 
 // For ctx.addInitScript: what the page does to the sandbox and the page of each iframe, in the order it does it, in
 // window.__frames: every sandbox value set ({ sandbox }) and every page given ({ page, sandbox: the sandbox the frame had
-// at that moment, helper: whether the page has the script of Sleutel that measures it }). The values of a frame that
-// is put in the page with them are added as it comes in.
+// at that moment, helper: whether the page has the script of Sleutel that measures it, py: whether it is the frame that
+// runs Python }). The values of a frame that is put in the page with them are added as it comes in.
 function recordFrames() {
   if (window !== top) return;
-  const log = window.__frames = [], helper = v => /sleutelFrame/.test(String(v));
+  const log = window.__frames = [], helper = v => /sleutelFrame/.test(String(v)), py = f => f.classList.contains('py-frame');
   const P = HTMLIFrameElement.prototype, E = Element.prototype, srcdoc = Object.getOwnPropertyDescriptor(P, 'srcdoc'), setAttr = E.setAttribute;
-  Object.defineProperty(P, 'srcdoc', { ...srcdoc, set(v) { log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v) }); srcdoc.set.call(this, v); } });
+  Object.defineProperty(P, 'srcdoc', { ...srcdoc, set(v) { log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v), py: py(this) }); srcdoc.set.call(this, v); } });
   E.setAttribute = function (name, v) {
-    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'sandbox') log.push({ sandbox: String(v) });
-    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'srcdoc') log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v) });
+    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'sandbox') log.push({ sandbox: String(v), py: py(this) });
+    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'srcdoc') log.push({ page: true, sandbox: this.getAttribute('sandbox'), helper: helper(v), py: py(this) });
     return setAttr.call(this, name, v);
   };
   // Any other way (the sandbox property, an iframe in parsed HTML): every value it had, from a MutationObserver.
@@ -146,11 +147,15 @@ test('an svg with a script draws without running it', async () => {
 });
 
 test('no frame on the page has both allow-scripts and allow-same-origin', async () => {
-  const from = await page.evaluate(() => window.__frames.length);
+  const from = await page.evaluate(() => window.__frames.length), py = await fakePyodide(ui.ctx);
   await put('Three pictures.\n\n' + FENCE + 'html page.html\n<div id="out">static</div><script>document.getElementById("out").textContent = "ran"</script>\n' + FENCE + '\n\nNext.\n\n'
     + FENCE + 'svg\n<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><text x="10" y="40">An svg</text></svg>\n' + FENCE + '\n\nNext.\n\n'
-    + FENCE + 'mermaid\ngraph TD; Start-->Done\n' + FENCE);
+    + FENCE + 'mermaid\ngraph TD; Start-->Done\n' + FENCE + '\n\nAnd the numbers.\n\n' + FENCE + 'python\nprint("counted")\n' + FENCE);
   await previews(3);
+  // The Python of the reply runs in a frame of its own (features/python.js).
+  await page.locator('#thread button[title="Run this Python code in your browser"]').click();
+  await page.waitForFunction(() => { const t = document.querySelector('#thread .run-out .run-text'); return !!t && t.textContent === 'counted\n'; });
+  await py.stop();
   await until(() => still(0, d => d && !!d.getElementById('out')), 'the html page');
   await until(() => still(1, d => d && !!d.querySelector('svg text')), 'the svg');
   const diagram = await running(2);
@@ -168,10 +173,12 @@ test('no frame on the page has both allow-scripts and allow-same-origin', async 
   assert.deepEqual(values.filter(both), [], 'no frame had both');
   assert.ok(values.includes('allow-same-origin') && values.includes('allow-scripts'), 'the record saw a still frame and one that runs: ' + JSON.stringify(values));
   // Each page is given to a frame that already has the sandbox for it: a still page without Sleutel's script, a page
-  // with it (that one runs) under allow-scripts alone.
+  // with it (that one runs) and the page of the Python frame under allow-scripts alone.
   const pages = log.filter(x => x.page);
-  assert.ok(pages.length >= 5, `the three pages and the two that run: ${pages.length}`);
-  for (const p of pages) assert.equal(p.sandbox, p.helper ? 'allow-scripts' : 'allow-same-origin', JSON.stringify(p));
+  assert.ok(pages.length >= 6, `the three pages, the two that run and the Python frame: ${pages.length}`);
+  assert.deepEqual(log.filter(x => x.py && x.sandbox !== undefined && !x.page).map(x => x.sandbox), ['allow-scripts'], 'the Python frame got its sandbox once');
+  assert.equal(pages.filter(p => p.py).length, 1, 'and its page once');
+  for (const p of pages) assert.equal(p.sandbox, p.helper || p.py ? 'allow-scripts' : 'allow-same-origin', JSON.stringify(p));
 });
 
 test('a still preview has the height of its page and a wide page is fitted to the width', async () => {

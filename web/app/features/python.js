@@ -41,7 +41,58 @@ self.onmessage = async e => {
     send('done', { shown, imgs, files: out });
   } catch (err) { send('error', String((err && err.message) || err)); }
 };`;
-let pyWorker = null;
+// The worker does not run with the page's origin, which would let the code read this browser's storage and call
+// Sleutel's API with the person's cookie. It runs in a hidden frame of its own, sandbox allow-scripts alone: an origin
+// of its own ('null'), with no storage and no cookie. The frame's policy, which its worker takes over, lets it load and
+// fetch only Pyodide's folder (its files and its packages) and run WebAssembly; it names no 'unsafe-eval', as Pyodide
+// runs without it. The frame's relay passes each message of the worker to the page stamped with the id of the run it
+// was given, which the code cannot choose, and takes a run only from the page.
+const PY_POLICY = `default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: ${PYODIDE}; worker-src blob:; connect-src ${PYODIDE}`;
+const inScript = v => JSON.stringify(v).replace(/</g, '\\u003c');   // a value as JavaScript that no </script> can end early
+const PY_RELAY = `const W = ${inScript(PY_WORKER)}, BASE = ${inScript(PYODIDE)};
+let w = null, run = 0;
+const tell = (t, x) => parent.postMessage({ sleutelPy: run, t, x }, PAGE);
+addEventListener('message', e => {
+  const d = e.data;
+  if (e.source !== parent || e.origin !== PAGE || !d || typeof d.run !== 'number') return;
+  run = d.run;
+  if (!w) {
+    try { w = new Worker(URL.createObjectURL(new Blob([W], { type: 'text/javascript' }))); } catch { tell('error', 'This browser cannot run Python here.'); return; }
+    w.onmessage = m => { if (m.data && typeof m.data.t === 'string') tell(m.data.t, m.data.x); };
+    w.onerror = m => { tell('error', (m && m.message) || 'Python stopped working.'); w.terminate(); w = null; };
+  }
+  w.postMessage({ code: d.code, files: d.files, base: BASE });
+});`;
+const pyPage = () => `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PY_POLICY}"><script>const PAGE = ${inScript(location.origin)};\n${PY_RELAY}</script>`;
+// The frame, made at the first Run and kept in the body, so that a redraw of the thread keeps it and the Python it
+// loaded. Stop and the time limit take it away, which ends its worker; the next Run makes a new one.
+let pyFrame = null, pyRuns = 0, pyHeard = false;
+const PY_WAIT = new Map();   // run id -> { frame, take(t, x), end(result) } of a run that waits for its answer
+function pythonFrame() {
+  if (pyFrame) return pyFrame;
+  if (!pyHeard) { pyHeard = true; addEventListener('message', fromPython); }   // one listener for every frame and run
+  const f = el('iframe', 'py-frame'); f.setAttribute('sandbox', 'allow-scripts'); f.srcdoc = pyPage();
+  const frame = { el: f, ready: new Promise(r => f.addEventListener('load', r, { once: true })) };
+  document.body.appendChild(f); frame.win = f.contentWindow;
+  return pyFrame = frame;
+}
+// A message is taken only from the frame that runs it, and only for a run that waits for one.
+function fromPython(e) {
+  const d = e.data, run = d && typeof d === 'object' ? PY_WAIT.get(d.sleutelPy) : null;
+  if (run && e.source === run.frame.win) run.take(d.t, d.x);
+}
+// Takes the frame away; a run that was still waiting in it ends.
+function dropFrame(frame) {
+  frame.el.remove(); if (pyFrame === frame) pyFrame = null;
+  for (const run of [...PY_WAIT.values()]) if (run.frame === frame) run.end({ error: 'Python stopped before this run ended. Run it again.' });
+}
+// What a run gives back is used only as what it should be: text as strings, pictures as base64, files as a name and
+// bytes. Anything else in it is left out.
+const isText = x => typeof x === 'string';
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const doneOf = x => { const o = x && typeof x === 'object' ? x : {};
+  return { shown: isText(o.shown) ? o.shown : '', imgs: Array.isArray(o.imgs) ? o.imgs.filter(b => isText(b) && BASE64.test(b)) : [],
+    files: Array.isArray(o.files) ? o.files.filter(f => f && isText(f.name) && f.name && f.bytes instanceof Uint8Array).map(f => ({ name: f.name, bytes: f.bytes })) : [] }; };
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
 // Base64 to bytes, once for each attached file (by its source), and only when they go somewhere: runFiles is asked
@@ -186,16 +237,23 @@ async function runPython(chat, m, key, code) {
     gone.length ? `Not among the files of this run, as this browser no longer has ${them(gone, 'its', 'their')} contents (attach ${them(gone, 'it', 'them')} again): ${gone.join(', ')}` : '',
     unfetched.length ? `Not among the files of this run, as ${them(unfetched, 'it', 'they')} could not be fetched from the Sleutel server: ${unfetched.join(', ')}` : '',
     big.length ? `Not among the files of this run, as ${them(big, 'it is', 'they are')} larger than ${RUN_MAX / 1e6} MB: ${big.join(', ')}` : ''].filter(Boolean);
-  let w; try { w = pyWorker || (pyWorker = new Worker(URL.createObjectURL(new Blob([PY_WORKER], { type: 'text/javascript' })))); } catch (e) { RUNS.delete(id); toast('This browser cannot run Python here.'); return; }
+  const frame = pythonFrame(), run = ++pyRuns;
   const res = await new Promise(resolve => {
     let timer = 0;
-    const stop = why => { clearTimeout(timer); w.terminate(); pyWorker = null; resolve({ error: why }); };
+    const end = r => { if (!PY_WAIT.has(run)) return; clearTimeout(timer); PY_WAIT.delete(run); resolve(r); };
+    const stop = why => { end({ error: why }); dropFrame(frame); };
     timer = setTimeout(() => stop('Stopped after 3 minutes.'), 180000);
     live.stop = () => stop('You stopped the code.');
-    w.onmessage = e => { const { t, x } = e.data; if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else { clearTimeout(timer); resolve(t === 'done' ? x : { error: x }); } repaint(); };
-    w.onerror = e => { clearTimeout(timer); pyWorker = null; resolve({ error: (e && e.message) || 'Python stopped working.' }); };
+    PY_WAIT.set(run, { frame, end, take: (t, x) => {
+      if (t === 'done') end(doneOf(x));
+      else if (t === 'error') end({ error: isText(x) ? x : 'Python stopped working.' });
+      else if (!isText(x)) return;
+      else if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else return;
+      repaint();
+    } });
     if (said.length) { live.out = said.join('\n') + '\n'; repaint(); }
-    w.postMessage({ code, files: inputs, base: PYODIDE });
+    // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.
+    frame.ready.then(() => { if (PY_WAIT.has(run)) frame.win.postMessage({ run, code, files: inputs }, '*'); });
   });
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
