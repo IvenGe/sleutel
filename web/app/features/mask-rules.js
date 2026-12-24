@@ -405,9 +405,14 @@ export function valuesIn(text, put) {
 //   (2) the values the map knows, wherever they stand, in one pass;
 //   (3) what valuesIn finds;
 //   (4) the words (strings) it hides as names, in one pass, as one RegExp of all of them.
-// keep: lower-cased real values left as they are (features/mask.js fills it from the chat's maskKeep).
-export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', back: new Map(), top: new Map(),
-  edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [] });
+// keep: lower-cased real values left as they are (features/mask.js fills it from the chat's maskKeep). A kept value
+// goes whole: where (2) or (3) finds it, it stands under a mark of its own while the later parts run, which they pass
+// over as they pass over a placeholder, and the mark is put back at the end. So a word or a pattern inside it (the
+// surname in a kept e-mail address, a name in a kept company) does not break it, and what is around it is masked as it
+// would be around its placeholder. A word that is kept is found as a word still, and left as the text writes it.
+export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', keep: new Set(), back: new Map(), top: new Map(),
+  edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), kept: new Set(), hold: null,
+  wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [], slow: new Map() });
 const NO_KEEP = new Set();
 // A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
 const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
@@ -430,8 +435,7 @@ function indexOf(st, map, keep) {
   const keys = Object.keys(map), last = keys.length ? keys[keys.length - 1] : '';
   if (!st.sure) { st.sure = true; queueMicrotask(() => { st.sure = false; }); }
   if (st.map === map && st.size === keys.length && st.last === last && st.lastVal === map[last] && st.keepKey === keepKey) return;
-  if (st.keepKey !== keepKey) st.wordsIn = null;                       // a value kept or no longer kept changes the words too
-  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 0, exact: new Map() });
+  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), kept: new Set() });
   for (const ph of keys) {
     const real = map[ph], m = PH_KEY.exec(ph);
     if (m && +m[2] > (st.top.get(m[1]) || 0)) st.top.set(m[1], +m[2]);
@@ -442,13 +446,17 @@ function indexOf(st, map, keep) {
 }
 // A value the map knows goes into a tree of its letters, which finds every known value in a text in one pass. Before,
 // the text was gone over once for each value, which made a long request with many known values slow. A placeholder
-// that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace.
+// that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace. A value the
+// chat sends as it is goes into the tree as well, marked kept: found there it is held whole (masker), and a longer
+// known value that holds it still wins, as a hidden 'Jan Peeters' does with only 'Peeters' kept.
 function know(st, real, ph, keep) {
-  if (keep.has(real.toLowerCase()) || PH_WHOLE.test(real)) return;
-  if (!st.exact.has(real)) st.exact.set(real, ph);                     // the first one with this value, as before
+  if (PH_WHOLE.test(real)) return;
+  const kept = keep.has(real.toLowerCase());
+  if (!kept && !st.exact.has(real)) st.exact.set(real, ph);            // the first one with this value, as before
   let node = 0;
   for (let i = 0; i < real.length; i++) { const k = node * 0x10000 + real.charCodeAt(i); let next = st.edges.get(k); if (next === undefined) st.edges.set(k, next = ++st.nodes); node = next; }
   st.ends.set(node, WORDLIKE.test(real) ? HAS_LL.test(real) ? LOW : CAP : OTHER);
+  if (kept) st.kept.add(node);
 }
 // (2) The known values, matched in their case exactly. A value made of letters (a name) is not replaced where a small
 // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
@@ -472,17 +480,17 @@ function known(st, map, text, again = true) {
       PH_AT.lastIndex = i; const m = PH_AT.exec(text);
       if (m && (c === 0x27e6 || map[`⟦${m[0].slice(1, -1)}⟧`])) { i += m[0].length; continue; }
     }
-    let node = edges.get(c), best = -1;
+    let node = edges.get(c), best = -1, at = 0;
     for (let j = i + 1; node !== undefined; j++) {
       const kind = ends.get(node);
-      if (kind === OTHER) best = j;
-      else if (kind !== undefined && (kind === LOW || i === after || !LU.test(cpBefore(text, i)))) { if (nameEnds(text, j)) best = j; else (glued || (glued = new Set())).add(j); }
+      if (kind === OTHER) { best = j; at = node; }
+      else if (kind !== undefined && (kind === LOW || i === after || !LU.test(cpBefore(text, i)))) { if (nameEnds(text, j)) { best = j; at = node; } else (glued || (glued = new Set())).add(j); }
       if (j >= n) break;
       node = edges.get(node * 0x10000 + text.charCodeAt(j));
     }
     if (best < 0) { i++; continue; }
     if (glued && glued.has(i)) retry = true;
-    out += text.slice(from, i) + st.exact.get(text.slice(i, best));
+    out += text.slice(from, i) + (st.kept.has(at) ? st.hold(text.slice(i, best)) : st.exact.get(text.slice(i, best)));
     from = i = after = best;
   }
   out = from ? out + text.slice(from) : text;
@@ -491,16 +499,18 @@ function known(st, map, text, again = true) {
 // (4) The words, in one RegExp: a tree of their letters (in small letters; any space between their parts is one, and
 // stands for any white space), which the browser goes through in one pass whatever their number. Each word is matched
 // as before: not after a letter or a digit, then an optional s and no letter, in any case; an s or digits glued to its
-// end (the Dutch possessive "Sofies", a file name "offerte_Janssens2024") stay after the placeholder.
+// end (the Dutch possessive "Sofies", a file name "offerte_Janssens2024") stay after the placeholder. A word the chat
+// sends as it is stays in the pattern, and where it is found it is left as the text writes it: so a shorter word inside
+// it (the surname of a kept full name) does not break it, also where it is written in capitals.
 const small = c => { const l = c.toLowerCase(); return l.length === c.length ? l : c; };
 const keyOfWord = w => [...w.replace(/\s+/g, ' ')].map(small).join('');
-function wordsOf(st, words, keep) {
+function wordsOf(st, words) {
   if (st.wordsIn === words || (st.wordsIn && st.wordsIn.length === words.length && st.wordsIn.every((w, i) => w === words[i]))) return;
   st.wordsIn = words;
   // yours, those found in the chat, those of your own texts: each once, the longest first, as features/mask.js gives them
   const list = [...new Set(words.filter(w => typeof w === 'string').map(w => w.trim()).filter(w => w.length > 1))]
-    .sort((a, b) => b.length - a.length).filter(w => !keep.has(w.toLowerCase()));
-  st.wordList = list; st.rank = new Map(list.map((w, i) => [w, i])); st.wordOf = new Map();
+    .sort((a, b) => b.length - a.length);
+  st.wordList = list; st.rank = new Map(list.map((w, i) => [w, i])); st.wordOf = new Map(); st.slow = new Map();
   const root = new Map();
   for (const w of list) {
     const key = keyOfWord(w);
@@ -521,14 +531,20 @@ function wordsOf(st, words, keep) {
   st.wordRe = root.size ? new RegExp(`(⟦[A-Z]+-\\d+⟧|_[A-Z]+-\\d+_)|(?<![\\p{L}\\p{N}])(?:${src(root)})(?=s?(?![\\p{L}]))`, 'giu') : null;
 }
 // The word a match is: the one written as it is, in small letters and with one space. A letter that only the browser's
-// rules of case take for another (ſ for s) is looked up word by word, and what is found anyway is hidden as it stands.
-const wordFor = (st, hit) => st.wordOf.get(keyOfWord(hit))
-  || st.wordList.find(w => new RegExp(`^${w.split(/\s+/).map(esc).join('\\s+')}$`, 'iu').test(hit)) || hit;
+// rules of case take for another (ſ for s, the Greek final ς in capitals) is looked up word by word, and what is found
+// anyway is hidden as it stands. That look-up is done once for each way a hit is written, not for each place it stands:
+// it makes a pattern of every word, and a text that writes such a name many times would take the time of hits × words.
+const wordFor = (st, hit) => {
+  const w = st.wordOf.get(keyOfWord(hit)); if (w !== undefined) return w;
+  let s = st.slow.get(hit);
+  if (s === undefined) st.slow.set(hit, s = st.wordList.find(x => new RegExp(`^${x.split(/\s+/).map(esc).join('\\s+')}$`, 'iu').test(hit)) || hit);
+  return s;
+};
 function hidden(st, map, text, put) {
   const re = st.wordRe; if (!re) return text;
   const hits = []; re.lastIndex = 0;
   for (let m; (m = re.exec(text));) {
-    if (m[1] === undefined) hits.push([m.index, m[0], wordFor(st, m[0])]);
+    if (m[1] === undefined) { const w = wordFor(st, m[0]); if (!st.keep.has(w.toLowerCase())) hits.push([m.index, m[0], w]); }   // a kept word stays as it is written
     else if (m[1][0] !== '⟦' && !map[`⟦${m[1].slice(1, -1)}⟧`]) re.lastIndex = m.index + 1;      // not one of this chat: read on inside it
   }
   if (!hits.length) return text;
@@ -542,10 +558,15 @@ function hidden(st, map, text, put) {
 export function maskWith(st, map, words, text, keep = NO_KEEP) {
   if (!text) return text;
   indexOf(st, map, keep);
-  wordsOf(st, words, keep);
+  wordsOf(st, words);
+  // What the chat sends as it is stands under a mark of its own while the text is masked (masker), one the text does not
+  // hold already, and is put back at the end as the text wrote it.
+  let tag = 'KEPT'; while (text.includes(`⟦${tag}-`)) tag += 'X';
+  const held = [];
+  st.keep = keep; st.hold = real => { held.push(real); return `⟦${tag}-${held.length - 1}⟧`; };
   const put = (kind, real) => {
     const low = real.toLowerCase();
-    if (keep.has(low)) return real;
+    if (keep.has(low)) return st.hold(real);
     let ph = st.back.get(low);
     if (ph === undefined) {
       let n = (st.top.get(kind) || 0) + 1;
@@ -557,7 +578,8 @@ export function maskWith(st, map, words, text, keep = NO_KEEP) {
     }
     return ph;
   };
-  return hidden(st, map, valuesIn(known(st, map, text), put), put);
+  const out = hidden(st, map, valuesIn(known(st, map, text), put), put);
+  return held.length ? out.replace(new RegExp(`⟦${tag}-(\\d+)⟧`, 'g'), (m, k) => held[+k]) : out;
 }
 
 /* ---- what a chat hides (features/mask.js openMaskPanel) ---- */

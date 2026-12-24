@@ -115,6 +115,55 @@ test('a value kept as it is is left in the text however it is found, and hidden 
   assert.deepEqual(map, was);
 });
 
+// Do not hide this sends a value as it is: also when a word the chat hides, or another value it knows, stands inside
+// it. Before, the kept value was only left out of the values the chat knows, so the words and the patterns still went
+// over it: the row said 'Sent as it is' while the model got it broken, and a part of it could become a new value.
+test('a value kept as it is goes whole, also when a word or another value the chat hides stands in it', async () => {
+  const { masker, maskWith } = await load();
+  const keep = (...v) => new Set(v.map(x => x.toLowerCase()));
+  // an e-mail address kept, the surname in it a word the chat hides: the address goes whole, and nothing new is hidden
+  const mail = { '⟦EMAIL-1⟧': 'jan.peeters@voorbeeld.be' };
+  assert.equal(maskWith(masker(), mail, ['Peeters'], 'say: Again jan.peeters@voorbeeld.be.', keep('jan.peeters@voorbeeld.be')), 'say: Again jan.peeters@voorbeeld.be.');
+  assert.deepEqual(mail, { '⟦EMAIL-1⟧': 'jan.peeters@voorbeeld.be' });
+  // the word is still hidden where it stands on its own
+  assert.equal(maskWith(masker(), { ...mail }, ['Peeters'], 'Peeters wrote from jan.peeters@voorbeeld.be.', keep('jan.peeters@voorbeeld.be')),
+    '⟦NAME-1⟧ wrote from jan.peeters@voorbeeld.be.');
+  // a company kept with a word in it: whole, and no part of it becomes a value of its own
+  const org = { '⟦ORG-1⟧': 'Numonix Services BV' };
+  assert.equal(maskWith(masker(), org, ['Numonix'], 'say: Pay Numonix Services BV.', keep('Numonix Services BV')), 'say: Pay Numonix Services BV.');
+  assert.deepEqual(org, { '⟦ORG-1⟧': 'Numonix Services BV' });
+  // a full name kept, its surname hidden on its own (the local model adds the surname of each full name it finds)
+  const names = () => ({ '⟦NAME-1⟧': 'Jan Peeters', '⟦NAME-2⟧': 'Peeters' }), both = ['Jan Peeters', 'Peeters'];
+  assert.equal(maskWith(masker(), names(), both, 'say: Ask Jan Peeters, not Peeters.', keep('Jan Peeters')), 'say: Ask Jan Peeters, not ⟦NAME-2⟧.');
+  // also where only the words find it, in capitals
+  assert.equal(maskWith(masker(), names(), both, 'ASK JAN PEETERS.', keep('Jan Peeters')), 'ASK JAN PEETERS.');
+  // the longer value still goes first: with only the surname kept, the full name stays hidden
+  assert.equal(maskWith(masker(), names(), both, 'Ask Jan Peeters and Peeters.', keep('Peeters')), 'Ask ⟦NAME-1⟧ and Peeters.');
+  // a kept address written in other capitals than the chat knows it, as its pattern finds it, goes whole as well
+  assert.equal(maskWith(masker(), { ...mail }, ['Peeters'], 'Mail Jan.Peeters@Voorbeeld.be now.', keep('jan.peeters@voorbeeld.be')), 'Mail Jan.Peeters@Voorbeeld.be now.');
+  // what the text writes that looks like the mark a kept value stands under for a moment is left as it is
+  assert.equal(maskWith(masker(), { ...mail }, ['Peeters'], 'Keep ⟦KEPT-0⟧, ⟦KEPTX-0⟧ and jan.peeters@voorbeeld.be.', keep('jan.peeters@voorbeeld.be')),
+    'Keep ⟦KEPT-0⟧, ⟦KEPTX-0⟧ and jan.peeters@voorbeeld.be.');
+  // what is around a kept value is masked as it would be around its placeholder
+  assert.equal(maskWith(masker(), { ...mail, '⟦NAME-1⟧': 'Janssens' }, [], 'Janssensjan.peeters@voorbeeld.be, 0475 12 34 56.', keep('jan.peeters@voorbeeld.be')),
+    '⟦NAME-1⟧jan.peeters@voorbeeld.be, ⟦PHONE-1⟧.');
+});
+
+// A word whose capitals the browser folds otherwise than letter by letter (a Greek name that ends in ς, written in
+// capitals) is looked up in the list of words: once for each way it is written, not once for each place it stands.
+// Before, each place made a pattern of every word of the chat again, so the time grew with places times words.
+test('a word whose capitals fold otherwise is looked up once for each way it is written', async () => {
+  const { masker, maskWith } = await load();
+  const words = [...Array.from({ length: 2000 }, (_, i) => `Persoon${String.fromCharCode(65 + (i % 26))}${i}`), 'Νίκος'];
+  const text = Array.from({ length: 400 }, () => 'ΝΊΚΟΣ').join(' en ') + ' and Νίκος.';
+  const Real = RegExp; let made = 0;
+  globalThis.RegExp = new Proxy(Real, { construct: (t, a, nt) => { made++; return Reflect.construct(t, a, nt); } });
+  let out;
+  try { out = maskWith(masker(), {}, words, text); } finally { globalThis.RegExp = Real; }
+  assert.equal(out, Array.from({ length: 400 }, () => '⟦NAME-1⟧').join(' en ') + ' and ⟦NAME-1⟧.');
+  assert.ok(made < 2 * words.length, `${made} patterns were made for ${words.length} words`);
+});
+
 // The rows of the panel of what a chat hides (features/mask.js openMaskPanel), from its map and what it keeps.
 test('the panel lists a row per value, by kind and then by number, and says which are sent as they are', async () => {
   const { hiddenRows } = await load();
