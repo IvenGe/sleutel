@@ -109,6 +109,7 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`) |
 | `GET /api/sync`, `POST /api/batch` | Fetch and upload chats: in pages of `PAGE_MB`, each upload and delete on the revision it was made on (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
+| `GET /api/v2/trash`, `POST /api/v2/trash/fetch`, `POST /api/v2/trash/drop` | The trash of deleted chats: the list (newest first), the chats named to restore (one is put back with an upload on its delete's revision), and Delete for good (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `GET /api/kb` | Knowledge base (project files) |
 | `POST /api/anthropic/v1/messages`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
@@ -174,6 +175,15 @@ that are not encrypted (the page names how many first).
 - `SYNC_OLD`: `auto` (the default: older pages are served as above) or `closed` (every request of an older page gets
   401, in every account). Any other value stops the start.
 
+Deleted chats are kept in the trash for 60 days, or up to 1 GB per account: past that the oldest go first. The page
+lists them (`GET /api/v2/trash`: who deleted each, when, its size, and the lock it is sealed under), restores one by
+fetching it (`POST /api/v2/trash/fetch`, in pages of `PAGE_MB`) and uploading it again on its id, and deletes one for
+good (`POST /api/v2/trash/drop`). The clean-up runs when the API starts and then once an hour, also with
+`NO_SCHEDULER` set (that stops scheduled tasks only). These routes are there for every account although the rest of
+`/api/v2/` is not.
+- `TRASH_DAYS`: how many days a deleted chat stays in the trash, default 60, at least 1.
+- `TRASH_MAX_MB`: how much the trash of one account keeps, default 1024 (1 GB), at least 1.
+
 ### Files on the server
 
 The API can keep large attachments for a chat, so that they need not live in the browser's storage: with an account,
@@ -204,7 +214,8 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 - `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
-waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. A chat a person deletes
+waits to be merged. Once a chat the server deleted has left its trash (deleted for good, or by the clean-up of the
+trash after `TRASH_DAYS`), its files go after `FILES_GRACE_DAYS`. A chat a person deletes
 in the page (its Delete, or Delete all chats) takes its files along sooner: once the server has the delete, that page
 removes them itself, also when it was offline at the delete, was loaded again since, or could not send the delete for a
 while (it keeps trying for `FILES_GRACE_DAYS`, at least a day). It removes the files its own copy of the chat used: a file another
@@ -714,6 +725,14 @@ node --test api/test/unit/*.test.js api/test/api.test.js
 checks the API: every part on its own with stand-ins, and the whole server from the outside over HTTP (sign-in,
 sync, shares, scheduled tasks, fetching pages, the road to the runner). `SLEUTEL_SLOW=1` adds the tests that wait
 for a real timer.
+
+```bash
+node --test api/test/sync-v1.test.js api/test/sync-v2.test.js
+```
+
+checks sync from the outside: what an API answers today's page and the page of this version, and what it keeps on
+disk (`sync-v1`), and the trash and its clean-up (`sync-v2`; one of its tests waits half a minute for the API's
+interval).
 
 ```bash
 node --test test/ui/*.test.js

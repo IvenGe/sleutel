@@ -110,7 +110,26 @@ module.exports = function createFiles({ now, pid }) {
     } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
   }
 
-  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, rewriteHead, revOf };
+  // The head of the trash entry in file f (trashHeadOfText): who deleted the chat, when, and the head of its record,
+  // read from its first 16 KB; whole only when those do not tell (a head longer than that, keys in another order). A
+  // trash entry is the record file of a deleted chat as it was, so it can be tens of MB: the clean-up and the list of
+  // the trash read every entry this way. Null when f is not there or is no trash entry.
+  function readTrashHead(f) {
+    let fd, text, whole;
+    try {
+      fd = fs.openSync(f, 'r');
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return null;
+      const start = Buffer.alloc(Math.min(st.size, TRASH_HEAD));
+      text = start.subarray(0, readAt(fd, start, 0)).toString('utf8');
+      whole = st.size <= TRASH_HEAD;
+    } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
+    return trashHeadOfText(text, whole) || (whole ? null : trashHeadOfText(readText(f)));
+  }
+  // The trash entry in file f, read whole (trashOfText): its record's data as the text it is. Null as readTrashHead.
+  const readTrash = f => trashOfText(readText(f));
+
+  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, rewriteHead, revOf, readTrashHead, readTrash };
 };
 
 // ---- the head of a record, read from its text ----
@@ -269,5 +288,75 @@ function revOfStart(t) {
 // revOf on a record's whole text (the fakes of the unit tests read their records so).
 const revOfText = text => (typeof text === 'string' && endsRecord(text.slice(-TAIL)) ? revOfStart(text) : null);
 
+// ---- a trash entry, read from its text ----
+// A trash entry (3.1: trash/<id>@<rev>.json) is {at, by, rec}: when a chat was deleted, who deleted it, and its record
+// file as it was, text for text, as the last key (accounts.js writes it so). Its head, {at, by, rec: the head of the
+// record}, comes before the record's data, so it is read from the first bytes of the file; the data is never parsed.
+// at: a moment, null when it is no number; by: a text, '' when it is none. The record's head is filled in as headOfText
+// fills it for a record of the version before, but for k: the k its head holds, or null when it holds none (a record of
+// the version before, whose k is kOf of its data: trashOfText reads that from the data's keys).
+const TRASH_HEAD = 16384;
+const momentOf = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const textOrNone = v => (typeof v === 'string' ? v : '');
+const filledHead = (head, k) => ({ ...head, by: typeof head.by === 'string' ? head.by : 'p0:', wid: typeof head.wid === 'string' ? head.wid : '', k,
+  hist: Array.isArray(head.hist) ? head.hist : [], shas: Array.isArray(head.shas) ? head.shas : [] });
+// The keys of the object that starts at t[i], each parsed, up to the key stop: {head, at: where the value of stop begins};
+// null when t does not show that much (no object, it ends before stop, a value goes on past the end of t). A value
+// must be followed by a comma, so a number cut off where t ends is never taken for the whole number.
+function keysUpTo(t, i, stop) {
+  try {
+    let j = skipSpace(t, i);
+    if (t.charCodeAt(j) !== 123) return null;
+    j = skipSpace(t, j + 1);
+    const head = {};
+    for (;;) {
+      if (t.charCodeAt(j) !== 34) return null;
+      const keyEnd = stringEnd(t, j);
+      if (keyEnd < 0) return null;
+      const key = JSON.parse(t.slice(j, keyEnd));
+      j = skipSpace(t, keyEnd);
+      if (t.charCodeAt(j) !== 58) return null;
+      const start = skipSpace(t, j + 1);
+      if (key === stop) return { head, at: start };
+      const end = valueEnd(t, start);
+      if (end < 0) return null;
+      if (key !== '__proto__') head[key] = JSON.parse(t.slice(start, end));
+      j = skipSpace(t, end);
+      if (t.charCodeAt(j) !== 44) return null;
+      j = skipSpace(t, j + 1);
+    }
+  } catch { return null; }
+}
+// The head of a trash entry from the text its file starts with: its first bytes, or (whole) all of it, which is then
+// read whole when its first keys do not tell (at after rec, a head longer than the bytes read). Null for what is no
+// trash entry, or when the bytes do not tell and are not the whole file.
+function trashHeadOfText(t, whole = true) {
+  if (typeof t !== 'string') return null;
+  const top = keysUpTo(t, 0, 'rec'), rec = top && Object.prototype.hasOwnProperty.call(top.head, 'at') ? keysUpTo(t, top.at, 'data') : null;
+  if (rec) { delete rec.head.text; return { at: momentOf(top.head.at), by: textOrNone(top.head.by), rec: filledHead(rec.head, typeof rec.head.k === 'string' ? rec.head.k : null) }; }
+  const entry = whole ? trashOfText(t) : null;
+  if (!entry) return null;
+  const head = { ...entry.rec };
+  delete head.text;
+  return { at: entry.at, by: entry.by, rec: head };
+}
+// A trash entry from its whole text: {at, by, rec}, rec the head of its record as headOfText reads it (its data as the
+// text it is, k as 3.1 says); null for what is no trash entry (no object, no record in it, text after it, cut off).
+function trashOfText(t) {
+  if (typeof t !== 'string') return null;
+  const i = skipSpace(t, 0);
+  if (t.charCodeAt(i) !== 123) return null;
+  let top;
+  try { top = membersOf(t, i); } catch { return null; }
+  if (!top || skipSpace(t, top.end) !== t.length) return null;
+  const last = key => top.list.filter(m => m.key === key).pop(), at = last('at'), by = last('by'), rec = last('rec');
+  const head = rec ? headOfText(t.slice(rec.start, rec.end)) : null;
+  if (!head) return null;
+  try { return { at: at ? momentOf(JSON.parse(t.slice(at.start, at.end))) : null, by: by ? textOrNone(JSON.parse(t.slice(by.start, by.end))) : '', rec: head }; }
+  catch { return null; }
+}
+
 module.exports.headOfText = headOfText;
+module.exports.trashHeadOfText = trashHeadOfText;
+module.exports.trashOfText = trashOfText;
 module.exports.revOfText = revOfText;

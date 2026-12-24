@@ -32,6 +32,7 @@ const createSandbox = require('./lib/sandbox');
 const createClaudeRoute = require('./lib/claude-route');
 const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
+const createTrash = require('./lib/trash');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -64,6 +65,11 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // they are settled as after a delete (chat-files.js: what is due goes, the rest at its time).
 const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
   settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
+// The trash of deleted chats, for the page's Trash: listed, fetched to restore one, deleted for good (/api/v2/trash, served
+// to every account although version 2 is not: SYNC-DESIGN 3.4, design gap a). What was deleted TRASH_DAYS ago goes, and
+// past TRASH_MAX_MB the oldest (config.trash); the files of a chat whose entry went are settled as after its delete.
+const trash = createTrash({ files, accountAt: accounts.at, dirs: accounts.dirs, now, days: config.trash.days, maxBytes: config.trash.maxBytes, page: config.sync.page, log,
+  trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
@@ -73,7 +79,7 @@ const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage],
   takesBytes: router.takesBytes });
@@ -88,7 +94,11 @@ for (const route of claude.routes) router.add(...route);
 // at the start, before anyone can open them: who deleted a chat meant it to be gone, also for those with a link.
 const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
 if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
-if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
+// The clean-up of the trash: once now, before anyone can list it; then from the interval below.
+trash.cleanUp();
+// Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), and the clean-up of the trash once its hour
+// has come (also with NO_SCHEDULER: that stops the tasks, not the trash).
+setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); }, 30000);
 http.createServer(listener(handle, log)).listen(config.port, () => {
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour.

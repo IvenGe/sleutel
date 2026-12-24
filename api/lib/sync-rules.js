@@ -3,12 +3,13 @@
 // lock a record is sealed under, what the head of a new version holds, and what a put, a delete or a save of the
 // settings or the projects comes to. Then the rules for old pages and the lock (3.3, 3.5): the lock guards of an
 // unlabelled and a labelled request, how a request is served by the state of its account (oldRoute), what an old
-// page's upload comes to (proposal, addProposal), and the repair at an account's first request (repairPlan). They read
-// no disk, no clock and no environment: the time (now), the sizes (maxChat, the proposals' limit) and the lock (fp)
-// come in as arguments. They write nothing either. The apply functions change the index they are handed (in memory:
-// the counter, the chat's revision, its tombstone) and return what is to be written, the head of the new version or
-// the move to the trash; accounts.change writes the record files first, then the trash moves, then the index, and
-// writes nothing when its function throws.
+// page's upload comes to (proposal, addProposal), the repair at an account's first request (repairPlan), and which
+// entries of the trash its clean-up removes (trashDue, 3.4). They read no disk, no clock and no environment: the time
+// (now), the sizes (maxChat, the proposals' limit, the trash's) and the lock (fp) come in as arguments. They write
+// nothing either. The apply functions change the index they are handed (in memory: the counter, the chat's revision,
+// its tombstone) and return what is to be written, the head of the new version or the move to the trash;
+// accounts.change writes the record files first, then the trash moves, then the index, and writes nothing when its
+// function throws.
 const crypto = require('crypto');
 
 const HIST = 32;            // earlier versions a head remembers as [rev, wid]
@@ -376,7 +377,33 @@ function renumbered(head, rev) {
   return { ...head, rev, hist: [[head.rev, typeof head.wid === 'string' ? head.wid : ''], ...hist].slice(0, HIST) };
 }
 
+// ---- The clean-up of the trash (3.4) -------------------------------------------------------------------------------
+
+const DAY_MS = 86400e3;
+// Which entries of an account's trash go for good. entries: [{tid, at, size}], at the moment the chat was deleted and
+// size the bytes of its entry; now; days: TRASH_DAYS; maxBytes: TRASH_MAX_MB in bytes. First what was deleted days
+// ago or more (on its day it goes), then, while what stays holds more than maxBytes, the oldest of the rest. → [tid],
+// oldest first: by the moment, then by tid. A moment that is no number counts as the oldest (an entry the server did
+// not write: nobody can list or restore it), a size that is no number as 0; days or maxBytes that is no finite number
+// means no such rule. The entries handed in are left as they were.
+function trashDue(entries, now, days, maxBytes) {
+  const list = [...(entries || [])].map(e => ({ tid: e.tid, at: finite(e.at) ? e.at : -Infinity, size: finite(e.size) && e.size > 0 ? e.size : 0 }))
+    .sort((x, y) => (x.at - y.at) || (x.tid < y.tid ? -1 : x.tid > y.tid ? 1 : 0));
+  const due = new Set();
+  if (finite(days)) for (const e of list) if (now - e.at >= days * DAY_MS) due.add(e);
+  if (finite(maxBytes)) {
+    let total = 0;
+    for (const e of list) if (!due.has(e)) total += e.size;
+    for (const e of list) {
+      if (total <= maxBytes) break;
+      if (due.has(e)) continue;
+      due.add(e); total -= e.size;
+    }
+  }
+  return list.filter(e => due.has(e)).map(e => e.tid);
+}
+
 module.exports = {
   HIST, SHAS, OLD_PAGES_MS, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc,
-  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan, renumbered,
+  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan, renumbered, trashDue,
 };

@@ -30,7 +30,7 @@ const FAR = 4102444800;      // 1 January 2100, as the end of a token for the AP
 // The settings a test does not give are blank, whatever the shell that runs the tests has. No scheduler: a test
 // that wants it switches it on. UTC, because the public page of a shared chat prints a date.
 const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '',
-  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '', PAGE_MB: '' };
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '', PAGE_MB: '', TRASH_DAYS: '', TRASH_MAX_MB: '' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits until fn gives something. It is asked again every few milliseconds, so nothing waits longer than it has to.

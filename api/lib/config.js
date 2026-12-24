@@ -47,6 +47,10 @@ module.exports = function readConfig(env) {
     // and what one answer of a pull holds at most (PAGE_MB, at least 1; a record larger than that comes alone).
     sync: { old: syncOld(env.SYNC_OLD), maxChat: whole(env.MAX_CHAT_MB, 32, 1) * MB, maxProposals: whole(env.PROPOSALS_MAX_MB, 256, 1) * MB,
       page: whole(env.PAGE_MB, 16, 1) * MB },
+    // The trash of deleted chats (lib/trash.js, SYNC-DESIGN 3.4 Clean-up, 3.7): how many days an entry is kept
+    // (TRASH_DAYS, at least 1) and how much an account's trash keeps in bytes (TRASH_MAX_MB, at least 1); past that the
+    // oldest go first.
+    trash: { days: whole(env.TRASH_DAYS, 60, 1), maxBytes: whole(env.TRASH_MAX_MB, 1024, 1) * MB },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

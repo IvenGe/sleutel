@@ -816,3 +816,52 @@ test('renumbered: the head of a record that keeps its data and takes another rev
   const full = R.renumbered({ rev: 100, hist: Array.from({ length: 32 }, (_, i) => [99 - i, '']) }, T);
   assert.equal(full.hist.length, 32, 'hist stops at 32'); assert.deepEqual([full.hist[0], full.hist[31]], [[100, ''], [69, '']]);
 });
+
+// ---- trashDue (3.4 Clean-up) -----------------------------------------------------------------------------------------
+
+const DAY = 86400e3;
+// A trash entry as the clean-up weighs it: its tid (<id>@<rev>), when the chat was deleted (at) and its file's bytes.
+const entry = (tid, at, size = 100) => ({ tid, at, size });
+
+test('trashDue: days: an entry deleted at least TRASH_DAYS ago is due, a younger one stays; the entries handed in are left as they were', () => {
+  const list = [entry('chat-old@1', T - 61 * DAY), entry('chat-edge@2', T - 60 * DAY), entry('chat-young@3', T - 60 * DAY + 1), entry('chat-new@4', T - DAY), entry('chat-now@5', T)];
+  const before = copy(list);
+  assert.deepEqual(R.trashDue(list, T, 60, Infinity), ['chat-old@1', 'chat-edge@2'], 'kept 60 days: on the 60th day it goes');
+  assert.deepEqual(list, before);
+  assert.deepEqual(R.trashDue(list, T, 1, Infinity), ['chat-old@1', 'chat-edge@2', 'chat-young@3', 'chat-new@4'], 'one day');
+  assert.deepEqual(R.trashDue(list, T, 365, Infinity), [], 'nothing is a year old');
+  assert.deepEqual(R.trashDue([], T, 60, 1000), [], 'an empty trash');
+  assert.deepEqual(R.trashDue([entry('chat-later@6', T + DAY)], T, 60, Infinity), [], 'deleted after now (a clock that went back): not due');
+});
+
+test('trashDue: size cap: while the trash holds more than maxBytes the oldest go first; at the cap exactly, nothing goes', () => {
+  const list = [entry('chat-c@3', T - 3000, 400), entry('chat-a@1', T - 5000, 400), entry('chat-d@4', T - 1000, 400), entry('chat-b@2', T - 4000, 400)];
+  assert.deepEqual(R.trashDue(list, T, 60, 1000), ['chat-a@1', 'chat-b@2'], '1600 bytes: two go, 800 stay');
+  assert.deepEqual(R.trashDue(list, T, 60, 1600), [], 'at the cap exactly: nothing');
+  assert.deepEqual(R.trashDue(list, T, 60, 1599), ['chat-a@1'], 'one byte over: the oldest goes');
+  assert.deepEqual(R.trashDue(list, T, 60, 0), ['chat-a@1', 'chat-b@2', 'chat-c@3', 'chat-d@4'], 'a cap of nothing: everything goes');
+  assert.deepEqual(R.trashDue([entry('chat-big@9', T, 5000)], T, 60, 1000), ['chat-big@9'], 'one entry larger than the cap goes as well');
+});
+
+test('trashDue: the old ones by days first, and they no longer count for the size; then the oldest of the rest; the list is oldest first', () => {
+  const list = [entry('chat-y@5', T - 2 * DAY, 300), entry('chat-old@1', T - 90 * DAY, 5000), entry('chat-x@4', T - 3 * DAY, 300), entry('chat-z@6', T - DAY, 300), entry('chat-older@0', T - 100 * DAY, 10)];
+  assert.deepEqual(R.trashDue(list, T, 60, 600), ['chat-older@0', 'chat-old@1', 'chat-x@4'], 'the two old ones, then x: 600 bytes stay');
+  assert.deepEqual(R.trashDue(list, T, 60, 900), ['chat-older@0', 'chat-old@1'], 'without the old ones the rest fits');
+});
+
+test('trashDue: oldest first means by the moment of the delete, then by tid; a moment that cannot be read counts as the oldest (an entry nobody can list or restore), a size that is no number as 0', () => {
+  const tie = [entry('chat-b@2', T - 1000, 400), entry('chat-a@1', T - 1000, 400), entry('chat-c@3', T - 1000, 400)];
+  assert.deepEqual(R.trashDue(tie, T, 60, 400), ['chat-a@1', 'chat-b@2'], 'same moment: by tid');
+  const odd = [entry('chat-ok@1', T - 1000, 400), { tid: 'chat-broken@2', at: null, size: 400 }, { tid: 'chat-nosize@3', at: T - 2000, size: undefined }];
+  assert.deepEqual(R.trashDue(odd, T, 60, Infinity), ['chat-broken@2'], 'no moment: due by days at once');
+  assert.deepEqual(R.trashDue(odd, T, 60, 0), ['chat-broken@2', 'chat-nosize@3', 'chat-ok@1'], 'the one without a size weighs nothing, but still goes in its turn at a cap of 0');
+  assert.deepEqual(R.trashDue(odd, T, 60, 400), ['chat-broken@2'], 'without the broken one, 400 bytes stay: at the cap');
+  assert.deepEqual(R.trashDue([entry('chat-ok@1', T - 1000, 400)], T, 60, 399), ['chat-ok@1']);
+});
+
+test('trashDue: a number of days or a cap that is no number means no such rule (the API always hands both: config.js)', () => {
+  const list = [entry('chat-a@1', T - 90 * DAY, 400), entry('chat-b@2', T - DAY, 400)];
+  assert.deepEqual(R.trashDue(list, T, undefined, 500), ['chat-a@1'], 'no days: only the cap');
+  assert.deepEqual(R.trashDue(list, T, 60, undefined), ['chat-a@1'], 'no cap: only the days');
+  assert.deepEqual(R.trashDue(list, T, NaN, NaN), []);
+});
