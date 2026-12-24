@@ -149,6 +149,82 @@ test('a value kept as it is goes whole, also when a word or another value the ch
     '⟦NAME-1⟧jan.peeters@voorbeeld.be, ⟦PHONE-1⟧.');
 });
 
+// A kept value shields what stands inside it, never a longer value that holds it: a full name the chat hides that
+// starts with a kept first name, another address or a longer number that holds a kept one, a double name with a kept
+// surname. Before, the kept value was marked where the chat knows it before the patterns and the words ran, so they no
+// longer saw the longer value: it went to the cloud model whole, or, kept as well, lost a word the chat hides in it.
+test('a longer value that holds a kept value is hidden whole, or goes whole when it is kept too', async () => {
+  const { masker, maskWith } = await load();
+  const keep = (...v) => new Set(v.map(x => x.toLowerCase()));
+  const run = (map, words, text, kept) => { const m = { ...map }; return [maskWith(masker(), m, words, text, keep(...kept)), m]; };
+  // a first name kept, a full name the chat hides (a word, from you or the local model) that starts with it
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Jan' }, ['Jan', 'Jan Willemsen'], 'Ask Jan Willemsen and Jan.', ['Jan']),
+    ['Ask ⟦NAME-2⟧ and Jan.', { '⟦NAME-1⟧': 'Jan', '⟦NAME-2⟧': 'Jan Willemsen' }]);
+  // an address kept, another address that holds it, found by its pattern
+  assert.deepEqual(run({ '⟦EMAIL-1⟧': 'info@numonix.be' }, [], 'Write to sales-info@numonix.be and info@numonix.be.', ['info@numonix.be']),
+    ['Write to ⟦EMAIL-2⟧ and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be', '⟦EMAIL-2⟧': 'sales-info@numonix.be' }]);
+  // the same with the full name known already, and with only the words of the chat
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Jan', '⟦NAME-2⟧': 'Jan Willemsen' }, ['Jan', 'Jan Willemsen'], 'Ask Jan Willemsen and Jan.', ['Jan']),
+    ['Ask ⟦NAME-2⟧ and Jan.', { '⟦NAME-1⟧': 'Jan', '⟦NAME-2⟧': 'Jan Willemsen' }]);
+  assert.deepEqual(run({}, ['Jan', 'Jan Willemsen'], 'Ask Jan Willemsen and Jan.', ['Jan']), ['Ask ⟦NAME-1⟧ and Jan.', { '⟦NAME-1⟧': 'Jan Willemsen' }]);
+  // a number kept, a longer number that starts with it
+  assert.deepEqual(run({ '⟦PHONE-1⟧': '0475 12 34 56' }, [], 'Call 0475 12 34 567 or 0475 12 34 56.', ['0475 12 34 56']),
+    ['Call ⟦PHONE-2⟧ or 0475 12 34 56.', { '⟦PHONE-1⟧': '0475 12 34 56', '⟦PHONE-2⟧': '0475 12 34 567' }]);
+  // a surname kept, a double name the chat hides that ends with it
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Peeters' }, ['Peeters', 'Claes-Peeters'], 'Ask Claes-Peeters and Peeters.', ['Peeters']),
+    ['Ask ⟦NAME-2⟧ and Peeters.', { '⟦NAME-1⟧': 'Peeters', '⟦NAME-2⟧': 'Claes-Peeters' }]);
+  // a name kept glued to an address: the address is hidden whole, as it was before the name was kept
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Jan' }, [], 'Mail Jan@numonix.be or Jan.', ['Jan']), ['Mail ⟦EMAIL-1⟧ or Jan.', { '⟦NAME-1⟧': 'Jan', '⟦EMAIL-1⟧': 'Jan@numonix.be' }]);
+  // the longer value kept as well: both go as they are, and nothing new is hidden
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Jan' }, ['Jan', 'Jan Willemsen'], 'Ask Jan Willemsen and Jan.', ['Jan', 'Jan Willemsen']),
+    ['Ask Jan Willemsen and Jan.', { '⟦NAME-1⟧': 'Jan' }]);
+  assert.deepEqual(run({ '⟦EMAIL-1⟧': 'info@numonix.be' }, [], 'Write to sales-info@numonix.be and info@numonix.be.', ['info@numonix.be', 'sales-info@numonix.be']),
+    ['Write to sales-info@numonix.be and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be' }]);
+  // also when a word the chat hides stands in the rest of the longer kept value: it is not broken there either
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Jan' }, ['Jan', 'Jan Willemsen', 'Willemsen'], 'Ask Jan Willemsen and Jan.', ['Jan', 'Jan Willemsen']),
+    ['Ask Jan Willemsen and Jan.', { '⟦NAME-1⟧': 'Jan' }]);
+  assert.deepEqual(run({ '⟦EMAIL-1⟧': 'info@numonix.be' }, ['Sales'], 'Write to sales-info@numonix.be and info@numonix.be.', ['info@numonix.be', 'sales-info@numonix.be']),
+    ['Write to sales-info@numonix.be and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be' }]);
+  // a company kept, a longer company: the kept one goes whole, the other is hidden (the company pattern takes a word in
+  // capitals before it as well, Pay, so it does not decide what a kept value holds)
+  assert.deepEqual(run({ '⟦ORG-1⟧': 'Numonix BV' }, ['Numonix'], 'Pay Numonix BV and Numonix Services BV.', ['Numonix BV']),
+    ['Pay Numonix BV and ⟦ORG-2⟧.', { '⟦ORG-1⟧': 'Numonix BV', '⟦ORG-2⟧': 'Numonix Services BV' }]);
+  // a word kept that a company starts with: the rest of the company is hidden, as it is next to the word's placeholder
+  // when the word is not kept
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Numonix' }, ['Numonix'], 'Pay Numonix Services BV.', []), ['Pay ⟦NAME-1⟧ ⟦ORG-1⟧.', { '⟦NAME-1⟧': 'Numonix', '⟦ORG-1⟧': 'Services BV' }]);
+  assert.deepEqual(run({ '⟦NAME-1⟧': 'Numonix' }, ['Numonix'], 'Pay Numonix Services BV.', ['Numonix']), ['Pay Numonix ⟦ORG-1⟧.', { '⟦NAME-1⟧': 'Numonix', '⟦ORG-1⟧': 'Services BV' }]);
+  // a kept value that only something inside it overlaps, or that stands next to another value, still goes whole
+  assert.deepEqual(run({ '⟦EMAIL-1⟧': 'jan.peeters@voorbeeld.be' }, ['Peeters', 'Jan'], 'Mail jan.peeters@voorbeeld.be, Jan Peeters.', ['jan.peeters@voorbeeld.be']),
+    ['Mail jan.peeters@voorbeeld.be, ⟦NAME-2⟧ ⟦NAME-1⟧.', { '⟦EMAIL-1⟧': 'jan.peeters@voorbeeld.be', '⟦NAME-1⟧': 'Peeters', '⟦NAME-2⟧': 'Jan' }]);
+});
+
+// What a kept value holds is decided in time linear in the text, also with many kept values and many words in it.
+test('a text with many kept values and many longer values is masked in time linear in its length', async () => {
+  const { masker, maskWith } = await load();
+  const chat = n => {
+    const map = {}, words = [], kept = new Set(), parts = [];
+    for (let i = 0; i < n; i++) {
+      const first = `Persoon${i}`; map[`⟦NAME-${i + 1}⟧`] = first; kept.add(first.toLowerCase()); words.push(first, `${first} Achternaam${i}`);
+      parts.push(`${first} ${first} Achternaam${i} and ${first}.`);
+    }
+    return { map, words, kept, text: parts.join(' ') };
+  };
+  const timed = n => {
+    let best = Infinity, out;
+    for (let k = 0; k < 3; k++) {
+      const { map, words, kept, text } = chat(n), st = masker(), t0 = process.hrtime.bigint();
+      out = maskWith(st, map, words, text, kept);
+      best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+    }
+    return { ms: best, out };
+  };
+  const { ms: two, out } = timed(2000), { ms: four } = timed(4000);
+  assert.ok(/^Persoon0 ⟦NAME-\d+⟧ and Persoon0\. Persoon1 ⟦NAME-\d+⟧ and Persoon1\. /.test(out), out.slice(0, 120));
+  assert.ok(!out.includes('Achternaam'), `a full name went out whole: ${(out.match(/\S+ Achternaam\d+/) || [''])[0]}`);
+  assert.ok(two < 1500, `2000 kept values took ${two.toFixed(0)} ms`);
+  assert.ok(four < 3 * Math.max(two, 20), `4000 kept values took ${four.toFixed(0)} ms, 2000 took ${two.toFixed(0)} ms`);
+});
+
 // A word whose capitals the browser folds otherwise than letter by letter (a Greek name that ends in ς, written in
 // capitals) is looked up in the list of words: once for each way it is written, not once for each place it stands.
 // Before, each place made a pattern of every word of the chat again, so the time grew with places times words.

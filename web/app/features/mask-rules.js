@@ -409,7 +409,8 @@ export function valuesIn(text, put) {
 // goes whole: where (2) or (3) finds it, it stands under a mark of its own while the later parts run, which they pass
 // over as they pass over a placeholder, and the mark is put back at the end. So a word or a pattern inside it (the
 // surname in a kept e-mail address, a name in a kept company) does not break it, and what is around it is masked as it
-// would be around its placeholder. A word that is kept is found as a word still, and left as the text writes it.
+// would be around its placeholder. A word that is kept is found as a word still, and left as the text writes it. It
+// shields only what stands inside it, never a longer value that holds it and is not kept: see unshield.
 export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', keep: new Set(), back: new Map(), top: new Map(),
   edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), kept: new Set(), hold: null,
   wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [], slow: new Map() });
@@ -448,7 +449,8 @@ function indexOf(st, map, keep) {
 // the text was gone over once for each value, which made a long request with many known values slow. A placeholder
 // that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace. A value the
 // chat sends as it is goes into the tree as well, marked kept: found there it is held whole (masker), and a longer
-// known value that holds it still wins, as a hidden 'Jan Peeters' does with only 'Peeters' kept.
+// known value that holds it still wins, as a hidden 'Jan Peeters' does with only 'Peeters' kept. A longer value that
+// the map does not know yet wins as well, by unshield.
 function know(st, real, ph, keep) {
   if (PH_WHOLE.test(real)) return;
   const kept = keep.has(real.toLowerCase());
@@ -555,6 +557,48 @@ function hidden(st, map, text, put) {
   for (const [i, hit, w] of hits) { out += text.slice(at, i) + put('NAME', w); at = i + hit.length; }
   return out + text.slice(at);
 }
+// (2b) A kept value shields what stands inside it, never a longer value that holds it: a full name the chat hides
+// that starts with a kept first name (Jan Willemsen, with Jan kept), another address or a longer number that holds a
+// kept one (sales-info@numonix.be), a double name with a kept surname (Claes-Peeters). (2) marks a kept value before (3)
+// and (4) run, so they would no longer see such a longer value: it went out whole, or, kept itself, lost a word the
+// chat hides in the rest of it. So the words and the patterns are tried on the text with the kept values put back, and
+// where one finds a longer value that holds a kept one, that kept value is put back before (3) and (4), which then take
+// the longer value whole, as they did before the shorter value was kept: hidden, or left as it is when it is kept too.
+// A company (ORG) does not count here: its pattern takes a word in capitals before the company as well (Pay Numonix BV),
+// which would break a kept company. The kept values lie in the text in order and apart, so each hit looks for those
+// inside it by halving, and the time stays in proportion to the text.
+function unshield(st, map, text, held, mark) {
+  const spans = [];                                                    // [start, end, number of the mark] in plain
+  let plain = '', at = 0;
+  mark.lastIndex = 0;
+  for (let m; (m = mark.exec(text));) {
+    plain += text.slice(at, m.index);
+    const real = held[+m[1]];
+    spans.push([plain.length, plain.length + real.length, +m[1]]);
+    plain += real; at = m.index + m[0].length;
+  }
+  if (!spans.length) return text;
+  plain += text.slice(at);
+  const free = new Set();
+  const over = (a, b) => {
+    let lo = 0, hi = spans.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][0] < a) lo = mid + 1; else hi = mid; }
+    for (let k = lo; k < spans.length && spans[k][1] <= b; k++) if (spans[k][1] - spans[k][0] < b - a) free.add(spans[k][2]);   // not the kept value itself
+  };
+  const re = st.wordRe;
+  if (re) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(plain));) {
+      if (m[1] === undefined) over(m.index, m.index + m[0].length);
+      else if (m[1][0] !== '⟦' && !map[`⟦${m[1].slice(1, -1)}⟧`]) re.lastIndex = m.index + 1;   // as hidden() reads it
+    }
+  }
+  for (const [kind, r, kindOf] of MASK_RE) {
+    if (kind === 'ORG') continue;
+    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length);
+  }
+  return free.size ? text.replace(mark, (m, k) => free.has(+k) ? held[+k] : m) : text;
+}
 export function maskWith(st, map, words, text, keep = NO_KEEP) {
   if (!text) return text;
   indexOf(st, map, keep);
@@ -578,8 +622,11 @@ export function maskWith(st, map, words, text, keep = NO_KEEP) {
     }
     return ph;
   };
-  const out = hidden(st, map, valuesIn(known(st, map, text), put), put);
-  return held.length ? out.replace(new RegExp(`⟦${tag}-(\\d+)⟧`, 'g'), (m, k) => held[+k]) : out;
+  let out = known(st, map, text), mark = null;
+  const marks = () => mark || (mark = new RegExp(`⟦${tag}-(\\d+)⟧`, 'g'));
+  if (held.length) out = unshield(st, map, out, held, marks());
+  out = hidden(st, map, valuesIn(out, put), put);
+  return held.length ? out.replace(marks(), (m, k) => held[+k]) : out;
 }
 
 /* ---- what a chat hides (features/mask.js openMaskPanel) ---- */

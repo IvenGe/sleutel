@@ -229,6 +229,34 @@ test('a value sent as it is goes whole, also with a word the chat hides inside i
   await close();
 });
 
+// A value sent as it is shields only what stands inside it: a longer value that holds it and is not kept itself (a full
+// name the chat hides that starts with a kept first name, another address, a double name with a kept surname) is
+// hidden whole, as it was before the shorter value was kept (features/mask-rules.js maskWith, unshield).
+async function keptInLonger(set, first, ph, next) {
+  await fresh(set ? { set: { mask: { words: set } } } : {});
+  await turn(first);
+  await openHidden();
+  await button(ph).click();
+  await close();
+  return (await turn(next)).said;
+}
+test('a kept first name does not send a longer name the chat hides that starts with it', async () => {
+  assert.equal(await keptInLonger(['Jan', 'Jan Willemsen'], 'say: Hi Jan.', '⟦NAME-1⟧', 'say: Ask Jan Willemsen and Jan.'), 'say: Ask ⟦NAME-2⟧ and Jan.');
+  assert.deepEqual((await chat()).maskMap, { '⟦NAME-1⟧': 'Jan', '⟦NAME-2⟧': 'Jan Willemsen' });
+  assert.deepEqual(await answers(), ['Hi Jan.', 'Ask Jan Willemsen and Jan.']);
+});
+test('a kept address does not send another address that holds it', async () => {
+  assert.equal(await keptInLonger(null, 'say: Mail info@numonix.be today.', '⟦EMAIL-1⟧', 'say: Also sales-info@numonix.be and info@numonix.be.'),
+    'say: Also ⟦EMAIL-2⟧ and info@numonix.be.');
+  assert.deepEqual((await chat()).maskMap, { '⟦EMAIL-1⟧': 'info@numonix.be', '⟦EMAIL-2⟧': 'sales-info@numonix.be' });
+});
+test('a kept surname does not send a double name the chat hides that ends with it', async () => {
+  assert.equal(await keptInLonger(['Peeters', 'Claes-Peeters'], 'say: Hi Peeters.', '⟦NAME-1⟧', 'say: Ask Claes-Peeters and Peeters.'), 'say: Ask ⟦NAME-2⟧ and Peeters.');
+  await openHidden();
+  assert.deepEqual(await rows(), [['Peeters', '⟦NAME-1⟧', 'Sent as it is', 'Hide again'], ['Claes-Peeters', '⟦NAME-2⟧', '', 'Do not hide this']]);
+  await close();
+});
+
 test('Also hide… adds a word that is hidden from the next message on', async () => {
   await fresh();
   assert.equal((await turn('say: Project Falcon starts Monday.')).said, 'say: Project Falcon starts Monday.');
