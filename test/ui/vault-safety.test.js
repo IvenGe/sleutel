@@ -20,8 +20,9 @@
 // pages that come later do it. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path'), http = require('http'), { pathToFileURL } = require('url');
+const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
 const { stack, open, done, sleep, ROOT } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, a, b, c;
 const PASS = 'correct horse battery staple';
@@ -45,15 +46,11 @@ after(async () => { for (const u of [c, b, a]) if (u) await u.close(); if (app) 
 async function until(what, see, ms = 30000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
 }
-// A request of the same person to the API, as another device of theirs makes it.
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {} }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
-// The settings the server keeps ({ rev, data }), null before any were sent.
-const serverRecord = async () => (await api('GET', '/sync?since=0')).settings || null;
+// The settings the server keeps ({ rev, data }), null before any were sent, read as a device of Release 1 reads them
+// (test/ui/sync-probe.js); and what another device of the same person, or someone with its session, writes, as such a
+// device sends it.
+const serverRecord = async () => (await probe.serverCopy(app)).settings;
+const device = name => probe.asDevice(app, name);
 // The saved passwords in the vault of the server's settings (rec), opened with the passphrase (with the app's own
 // sealing): the names of the items and the number of deletions. null when the settings have no vault.
 const keys = new Map();
@@ -259,7 +256,7 @@ test('addresses changed in the readable settings on the server, without the pass
   assert.deepEqual([await addresses(a), await addresses(b)], [kept, kept], 'both devices have them');
   // The readable settings changed on the server: the addresses only; the lock and the vault stay as they were.
   const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1';
-  const changed = await api('PUT', '/settings', { data: { ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  const changed = await device('stolen session').settings({ ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) });
   assert.ok(changed.rev > rec.rev);
   await inStep(a); await inStep(b);
   // The devices ask the AIs for their models, as at every start and unlock: with the key of each.
@@ -285,7 +282,7 @@ test('a vault sealed by an older version holds no addresses: those changed where
   const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1', { localUrl, services, ...older } = await openVault(rec);
   assert.ok(localUrl && services, 'the vault of this version holds the addresses');
   const vault = await sealWith(older, rec.data.lock.salt);
-  await api('PUT', '/settings', { data: { ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  await device('stolen session').settings({ ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) });
   await inStep(a); await inStep(b);
   asked.length = 0;
   for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
@@ -312,12 +309,12 @@ const chatOf = (id, title, at) => ({ id, title, pinned: false, createdAt: at, up
   messages: [{ role: 'user', content: [{ type: 'text', text: title }] }] });
 // The chats on the server, opened with the passphrase: their titles, and the ids it keeps as deleted.
 async function chatsOnServer() {
-  const r = await api('GET', '/sync?since=0'), salt = r.settings.data.lock.salt;
+  const r = await probe.serverCopy(app), salt = r.settings.data.lock.salt;
   const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
   if (!keys.has(salt)) keys.set(salt, await seal.deriveKey(PASS, salt));
   const names = [];
   for (const c of r.chats) names.push(c.data.enc ? (await seal.unseal(c.data.enc, keys.get(salt))).title : c.data.title);
-  return { titles: names.sort(), deleted: r.deleted };
+  return { titles: names.sort(), deleted: r.deleted.map(([id]) => id) };
 }
 
 test('no field of the page keeps the passphrase: not once it was chosen, typed to unlock or typed anew and discarded, nor while the app is locked', async () => {
@@ -936,7 +933,8 @@ test('settings taken from a device that turned encryption off leave no password 
   // Another device turned encryption off: its settings come without a lock and without the vault.
   const { lock, vault, passwords, ...readable } = (await serverRecord()).data;
   assert.ok(lock && vault, 'the server had the lock and the vault');
-  await api('PUT', '/settings', { data: readable });
+  // force: the person on that device was told of pages of an older version open lately, and turned it off all the same
+  await device('phone').settings(readable, { force: true });
   for (const u of [b, a]) {
     await until('the settings without a lock taken', async () => { await pull(u); return u.sl(() => !window.__sl.S.lock); });
     await inStep(u);

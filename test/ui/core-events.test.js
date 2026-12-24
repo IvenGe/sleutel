@@ -4,8 +4,8 @@
 // Each listener is checked by what only it paints, so that a listener that is lost shows here.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, other;
 before(async () => { app = await stack(); ui = await open(app); });
@@ -13,13 +13,9 @@ after(async () => { if (other) await other.close(); if (ui) await ui.close(); if
 
 const PASS = 'correct horse battery staple';
 const textOf = (u, id) => u.page.evaluate(i => document.getElementById(i).textContent, id);
-// The settings the server holds for this account now (null before any were sent).
-const serverSettings = () => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
-    let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
-  }).on('error', reject);
-});
+// The settings the server holds for this account now (null before any were sent), read as a device of Release 1 reads
+// them (test/ui/sync-probe.js).
+const serverSettings = () => probe.settingsOnServer(app);
 async function until(what, fn, ms = 30000) {
   for (const end = Date.now() + ms; !(await fn());) { if (Date.now() > end) throw new Error('waited in vain: ' + what); await sleep(200); }
 }

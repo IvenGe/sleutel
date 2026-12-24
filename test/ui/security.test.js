@@ -18,8 +18,9 @@
 // the test moves, which the second tabs of that browser share. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http'), path = require('path'), { pathToFileURL } = require('url');
+const path = require('path'), { pathToFileURL } = require('url');
 const { stack, open, done, sleep, ROOT } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, off;
 const tabErrors = [];                          // what the second tabs logged as errors
@@ -36,24 +37,25 @@ after(async () => { if (off) await off.ctx.close(); if (ui) await ui.close(); if
 async function until(what, see, ms = 30000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
 }
-// What the server keeps for this account, and the settings of it (null before any were sent).
-const serverSync = () => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
-    let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  }).on('error', reject);
-});
-const serverSettings = async () => { const j = await serverSync(); return j.settings ? j.settings.data : null; };
-// A request of the same person to the API, as another device of theirs makes it.
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {} }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
+// What the server keeps for this account, and the settings of it (null before any were sent), read as a device of
+// Release 1 reads them (test/ui/sync-probe.js).
+const serverSync = () => probe.serverCopy(app);
+const serverSettings = () => probe.settingsOnServer(app);
+// Another device of the same person: what it writes goes up as a device of Release 1 sends it.
+const phone = () => probe.asDevice(app, 'phone');
 // The titles of the chats on the server, and of those in the encrypted copy that the browser of u keeps, opened with
 // the passphrase (with the app's own sealing).
 const sealing = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
+// Another device sends its settings, with the same lock: the settings the server has, with their keys in the order that
+// device keeps them (reversed here). Today's server took the same settings sent again as news; the server of Release 1
+// writes nothing for settings it has byte for byte, so the copy of the other device has to differ, and nothing it holds
+// may (a lock written in any other way is another lock to today's page).
+const sameLockAnew = () => phone().editSettings(d => {
+  if (!d.lock) return false;
+  const reversed = Object.keys(d).reverse().map(k => [k, d[k]]);
+  for (const [k] of reversed) delete d[k];
+  for (const [k, v] of reversed) d[k] = v;
+});
 async function chatsOnServer() {
   const j = await serverSync(), seal = await sealing();
   const key = await seal.deriveKey(PASS, j.settings.data.lock.salt), titles = [];
@@ -215,7 +217,7 @@ test('Turn encryption off turns it off also when a pull brought the lock anew wh
   await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
   await until('the settings of the other device taken in', async () => {
     await push(ui);
-    await api('PUT', '/settings', { data: (await serverSync()).settings.data });
+    await sameLockAnew();
     await ui.sl(() => window.__sl.sync.pull());
     return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
   });
@@ -242,7 +244,7 @@ test('Change passphrase changes it also when a pull brought the lock anew while 
     // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in.
     await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
     await until('the settings of the other device taken in', async () => {
-      await api('PUT', '/settings', { data: (await serverSync()).settings.data });
+      await sameLockAnew();
       await ui.sl(() => window.__sl.sync.pull());
       return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
     });
@@ -692,7 +694,7 @@ test('it opens also when the unlock dialog says it closed only after the pull th
     const now = Date.now(), other = { id: 'zq-from-elsewhere', title: 'zq-chat of another device', pinned: false, createdAt: now, updatedAt: now,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'zq-chat of another device' }] }] };
     const seal = await sealing(), key = await seal.deriveKey(PASS, await ui.sl(() => window.__sl.S.lock.salt));
-    await api('POST', '/batch', { put: [{ id: other.id, updatedAt: now, enc: await seal.seal(other, key) }], del: [] });
+    await phone().put({ id: other.id, updatedAt: now, enc: await seal.seal(other, key) });
     // Chromium tells that a dialog closed with the next frame it draws, and on a loaded machine that frame can come after
     // the news of that pull. Here the close of the unlock dialog is told once they are in.
     await ui.sl(async () => {

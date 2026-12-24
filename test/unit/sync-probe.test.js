@@ -154,6 +154,107 @@ test('a write of asDevice on a base that another device moved meanwhile goes on 
   assert.equal(text, ra.rev > rb.rev ? 'one again' : 'from two', 'the later write is the one kept');
 });
 
+// Another device that changes what the server keeps, as a person does on it: it reads the record, changes it and sends
+// it on the revision it read. Met by a conflict (a write in between), it reads again and makes its change on that.
+test('editSettings and editChat change what the server keeps, on the revision they read, and read again after a conflict', LIMIT, async t => {
+  const api = await apiFor(t), dev = probe.asDevice(api, 'phone'), other = probe.asDevice(api, 'laptop');
+  assert.equal(await other.editSettings(d => { d.theme = 'light'; }), null, 'no settings on the server: nothing to change');
+  assert.equal(await other.editChat('c-none', c => { c.title = 'x'; }), null, 'no such chat: nothing to change');
+  const skills = [{ id: 'alpha', name: 'Alpha', on: false }, { id: 'beta', name: 'Beta', on: true }];
+  const first = await dev.settings({ theme: 'dark', skills });
+  const edited = await other.editSettings(d => { d.skills[0].mark = 'laptop 1'; });
+  assert.ok(edited.rev > first.rev);
+  assert.deepEqual(await probe.settingsOnServer(api), { theme: 'dark', skills: [{ ...skills[0], mark: 'laptop 1' }, skills[1]] });
+  assert.equal(await other.editSettings(() => false), null, 'a change that gives false sends nothing');
+  assert.equal((await probe.serverCopy(api)).settings.rev, edited.rev);
+  // a write of another device between the read and the write: the change is made again on what that one wrote
+  let tries = 0;
+  await other.editSettings(async d => {
+    if (++tries === 1) await dev.settings({ theme: 'light', skills });
+    d.skills[1].mark = 'laptop ' + tries;
+  });
+  assert.equal(tries, 2, 'read again once');
+  assert.deepEqual(await probe.settingsOnServer(api), { theme: 'light', skills: [skills[0], { ...skills[1], mark: 'laptop 2' }] });
+  // under a lock: the lock stays as it is, so no word of a lock change goes with it
+  await dev.settings({ theme: 'light', lock: { salt: 'salt-edit' }, skills });
+  await other.editSettings(d => { d.theme = 'dark'; });
+  assert.deepEqual(await probe.settingsOnServer(api), { theme: 'dark', lock: { salt: 'salt-edit' }, skills });
+  await dev.settings({ theme: 'dark' });
+
+  const c = chat('c-edit'), put = await dev.put(c);
+  const renamed = await other.editChat('c-edit', x => { x.title = 'Renamed on the laptop'; });
+  assert.ok(renamed.rev > put.rev);
+  assert.deepEqual(await probe.chatOnServer(api, 'c-edit'), { ...c, title: 'Renamed on the laptop' });
+  let n = 0;
+  await other.editChat('c-edit', async x => { if (++n === 1) await dev.put({ ...c, title: 'From the phone', updatedAt: c.updatedAt + 5 }); x.pinned = true; });
+  assert.equal(n, 2, 'read again once');
+  assert.deepEqual(await probe.chatOnServer(api, 'c-edit'), { ...c, title: 'From the phone', updatedAt: c.updatedAt + 5, pinned: true });
+  await dev.del('c-edit');
+  assert.equal(await other.editChat('c-edit', x => { x.title = 'back'; }), null, 'a deleted chat is not brought back');
+  assert.equal(await probe.chatOnServer(api, 'c-edit'), null);
+});
+
+test('cursorOf is the cursor a pull from 0 ends at, now', LIMIT, async t => {
+  const api = await apiFor(t), dev = probe.asDevice(api, 'phone');
+  const empty = await probe.cursorOf(api);
+  assert.equal(typeof empty, 'number');
+  const { rev } = await dev.put(chat('c-cursor'));
+  const at = await probe.cursorOf(api);
+  assert.ok(at >= rev && at > empty, `${at} after the write at ${rev}`);
+  assert.equal(at, (await probe.serverCopy(api)).now);
+  await dev.settings({ theme: 'light' });
+  assert.ok(await probe.cursorOf(api) > at, 'a write moves it on');
+});
+
+// A page as the tests of the browser drive one (open() of test/ui/lib.js): sl(fn, arg) runs fn from its source alone,
+// with the page's window. This one is a stand-in that pushes its settings and chats as a device and pulls in one of two
+// ways: as today's page against today's server, which puts the server's copy in the place of its own (new objects,
+// also for what this page sent itself), or as P1, which brings nothing of what this page sent itself (here: nothing).
+function standInPage(api, { takes }) {
+  const self = probe.asDevice(api, 'this-page');
+  const win = { __sl: {
+    S: { theme: 'dark', skills: [{ id: 'alpha', name: 'Alpha', on: false }, { id: 'beta', name: 'Beta', on: false }], sandbox: { envs: [{ id: 'env-a', name: 'A' }, { id: 'env-b', name: 'B' }] } },
+    app: { chats: [chat('c-held')] },
+    sync: {
+      pushes: 0, pulls: 0,
+      async push() { this.pushes++; await self.settings(win.__sl.S); for (const c of win.__sl.app.chats) await self.put(c); },
+      async pull() {
+        this.pulls++;
+        if (!takes) return;
+        win.__sl.S = await probe.settingsOnServer(api);
+        win.__sl.app.chats = await Promise.all(win.__sl.app.chats.map(async c => (await probe.chatOnServer(api, c.id)) || c));
+      },
+    },
+  } };
+  return { win, sl: async (fn, arg) => {
+    const was = globalThis.window; globalThis.window = win;
+    try { return JSON.parse(JSON.stringify(await new Function('return (' + fn.toString() + ')')()(arg)) ?? null); } finally { globalThis.window = was; }
+  } };
+}
+
+test('anew: another device changes an item that the page holds, and the page pulls; it says whether the page holds a new object then', LIMIT, async t => {
+  const api = await apiFor(t);
+  const today = standInPage(api, { takes: true });
+  assert.equal(await probe.anew(api, today, { list: 'skills' }), true, 'the first skill');
+  assert.equal((await probe.settingsOnServer(api)).skills[0].mark.startsWith('phone '), true, 'the mark of the other device');
+  assert.deepEqual((await probe.settingsOnServer(api)).skills[1], { id: 'beta', name: 'Beta', on: false }, 'and nothing else changed');
+  assert.ok(today.win.__sl.sync.pushes >= 1, 'the page sent what it has first');
+  assert.equal(await probe.anew(api, today, { list: 'sandbox.envs', id: 'env-b' }, { device: 'tablet' }), true, 'an environment, by its id');
+  assert.match((await probe.settingsOnServer(api)).sandbox.envs[1].mark, /^tablet /);
+  assert.equal((await probe.settingsOnServer(api)).sandbox.envs[0].mark, undefined);
+  assert.equal(await probe.anew(api, today, { chat: 'c-held', title: 'Renamed on the phone' }), true, 'a chat');
+  assert.equal((await probe.chatOnServer(api, 'c-held')).title, 'Renamed on the phone');
+  await assert.rejects(probe.anew(api, today, { list: 'skills', id: 'gamma' }), /holds no item gamma of skills/);
+  await assert.rejects(probe.anew(api, today, { chat: 'c-other' }), /holds no chat c-other/);
+
+  // P1: nothing of what this page sent comes back, and here nothing else either: asked again until the time is up
+  const p1 = standInPage(api, { takes: false });
+  const t0 = Date.now();
+  assert.equal(await probe.anew(api, p1, { list: 'skills' }, { ms: 1200 }), false);
+  assert.ok(Date.now() - t0 >= 1200, 'it waited the time it was given');
+  assert.ok(p1.win.__sl.sync.pulls >= 2, 'and asked more than once');
+});
+
 test('today\'s server (the API before the sync server part) gives the same shape: its deletes with revision 0, in one page', { ...LIMIT, skip: SKIP_OLD }, async t => {
   const now = await apiFor(t), today = await apiFor(t, { server: oldServer });
   const me = await call(today, 'GET', '/api/me');
@@ -192,6 +293,20 @@ test('today\'s server (the API before the sync server part) gives the same shape
   assert.deepEqual(raw.json.deleted, ['chat-2']);
   // and the read made through a page gives the same (today's now is a reading of the clock)
   assert.deepEqual({ ...await probe.pageCopy(pageAt(today.url)), now: 0 }, { ...copy, now: 0 });
+});
+
+test('today\'s server: editSettings, editChat and cursorOf make today\'s requests', { ...LIMIT, skip: SKIP_OLD }, async t => {
+  const today = await apiFor(t, { server: oldServer }), dev = probe.asDevice(today, 'phone'), laptop = probe.asDevice(today, 'laptop');
+  assert.equal(await laptop.editSettings(d => { d.theme = 'light'; }), null, 'no settings yet');
+  await dev.put(chat('chat-1')); await dev.put(chat('chat-2')); await dev.del('chat-2');
+  await dev.settings({ theme: 'dark', skills: [{ id: 'alpha', name: 'Alpha' }] });
+  await laptop.editSettings(d => { d.skills[0].mark = 'laptop'; });
+  assert.deepEqual(await probe.settingsOnServer(today), { theme: 'dark', skills: [{ id: 'alpha', name: 'Alpha', mark: 'laptop' }] });
+  await laptop.editChat('chat-1', c => { c.title = 'Renamed on the laptop'; });
+  assert.equal((await probe.chatOnServer(today, 'chat-1')).title, 'Renamed on the laptop');
+  assert.equal(await laptop.editChat('chat-2', c => { c.title = 'back'; }), null, 'a deleted chat is not brought back');
+  const at = await probe.cursorOf(today);
+  assert.ok(typeof at === 'number' && at >= Date.now() - 60000, 'today\'s cursor is a reading of the clock: ' + at);
 });
 
 test('a stand-in that answers as today\'s server does is read the same way, also through a page', LIMIT, async t => {

@@ -7,6 +7,7 @@
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 // The sandbox computer as the server describes it: what it offers, its limits, and the sandboxes of this person.
@@ -109,9 +110,10 @@ test('Agent programs lists a program once after the settings came back from the 
     await page.click('#agentsDetect');
     await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
     assert.deepEqual(await rows(), [ONE]);
-    // The settings go to the server and come back, as they do a few seconds after any change: new objects, one program.
-    assert.equal(await S(async () => { const at = () => window.__sl.S.sandbox.envs.find(e => e.id === 'nodetools'), was = at();
-      await window.__sl.sync.push(); await window.__sl.sync.pull(); return at() === was; }), false, 'the environment came back as a new object');
+    // The settings go to the server and come back as new objects, as they do a few seconds after a change: here another
+    // device changes a harmless field of the environment and the page pulls, as the server of Release 1 brings no echo
+    // of what this page sent itself (test/ui/sync-probe.js anew). One program.
+    assert.equal(await probe.anew(app, ui, { list: 'sandbox.envs', id: 'nodetools' }), true, 'the environment came back as a new object');
     await again();
     assert.deepEqual([await rows(), await page.textContent('#ss-setAgents')], [[ONE], 'Agent programs (1)']);
     // Renamed, as on another device: the row says its name now. Deleted: its program goes with it.

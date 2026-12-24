@@ -3,8 +3,8 @@
 // comparing models, and the token saver, in which a model on your own computer decides who answers.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done } = require('./lib');
+const probe = require('./sync-probe');
 const { A } = require('../mock/events');
 
 let app, ui, start;
@@ -84,8 +84,8 @@ async function hold(pick) {
 // out; fresh() puts the real ones back.
 const quick = () => ui.sl(() => { const t = AbortSignal.timeout; if (!t.real) AbortSignal.timeout = Object.assign(ms => t.call(AbortSignal, ms >= 45000 ? ms / 30 : ms), { real: t }); });
 const unquick = () => ui.sl(() => { if (AbortSignal.timeout.real) AbortSignal.timeout = AbortSignal.timeout.real; });
-// What the server holds, asked the way another device would ask.
-const server = () => new Promise((resolve, reject) => { http.get(app.url + 'api/sync?since=0', r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } }); }).on('error', reject); });
+// What the server holds, asked the way another device would ask (as a device of Release 1: sync-probe.js).
+const server = () => probe.serverCopy(app);
 // The server's copy of the open chat, once it fits. The page saves a moment after each change; here it is told to do it now.
 async function stored(fits) {
   const id = await ui.sl(() => { window.__sl.sync.push(); return window.__sl.current().id; });
@@ -969,8 +969,9 @@ test('steps changed in the editor are kept when a new copy of the chat came from
   await planIs(/not started$/);
   await planButton('Edit steps').click();
   await ui.page.fill('#ed-steps', 'Write chapter one — About the start\nWrite chapter two\nWrite chapter three\nWrite the index');
-  // while the editor is open the chat comes back from the server, as a new object in place of the one that was open
-  assert.equal(await ui.sl(async () => { const was = window.__sl.current(); await window.__sl.sync.push(); await window.__sl.sync.pull(); return window.__sl.current() === was; }), false);
+  // while the editor is open the chat comes back from the server, as a new object in place of the one that was open (one
+  // another device renamed: the server of Release 1 brings no echo of what this page sent itself; sync-probe.js anew)
+  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A book, named on the phone' }), true);
   await ui.page.click('#edSave');
   assert.equal(await planLine(), 'Three chapters · 0 of 4 done · not started');
   assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three', 'todo: Write the index']);
@@ -1236,7 +1237,8 @@ test('a second answer that comes after a new copy of the chat came from the serv
   await until(() => gate.count() === 1, 'the question for the second model');
   await ui.page.waitForSelector('#send[aria-label="Send message"]');
   assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');
-  assert.equal(await ui.sl(async () => { const was = window.__sl.current(); await window.__sl.sync.push(); await window.__sl.sync.pull(); return window.__sl.current() === was; }), false);
+  // a new copy of the chat comes from the server: one another device renamed (no echo of this page's own push: sync-probe.js)
+  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A or B, named on the phone' }), true);
   assert.match(await answer().locator('.cmp-body').innerText(), /Writing…/);           // still on its way in the new copy
   await gate.release();
   await ui.reply(/Haiku says B\./);

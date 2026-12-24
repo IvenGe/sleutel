@@ -6,6 +6,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
@@ -49,10 +50,12 @@ const KEYS = ['keys', 'localUrl', 'localKey', 'effort', 'effortOk', 'provider', 
   'sideClosed', 'skills', 'connectors', 'saved', 'saveWeb', 'tierModels', 'memory', 'compare', 'readLinks', 'voice', 'spend', 'sandbox', 'prompts', 'mask', 'council'];
 // The settings of the account this browser holds (core/storage.js): a page that opened before the sign-in keeps its own under the old name.
 test('a new browser stores its settings with their keys in the same order as before, here and on the server', async () => {
-  const got = await S(async () => {
-    const k = (a => a ? `sleutel.u.${a}.settings.v1` : 'sleutel.settings.v1')(localStorage.getItem('sleutel.account')), sync = await window.__sl.sync.api('GET', '/sync?since=0');
-    return { live: Object.keys(window.__sl.S), stored: Object.keys(JSON.parse(localStorage.getItem(k))), server: sync.settings ? Object.keys(sync.settings.data) : null };
+  const got = await S(() => {
+    const k = (a => a ? `sleutel.u.${a}.settings.v1` : 'sleutel.settings.v1')(localStorage.getItem('sleutel.account'));
+    return { live: Object.keys(window.__sl.S), stored: Object.keys(JSON.parse(localStorage.getItem(k))) };
   });
+  const onServer = await probe.settingsOnServer(app);      // read as a device of Release 1 reads it (test/ui/sync-probe.js)
+  got.server = onServer ? Object.keys(onServer) : null;
   assert.deepEqual(got.live, KEYS);
   assert.deepEqual(got.stored, KEYS);
   assert.deepEqual(got.server, KEYS.filter(k => k !== 'sideClosed'));      // whether the sidebar is closed stays on the device

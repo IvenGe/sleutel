@@ -10,6 +10,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui;
 const PASS = 'correct horse battery';
@@ -30,8 +31,10 @@ async function until(see, what, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(100); }
 }
 const seen = (what, fn, arg, ms = 20000) => ui.page.waitForFunction(fn, arg, { timeout: ms }).catch(() => { throw new Error(`waited ${ms / 1000} s for ${what}`); });
-// A request of the same person to the API, as another device of theirs makes it.
+// A request of the same person to the API, as another device of theirs makes it. Its chats go up as a device of Release
+// 1 sends them (phone), and the server is read as such a device reads it (test/ui/sync-probe.js).
 const api = (method, route, body) => fetch(app.url + 'api' + route, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined }).then(r => r.json());
+const phone = () => probe.asDevice(app, 'phone');
 const toast = re => seen(`the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags]);
 // The question the page asks before it goes ahead: title, text and the button that goes ahead.
 async function question() {
@@ -40,9 +43,10 @@ async function question() {
 }
 // The page sends its changes now, as a page does that goes to the background.
 const push = () => ui.sl(() => { document.dispatchEvent(new Event('visibilitychange')); });
-// The page fetches the news from the server now, as it does when the network is back, and has taken it in.
+// The page fetches the news from the server now, as it does when the network is back, and has taken it in: its cursor
+// (since) is at least where a pull from 0 ends now (the account's revision; today's server: its clock).
 async function news() {
-  const now = Date.now();
+  const now = await probe.cursorOf(app);
   await ui.sl(() => { window.dispatchEvent(new Event('online')); });
   await seen('the news from the server', t => { const k = Object.keys(localStorage).find(k => /\.sync\.v1$/.test(k)); return !!k && (JSON.parse(localStorage.getItem(k)).since || 0) >= t; }, now);
 }
@@ -69,21 +73,24 @@ async function lockOn() {
   await ui.page.click('#lockRow button.btn-primary');
   await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave');
   await toast(/^Encryption is on$/); await push();
-  await until(async () => { const s = await api('GET', '/sync?since=0'); return s.settings && s.settings.data.lock && s.chats.every(c => c.data.enc); }, 'encryption on the server');
+  await until(async () => { const s = await probe.serverCopy(app); return s.settings && s.settings.data.lock && s.chats.every(c => c.data.enc); }, 'encryption on the server');
 }
 // The copy the server keeps of a chat.
-const kept = async id => (await api('GET', '/sync?since=0')).chats.map(c => c.data).find(c => c.id === id);
+const kept = id => probe.chatOnServer(app, id);
+// What a server before this version wrote, as it wrote it: today's request, without the label of Release 1, sent with
+// plain node http and never through the page's sync (which labels its requests from Release 1 on). It gives the answer.
+const asOlderServer = body => api('POST', '/batch', body);
 
 /* ================= shared links ================= */
 
 test('a chat that another device deleted: sharing it says so, and stopping its link counts as done', async () => {
-  await api('POST', '/batch', { put: [chat('chat-peonies', 'Peonies'), chat('chat-tulips', 'Tulips')] }); await news();
+  await phone().put(chat('chat-peonies', 'Peonies')); await phone().put(chat('chat-tulips', 'Tulips')); await news();
   // The page reads its list of links four seconds after it loads; a link made before that would be forgotten.
   await seen('the page to have read its list of shared links', () => performance.getEntriesByType('resource').some(e => /\/api\/shares$/.test(e.name)));
   await menu('Tulips', 'Share link'); await question(); await ui.page.click('#cfYes'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const [link] = (await api('GET', '/shares')).shares; assert.equal(link.chatId, 'chat-tulips');
   // Another device deletes both chats, and with them the link. This one has not heard of it yet.
-  await api('POST', '/batch', { del: ['chat-peonies', 'chat-tulips'] });
+  await phone().del('chat-peonies'); await phone().del('chat-tulips');
   assert.equal((await fetch(app.url + 'share/' + link.id)).status, 404);
   await menu('Tulips', 'Stop sharing');
   assert.deepEqual(await question(), { title: 'Stop sharing “Tulips”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
@@ -114,7 +121,7 @@ test('what scheduled tasks cost on the server is in Usage & costs and counts for
 
   await ui.page.keyboard.press('Escape');
   await ui.sl(() => { window.__sl.S.keys.anthropic = 'sk-own-key'; window.__sl.saveSettings(); }); await push();
-  await until(async () => { const s = await api('GET', '/sync?since=0'); return s.settings.data.keys && s.settings.data.keys.anthropic === 'sk-own-key'; }, 'the key of the user on the server');
+  await until(async () => { const s = await probe.settingsOnServer(app); return !!s && s.keys && s.keys.anthropic === 'sk-own-key'; }, 'the key of the user on the server');
   for (let k = 0; k < 3; k++) await run();      // on the key of the user now: $18 each
   await ui.reload();      // a page that starts asks the server what the tasks cost, and warns
   await toast(/^You passed your monthly budget of \$10\.00 \(now \$54\.00\)\.$/);
@@ -180,14 +187,14 @@ test('a chat that an older server wrote readable while encryption was on is sent
   const sealed = async () => { const c = await kept(digest.id); return !!c && !!c.enc && where('old task prompt secret').length === 0; };
 
   // The server before this version wrote the answer of a task like this, while encryption was on.
-  await api('POST', '/batch', { put: [digest] });
+  await asOlderServer({ put: [digest] });
   await news();
   await until(sealed, 'the chat to be sent again, sealed');
   assert.ok(await listed('Digest'));
 
   // The same once more, for a device that took the readable copy in with an older page: it has the chat, counts it
   // as sent, and asks the server only for what came after it.
-  const { now } = await api('POST', '/batch', { put: [digest] });
+  const { now } = await asOlderServer({ put: [digest] });
   assert.equal((await kept(digest.id)).enc, undefined);
   await sleep(800);      // the encrypted copy in this browser is written
   await ui.ctx.addInitScript(since => {

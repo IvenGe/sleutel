@@ -6,8 +6,8 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/thread-redraw.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 before(async () => { app = await stack(); ui = await open(app, { viewport: { width: 1280, height: 860 } }); page = ui.page; });
@@ -16,16 +16,10 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 async function until(what, fn, ms = 20000) {
   for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(120); }
 }
-// A request of the same person to the API, as another device of theirs makes it.
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const headers = body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {};
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
-// The copy of a chat the server keeps, or null.
-const onServer = async id => { const r = (await api('GET', '/sync?since=0')).chats.find(c => c.data && c.data.id === id); return r ? r.data : null; };
+// Another device of the same person: what it writes goes up as a device of Release 1 sends it (test/ui/sync-probe.js).
+const phone = () => probe.asDevice(app, 'phone');
+// The copy of a chat the server keeps, or null, read as such a device reads it.
+const onServer = id => probe.chatOnServer(app, id);
 // The box in which a question is edited: what it holds, whether it has the focus and where the cursor is, and its place
 // among the messages of the thread (-1: there is no box).
 const editBox = () => page.evaluate(() => {
@@ -58,16 +52,17 @@ test('an open edit box keeps what was typed and the cursor when the server sends
   const typed = { text: 'say: Roses are pink.', focused: true, cursor: [11, 14], at: 0 };
   assert.deepEqual(await editBox(), typed);
 
-  // The echo of this device's own save: the chat goes up, and the pull after that brings it back as a new copy.
+  // This device's own save: the chat goes up, and the pull after that. Today's server sent it back as a new copy (its
+  // echo), which drew the thread again; the server of Release 1 brings no echo of what this tab sent, so the pull stays as
+  // a guard that the box is kept, and the next step brings a new copy from another device.
   const sent = await ui.sl(() => { const c = window.__sl.current(); c.updatedAt = Date.now(); window.__sl.saveChats(); return c.updatedAt; });
   await until('the chat on the server', async () => { const c = await onServer(id); return !!c && c.updatedAt === sent; });
-  await mark(); await pullNews();
-  assert.equal(await marked(), false, 'the thread was drawn again');
+  await page.evaluate(() => window.__sl.sync.pull());
   assert.deepEqual(await editBox(), typed, 'the box, what was typed and the cursor are kept');
 
   // A newer copy from another device, with a new name: the title shows it, and the box stays.
   const theirs = await onServer(id);
-  await api('POST', '/batch', { put: [{ ...theirs, title: 'Roses and violets', updatedAt: Date.now() + 1000 }] });
+  await phone().put({ ...theirs, title: 'Roses and violets', updatedAt: Date.now() + 1000 });
   await mark(); await pullNews();
   assert.equal(await page.textContent('#topTitle'), 'Roses and violets');
   assert.equal(await marked(), false);
@@ -108,7 +103,9 @@ test('Esc and Cancel close the box, and another chat does not show it', async ()
 test('Esc and Cancel give the focus back to Edit message, and Send to the message box', async () => {
   await page.click('#newChat');
   await ui.say('say: Daisies are white.'); await ui.reply(/Daisies are white/);
-  await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  // the chat goes up and a pull follows: today's server sent its echo back; the server of Release 1 brings none, and the
+  // push and pull stay as a guard
+  await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
   const focused = () => page.evaluate(() => {
     const a = document.activeElement;
     if (!a || a === document.body) return 'BODY';

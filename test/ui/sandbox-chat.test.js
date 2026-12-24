@@ -10,6 +10,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), net = require('net'), crypto = require('crypto');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
 const slow = skip || (process.env.SLEUTEL_SLOW ? false : 'takes half a minute; set SLEUTEL_SLOW=1 to run it');
@@ -928,18 +929,10 @@ const ENVS = [
   { id: 'etest3', name: 'Broken setup', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: 'echo about-to-fail\nfalse\necho not-reached', start: '' },
 ];
 const addEnvs = list => ui.sl(l => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push(...l); sl.saveSettings(); }, list);
-// The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
-// them back from the server as objects of their own. A setting is changed and changed back for it, and that is tried
-// again while sync is still busy with a pull of its own (Settings asks for one when it opens). Says whether they came.
-const syncRound = () => ui.sl(async () => {
-  const sl = window.__sl, was = sl.S.sandbox, end = Date.now() + 20000;
-  while (sl.S.sandbox === was && Date.now() < end) {
-    for (const v of [!sl.S.autoTitle, sl.S.autoTitle]) { sl.S.autoTitle = v; sl.saveSettings(); await sl.sync.push(); }
-    await sl.sync.pull();
-    if (sl.S.sandbox === was) await new Promise(r => setTimeout(r, 100));
-  }
-  return sl.S.sandbox !== was;
-});
+// A sync that brings the settings from the server as objects of their own: the page sends what it has, another device
+// changes a harmless field of the environment id (the server of Release 1 brings no echo of what this page sent itself),
+// and the page pulls, again while sync is still busy. Says whether the environment is a new object then (sync-probe.js).
+const syncRound = id => probe.anew(app, ui, { list: 'sandbox.envs', id });
 
 test('an environment picked in the menu shows in the pill and decides what the sandbox is', { skip }, async () => {
   await addEnvs(ENVS);
@@ -1070,7 +1063,7 @@ test('an environment edited while the question of its command waits gets the com
   await question().waitFor();
   const line = () => question().locator('.sbx-context').innerText(), n = runs().length;
   assert.equal(await line(), 'Runs in “Orchard”: open internet · a sandbox for this chat.');
-  assert.equal(await syncRound(), true, 'the settings came back from the server');
+  assert.equal(await syncRound('etest6'), true, 'the settings came back from the server');
   // No network for Orchard, in the Settings that When to ask… opens.
   await button('When to ask…', question()).click();
   await rowMenu('Orchard', 'Edit');

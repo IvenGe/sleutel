@@ -12,7 +12,10 @@
 //   await probe.settingsOnServer(app);              // the settings' data, or null
 //   const phone = probe.asDevice(app, 'phone');     // another device: put(chat), del(id), settings(data), projects(data)
 //   await phone.put(chat);                          // on the base it reads first; gives {rev}
+//   await phone.editSettings(d => { d.theme = 'light'; });   // the server's copy, changed: editChat(id, fn) for a chat
 //   await probe.pageCopy(ui.page);                  // the same read as serverCopy, made by the page with its own session
+//   await probe.cursorOf(app);                      // where a pull from 0 ends now (today's server: its clock)
+//   await probe.anew(app, ui, { list: 'skills' });  // another device changes the first skill, the page pulls: is it a new object?
 //
 // Against today's server (a run with SYNC_REPO at the commit before the sync server part), which knows no label, the
 // same calls make today's requests and give the same shape: its pull answers in one go, a delete is listed without
@@ -225,7 +228,102 @@ function asDevice(app, name) {
       if (await kindNow() === 'p0') return { rev: (await send('PUT', 'projects', { data })).rev };
       return save('projects', data);
     },
+    // The settings as the server keeps them now, changed by change(data) (a copy, to change in place; it may be async),
+    // go up on the revision they were read at, as a person's change on this device does. Met by a conflict (a write in
+    // between), they are read again and change makes its change on those. change gives false to send nothing. Gives
+    // {rev}, or null when nothing was sent: no settings on the server, or change gave false. A lock that changes goes
+    // with its word, as settings() works it out.
+    async editSettings(change) {
+      if (await kindNow() === 'p0') {
+        const s = fromToday(await getOk(ask, 'sync?since=0')).settings;
+        if (!s || !isObject(s.data)) return null;
+        const data = structuredClone(s.data);
+        if ((await change(data)) === false) return null;
+        return { rev: (await send('PUT', 'settings', { data })).rev };
+      }
+      for (let tries = 1; ; tries++) {
+        const r = await named(ask, ['settings']);
+        if (!r.settings || !isObject(r.settings.data)) return null;
+        const data = structuredClone(r.settings.data);
+        if ((await change(data)) === false) return null;
+        const next = lockOfSettings(data), word = r.lock === next ? undefined : !r.lock ? 'on' : !next ? 'off' : 'change';
+        const a = await ask('PUT', 'settings', { pv: 1, tab, base: r.settings.rev, data, ...(word ? { lock: word } : {}) });
+        if (a.status === 409 && isObject(a.json) && a.json.error === 'conflict' && tries < 5) continue;
+        if (a.status !== 200 || !isObject(a.json)) throw fail(`PUT /api/settings as ${tab}`, a);
+        return { rev: a.json.rev };
+      }
+    },
+    // The same for the chat id: its live copy on the server, changed by change(chat), goes up on its revision. null when
+    // the server has no live copy (never had it, or it was deleted: an edit does not bring a chat back).
+    async editChat(id, change) {
+      if (!ID.test(id)) throw new TypeError(`${JSON.stringify(id)} is no id the server takes: 4 to 64 letters, digits, _ or -`);
+      if (await kindNow() === 'p0') {
+        const r = fromToday(await getOk(ask, 'sync?since=0')).chats.find(c => c.id === id);
+        if (!r) return null;
+        const data = structuredClone(r.data);
+        if ((await change(data)) === false) return null;
+        const j = await send('POST', 'batch', { put: [data] });
+        return { rev: j.revs ? j.revs[id] : undefined };
+      }
+      for (let tries = 1; ; tries++) {
+        const rec = (await named(ask, [id])).chats.get(id);
+        if (!rec || !isObject(rec.data)) return null;
+        const data = structuredClone(rec.data);
+        if ((await change(data)) === false) return null;
+        const answer = await send('POST', 'batch', { pv: 1, tab, put: [data], base: { [id]: rec.rev } });
+        const refused = (answer.refused || []).find(x => x && x.id === id), conflict = (answer.conflicts || []).find(x => x && x.id === id);
+        if (refused) throw Object.assign(new Error(`the server refused the edit of ${id} from ${tab}: ${refused.why}`), { why: refused.why, json: answer });
+        if (conflict && tries < 5) continue;
+        if (!isObject(answer.revs) || !Object.prototype.hasOwnProperty.call(answer.revs, id)) throw Object.assign(new Error(`the edit of ${id} from ${tab} was not taken: ${JSON.stringify(answer)}`), { json: answer });
+        return { rev: answer.revs[id] };
+      }
+    },
   };
 }
 
-module.exports = { repoUnderTest, serverCopy, chatOnServer, settingsOnServer, asDevice, pageCopy };
+// Where a pull from 0 ends now: the account's revision on the server of Release 1 (a pull that started after a write
+// ends at least there), the reading of the clock on today's server. A test that waits until a page has taken in the
+// news waits until the page's cursor (since) is at least this.
+const cursorOf = async app => (await pull(nodeTransport(app), { since: Number.MAX_SAFE_INTEGER })).now;
+
+// Whether a page holds a new object for an item once another device of the same person changed it and the page pulled.
+// A test that guards code that holds an object across a sync (it has to find the object anew once the server's copy
+// takes its place) needs that copy to come. The server of Release 1 brings no echo of what a page sent itself, so here
+// another device changes one harmless field of the item, and the page pulls. u: a page of open() (anything with
+// sl(fn, arg) that runs fn in the page). what:
+//   {list, id}: an item of a list of the settings ('skills', 'connectors', 'prompts', 'council.agents', 'sandbox.envs'),
+//     by its id (default: the first item of the list). Its field mark, which no code reads, is changed;
+//   {chat, title}: the chat of that id. Its title becomes title, with the time of the change.
+// The page sends what it has first: the other device starts from the server's copy, which then holds this page's item.
+// It is asked again (a push or a pull asked for while sync is busy waits for later) until the page holds a new object
+// or ms have gone by. opts: device (the name of the other device), ms.
+const HOLD = w => {
+  const sl = window.__sl, list = w.chat ? sl.app.chats : String(w.list).split('.').reduce((o, k) => (o == null ? o : o[k]), sl.S);
+  const it = !Array.isArray(list) ? undefined : w.chat ? list.find(c => c && c.id === w.chat) : w.id == null ? list[0] : list.find(x => x && x.id === w.id);
+  window.__probeHeld = it;
+  return it && it.id != null ? it.id : null;
+};
+const ANEW = async w => {
+  await window.__sl.sync.pull();
+  const sl = window.__sl, list = w.chat ? sl.app.chats : String(w.list).split('.').reduce((o, k) => (o == null ? o : o[k]), sl.S);
+  const it = Array.isArray(list) ? list.find(x => x && x.id === w.id) : undefined;
+  return !!it && it !== window.__probeHeld;
+};
+const itemIn = (data, list, id) => { const l = String(list).split('.').reduce((o, k) => (o == null ? o : o[k]), data); return Array.isArray(l) ? l.find(x => isObject(x) && x.id === id) : undefined; };
+async function anew(app, u, what, { device = 'phone', ms = 20000 } = {}) {
+  const w = isObject(what) && typeof what.chat === 'string' ? { chat: what.chat } : { list: isObject(what) ? what.list : undefined, id: isObject(what) && what.id != null ? what.id : null };
+  if (!w.chat && typeof w.list !== 'string') throw new TypeError('anew takes {list, id} or {chat, title}');
+  const id = await u.sl(HOLD, w);
+  if (id == null) throw new Error(w.chat ? `the page holds no chat ${w.chat}` : `the page holds no item ${w.id == null ? '(the first)' : w.id} of ${w.list}`);
+  const dev = asDevice(app, device), title = isObject(what) && typeof what.title === 'string' ? what.title : 'Changed on another device';
+  for (let round = 1, end = Date.now() + ms; ; round++) {
+    await u.sl(() => window.__sl.sync.push());
+    if (w.chat) await dev.editChat(id, c => { if (c.enc) return false; c.title = title; c.updatedAt = Math.max(Date.now(), (Number(c.updatedAt) || 0) + 1); });
+    else await dev.editSettings(d => { const it = itemIn(d, w.list, id); if (!it) return false; it.mark = `${device} ${Date.now()} ${round}`; });
+    if (await u.sl(ANEW, { ...w, id })) return true;
+    if (Date.now() > end) return false;
+    await new Promise(r => setTimeout(r, 150));
+  }
+}
+
+module.exports = { repoUnderTest, serverCopy, chatOnServer, settingsOnServer, asDevice, pageCopy, cursorOf, anew };

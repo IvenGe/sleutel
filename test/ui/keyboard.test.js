@@ -6,6 +6,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 // The pretend model names a chat after the word that follows "Answer for" in its first message.
@@ -42,11 +43,12 @@ const listed = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('
   return [...e.querySelector('.chat-link').childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('');
 }).filter(Boolean));
 const opacity = loc => loc.evaluate(b => getComputedStyle(b).opacity);
-// Waits until the server has a chat of this name: a page sends its changes a moment after they are made.
+// Waits until the server has a chat of this name: a page sends its changes a moment after they are made. The server is
+// read as a device of Release 1 reads it (test/ui/sync-probe.js).
 async function onServer(name) {
   await ui.sl(() => { document.dispatchEvent(new Event('visibilitychange')); });
   for (let i = 0; i < 200; i++) {
-    const j = await (await fetch(app.url + 'api/sync?since=0')).json();
+    const j = await probe.serverCopy(app);
     if (j.chats.some(c => c.data && c.data.title === name)) return;
     await new Promise(r => setTimeout(r, 50));
   }

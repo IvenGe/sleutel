@@ -6,6 +6,7 @@
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
 let app, ui, page;
@@ -330,18 +331,11 @@ test('More: limits, start script and variables is folded away until one of them 
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxOpts-artex');
 });
 
-// The page's own sync after a change, as it runs every half minute: the settings go up, and the pull after them brings
-// them back from the server as objects of their own. A setting is changed and changed back for it, and that is tried
-// again while sync is still busy with a pull of its own (Settings asks for one when it opens). Says whether they came.
-const syncRound = () => page.evaluate(async () => {
-  const sl = window.__sl, was = sl.S.sandbox, end = Date.now() + 20000;
-  while (sl.S.sandbox === was && Date.now() < end) {
-    for (const v of [!sl.S.autoTitle, sl.S.autoTitle]) { sl.S.autoTitle = v; sl.saveSettings(); await sl.sync.push(); }
-    await sl.sync.pull();
-    if (sl.S.sandbox === was) await new Promise(r => setTimeout(r, 100));
-  }
-  return sl.S.sandbox !== was;
-});
+// A sync that brings the settings from the server as objects of their own: the page sends what it has, another device
+// changes a harmless field of the environment (the server of Release 1 brings no echo of what this page sent itself),
+// and the page pulls; it is tried again while sync is still busy with a pull of its own (Settings asks for one when it
+// opens). Says whether the environment is a new object then (test/ui/sync-probe.js anew).
+const syncRound = (id = 'artex') => probe.anew(app, ui, { list: 'sandbox.envs', id });
 // The list is not drawn again while the focus is in it (as after When to ask… of a question, which opens Settings at the
 // choice of when to ask), and an editor stays open over it: both find the environment by its id when they act.
 test('after the settings came back from the server, Save, Copy as JSON and Delete reach the environment', { skip }, async () => {
@@ -456,7 +450,7 @@ test('a terminal left open sends its next command with the environment as anothe
     assert.equal(sent.pop().env.net, 'open');
     // Another device takes the network of Garden away while the terminal stays open here: the sync brings the settings
     // back as objects of their own, with that change.
-    assert.equal(await syncRound(), true, 'the settings came back from the server');
+    assert.equal(await syncRound('egarden'), true, 'the settings came back from the server');
     await page.evaluate(() => { const sl = window.__sl; sl.S.sandbox.envs.find(e => e.id === 'egarden').net = 'none'; sl.saveSettings(); });
     assert.equal(await isOpen('panel'), true);
     assert.equal(await typeIn('echo second'), 'ok\n');

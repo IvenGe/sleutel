@@ -9,6 +9,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, other, phone, count = 0;
 // What the pretend model calls a chat. Without an entry here it takes the word after "Answer for" in the first
@@ -65,10 +66,11 @@ async function until(see, what, ms = 15000) {
 // The same for something on the page.
 const seen = (u, what, fn, arg, ms = 15000) => u.page.waitForFunction(fn, arg, { timeout: ms }).catch(() => { throw new Error(`waited ${ms / 1000} s for ${what}`); });
 
-// What the server has of this account: the chats, the ids of deleted chats, the projects and the settings.
+// What the server has of this account: the chats, the ids of deleted chats, the projects and the settings, read as a
+// device of Release 1 reads them (test/ui/sync-probe.js).
 async function server() {
-  const j = await (await fetch(app.url + 'api/sync?since=0')).json();
-  return { chats: j.chats.map(c => c.data), deleted: j.deleted, projects: j.projects ? j.projects.data : [], settings: j.settings ? j.settings.data : {} };
+  const j = await probe.serverCopy(app);
+  return { chats: j.chats.map(c => c.data), deleted: j.deleted.map(([id]) => id), projects: j.projects ? j.projects.data : [], settings: j.settings ? j.settings.data : {} };
 }
 // Sends the changes of the page to the server now, as a page does that goes to the background (otherwise it waits
 // a second and a half), and waits until the server has what check looks for. Gives what the server has.
@@ -77,9 +79,10 @@ async function sent(check, what, u = ui) {
   return until(async () => { const s = await server(); return check(s) && s; }, `the server to have ${what}`);
 }
 // Fetches the news from the server now, as a page does when the network is back, and waits until the page has
-// taken it in: the browser keeps the moment of the last fetch.
+// taken it in: the browser keeps where its last fetch ended (since), which is then at least where a pull from 0 ends
+// now (the account's revision; today's server: its clock).
 async function news(u = ui) {
-  const now = Date.now();
+  const now = await probe.cursorOf(app);
   await u.sl(() => { window.dispatchEvent(new Event('online')); });
   await seen(u, 'the news from the server', t => { const k = Object.keys(localStorage).find(k => /\.sync\.v1$/.test(k)); return !!k && (JSON.parse(localStorage.getItem(k)).since || 0) >= t; }, now);
 }
@@ -1212,7 +1215,7 @@ test('labels saved for a chat that another device deleted meanwhile do not bring
   await chat('Zinnia');
   const id = (await sent(s => s.chats.some(c => c.title === 'Zinnia'), 'the chat')).chats.find(c => c.title === 'Zinnia').id;
   await menu('Zinnia', 'Labels');
-  await api('POST', '/batch', { del: [id] }); await news();
+  await probe.asDevice(app, 'phone').del(id); await news();      // another device deletes it, as a device of Release 1 sends a delete
   await ui.page.fill('#ed-labels', 'garden'); await ui.page.click('#edSave');
   await toast(/^This chat was deleted meanwhile$/);
   assert.equal(await row('Zinnia').count(), 0);

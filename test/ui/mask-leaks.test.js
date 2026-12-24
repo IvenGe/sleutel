@@ -6,8 +6,8 @@
 // cannot go, the screen says so: reading aloud, and the tasks the server does.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, start;
 before(async () => {
@@ -435,9 +435,7 @@ test('a branch of a chat keeps the names the local model found there', async () 
 /* ---- encryption ---- */
 
 // What the server holds of the settings, asked the way another device would ask: the readable part, and the vault.
-const serverSettings = () => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } }); }).on('error', reject);
-});
+const serverSettings = () => probe.settingsOnServer(app);
 
 test('with encryption on, the names found in what Sleutel remembers do not reach the server readable', async () => {
   await fresh({ memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } });

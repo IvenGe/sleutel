@@ -6,8 +6,8 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sweep.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 // The tab says it is in the background: the page then asks the server for news only when a test says so.
@@ -46,15 +46,9 @@ async function heard(selector, p = page) {
   } finally { await cdp.detach().catch(() => {}); }
 }
 
-/* ---- the server, as another device of the same person reaches it ---- */
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const headers = body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {};
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
-const onServer = async id => { const r = (await api('GET', '/sync?since=0')).chats.find(c => c.data && c.data.id === id); return r ? r.data : null; };
+/* ---- the server, as another device of the same person reaches it: as a device of Release 1 (test/ui/sync-probe.js) ---- */
+const phone = () => probe.asDevice(app, 'phone');
+const onServer = id => probe.chatOnServer(app, id);
 // A mark on the first reply on screen; it is gone once the thread was drawn again.
 const mark = () => page.evaluate(() => { document.querySelector('#thread .msg-assistant').dataset.mark = 'before'; });
 const marked = () => page.evaluate(() => !!document.querySelector('#thread .msg-assistant[data-mark]'));
@@ -232,7 +226,7 @@ test('two open edit boxes both stay when the server sends the chat back', async 
   // a newer copy from another device, with a new name
   await until('the chat on the server', async () => { const c = await onServer(elms); return !!c && c.messages.length === 4; });
   const theirs = await onServer(elms);
-  await api('POST', '/batch', { put: [{ ...theirs, title: 'Elms and firs', updatedAt: Date.now() + 1000 }] });
+  await phone().put({ ...theirs, title: 'Elms and firs', updatedAt: Date.now() + 1000 });
   await mark(); await pullNews();
   assert.equal(await page.textContent('#topTitle'), 'Elms and firs');
   assert.equal(await marked(), false, 'the thread was drawn again');
@@ -278,7 +272,7 @@ test('an edit box goes when an earlier question shows another version', async ()
   await editSecond();
   await until('the chat on the server', async () => { const c = await onServer(oaks); return !!c && c.messages[0].vi === 1; });
   const theirs = await page.evaluate(async c => { const { stepVersion } = await import('/app/chat/versions.js'); stepVersion(c, 0, -1); return c; }, await onServer(oaks));
-  await api('POST', '/batch', { put: [{ ...theirs, updatedAt: Date.now() + 1000 }] });
+  await phone().put({ ...theirs, updatedAt: Date.now() + 1000 });
   await mark(); await pullNews();
   assert.equal(await marked(), false);
   assert.equal(await editBox(), null, 'the box went with its question');

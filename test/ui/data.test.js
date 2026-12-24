@@ -8,7 +8,8 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 const PASS = 'correct horse battery';
@@ -33,23 +34,31 @@ const chat = (id, title, extra = {}) => ({ id, title, pinned: false, createdAt: 
 // a pull that comes before the deletes went up brings back a chat that went up after the last pull (core/sync.js). So
 // does a pull that asks for what changed since a time before they went up (one that was under way, or the pull every
 // 30 seconds): a chat that a test then takes out here only (goes()) comes back from the server as news. So the test
-// goes on once a pull that came after them has ended, which is when the time this device has seen up to (since) is past
-// them.
-const chats = (list, open = null) => ui.sl(async ([list, open]) => {
-  const sl = window.__sl, want = list.filter(c => !c.private).map(c => c.id).sort().join(), all = list.map(c => c.id).sort().join();
-  const acct = sl.sync.account(), since = () => { try { return JSON.parse(localStorage.getItem(acct ? `sleutel.u.${acct}.sync.v1` : 'sleutel.sync.v1') || '{}').since || 0; } catch { return 0; } };
+// goes on once a pull that came after them has ended, which is when the cursor this device has seen up to (since) is
+// past them. The server is read as a device of Release 1 reads it (test/ui/sync-probe.js); its now is where a pull from
+// 0 ends: the account's revision (today's server: its clock).
+async function chats(list, open = null) {
+  const want = list.filter(c => !c.private).map(c => c.id).sort().join(), all = list.map(c => c.id).sort().join();
   for (let i = 0; i < 60; i++) {
-    sl.app.chats.splice(0, sl.app.chats.length, ...structuredClone(list)); sl.app.currentId = open; sl.saveChats(); sl.renderAll();
-    await sl.sync.push();
-    const r = await sl.sync.api('GET', '/sync?since=0');
-    if (r.chats.map(x => x.data.id).sort().join() === want && sl.app.chats.length === list.length) {
-      for (let j = 0; j < 100 && since() < r.now; j++) { await sl.sync.pull(); await new Promise(ok => setTimeout(ok, 100)); }
-      if (since() >= r.now && sl.app.chats.map(c => c.id).sort().join() === all) return;
+    await ui.sl(async ([list, open]) => {
+      const sl = window.__sl;
+      sl.app.chats.splice(0, sl.app.chats.length, ...structuredClone(list)); sl.app.currentId = open; sl.saveChats(); sl.renderAll();
+      await sl.sync.push();
+    }, [list, open]);
+    const r = await probe.serverCopy(app);
+    if (r.chats.map(x => x.id).sort().join() === want && await ui.sl(n => window.__sl.app.chats.length === n, list.length)) {
+      const taken = await ui.sl(async ([now, all]) => {
+        const sl = window.__sl, acct = sl.sync.account();
+        const since = () => { try { return JSON.parse(localStorage.getItem(acct ? `sleutel.u.${acct}.sync.v1` : 'sleutel.sync.v1') || '{}').since || 0; } catch { return 0; } };
+        for (let j = 0; j < 100 && since() < now; j++) { await sl.sync.pull(); await new Promise(ok => setTimeout(ok, 100)); }
+        return since() >= now && sl.app.chats.map(c => c.id).sort().join() === all;
+      }, [r.now, all]);
+      if (taken) return;
     }
-    await new Promise(ok => setTimeout(ok, 250));
+    await sleep(250);
   }
   throw new Error('the server did not take the chats');
-}, [list, open]);
+}
 const kept = () => ui.sl(() => window.__sl.app.chats.map(c => ({ title: c.title, archived: !!c.archived, pinned: !!c.pinned })));
 // Settings on a page, once its boxes are filled.
 const settings = tab => ui.sl(tab => window.__sl.openSettingsTab(tab), tab);
@@ -231,17 +240,17 @@ test('Archived chats follows the chats while its page is open: Delete all, Impor
   const other = await open(app, { context: { locale: 'en-GB' } });
   try {
     await pullUntil(other, () => window.__sl.app.chats.length === 2, 'the imported chats on the other device');
-    await other.sl(async () => {
+    await other.sl(() => {
       const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'c-fol-e'); c.archived = true; c.archivedAt = c.updatedAt = Date.now();
       sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-fol-d'), 1); sl.saveChats(); sl.renderAll();
-      for (let i = 0; i < 40; i++) {
-        await sl.sync.push();
-        const r = await sl.sync.api('GET', '/sync?since=0'), there = r.chats.map(x => x.data.id);
-        if (!there.includes('c-fol-d') && r.chats.some(x => x.data.id === 'c-fol-e' && x.data.archived)) return;
-        await new Promise(ok => setTimeout(ok, 250));
-      }
-      throw new Error('the server did not take the news');
     });
+    for (let i = 0; ; i++) {
+      await other.sl(() => window.__sl.sync.push());
+      const r = await probe.serverCopy(app), there = r.chats.map(x => x.id);
+      if (!there.includes('c-fol-d') && r.chats.some(x => x.id === 'c-fol-e' && x.data.archived)) break;
+      if (i >= 39) throw new Error('the server did not take the news');
+      await sleep(250);
+    }
   } finally { await other.close(); }
   await pullUntil(ui, () => window.__sl.app.chats.length === 1 && !!window.__sl.app.chats[0].archived, 'the news of the other device');
   await seen('the list as the other device left it', () => [...document.querySelectorAll('#setArchived .pn-row b')].map(b => b.textContent).join() === 'Imported plain');
@@ -514,15 +523,13 @@ test('A shared chat that another device deleted leaves the list of links once it
     await settings('data');
     assert.equal(await heading('ss-setShares'), 'Shared links (1)');
     await page.focus('#wipeBtn');
-    await other.sl(async () => {
-      const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1); sl.saveChats(); sl.renderAll();
-      for (let i = 0; i < 40; i++) {
-        await sl.sync.push();
-        if (!(await sl.sync.api('GET', '/sync?since=0')).chats.some(x => x.data.id === 'c-far-del')) return;
-        await new Promise(ok => setTimeout(ok, 250));
-      }
-      throw new Error('the server did not take the delete');
-    });
+    await other.sl(() => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1); sl.saveChats(); sl.renderAll(); });
+    for (let i = 0; ; i++) {
+      await other.sl(() => window.__sl.sync.push());
+      if (!(await probe.serverCopy(app)).chats.some(x => x.id === 'c-far-del')) break;
+      if (i >= 39) throw new Error('the server did not take the delete');
+      await sleep(250);
+    }
   } finally { await other.close(); }
   await gone(link);
   await pullUntil(ui, () => !window.__sl.app.chats.some(c => c.id === 'c-far-del'), 'the news of the delete');
