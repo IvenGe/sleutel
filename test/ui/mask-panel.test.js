@@ -276,6 +276,38 @@ test('a kept account number with another account number right after it goes as i
   assert.deepEqual(await rows(), [['BE68 5390 0754 7034', '⟦IBAN-1⟧', 'Sent as it is', 'Hide again'], ['BE71 0961 2345 6769', '⟦IBAN-2⟧', '', 'Do not hide this']]);
   await close();
 });
+// A longer number that holds the kept one, with another number after it: the pattern of numbers stops after seven
+// groups, before the run ends. Before, the kept number was let go for that cut-off hit, and the last group of the other
+// number went to the cloud model ('say: Call ⟦PHONE-2⟧ 678 today.'). Now the text is masked as around the kept number's
+// placeholder: nothing goes out that goes out without keep.
+test('a kept phone number in a longer run of numbers lets no part of the run through', async () => {
+  const next = await keptInLonger(null, 'say: Call 0475 12 34 56 today.', '⟦PHONE-1⟧', 'say: Call 0475 12 34 567 02 123 45 678 today.');
+  assert.equal(next, 'say: Call 0475 12 34 56⟦NUMBER-1⟧ today.');
+  assert.deepEqual((await chat()).maskMap, { '⟦PHONE-1⟧': '0475 12 34 56', '⟦NUMBER-1⟧': '7 02 123 45 678' });
+  assert.doesNotMatch(raw(sent('chat').pop()), /678|02 123/, 'part of the run went out');
+  await openHidden();
+  assert.deepEqual(await rows(), [['0475 12 34 56', '⟦PHONE-1⟧', 'Sent as it is', 'Hide again'], ['7 02 123 45 678', '⟦NUMBER-1⟧', '', 'Do not hide this']]);
+  await close();
+});
+// A kept address with another address glued to it by a dash: the pattern of addresses reads the kept one and the front
+// of the other as one address that ends at the other's @. Before, the kept address was hidden in that hit and the
+// domain of the other went to the cloud model ('say: Mail ⟦EMAIL-2⟧@numonix.be now.').
+test('a kept address with another address glued to it goes as it is, and the other is hidden whole', async () => {
+  const next = await keptInLonger(null, 'say: Mail jan@x.be today.', '⟦EMAIL-1⟧', 'say: Mail jan@x.be-info@numonix.be now.');
+  assert.equal(next, 'say: Mail jan@x.be⟦EMAIL-2⟧ now.');
+  assert.deepEqual((await chat()).maskMap, { '⟦EMAIL-1⟧': 'jan@x.be', '⟦EMAIL-2⟧': '-info@numonix.be' });
+  assert.doesNotMatch(raw(sent('chat').pop()), /numonix/, 'the domain of the other address went out');
+  await openHidden();
+  assert.deepEqual(await rows(), [['jan@x.be', '⟦EMAIL-1⟧', 'Sent as it is', 'Hide again'], ['-info@numonix.be', '⟦EMAIL-2⟧', '', 'Do not hide this']]);
+  await close();
+});
+// A kept account number written in small letters: the values the chat knows were found in their case only, and the
+// pattern of account numbers takes capitals only, so it was hidden in part ('say: Pay be68 ⟦NUMBER-1⟧ ⟦IBAN-2⟧ today.').
+test('a kept account number written in small letters goes as it is', async () => {
+  const next = await keptInLonger(null, 'say: Pay BE68 5390 0754 7034 today.', '⟦IBAN-1⟧', 'say: Pay be68 5390 0754 7034 BE71 0961 2345 6769 today.');
+  assert.equal(next, 'say: Pay be68 5390 0754 7034 ⟦IBAN-2⟧ today.');
+  assert.deepEqual((await chat()).maskMap, { '⟦IBAN-1⟧': 'BE68 5390 0754 7034', '⟦IBAN-2⟧': 'BE71 0961 2345 6769' });
+});
 
 test('Also hide… adds a word that is hidden from the next message on', async () => {
   await fresh();

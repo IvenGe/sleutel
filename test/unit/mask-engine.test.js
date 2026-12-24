@@ -238,6 +238,92 @@ test('a kept number next to another number goes as it is, and the other number i
     ['Write to ⟦EMAIL-2⟧ and info@numonix.be.', { '⟦EMAIL-1⟧': 'info@numonix.be', '⟦EMAIL-2⟧': 'sales-info@numonix.be' }]);
 });
 
+// What maskWith gives with a value kept, and what it gives without keep with the kept value put back in place of its
+// placeholder: [with keep, its map, without keep put back, that map].
+const keptAndNot = async (map, text, kept) => {
+  const { masker, maskWith } = await load();
+  const mk = { ...map }, m0 = { ...map }, ph = Object.keys(map).find(p => map[p].toLowerCase() === kept.toLowerCase());
+  const out = maskWith(masker(), mk, [], text, new Set([kept.toLowerCase()])), none = maskWith(masker(), m0, [], text);
+  return [out, mk, none.split(ph).join(map[ph]), m0];
+};
+
+// A kept number that a longer number holds inside a group (a digit glued to it), with more of the run one gap after it:
+// the patterns of numbers stop after a few groups (a long number after seven, an account number after nine), so their
+// hit ends before the run does. Before, the kept value was let go for that hit, valuesIn hid the hit, and the rest of
+// the run, too short to be a number on its own, went to the cloud model ('Call ⟦PHONE-2⟧ 678 now.'), although without
+// keep it is hidden. A hit that its pattern cuts off lets nothing go: the text is masked as it is around the kept
+// value's placeholder, so nothing goes out that goes out without keep.
+test('a kept number in a run of numbers longer than its pattern reaches lets no part of the run through', async () => {
+  const P = { '⟦PHONE-1⟧': '0475 12 34 56' }, I = { '⟦IBAN-1⟧': 'BE68 5390 0754 7034' };
+  // [what, map, kept value, text, output, new rows, what must not go out]
+  const cut = [
+    ['a longer number that holds the kept phone, then a phone', P, '0475 12 34 56', 'Call 0475 12 34 567 02 123 45 678 now.',
+      'Call 0475 12 34 56⟦NUMBER-1⟧ now.', { '⟦NUMBER-1⟧': '7 02 123 45 678' }, /678|02 123/],
+    ['two longer numbers that hold the kept phone', P, '0475 12 34 56', 'Call 0475 12 34 567 0475 12 34 5678 now.',
+      'Call 0475 12 34 567 0475 12 34 5678 now.', {}, null],
+    ['an account number that holds the kept one, then more groups', I, 'BE68 5390 0754 7034', 'Pay BE68 5390 0754 70341234 5678 9012 3456 7890 123 456 now.',
+      'Pay BE68 5390 0754 7034⟦NUMBER-1⟧ now.', { '⟦NUMBER-1⟧': '1234 5678 9012 3456 7890 123 456' }, /123 456|7890/],
+  ];
+  for (const [what, map, kept, text, want, rows, never] of cut) {
+    const [out, mk, none, m0] = await keptAndNot(map, text, kept);
+    assert.equal(out, want, `${what}: masked as around the kept value's placeholder`);
+    assert.deepEqual(mk, { ...map, ...rows }, `${what}: the rows`);
+    assert.equal(out, none, `${what}: the same as without keep, with the kept value in place of its placeholder`);
+    assert.deepEqual(mk, m0, `${what}: the same rows as without keep`);
+    if (never) assert.doesNotMatch(out, never, `${what}: part of the run went out`);
+  }
+  // a longer number that the pattern takes whole is still hidden whole
+  for (const text of ['Call 0475 12 34 567 now.', 'Call 0475 12 34 567 02 12 now.']) {
+    const [out, mk] = await keptAndNot(P, text, '0475 12 34 56');
+    assert.equal(out, 'Call ⟦PHONE-2⟧ now.', text);
+    assert.deepEqual(mk, { ...P, '⟦PHONE-2⟧': text.slice(5, -5) }, text);
+  }
+});
+
+// A kept address with another address glued to it by a dash, a dot or an underscore: the pattern of addresses reads the
+// kept address and the front of the other as one address (jan@x.be-info) that ends at the @ of the other. Before, that
+// hit counted as an address that holds the kept one: the kept address was hidden in it, the panel got that hit as a
+// row, and the domain of the other address went to the cloud model ('Mail ⟦EMAIL-2⟧@numonix.be now.'). A hit that the
+// @ of another address follows is the front of that address: the kept address goes as it is, the other is hidden whole.
+test('a kept address with another address glued to it goes as it is, and the other address is hidden whole', async () => {
+  const E = { '⟦EMAIL-1⟧': 'jan@x.be' };
+  for (const glue of ['-', '.', '_']) {
+    const [out, mk, none, m0] = await keptAndNot(E, `Mail jan@x.be${glue}info@numonix.be now.`, 'jan@x.be');
+    assert.equal(out, 'Mail jan@x.be⟦EMAIL-2⟧ now.', `glued by ${glue}`);
+    assert.deepEqual(mk, { ...E, '⟦EMAIL-2⟧': `${glue}info@numonix.be` }, `glued by ${glue}: the rows`);
+    assert.deepEqual([out, mk], [none, m0], `glued by ${glue}: the same as without keep, with the kept value in place of its placeholder`);
+  }
+  // an address that holds the kept one is still hidden whole, from the left and from the right
+  assert.deepEqual((await keptAndNot(E, 'Mail sales-jan@x.be now.', 'jan@x.be')).slice(0, 2), ['Mail ⟦EMAIL-2⟧ now.', { ...E, '⟦EMAIL-2⟧': 'sales-jan@x.be' }]);
+  const I = { '⟦EMAIL-1⟧': 'info@numonix.be' };
+  assert.deepEqual((await keptAndNot(I, 'Mail sales-info@numonix.be now.', 'info@numonix.be')).slice(0, 2), ['Mail ⟦EMAIL-2⟧ now.', { ...I, '⟦EMAIL-2⟧': 'sales-info@numonix.be' }]);
+  // the kept address second: the front of the other address before it is hidden, the kept one goes as it is
+  assert.deepEqual((await keptAndNot(I, 'Mail jan@x.be-info@numonix.be now.', 'info@numonix.be')).slice(0, 2), ['Mail ⟦EMAIL-2⟧info@numonix.be now.', { ...I, '⟦EMAIL-2⟧': 'jan@x.be-' }]);
+});
+
+// A kept value written in other capitals than the chat knows it: an account number in small letters, an address in
+// capitals. The values the chat knows were held in their case exactly, so in other capitals only a pattern could find
+// a kept value, and the pattern of account numbers takes capitals only: a kept account number in small letters was
+// hidden in part ('Pay be68 ⟦NUMBER-1⟧ ⟦IBAN-2⟧ now.'). An address in capitals with another glued to it was read as
+// one address with the front of the other: the kept address was hidden and the domain of the other went out. A kept
+// value that is no name is now held in any capitals, as the text writes it. Where a pattern reads more of the text
+// than the kept value, running into it or out of it, the text there is masked as it is without keep.
+test('a kept value written in other capitals than the chat knows it goes as the text writes it', async () => {
+  const { masker, maskWith } = await load();
+  const I = { '⟦IBAN-1⟧': 'BE68 5390 0754 7034' }, N = { '⟦IBAN-1⟧': 'NL91 ABNA 0417 1643 00' }, E = { '⟦EMAIL-1⟧': 'jan@x.be' };
+  const run = (map, text, kept) => { const m = { ...map }; return [maskWith(masker(), m, [], text, new Set([kept.toLowerCase()])), m]; };
+  assert.deepEqual(run(I, 'Pay be68 5390 0754 7034 BE71 0961 2345 6769 now.', 'BE68 5390 0754 7034'),
+    ['Pay be68 5390 0754 7034 ⟦IBAN-2⟧ now.', { ...I, '⟦IBAN-2⟧': 'BE71 0961 2345 6769' }]);
+  assert.deepEqual(run(N, 'Pay NL91 abna 0417 1643 00 now.', 'NL91 ABNA 0417 1643 00'), ['Pay NL91 abna 0417 1643 00 now.', N]);
+  assert.deepEqual(run(E, 'Mail JAN@X.BE-info@numonix.be now.', 'jan@x.be'), ['Mail JAN@X.BE⟦EMAIL-2⟧ now.', { ...E, '⟦EMAIL-2⟧': '-info@numonix.be' }]);
+  // a longer address in other capitals that holds the kept one is still hidden whole
+  assert.deepEqual(run(E, 'Mail SALES-JAN@X.BE now.', 'jan@x.be'), ['Mail ⟦EMAIL-2⟧ now.', { ...E, '⟦EMAIL-2⟧': 'SALES-JAN@X.BE' }]);
+  // a long number that runs out of the kept account number: masked as without keep, so its last groups do not go out
+  const text = 'Pay be68 5390 0754 7034 12 34 now.', none = { ...I };
+  assert.deepEqual(run(I, text, 'BE68 5390 0754 7034'), [maskWith(masker(), none, [], text), none]);
+  assert.doesNotMatch(run(I, text, 'BE68 5390 0754 7034')[0], /12 34/);
+});
+
 // What a kept value holds is decided in time linear in the text, also with many kept values and many words in it.
 test('a text with many kept values and many longer values is masked in time linear in its length', async () => {
   const { masker, maskWith } = await load();

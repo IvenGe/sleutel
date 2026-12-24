@@ -412,13 +412,16 @@ export function valuesIn(text, put) {
 // would be around its placeholder. A word that is kept is found as a word still, and left as the text writes it. It
 // shields only what stands inside it, never a longer value that holds it and is not kept: see unshield.
 export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', keep: new Set(), back: new Map(), top: new Map(),
-  edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), kept: new Set(), hold: null,
+  edges: new Map(), ends: new Map(), nodes: 1, exact: new Map(), kept: new Set(), keptLow: false, keptAs: new Set(), hold: null,
   wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [], slow: new Map() });
 const NO_KEEP = new Set();
 // A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
 const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
 // A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
 const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u, AN = /^[\p{L}\p{N}]$/u;
+// What a pattern's run goes on with after a hit (unshield): a gap of a long number (GAP) and a digit, a space and a
+// group of an account number.
+const GAP_AT = new RegExp(`^${GAP}$`, 'u'), DIGIT_AT = /^\d$/, SPACE_AT = /^\s$/, GROUP_AT = /^[A-Z0-9]$/;
 const OTHER = 0, LOW = 1, CAP = 2;
 // The letter at i, and the one that ends right before i, as whole code points.
 const cpAt = (t, i) => { const c = t.codePointAt(i); return c === undefined ? '' : String.fromCodePoint(c); };
@@ -436,7 +439,7 @@ function indexOf(st, map, keep) {
   const keys = Object.keys(map), last = keys.length ? keys[keys.length - 1] : '';
   if (!st.sure) { st.sure = true; queueMicrotask(() => { st.sure = false; }); }
   if (st.map === map && st.size === keys.length && st.last === last && st.lastVal === map[last] && st.keepKey === keepKey) return;
-  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), kept: new Set() });
+  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 1, exact: new Map(), kept: new Set(), keptLow: false, keptAs: new Set() });
   for (const ph of keys) {
     const real = map[ph], m = PH_KEY.exec(ph);
     if (m && +m[2] > (st.top.get(m[1]) || 0)) st.top.set(m[1], +m[2]);
@@ -450,15 +453,32 @@ function indexOf(st, map, keep) {
 // that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace. A value the
 // chat sends as it is goes into the tree as well, marked kept: found there it is held whole (masker), and a longer
 // known value that holds it still wins, as a hidden 'Jan Peeters' does with only 'Peeters' kept. A longer value that
-// the map does not know yet wins as well, by unshield.
+// the map does not know yet wins as well, by unshield. A kept value that is no name (an address, a number, an account
+// number) goes into a tree of its own (node 1 is its root) in small letters, so that (2) holds it in any capitals, as
+// the text writes it (JAN@X.BE, be68 5390 0754 7034). Before, the tree held a kept value only in the capitals the map
+// writes it, so in others only a pattern found it, and the pattern of account numbers takes capitals only: a kept
+// account number in small letters was hidden in part ('Pay be68 ⟦NUMBER-1⟧'). A kept name is held as it is written,
+// and (4) finds it in any capitals, as a word. A value that is not kept is found as the map writes it, as before.
+const LOW_ROOT = 1, LOWER = new Map();
+// A letter of a kept value in small letters, one UTF-16 unit for one, as small() makes a letter of a word.
+const lowUnit = c => {
+  if (c < 0x80) return c >= 0x41 && c <= 0x5a ? c + 32 : c;
+  let l = LOWER.get(c);
+  if (l === undefined) { const s = String.fromCharCode(c).toLowerCase(); LOWER.set(c, l = s.length === 1 ? s.charCodeAt(0) : c); }
+  return l;
+};
 function know(st, real, ph, keep) {
   if (PH_WHOLE.test(real)) return;
-  const kept = keep.has(real.toLowerCase());
+  const kept = keep.has(real.toLowerCase()), name = WORDLIKE.test(real), low = kept && !name;
   if (!kept && !st.exact.has(real)) st.exact.set(real, ph);            // the first one with this value, as before
-  let node = 0;
-  for (let i = 0; i < real.length; i++) { const k = node * 0x10000 + real.charCodeAt(i); let next = st.edges.get(k); if (next === undefined) st.edges.set(k, next = ++st.nodes); node = next; }
-  st.ends.set(node, WORDLIKE.test(real) ? HAS_LL.test(real) ? LOW : CAP : OTHER);
+  let node = low ? LOW_ROOT : 0;
+  for (let i = 0; i < real.length; i++) {
+    const c = real.charCodeAt(i), k = node * 0x10000 + (low ? lowUnit(c) : c);
+    let next = st.edges.get(k); if (next === undefined) st.edges.set(k, next = ++st.nodes); node = next;
+  }
+  st.ends.set(node, name ? HAS_LL.test(real) ? LOW : CAP : OTHER);
   if (kept) st.kept.add(node);
+  if (low) { st.keptLow = true; st.keptAs.add(real); }
 }
 // (2) The known values, matched in their case exactly. A value made of letters (a name) is not replaced where a small
 // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
@@ -471,7 +491,8 @@ function know(st, real, ph, keep) {
 // ⟦NAME-1⟧ into ⟦N⟦NAME-2⟧-1⟧. Where two known values overlap, the one that starts first wins, and of two that start at
 // the same place the longer; before, each value was replaced in turn, the longest first, wherever it started. A name
 // glued to a value replaced right after it ('Janssensjan@x.be') no longer has a small letter after it: the text is gone
-// over once more, as the value after it was replaced first before.
+// over once more, as the value after it was replaced first before. A kept value that is no name is held in any
+// capitals (know).
 function known(st, map, text, again = true) {
   if (!st.ends.size) return text;
   const n = text.length, edges = st.edges, ends = st.ends;
@@ -482,7 +503,7 @@ function known(st, map, text, again = true) {
       PH_AT.lastIndex = i; const m = PH_AT.exec(text);
       if (m && (c === 0x27e6 || map[`⟦${m[0].slice(1, -1)}⟧`])) { i += m[0].length; continue; }
     }
-    let node = edges.get(c), best = -1, at = 0;
+    let node = edges.get(c), best = -1, at = 0, low = false;
     for (let j = i + 1; node !== undefined; j++) {
       const kind = ends.get(node);
       if (kind === OTHER) { best = j; at = node; }
@@ -490,9 +511,18 @@ function known(st, map, text, again = true) {
       if (j >= n) break;
       node = edges.get(node * 0x10000 + text.charCodeAt(j));
     }
+    // a kept value that is no name, in any capitals; the longer one wins, as above
+    node = st.keptLow ? edges.get(LOW_ROOT * 0x10000 + lowUnit(c)) : undefined;
+    for (let j = i + 1; node !== undefined; j++) {
+      if (j > best && ends.has(node)) { best = j; at = node; low = true; }
+      if (j >= n) break;
+      node = edges.get(node * 0x10000 + lowUnit(text.charCodeAt(j)));
+    }
     if (best < 0) { i++; continue; }
     if (glued && glued.has(i)) retry = true;
-    out += text.slice(from, i) + (st.kept.has(at) ? st.hold(text.slice(i, best)) : st.exact.get(text.slice(i, best)));
+    const real = text.slice(i, best);
+    // held in other capitals than the map writes it: without keep no value of the map stands there (unshield)
+    out += text.slice(from, i) + (st.kept.has(at) ? st.hold(real, low && !st.keptAs.has(real)) : st.exact.get(real));
     from = i = after = best;
   }
   out = from ? out + text.slice(from) : text;
@@ -566,15 +596,15 @@ function hidden(st, map, text, put) {
 // the longer value whole, as they did before the shorter value was kept: hidden, or left as it is when it is kept too.
 // A company (ORG) does not count here: its pattern takes a word in capitals before the company as well (Pay Numonix BV),
 // which would break a kept company. The kept values lie in the text in order and apart, so each hit looks for those
-// inside it by halving, and the time stays in proportion to the text.
-function unshield(st, map, text, held, mark) {
-  const spans = [];                                                    // [start, end, number of the mark] in plain
+// it overlaps by halving, and the time stays in proportion to the text.
+function unshield(st, map, text, held, mark, other) {
+  const spans = [];                         // [start, end, number of the mark, held in other capitals] in plain
   let plain = '', at = 0;
   mark.lastIndex = 0;
   for (let m; (m = mark.exec(text));) {
     plain += text.slice(at, m.index);
     const real = held[+m[1]];
-    spans.push([plain.length, plain.length + real.length, +m[1]]);
+    spans.push([plain.length, plain.length + real.length, +m[1], other.has(+m[1])]);
     plain += real; at = m.index + m[0].length;
   }
   if (!spans.length) return text;
@@ -586,11 +616,34 @@ function unshield(st, map, text, held, mark) {
   // holds 0475 12 34 56). Across a gap the other number is a neighbour, which (3) hides whole next to the kept value.
   // An address goes on from a kept one over a dash or a dot as well (sales-info@numonix.be), a word over a space.
   const goesOn = (s, a, b) => (s[0] > a && AN.test(cpBefore(plain, s[0]))) || (s[1] < b && AN.test(cpAt(plain, s[1])));
-  const over = (a, b, byGroups) => {
-    let lo = 0, hi = spans.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][0] < a) lo = mid + 1; else hi = mid; }
-    for (let k = lo; k < spans.length && spans[k][1] <= b; k++) {
-      if (spans[k][1] - spans[k][0] < b - a && (!byGroups || goesOn(spans[k], a, b))) free.add(spans[k][2]);   // not the kept value itself
+  // A hit that its pattern cut off lets nothing go. The run it is part of goes on after it, further than the pattern
+  // reaches (a long number stops after seven groups, eight with a country code, an account number after nine), and
+  // with the kept value let go (3) would hide the hit and leave the rest of the run, too short to be a value on its own,
+  // as it is ('Call ⟦PHONE-2⟧ 678 now.'), where without keep it is hidden. Held, the text is masked as it is around the
+  // kept value's placeholder, so nothing goes out that goes out without keep. A number is cut off where a gap and a
+  // digit follow it, an account number where a space and a group do, an address where the @ of another address glued
+  // to it does: such a hit (jan@x.be-info) is the front of that address, not an address that holds the kept one.
+  const cut = (kind, b) => kind === 'EMAIL' ? plain.charCodeAt(b) === 0x40
+    : kind === 'PHONE' ? GAP_AT.test(cpAt(plain, b)) && DIGIT_AT.test(cpAt(plain, b + 1))
+      : kind === 'IBAN' && SPACE_AT.test(cpAt(plain, b)) && GROUP_AT.test(cpAt(plain, b + 1));
+  // A kept value held in other capitals than the map writes it (be68 5390 0754 7034) stands where, without keep, no
+  // value of the map stands: there the patterns read it as the text writes it, and a pattern hit that runs into it or
+  // out of it (be68 5390 0754 7034 12 34, a long number from 5390 on) hides what it takes of the text around it. Held,
+  // that hit would be broken at the kept value, and the rest of it could go out as it is. So such a hit lets the kept
+  // value go, and the text is masked there as it is without keep.
+  // kind: the kind of the pattern that found the hit, none for a word
+  const over = (a, b, kind) => {
+    let lo = 0, hi = spans.length;                                     // the first kept value that ends after a
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][1] <= a) lo = mid + 1; else hi = mid; }
+    let isCut;
+    for (let k = lo; k < spans.length && spans[k][0] < b; k++) {
+      const s = spans[k];
+      if (s[0] <= a && b <= s[1]) continue;                            // the hit stands in the kept value, or is it
+      if (s[0] < a || s[1] > b) { if (kind && s[3]) free.add(s[2]); continue; }   // the hit runs into it or out of it
+      if (kind && kind !== 'EMAIL' && !goesOn(s, a, b)) continue;      // a number next to it across a gap
+      if (isCut === undefined) isCut = !!kind && cut(kind, b);
+      if (isCut) return;
+      free.add(s[2]);
     }
   };
   const re = st.wordRe;
@@ -603,7 +656,7 @@ function unshield(st, map, text, held, mark) {
   }
   for (const [kind, r, kindOf] of MASK_RE) {
     if (kind === 'ORG') continue;
-    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length, kind !== 'EMAIL');
+    for (const m of plain.matchAll(r)) if (!kindOf || kindOf(...m)) over(m.index, m.index + m[0].length, kind);
   }
   return free.size ? text.replace(mark, (m, k) => free.has(+k) ? held[+k] : m) : text;
 }
@@ -615,7 +668,8 @@ export function maskWith(st, map, words, text, keep = NO_KEEP) {
   // hold already, and is put back at the end as the text wrote it.
   let tag = 'KEPT'; while (text.includes(`⟦${tag}-`)) tag += 'X';
   const held = [];
-  st.keep = keep; st.hold = real => { held.push(real); return `⟦${tag}-${held.length - 1}⟧`; };
+  const other = new Set();                                             // the marks of kept values held in other capitals
+  st.keep = keep; st.hold = (real, odd) => { if (odd) other.add(held.length); held.push(real); return `⟦${tag}-${held.length - 1}⟧`; };
   const put = (kind, real) => {
     const low = real.toLowerCase();
     if (keep.has(low)) return st.hold(real);
@@ -632,7 +686,7 @@ export function maskWith(st, map, words, text, keep = NO_KEEP) {
   };
   let out = known(st, map, text), mark = null;
   const marks = () => mark || (mark = new RegExp(`⟦${tag}-(\\d+)⟧`, 'g'));
-  if (held.length) out = unshield(st, map, out, held, marks());
+  if (held.length) out = unshield(st, map, out, held, marks(), other);
   out = hidden(st, map, valuesIn(out, put), put);
   return held.length ? out.replace(marks(), (m, k) => held[+k]) : out;
 }
