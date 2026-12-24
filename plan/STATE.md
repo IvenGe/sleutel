@@ -1185,3 +1185,14 @@ Thu Dec  3 16:34:14 UTC 2026
   nit note items of filler words; nit kind words in Dutch/French/German. CLOSING ROUND launched: wf_59849d3b-c59
   (task wura365tp): build, one check (leaks+usable), repair, recheck; notes $S/ux/build/mask-after-1/close/.
   Then merge pkg-mask-after-1 into solid (1961376), full check, scan, push main/eloquent.
+- 2026-12-24 ~10:30 UTC: MASK-AFTER PART 1 ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-mask-after-1 =
+  ddbf28d. Closing round (wf_59849d3b-c59): 31493cc (P1-P5), repair 4c772ce (nameIn, articles, role words, An/Else,
+  two names per item), recheck found 5 more (D second empty answer after a cut, A capitalised role words / defined
+  terms, B filler in capitals, C 'Olsen, Per', E address with town); main session applied the recheck's tested
+  tryfix.diff as 5e44043 with a permanent browser test (mask-reading 'the answers the closing recheck found...', 18
+  rows; 11 failed before). Merge 083c418; requests.test.js fake answers changed to fixed shapes (ddbf28d; pinned JSON
+  unchanged). Full check on 083c418: lint 0e/4w, arch 10, unit 425 (1 todo), api 711 (3 skip, 43 todo), runner 445,
+  install 123, ui 1230 pass / 2 fail (requests.test.js, fixed in ddbf28d: 54/54) / 1 skip. Scan clean.
+  Known and left: an answer that just leaves a name out cannot be seen; '- None\n- Sofie Janssens' style bullets.
+  Next: MASK-AFTER part 2 (sandbox-command, sandbox-files, step-texts; lens sandbox): generator
+  $S/mask-after-2-plan/make.py <base> <counts> -> $S/wf-pkg-mask-after-2.js; worktree $S/pkg/mask-after-2 off ddbf28d.
