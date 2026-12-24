@@ -92,6 +92,20 @@ export function standInMerge3(base, mine, theirs, schema, path = '') {
   };
   return { value: go(mine, theirs, path), asides };
 }
+/* ---------------- the merges of the page part (web/app/core/sync-rules.js) ---------------- */
+// The page's own mergeChat (5.2) and merge3 (5.3), as the model calls them: mergeChat(UNKNOWN, mine, theirs) and
+// merge3(UNKNOWN, mine, theirs, 'settings' | 'projects'). The page's rules read the model's UNKNOWN (null) as no base,
+// and take the schemas by those names. They need no clock: an aside gets at 0 and dev '' without a ctx.
+const PAGE_RULES = new URL('../../web/app/core/sync-rules.js', import.meta.url);
+export async function pageMerges() {
+  const R = await import(PAGE_RULES.href);
+  return { mergeChat: (base, mine, theirs) => R.mergeChat(base, mine, theirs), merge3: (base, mine, theirs, schema, path = '') => R.merge3(base, mine, theirs, schema, path) };
+}
+// SYNC_P1_MERGES=page: every P1Device that is not handed its merges uses the page's (pageMerges) in place of the
+// stand-ins. The tests of api/test/sync-v1.test.js build their devices without merges, so this is how they run on the
+// page's rules (test/unit/sync-sim/p1-model-page.test.mjs runs them so); without it the stand-ins stay the default,
+// which the test of the model's hand-in in sync-v1.test.js holds.
+const PAGE = typeof process !== 'undefined' && process.env && process.env.SYNC_P1_MERGES === 'page' ? await pageMerges() : null;
 // unslim(local, full): a slim copy (attachments cut) with the server's attachments put back where it cut them.
 export function unslim(local, full) {
   const { _slim, ...rest } = local, theirs = (full && full.messages) || [];
@@ -251,9 +265,9 @@ export class P1Device {
   // url: the address of the API (without /api), or a function that gives it (an API that restarts gets another port).
   // account: the address this browser holds the data of. store: its localStorage (a Store; it may be one that today's
   // page wrote: its notes are read as P1 reads them). tab: the id of this page load (new for every instance).
-  // mergeChat, merge3: the merges (the stand-ins above by default). ask(kind, answer) → true | false: the answer of the
+  // mergeChat, merge3: the merges (the stand-ins above by default, the page's with SYNC_P1_MERGES=page). ask(kind, answer) → true | false: the answer of the
   // person to a question of the lock route ('old-pages': Continue anyway or Cancel); Cancel by default.
-  constructor({ url, name = 'P1', account = '', store, quota = Infinity, fetch: f = globalThis.fetch, headers = {}, tab = newTab(), mergeChat = standInMergeChat, merge3 = standInMerge3, ask = async () => false } = {}) {
+  constructor({ url, name = 'P1', account = '', store, quota = Infinity, fetch: f = globalThis.fetch, headers = {}, tab = newTab(), mergeChat = PAGE ? PAGE.mergeChat : standInMergeChat, merge3 = PAGE ? PAGE.merge3 : standInMerge3, ask = async () => false } = {}) {
     Object.assign(this, { url, name, fetch: f, headers, tab, mergeChat, merge3, ask });
     this.store = store || new Store({}, quota);
     if (account && this.store.getItem('sleutel.account') == null) this.store.items['sleutel.account'] = account;
@@ -454,7 +468,9 @@ export class P1Device {
     if (isS) { const side = this.S.sideClosed; for (const k of Object.keys(this.S)) if (!(k in value) && k !== 'lock') delete this.S[k]; Object.assign(this.S, copy(value), { sideClosed: side }); this.writeSettingsLocal(); }
     else { this.projects = copy(value); this.writeProjectsLocal(); }
     this.meta[revKey] = rec.rev;
-    if (take || same(value, theirs)) this.meta[sigKey] = sigNow();      // else it stays changed here, and goes up with base rec.rev
+    // else it stays changed here, and goes up with base rec.rev: the noted signature goes, as the merge may give the very
+    // copy the notes knew as synced (a server that went back; found by test/unit/sync-sim/p1, seed 1918)
+    this.meta[sigKey] = take || same(value, theirs) ? sigNow() : '';
     this.saveMeta();
     return sigNow() !== before;
   }

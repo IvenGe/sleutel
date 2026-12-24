@@ -187,7 +187,20 @@ test('p1Incoming row 1: a busy chat is skipped (task-result-lost-while-chat-answ
 test('p1Incoming row 2: this tab\'s own write comes back as same: own, nothing taken (own-push-echo)', async () => {
   const r = await rules();
   same(inc(r, chat('c', ['q']), { id: 'c', rev: 12, same: 1 }, { sig: 'x', rev: 10 }), { action: 'own' });
-  same(inc(r, undefined, { id: 'c', rev: 12, same: 1 }, {}), { action: 'own' });
+});
+
+// Found by the random histories of test/unit/sync-sim/p1 (seed 4 of 300): this tab put a new chat, the answer was lost,
+// and the person deleted the chat. p1Delete found no revision, so it only removed it here. Then the pull brought the
+// write back as this tab's own: before, 'own' gave the revision and nothing else, so the chat stayed on the server and
+// on every other device, and never came back here (this device differed from the server for good).
+test('p1Incoming row 2: this tab\'s own write of a chat that is no longer here: the person deleted it before the answer came, so the delete goes on that write', async () => {
+  const r = await rules();
+  same(inc(r, undefined, { id: 'c', rev: 12, same: 1 }, {}), { action: 'own', del: 12 });
+  const meta = r.p1Delete(frozen({ sig: {}, rev: {}, del: {} }), 'c');            // no revision when it was deleted
+  same(meta.del, {}, 'p1Delete could not know it had reached the server');
+  const res = inc(r, undefined, { id: 'c', rev: 12, same: 1 }, { sig: meta.sig.c, rev: meta.rev.c });
+  const after = { ...meta, rev: { c: 12 }, del: { c: res.del } };                  // the engine: rev[id] and del[id]
+  same(r.p1Push([], frozen(after), { maxChat: 1e6 }, () => false).del, ['c'], 'the delete goes up on the record\'s revision');
 });
 
 test('p1Incoming row 3: no copy here: take, as it travels (no pending), with its signature', async () => {
@@ -227,7 +240,7 @@ test('p1Incoming row 6: changed here, shortened, forced, or not grown from this 
   // versions, nothing lost (chat-overwrite-two-devices)
   const grown = { id: 'c', rev: 9, hist: [[5, 'w1'], [9, 'w2']], data: theirs };
   const changed = inc(r, mine, grown, { sig: sig(r, base), rev: 5, now: 7, dev: 'd1' });
-  is(changed.action, 'merge'); is(changed.changed, true); is(changed.kept, true); is(changed.sig, undefined, 'it stays changed here: no signature');
+  is(changed.action, 'merge'); is(changed.changed, true); is(changed.kept, true); is(changed.sig, null, 'it stays changed here: the notes forget the signature');
   assert.ok(holds(changed.chat, 'written by A after the backup') && holds(changed.chat, 'written by B after the restore'));
   // forced: merged even when the notes say unchanged and the server's copy grew from this one
   is(inc(r, base, grown, { sig: sig(r, base), rev: 5 }).action, 'take', 'not forced: row 5');
@@ -242,6 +255,24 @@ test('p1Incoming row 6: changed here, shortened, forced, or not grown from this 
   // a renamed chat: theirs stands, mine aside (probe-A case 2)
   const renamed = inc(r, chat('c', ['q'], { title: 'Trip' }), { id: 'c', rev: 9, hist: [], data: chat('c', ['q'], { title: 'Rome in May' }) }, { forced: true, now: 7, dev: 'd1' });
   is(renamed.chat.title, 'Rome in May'); assert.ok(holds(renamed.chat.asides, 'Trip')); same(renamed.asides.map(a => a.value), ['Trip']);
+});
+
+// Found by the random histories of test/unit/sync-sim/p1 (seed 177 of 300): the server was put back from a backup that
+// did not hold the chat, another device sent it again from its older copy, and this device, which had synced a newer
+// copy, merged that: the result is this device's copy, which the notes knew as synced. Leaving sig[id] as it was
+// ("no signature" for a changed merge) made p1Push see it as unchanged, so the newer copy never went up again and the
+// server kept the older one.
+test('p1Incoming row 6: the server holds an older copy than the one this device synced: the result is the copy here, changed, and with sig null the notes forget its signature, so p1Push sends it', async () => {
+  const r = await rules();
+  const older = chat('c', ['q']), newer = chat('c', ['q', 'written here after it synced']);
+  const res = inc(r, newer, { id: 'c', rev: 256, hist: [], data: older }, { sig: sig(r, newer), rev: 245 });
+  is(res.action, 'merge'); is(res.changed, true); is(res.sig, null);
+  same(res.chat, newer, 'nothing of the older copy is new here');
+  const meta = notes(r, 300, [[newer, 245]]);
+  const after = { ...meta, sig: { ...meta.sig }, rev: { ...meta.rev, c: 256 } };
+  if (res.sig === null) delete after.sig.c; else after.sig.c = res.sig;            // the engine (5.12): sig null, sig[id] goes
+  const push = r.p1Push([newer], frozen(after), { maxChat: 1e6 }, () => false);
+  same(push.put.map(c => c.id), ['c'], 'the newer copy goes up again'); is(push.base.c, 256);
 });
 
 test('p1Incoming row 6: a shortened copy is given its attachments back first (slim-copy-overwrites-edits); a result that is the server\'s copy is synced', async () => {
@@ -320,6 +351,35 @@ test('p1Tombstone row 3: a copy changed here is kept on the tombstone\'s revisio
   is(r.p1Tombstone(frozen(edited), frozen(['c', 20]), frozen({ sig: {} })).action, 'keep', 'never synced: changed here');
 });
 
+// Found by the random histories of test/unit/sync-sim/p1 (seed 71 of 300): a shortened copy (slimChat) always signs
+// differently from the chat it was made from, so a tombstone always counted it as changed here. One nobody changed was
+// kept for good as a chat deleted everywhere else; one written on was kept, and the push then asked for its whole copy
+// (needIds), which the server no longer has: the tombstone came again, and so on, every round.
+test('p1Tombstone row 2: a shortened copy that nobody changed since it was made from the synced chat is removed like any unchanged copy', async () => {
+  const r = await rules();
+  const pic = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' }, fileName: 'p.png' };
+  const full = chat('c', [{ role: 'user', content: [{ type: 'text', text: 'look' }, pic] }, 'a picture']);
+  const slim = r.slimChat(full, { lockTag: '' });
+  assert.ok(slim._slim, 'shortened');
+  same(r.p1Tombstone(frozen(copy(slim)), frozen(['c', 20]), frozen({ del: {}, sig: { c: sig(r, full) }, rev: { c: 10 } })), { action: 'remove' });
+});
+
+test('p1Tombstone row 3: a shortened copy written on is kept, as it is: without the mark, so the push sends it whole (the server has no copy left to give back what was shortened)', async () => {
+  const r = await rules();
+  const pic = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' }, fileName: 'p.png' };
+  const full = chat('c', [{ role: 'user', content: [{ type: 'text', text: 'look' }, pic] }, 'a picture']);
+  const slim = r.slimChat(full, { lockTag: '' }), edited = { ...copy(slim), messages: [...copy(slim).messages, msg('user', 'written here')] };
+  const meta = { del: {}, sig: { c: sig(r, full) }, rev: { c: 10 } };
+  const t = r.p1Tombstone(frozen(copy(edited)), frozen(['c', 20]), frozen(meta));
+  is(t.action, 'keep'); is(t.rev, 20); same(t.notice, { code: 'kept-deleted-elsewhere', id: 'c' });
+  const { _slim: _s, ...whole } = edited;
+  same(t.chat, whole, 'the copy as it is, without _slim');
+  const push = r.p1Push([t.chat], frozen({ ...meta, rev: { c: 20 } }), { maxChat: 1e6 }, () => false);
+  same(push.put.map(c => c.id), ['c'], 'sent, not asked for again'); same(push.needIds, []); is(push.base.c, 20);
+  assert.ok(holds(push.put[0], 'written here'));
+  is(r.p1Tombstone(frozen(copy(edited.messages ? { ...edited, _slim: true } : edited)), frozen(['c', 20]), frozen(meta)).chat._slim, undefined, 'a copy today\'s page shortened too');
+});
+
 test('p1Tombstone row 4: no copy here: nothing', async () => {
   const r = await rules();
   same(r.p1Tombstone(undefined, frozen(['c', 20]), frozen({ del: {}, sig: {}, rev: {} })), { action: 'none' });
@@ -361,6 +421,10 @@ test('p1Legacy: a chat here is merged without a base; the chat here stands, the 
   is(ch.chat.title, 'Rome', 'the value here stands');
   assert.ok(holds(ch.chat.asides, 'Trip'), 'the old page\'s title is kept aside');
   assert.ok(holds(ch.chat, 'written here') && holds(ch.chat, 'written on the old page'), 'both conversations stay (versions)');
+  // Found when test/helpers/p1-model.mjs ran api/test/sync-v1.test.js on these rules: the old page's conversation was
+  // the one shown, here and then on every device, in place of what was written here.
+  is(ch.chat.messages.at(-1).content[0].text, 'written here', 'the conversation shown here stays shown');
+  same(ch.chat.messages.at(-1).versions.map(v => v[0].content[0].text), ['written here', 'written on the old page'], 'the old page\'s is a version');
   same(out.carried, [{ pid: P(1), kind: 'chat', id: 'c' }]); same(out.done, []); same(out.notices, []);
 });
 
@@ -476,6 +540,21 @@ test('p1Delete never marks a chat without a revision', async () => {
   same(out.sig, {}); same(out.rev, {}, 'and nothing of it is remembered');
 });
 
+// Found by the random histories of test/unit/sync-sim/p1 (seed 356 of 2000): the storage was full, the tab was opened
+// again on an older chat list than its notes (marked stale), and before the start check the person deleted a chat. The
+// delete went up on the noted revision, the newer copy's, so the server took it and the newer copy, which the person
+// never saw, went to the trash with it (stale-cache-deletes).
+test('p1Delete on notes marked stale: a revision counts only for a copy here that is the one the notes describe; any other delete goes on 0, so a newer copy on the server is a conflict and comes back (H2)', async () => {
+  const r = await rules();
+  const newer = chat('a', ['q', 'written after the store was full']), older = chat('a', ['q']), b = chat('b', ['q']);
+  const meta = frozen({ ...notes(r, 100, [[newer, 40], [b, 50]]), stale: { at: 5 } });
+  same(r.p1Delete(meta, frozen(['a', 'b']), frozen({ chats: [older, b] })).del, { a: 0, b: 50 }, 'a: the copy here is older than the notes; b: the copy the notes describe');
+  same(r.p1Delete(meta, 'a').del, { a: 0 }, 'without the chats, no revision of stale notes is trusted');
+  same(r.p1Delete(frozen({ ...meta, stale: undefined }), 'a').del, { a: 40 }, 'notes not marked stale: as before');
+  const push = r.p1Push([], frozen({ ...r.p1Start(meta, [b], list([['a', 40], ['b', 50]])).meta, del: { a: 0 } }), limits, never);
+  same(push.del, ['a']); is(push.base.a, 0, 'the delete meets the newer copy as a conflict (p1AfterPush: it comes back, changed-after-delete)');
+});
+
 /* ================= all of them ================= */
 
 test('no function changes what it is given', async () => {
@@ -565,6 +644,21 @@ test('p1Push row 2: a shortened copy changed here is fetched first (needIds) and
   same(r.p1Push([unsent], meta, limits, never).needIds, ['s']);
 });
 
+// Found by the random histories of test/unit/sync-sim/p1 (seed 2158 of 2000): the server, put back from a backup, no
+// longer held a chat that this device kept shortened. p1Start counted it as changed here on revision 0, and the push
+// asked for the whole copy (needIds) every round, which the server did not have: it never went up again.
+test('p1Push row 2: a shortened copy the server holds no record of (revision 0) goes up as it is: there is nothing to fetch', async () => {
+  const r = await rules();
+  const full = chat('s', [msg('user', 'see', { content: [pic('p.png'), { type: 'text', text: 'see' }] }), 'a cat']);
+  const slim = r.slimChat(full);
+  const lost = r.p1Start(frozen(notes(r, 10, [[full, 5]])), frozen([slim]), frozen(list([]))).meta;      // the server lost it
+  is(lost.rev.s, 0);
+  const out = r.p1Push(frozen([slim]), frozen(lost), limits, never);
+  same(out.needIds, []); same(out.put.map(c => c.id), ['s']); is(out.base.s, 0);
+  is('_slim' in out.put[0], false, 'as it travels');
+  same(r.p1Push(frozen([slim]), frozen({ ...lost, rev: {} }), limits, never).needIds, ['s'], 'no revision known (today\'s notes): fetched first');
+});
+
 test('p1Push row 3: a shortened copy not changed here is not sent and not fetched', async () => {
   const r = await rules();
   const full = chat('s', [msg('user', 'see', { content: [pic('p.png'), { type: 'text', text: 'see' }] }), 'a cat']);
@@ -623,6 +717,22 @@ test('p1Push row 5: a chat whose signature differs goes up as it travels, on met
   same(out.del, []); same(out.held, {}); same(out.needIds, []);
   // the lock tag is part of every signature: a new lock sends everything again
   same(r.p1Push([a, b, c], meta, limits, never, { lockTag: 'c2FsdA==' }).put.map(x => x.id), ['a', 'b', 'c']);
+});
+
+// Found by the random histories of test/unit/sync-sim/p1 (seed 536 of 2000): the storage was full, so the tab was
+// opened again on the chat list the store last managed to write, older than the notes, which were written with the
+// stale mark. An upload a moment after a change ran before the start check: the older copy signed differently from
+// the noted signature, so it went up on the noted revision, which the server took, and the newer copy was gone.
+test('p1Push: notes marked stale (H2) send nothing until p1Start has run: the chats here may be older than the notes', async () => {
+  const r = await rules();
+  const newer = chat('a', ['q', 'a', 'written after the store was full']), older = chat('a', ['q', 'a']);
+  const meta = { ...notes(r, 100, [[newer, 40]]), stale: { at: 5 }, del: { d: 30 } };
+  const out = r.p1Push(frozen([older]), frozen(meta), limits, never, { settings: { theme: 'dark' } });
+  same(out.put, [], 'the older copy does not go up on the newer one\'s revision');
+  same(out.steps, [], 'nothing at all: not the settings, not the deletes'); same(out.del, []); is(out.start, true, 'the engine runs p1Start first');
+  const started = r.p1Start(frozen(meta), frozen([older]), frozen(list([['a', 40]])));
+  same(started.fetchIds, ['a'], 'p1Start fetches the copy, which is merged before anything goes up');
+  is(r.p1Push(frozen([older]), frozen(started.meta), limits, never).start, undefined);
 });
 
 test('p1Push: the deletes come from meta.del alone, each on its revision; a chat that is only missing here is not deleted (H1)', async () => {

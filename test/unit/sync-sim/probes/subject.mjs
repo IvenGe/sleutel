@@ -11,9 +11,9 @@
 //
 // Two groups of twins, each with its own todo switch:
 //   todo.p1   the Release 1 page rules, web/app/core/sync-rules.js (SYNC-DESIGN 5.1 to 5.3, 5.4's descends, 5.12).
-//             The page part (10.3 part 4) builds that module, checks the names below and sets todo.p1 to false: the
-//             10.1 step 2 gate is probe-A cases 1, 2, 3 and 5 (9.4's "tests 1 to 4"), probe-C cases b, b2, c and e,
-//             a-stale-retry and stale-variants.
+//             false since the page part built that module (step R6, 10.3 part 4): the 10.1 step 2 gate, probe-A cases
+//             1, 2, 3 and 5 (9.4's "tests 1 to 4"), probe-C cases b, b2, c and e, a-stale-retry and stale-variants, runs
+//             on the page's own rules. They needed no mapping: the names and the calls below are the page's.
 //   todo.v2   version 2's store, web/app/core/store.js (4.3, Q1 to Q5 of 4.4). Step 4 (10.1) builds it and runs every
 //             probe against version 2, "probe-C2 included": probe-C2 cases 1 and 2 and probe-C case a (the same stub
 //             hole) stay todo until then, past the page part.
@@ -30,7 +30,7 @@
 //   merge3(base, mine, theirs, schema) → {value, asides}   (5.3)
 //   SETTINGS_SCHEMA                           (5.3)
 //   descends(r, inc) → boolean                inc = {rev, hist: [[rev, wid], ...]} (5.4)
-//   p1Start(meta, local, list) → {meta, fetchIds}   (5.12)
+//   p1Start(meta, local, list) → {meta, fetchIds}   (5.12; the page's takes a 4th, ctx {lockTag}, '' without it)
 //       meta   today's notes {since, sig, set, proj} and P1's {pv, rev, del, setRev, projRev, boot, stale}
 //       local  the chats in memory, an array
 //       list   the `list` of GET /api/sync?pv=1&list=1, {chats: [[id, rev]], deleted: [[id, rev]], settings, projects},
@@ -40,6 +40,7 @@
 //       ctx    {busy, forced, lockTag, sig: meta.sig[id], rev: meta.rev[id]}: row 5's descends reads meta.rev[id],
 //              which the probes pass as ctx.rev
 //   p1Push(chats, meta, limits, busy) → {put, base, del, held, needIds}   (5.12); limits {maxChat}; busy(id) → boolean
+//                                             (the page's also gives sigs and steps, and takes a 5th, ctx)
 //
 // v2() →
 //   memBackend({quota}) → backend             (4.3); the probes set backend.quota later and read backend.bytes(), the
@@ -52,7 +53,7 @@ export const P1_RULES = new URL('web/app/core/sync-rules.js', ROOT);
 export const V2_STORE = new URL('web/app/core/store.js', ROOT);
 
 export const todo = {
-  p1: 'safe twin: needs the page\'s P1 rules, web/app/core/sync-rules.js, which the page part builds (SYNC-DESIGN 10.3 part 4); the 10.1 step 2 gate drops this todo',
+  p1: false,                                            // the page part's step R6: the page's P1 rules exist
   v2: 'safe twin: needs version 2\'s store, web/app/core/store.js (SYNC-DESIGN 4.3, 4.4 Q1 to Q5); 10.1 step 4 drops this todo, not the page part',
 };
 

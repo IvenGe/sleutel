@@ -219,15 +219,16 @@ function versionsAt(msgs, i) {
 // Two lists of messages that went different ways from message p on (both are longer than p and agree before it):
 // both ways become versions of message p, what the page makes when a question is edited or an answer retried (design
 // C's fork). Theirs come first, so the numbers other devices know stay what they were; the version shown is the one
-// this device showed; a tail that is the start of another is not added twice (the longer one stays); versions either
-// side already had are kept.
-export function fork(M, T, p) {
+// this device showed (theirsShown: the one theirs showed, for a proposal of an old page merged into the chat here); a
+// tail that is the start of another is not added twice (the longer one stays); versions either side already had are
+// kept.
+export function fork(M, T, p, theirsShown = false) {
   const t = versionsAt(T, p), m = versionsAt(M, p), list = t.list.slice();
   let shown = t.vi;
   m.list.forEach((tail, k) => {
     let at = list.findIndex(x => startsWith(x, tail));
     if (at < 0) { at = list.findIndex(x => startsWith(tail, x)); if (at >= 0) list[at] = tail; else at = list.push(tail) - 1; }
-    if (k === m.vi) shown = at;
+    if (k === m.vi && !theirsShown) shown = at;
   });
   const head = T.slice(0, p), tail = list[shown];
   if (list.length === 1) return [...head, ...tail];
@@ -281,8 +282,9 @@ function mergeSetField(key, b, m, t, hasBase) {
 }
 
 // Two copies of one chat as one (5.2). base: baseOf of what both grew from, or UNKNOWN. mine: the copy here. theirs:
-// the copy from the server, a proposal or another tab. ctx {now, dev}: the time and this device, written into an
-// aside; without them an aside has at 0 and dev ''. Nothing here reads the clock, and nothing given is changed.
+// the copy from the server, a proposal or another tab. ctx {now, dev, shown}: the time and this device, written into an
+// aside (without them an aside has at 0 and dev ''); shown 'theirs' keeps the version theirs showed where the messages
+// fork (p1Legacy: the chat here is theirs, and what it shows stays shown), else the one mine showed. Nothing here reads the clock, and nothing given is changed.
 // Gives {kind, chat, asides, notes}: one chat, as it travels (without local marks and pending), never a second copy:
 //   kind    'same' (both copies travel the same), 'theirs' or 'mine' (the result is that copy), else 'merged'
 //   asides  the asides this merge added to chat.asides (not those either copy had already)
@@ -319,7 +321,7 @@ export function mergeChat(base, mine, theirs, ctx) {
     // this device's messages. One that is here already (this copy was merged before, without a base) is not added again.
     const here = new Set(mt), added = T.slice(p).filter((x, k) => !here.has(tt[p + k]));
     messages = added.length ? [...M, ...added] : M;
-  } else { messages = fork(M, T, p); notes.push({ code: 'forked', at: p }); }
+  } else { messages = fork(M, T, p, !!ctx && ctx.shown === 'theirs'); notes.push({ code: 'forked', at: p }); }
 
   // Every other field (5.2 step 4), envId after computers, which it follows.
   const value = new Map(), made = [];
@@ -800,7 +802,9 @@ export function p1Start(meta, local, list, ctx) {
 //   1 busy (a reply is being written in it, 5.7)     skip: the cursor must not pass it (p1Cursor)
 //   2 same (this tab's own write)                    own: rev[id] = rec.rev, nothing else (no echo). When the chat was
 //                                                    deleted here after that write, the delete is of it: del gives the
-//                                                    revision for del[id]
+//                                                    revision for del[id]. So it does when the chat is no longer here
+//                                                    at all: the person deleted it before the write's answer came, so
+//                                                    p1Delete knew no revision and only removed it
 //     deleted here (ctx.del), any other record       deleted: nothing taken; the push's delete decides (a delete in its
 //                                                    conflicts brings the chat back with changed-after-delete)
 //     no readable chat of this id in rec.data        unreadable: nothing taken (status row 14)
@@ -812,15 +816,18 @@ export function p1Start(meta, local, list, ctx) {
 //   6 otherwise                                      merge: mergeChat without a base (a shortened copy given back its
 //                                                    attachments first, unslim); rev[id] = rec.rev. changed: the result
 //                                                    holds something the server's copy lacks, so it stays changed here
-//                                                    and goes up on rec.rev; otherwise it is the server's copy, and sig
-//                                                    is its signature. kept: versions or asides were made (the toast
-//                                                    "Two versions of ... were kept").
-// take and same give sig, the signature to note. A taken chat is as it travels (wire: no local marks, no pending).
+//                                                    and goes up on rec.rev, and sig is null: sig[id] goes, as the
+//                                                    result may be the very copy the notes knew as synced (the server
+//                                                    went back and another device sent an older copy); otherwise it is
+//                                                    the server's copy, and sig is its signature. kept: versions or
+//                                                    asides were made (the toast "Two versions of ... were kept").
+// take, same and merge give sig, the signature to note (null: none, sig[id] goes). A taken chat is as it travels (wire:
+// no local marks, no pending).
 export function p1Incoming(local, rec, ctx) {
   const c = isObj(ctx) ? ctx : {}, r = isObj(rec) ? rec : {}, id = r.id, tag = tagOf(c);
   if (typeof c.busy === 'function' ? c.busy(id) : c.busy) return { action: 'skip' };
   const del = Number.isFinite(c.del) ? c.del : undefined;
-  if (r.same) return del === undefined ? { action: 'own' } : { action: 'own', del: r.rev };
+  if (r.same) return del === undefined && isObj(local) ? { action: 'own' } : { action: 'own', del: r.rev };
   if (del !== undefined) return { action: 'deleted' };
   if (!isChat(r.data) || r.data.id !== id) return { action: 'unreadable' };
   if (!isObj(local)) { const chat = wire(r.data); return { action: 'take', chat, sig: signature(tag, chat) }; }
@@ -833,7 +840,7 @@ export function p1Incoming(local, rec, ctx) {
   const out = mergeChat(UNKNOWN, local._slim ? unslim(local, r.data) : local, r.data, { now: c.now, dev: c.dev });
   const changed = out.kind !== 'theirs' && out.kind !== 'same', kept = out.asides.length > 0 || out.notes.some(n => n.code === 'forked');
   const res = { action: 'merge', chat: out.chat, kind: out.kind, changed, kept, asides: out.asides, notes: out.notes };
-  if (!changed) res.sig = signature(tag, out.chat);
+  res.sig = changed ? null : signature(tag, out.chat);
   return res;
 }
 
@@ -856,25 +863,35 @@ export function p1Cursor(page, skipped) {
 // (5.12). ctx.lockTag for the signature. The first row that holds:
 //   deleted here too (del[id])         both: the delete is done on both sides; del[id] goes, and the copy here if any
 //   no copy here                       none
-//   a copy unchanged here              remove: the copy goes (sig[id] is its signature)
+//   a copy unchanged here              remove: the copy goes (sig[id] is its signature, or it is a shortened copy that
+//                                      nobody changed since slimChat made it of the chat as last synced)
 //   a copy changed here                keep: rev[id] = rev, so that the push brings it back on the tombstone's revision;
-//                                      the notice kept-deleted-elsewhere
+//                                      the notice kept-deleted-elsewhere. A shortened copy comes with chat, the copy as
+//                                      it is without its mark, to put in its place: the server has no copy left to give
+//                                      back what was shortened, so the push sends what is here instead of asking for it
 export function p1Tombstone(local, pair, meta, ctx) {
   const [id, rev] = Array.isArray(pair) ? pair : isObj(pair) ? [pair.id, pair.rev] : [];
   const m = isObj(meta) ? meta : {};
   if (isObj(m.del) && own(m.del, id)) return { action: 'both' };
   if (!isObj(local)) return { action: 'none' };
-  if (signature(tagOf(ctx), local) === at(m.sig, id)) return { action: 'remove' };
-  return { action: 'keep', rev, notice: { code: 'kept-deleted-elsewhere', id } };
+  if (signature(tagOf(ctx), local) === at(m.sig, id) || slimClean(local, m)) return { action: 'remove' };
+  const out = { action: 'keep', rev, notice: { code: 'kept-deleted-elsewhere', id } };
+  if (local._slim) { const { _slim: _s, ...whole } = local; out.chat = whole; }
+  return out;
 }
 
 // Delete chat and "Delete all chats" (5.12): for each id that has a revision on the server, del[id] = rev[id], written
 // in the same notes as the chat list without it; its sig and rev stay until the server answers the delete. A chat that
 // never reached the server (no revision, or 0: the server lost it) is only removed, and its notes go with it. ids: one
-// id, or a list or set of them. Gives new notes.
-export function p1Delete(meta, ids) {
+// id, or a list or set of them. ctx {chats, lockTag}: the chats here. Notes marked stale (H2) may be newer than the
+// chats here (the chat list could not be written): a revision of theirs counts only for a chat whose copy here signs as
+// sig[id]; any other gets del[id] = 0, so that the server, when it holds a copy, answers with a conflict and the chat
+// comes back (changed-after-delete) instead of a delete of a version the person never saw. Gives new notes.
+export function p1Delete(meta, ids, ctx) {
   const m = isObj(meta) ? meta : {}, out = { ...m, sig: mapOf(m.sig), rev: mapOf(m.rev), del: mapOf(m.del) };
+  const here = new Map(chatsIn(isObj(ctx) ? ctx.chats : undefined).map(c => [c.id, c])), tag = tagOf(ctx);
   for (const id of idsOf(ids)) {
+    if (m.stale && !own(out.del, id) && !(here.has(id) && signature(tag, here.get(id)) === at(out.sig, id))) { put(out.del, id, 0); continue; }
     const rev = revAt(out.rev, id);
     if (rev !== undefined && rev > 0) put(out.del, id, rev);
     else if (!own(out.del, id)) { delete out.sig[id]; delete out.rev[id]; }
@@ -906,7 +923,7 @@ function devicesOf(v, here) {
 //   the copy here is shortened (_slim): fetched first (fetchIds), the items wait for the next run; so they do while
 //     its id is on the round's fetch list or the chat is busy
 //   a copy here: mergeChat(UNKNOWN, proposal, the chat here): the values here stand, the old page's become versions and
-//     asides
+//     asides, and the conversation shown here stays the one shown (shown 'theirs')
 //   deleted here (del[id]): the old page changed it after it was deleted, so the change wins: it comes back, del[id]
 //     goes (undelete), notice changed-after-delete
 //   nothing here: the old page's chat, new, on revision 0
@@ -962,7 +979,7 @@ export function p1Legacy(items, local, meta, ctx) {
         if ((k !== '' && k !== tag) || !isChat(it.data) || it.data.id !== id) { waiting.push(...group.slice(group.indexOf(it)).map(x => x.pid)); break; }
         took.push(it.pid);
         if (cur === undefined) { cur = wire(it.data); continue; }
-        const r = mergeChat(UNKNOWN, it.data, cur, { now: c.now, dev: by(it) });
+        const r = mergeChat(UNKNOWN, it.data, cur, { now: c.now, dev: by(it), shown: 'theirs' });
         cur = r.chat; kept = kept || r.asides.length > 0 || r.notes.some(n => n.code === 'forked');
       }
       if (!took.length) continue;
@@ -1041,12 +1058,16 @@ const slimClean = (c, m) => isObj(c._slim) && typeof c._slim.of === 'string' && 
 // busy: a function of the id, or a set of ids, of the chats whose reply is being written (5.7). ctx: {lockTag ('' when
 // missing, as the probes call it), now (for a hold), sizeOf (the bytes a chat takes as it goes up; by default as
 // above), settings (the settings as they sync, whose signature the notes keep in set), projects (the list, proj)}.
-// For each chat, the first row that holds:
+// Notes marked stale (meta.stale: the chat list could not be written, so the chats here may be older than the notes,
+// H2) send nothing at all, and give start: true: the engine runs p1Start, whose fetches are merged before anything goes
+// up. Otherwise, for each chat, the first row that holds:
 //   deleted here (meta.del: a copy left in a stale store)   not sent: the delete goes
 //   private, or busy                                       not sent (as today)
 //   shortened (_slim) and changed here                     needIds: fetched and merged (p1Incoming row 6, with unslim)
 //                                                          in this round, then sent whole
 //   shortened and not changed (slimChat's mark)            not sent (as today)
+//   (a shortened copy on revision 0, a chat the server holds no record of, as p1Start row 1 leaves one the server lost,
+//   has nothing to fetch: it goes on through the rows below, and up as it is)
 //   its signature is meta.sig[id]                          not sent: the server has it
 //   refused as too big with this signature (meta.held)     held 'too-big' (not sent again until it changes)
 //   held for its conflicts until a time not yet reached    held 'conflict' (without now the hold stands)
@@ -1060,9 +1081,10 @@ const slimClean = (c, m) => isObj(c._slim) && typeof c._slim.of === 'string' && 
 // over maxBody (bytes is the body's size, an upper bound); a chat larger than a batch goes alone; the deletes in the
 // last batch (in more than one at the end when they do not fit); meta.legacyDone in the first (p1Legacy: never in the
 // batch that carries the merge), also alone when nothing else goes.
-// Gives {put, base, del, held, needIds, sigs, steps}.
+// Gives {put, base, del, held, needIds, sigs, steps}, and start: true for stale notes.
 export function p1Push(chats, meta, limits, busy, ctx) {
   const m = isObj(meta) ? meta : {}, l = isObj(limits) ? limits : {}, c = isObj(ctx) ? ctx : {}, tag = tagOf(c);
+  if (m.stale) return { put: [], base: {}, del: [], held: {}, needIds: [], sigs: {}, steps: [], start: true };
   const busyHere = busyOf(busy), sizeOf = typeof c.sizeOf === 'function' ? c.sizeOf : x => wireBytes(x, tag);
   const maxChat = posNum(l.maxChat) ?? CUT, maxBody = posNum(l.maxBody), cap = maxBody ? Math.min(BATCH, maxBody) : BATCH;
   const room = maxBody ? maxBody - ENVELOPE : Infinity;
@@ -1071,7 +1093,7 @@ export function p1Push(chats, meta, limits, busy, ctx) {
   for (const x of chatsIn(chats)) {
     const id = x.id;
     if ((isObj(m.del) && own(m.del, id)) || x.private || busyHere(id)) continue;
-    if (x._slim) { if (!slimClean(x, m)) needIds.push(id); continue; }
+    if (x._slim && revAt(m.rev, id) !== 0) { if (!slimClean(x, m)) needIds.push(id); continue; }
     const s = signature(tag, x);
     if (s === at(m.sig, id)) continue;
     const h = at(m.held, id);
