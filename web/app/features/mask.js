@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
-import { alsoSurnames, isKind, listIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { alsoSurnames, isFiller, isKind, listIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -487,10 +487,12 @@ async function namesFrom(text, signal, allowed, again) {
   // A list is all of the names only when each of its items is read: a name the text writes, as it is or otherwise (then
   // with only the characters of a name: not '<b>', '(…)' or '[...]'), alone or with a kind of the fixed set in a fixed
   // shape ('Sofie Janssens (person)', 'Person: Sofie Janssens', 'Jan: tenant', 'Tom Maes - landlord', 'Tom Maes, the
-  // landlord'). Any other item makes it cut: a note that it goes on ('among others', 'et al.', 'Note: there may be more
-  // names'), a name the answer was cut off in ('Els Pe'), one the text does not write so ('Sophie Janssens', 'S.
-  // Janssens', 'Janssens, Sofie'), or one it does not write at all.
-  const inText = y => { y = y.trim().replace(/^[*_`"'“”‘’]+|[*_`"'“”‘’]+$/g, ''); return y.length > 1 && (standsIn(where, y) || (/^[\p{L}\p{M}\p{N}\s.,'’‘\-‐–_&@/+#]+$/u.test(y) && writtenAs(src, y).length > 0)); };
+  // landlord'), and of which a name is hidden. Any other item makes it cut: a note that it goes on ('among others', 'et
+  // al.', 'Note: there may be more names'), also one the text writes as well ('Write to Sofie, Tom and the others'), as
+  // its words only say there are more (features/mask-rules.js isFiller), a name the answer was cut off in ('Els Pe'), one
+  // the text does not write so ('Sophie Janssens', 'S. Janssens', 'Janssens, Sofie'), one it does not write at all, or a
+  // name that is a word for what a name is, given with what it is ('Per: person'), of which namesAs hides nothing.
+  const inText = y => { y = y.trim().replace(/^[*_`"'“”‘’]+|[*_`"'“”‘’]+$/g, ''); return y.length > 1 && !isFiller(y) && (standsIn(where, y) || (/^[\p{L}\p{M}\p{N}\s.,'’‘\-‐–_&@/+#]+$/u.test(y) && writtenAs(src, y).length > 0)); };
   const itemRead = x => {
     x = x.trim(); if (inText(x)) return true; let m;
     if ((m = /^(.+?)\s*\(([^()]+)\)$/.exec(x))) return isKind(m[2]) && itemRead(m[1]);
@@ -498,7 +500,7 @@ async function namesFrom(text, signal, allowed, again) {
     if ((m = /^(.+?)(?:\s+[-–—]\s+|\s*,\s+)(.+)$/.exec(x))) return isKind(m[2]) && inText(m[1]);
     return false;
   };
-  return list.names.some(x => x.trim().length > 1 && !itemRead(x)) ? cut(found) : found;
+  return list.names.some(x => x.trim().length > 1 && (!itemRead(x) || !namesAs(x, src, where).length)) ? cut(found) : found;
 }
 // The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
 // is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both, and
@@ -517,12 +519,15 @@ const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=
 // 'Jan De Smet (CEO)', for a text that ends in 'Jan De Smet' and 'CEO' on two lines, also 'Jan De Smet' where it stands
 // on its own, and of 'Jose Garcia (CEO)' 'José García'; 'Kerkstraat 12' where the street stands without the town. Never
 // what is said of the name, which is no part of it: of 'Zoe Peeters: tenant' for 'Zoë Peeters is the tenant', not the
-// word 'tenant', and of 'Person: Zoe Peeters' not 'Person'. A form that is a kind (features/mask-rules.js isKind) is
-// never a name, also when it is longer than the name: of 'Jan: tenant' 'Jan', of 'Organisation: VZW De Hoop' 'VZW De
-// Hoop'. The shorter forms are looked for each in the last one taken: of 'Person: Jose Garcia (CEO)', for a text that
-// writes 'Person: José García (CEO)' and 'Jose Garcia', both, down to the plain name where it stands as it is.
+// word 'tenant', and of 'Person: Zoe Peeters' not 'Person'. A form that is a part of the item and a kind
+// (features/mask-rules.js isKind) is never a name, also when it is longer than the name: of 'Jan: tenant' 'Jan', of
+// 'Organisation: VZW De Hoop' 'VZW De Hoop'. The whole item is a name also when it is such a word: the first name Per,
+// the name Loc, a bar called The Place. The shorter forms are looked for each in the last one taken: of 'Person: Jose
+// Garcia (CEO)', for a text that writes 'Person: José García (CEO)' and 'Jose Garcia', both, down to the plain name
+// where it stands as it is.
 const namesAs = (x, src, where) => {
-  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1 && !isKind(f)).sort((a, b) => b.length - a.length);
+  const whole = String(x).trim();
+  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1 && (f.trim() === whole || !isKind(f))).sort((a, b) => b.length - a.length);
   for (const [k, f] of forms.entries()) {
     if (standsIn(where, f)) return [f];
     const w = writtenAs(src, f);

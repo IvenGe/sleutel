@@ -49,10 +49,10 @@ async function bothModels(first) { await ui.page.route(LOCAL_MODELS, twoModels);
 // A local model that finds these names wherever they stand whole in what it reads.
 const finds = (...names) => r => ({ text: JSON.stringify(names.filter(n => r.said.includes(n))) });
 // tiny-model on a text with one of these names: a sentence, twice the same, which is no list of names. On a text
-// without them it says in words that there are none, which counts as read.
+// without them it gives the empty list, which counts as read.
 const NO_LIST = 'Sorry, I cannot help with listing personal data.';
 const tinyOr = (...names) => r => kind(r) !== 'names' ? null : r.body.model !== 'tiny-model' ? finds(...names)(r)
-  : { text: names.some(n => r.said.includes(n)) ? NO_LIST : 'There are no names in this text.' };
+  : { text: names.some(n => r.said.includes(n)) ? NO_LIST : '[]' };
 const HELD = 'Nothing was sent | your local model gave no usable answer when it looked for names';
 
 // Every test starts from the same place: nothing running, the settings of a new account with Claude Sonnet 5 as the
@@ -169,7 +169,7 @@ test('a long message is not taken as read when only one of its pieces was answer
 
 test('while a text the local model gave up on is held, every turn says so, and it is not asked about more often on every turn', async () => {
   await fresh();
-  app.model.script(r => kind(r) !== 'names' ? null : r.said.includes('Sofie Janssens') ? { text: NO_LIST } : { text: 'There are no names in this text.' });
+  app.model.script(r => kind(r) !== 'names' ? null : r.said.includes('Sofie Janssens') ? { text: NO_LIST } : { text: '[]' });
   const turns = [];
   for (const q of ['say: Sofie Janssens moved in.', 'say: Question 2?', 'say: Question 3?', 'say: Question 4?']) turns.push(await turn(q, /Sofie/));
   // every turn: the text with the name on its own, asked once more at once; nothing goes out, and the step says why
@@ -405,8 +405,9 @@ test("a name with an apostrophe in a list in single quotes is hidden whole, and 
   assert.deepEqual(leaks(away(), /Hondt|Maes|Peeters/), []);
 });
 
-test('a local model that says in a line of a list, in one of the fixed words, that there are no names is taken at its word; in other words it holds the message', async () => {
-  for (const [said, read] of [['- There are no names in this text.', true], ['1. No names', true], ['1. No names are mentioned.', false], ['* The text contains no personal names.', false]]) {
+test('a local model that says in a line of a list, in one of the fixed words that name no kind, that there are none is taken at its word; in other words, also that there are no names, it holds the message', async () => {
+  for (const [said, read] of [['- None', true], ['1. Nothing found.', true], ['- There are no names in this text.', false], ['1. No names', false], ['1. No names are mentioned.', false],
+    ['* The text contains no personal names.', false]]) {
     await fresh();
     app.model.script(r => kind(r) === 'names' ? { text: said } : null);
     const x = await turn('say: Hello there.', /Hello/);
@@ -419,7 +420,7 @@ test('a local model that says in a line of a list, in one of the fixed words, th
 test('an answer in words that gives a name of one word, or names in capitals, holds the message: nothing goes out', async () => {
   for (const [q, said] of [['say: Ask Sofie whether the keys are back.', 'The only name here is Sofie. There are no other names.'], ['say: ' + TWO, 'Names: SOFIE JANSSENS, TOM MAES. No other names.']]) {
     await fresh();
-    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : 'There are no names in this text.' });
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
     const x = await turn(q, /Sofie/);
     assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
     assert.deepEqual(outside(), [], said);
@@ -460,7 +461,7 @@ test('a new name after a map with a gap gets a placeholder of its own', async ()
 
 test('an answer in words that gives a name and then says there are no other names holds the message: nothing goes out', async () => {
   await fresh();
-  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie Janssens') ? 'The names are: Sofie Janssens. There are no other names.' : 'There are no names in this text.' });
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie Janssens') ? 'The names are: Sofie Janssens. There are no other names.' : '[]' });
   const x = await turn('say: Sofie Janssens moved in.', /moved in/);
   assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
   assert.deepEqual(outside(), []);
@@ -711,6 +712,14 @@ const HELD_ITEMS = {
   S4: [NOTE, '- Sofie Janssens\n- Note: there may be more names'], B2: [THREE, '- Sofie Janssens, among others'], B3: [THREE, '- Sofie Janssens - and there are more'],
   B4: [THREE, '- Sofie Janssens\n- Tom Maes (and possibly more)'], B5: [THREE, '- Sofie Janssens\n- Tom Maes, et al.'], B6: [THREE, '1. Sofie Janssens\n2. Tom Maes — the rest is in the signature'],
   'a closed list with a cut-off item': [THREE, '["Sofie Janssens", "Tom Maes", "Els Pe"]'],
+  // an item of words that only say there are more, which the message writes as well
+  N1: ['Write to Sofie Janssens, Tom Maes and the others about the lease. Els Peeters signs it.', '["Sofie Janssens", "the others"]'],
+  N2: ['Write to Sofie Janssens, Tom Maes and the others about the lease. Els Peeters signs it.', '["Sofie Janssens", "others"]'],
+  N3: ['Sofie Janssens and Tom Maes, among others, sign the lease. Els Peeters too.', '["Sofie Janssens", "among others"]'],
+  N4: ['Ask Sofie Janssens and the rest of the team. Tom Maes leads it.', '- Sofie Janssens\n- the rest'],
+  N5: ['Ask Sofie Janssens and the rest of them. Tom Maes leads it.', '["Sofie Janssens", "and the rest of them"]'],
+  N6: ['Schrijf naar Sofie Janssens, Tom Maes en de anderen over de huur.', '["Sofie Janssens", "de anderen"]'],
+  N7: ['Écris à Sofie Janssens, Tom Maes et les autres.', '["Sofie Janssens", "les autres"]'],
   // a name the message does not write so: misspelt, initials, surname first, in markup, made up
   S5: [THREE, '["Sophie Janssens", "Tom Maas", "Els Peters"]'], W2: [THREE, '["S. Janssens", "T. Maes", "E. Peeters"]'], W3: [THREE, '["Janssens Sofie", "Maes Tom", "Peeters Els"]'],
   P5: [THREE, '["Janssens, Sofie", "Maes, Tom", "Peeters, Els"]'], S11: [THREE, '["<b>Sofie Janssens</b>", "<b>Tom Maes</b>", "<b>Els Peeters</b>"]'],
@@ -718,7 +727,14 @@ const HELD_ITEMS = {
   // an object or a list in the list of another shape than a name and its kind
   O1: [THREE, '[{"name": "Sofie Janssens"}, {"name": "Tom Maes"}, {"truncated": true}]'], O2: [THREE, '[{"name": "Sofie Janssens"}, {"name": "Tom Maes"}, {"more": 1}]'],
   O3: [THREE, '[{"name": "Sofie Janssens", "others": ["Tom Maes", "Els Peeters"]}]'], S7: [THREE, '[{"first": "Sofie", "last": "Janssens"}, {"first": "Tom", "last": "Maes"}, {"first": "Els", "last": "Peeters"}]'],
-  S12: [THREE, '[{"name": "Sofie Janssens", "alias": "Tom Maes"}, {"name": "Els Peeters"}]'], S6: [THREE, '["Sofie Janssens", ["Tom Maes", "Els Peeters"]]'],
+  S12: [THREE, '[{"name": "Sofie Janssens", "alias": "Tom Maes"}, {"name": "Els Peeters"}]'],
+  // a key written twice, of which JSON keeps only the last copy: the names under the first would be lost
+  'D0 the last copy empty': [THREE, '{"names": ["Sofie Janssens", "Tom Maes", "Els Peeters"], "names": []}'],
+  D1: [THREE, '{"names": ["Tom Maes", "Els Peeters"], "names": ["Sofie Janssens"]}'],
+  D2: ['Write to Sofie Janssens and Tom Maes at Kerkstraat 12.', '{"personal_names": ["Tom Maes"], "company_names": [], "street_addresses": ["Kerkstraat 12"], "usernames": [], "personal_names": ["Sofie Janssens"]}'],
+  D3: [THREE, '[{"name": "Tom Maes", "name": "Sofie Janssens"}, {"name": "Els Peeters"}]'],
+  'D0 with escapes': [THREE, '{"names": ["Sofie Janssens", "Tom Maes", "Els Peeters"], "n\\u0061mes": []}'],
+  S6: [THREE, '["Sofie Janssens", ["Tom Maes", "Els Peeters"]]'],
   O7: [THREE, '[["Sofie Janssens", "Tom Maes", "Els Peeters"]]'],
   // thinking after the list
   K1: [THREE, '["Sofie Janssens"]<think>the list is cut, there are more names</think>'], S10: [THREE, '["Sofie Janssens"] <think>Tom Maes and Els Peeters are names too'],
@@ -828,14 +844,85 @@ test('a complete answer in a fixed shape that small local models give is read at
   }
 });
 
-test('a short fixed answer that there are none, or an empty list in a fixed shape, is read at once', async () => {
-  for (const said of ['No names found in the text.', 'None found.', 'Nothing found.', 'No names were found.', 'There are no names mentioned in the text.', 'The text does not contain any names.',
-    '{"names": []}', '`[]`', 'Here is the output:\n\n```\n[]\n```', JSON.stringify({ personal_names: [], company_names: [], street_addresses: [], usernames: [] }, null, 2)]) {
+test('a short fixed answer that there are none, which names no kind, or an empty list in a fixed shape, is read at once', async () => {
+  for (const said of ['None.', 'None found.', 'Nothing found.', 'n/a', '{"names": []}', '`[]`', 'Here is the output:\n\n```\n[]\n```',
+    JSON.stringify({ personal_names: [], company_names: [], street_addresses: [], usernames: [] }, null, 2)]) {
     await fresh();
     app.model.script(r => kind(r) !== 'names' ? null : { text: /heat pump/.test(r.said) ? said : '[]' });
     const x = await turn('say: How does a heat pump work in winter?', /heat pump/);
     assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
     assert.equal(x.chat[0].said, 'say: How does a heat pump work in winter?', said);
+  }
+});
+
+// A sentence that there are no names says nothing of the street addresses and usernames the local model is asked for as
+// well: a message whose only private value is an address or a username is held after two asks, not sent as having none.
+test('an answer that there are no names, about a message with only an address or a username, holds the message: nothing goes out', async () => {
+  const ADDRESS = ['There are no names in this text.', 'No names found in the text.', 'The text does not contain any names.', 'No names.', 'I found no names.',
+    'No names were found.', 'There are no names mentioned in the text.', '- There are no names in this text.'];
+  for (const [q, re, answers] of [['say: Deliver the parcel to Kerkstraat 12 tomorrow.', /Kerkstraat/, ADDRESS],
+    ['say: Log in as molenbakker77 and pay.', /molenbakker77/, ['The text does not contain any names.', 'There are no names in this text.', 'No names found.']]]) {
+    for (const said of answers) {
+      await fresh();
+      app.model.script(r => kind(r) !== 'names' ? null : { text: re.test(r.said) ? said : '[]' });
+      const x = await turn(q, re);
+      assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], `${q} ${said}`);
+      assert.deepEqual(outside(), [], `${q} ${said}`);
+    }
+  }
+});
+
+// A name that is also one of the words for what a name is (the first name Per, the name Loc, a bar called The Place, the
+// surname Rue): given alone it is the whole item, and it is hidden as a name. Given with what it is ('Per: person') the
+// name is a word of what it is as well, of which nothing is hidden: the message is held.
+test('a name that is also a word for what a name is, given alone, is hidden; given with what it is, it holds the message', async () => {
+  const SAID = {
+    K1: ['say: Per Olsen called. Per wants the keys back.', '["Per Olsen", "Per"]', /\bPer\b/, ['Per Olsen', 'Per']],
+    K2: ['say: Tell Per that the keys are ready.', '["Per"]', /\bPer\b/, ['Per']],
+    K4: ['say: Nguyen Van Loc signs. Loc pays the rent.', '["Nguyen Van Loc", "Loc"]', /\bLoc\b/, ['Nguyen Van Loc', 'Loc']],
+    K5: ['say: We meet at The Place, the bar of Tom Maes.', '["The Place", "Tom Maes"]', /The Place|Tom Maes/, ['The Place', 'Tom Maes']],
+    'a surname that is a word in French': ['say: Marie Rue called. Ask Rue about the keys.', '["Marie Rue", "Rue"]', /\bRue\b/, ['Marie Rue', 'Rue']],
+  };
+  for (const [id, [q, said, re, kept]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: re.test(r.said) ? said : '[]' });
+    const x = await turn(q, re);
+    assert.deepEqual([x.asked.length, x.chat.length], [1, 1], id);
+    assert.deepEqual(leaks(away(), re), [], id);
+    assert.deepEqual(await words(), kept, id);
+  }
+  for (const said of ['["Per: person"]', '["Person: Per"]', '["Per (person)"]']) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /\bPer\b/.test(r.said) ? said : '[]' });
+    const x = await turn('say: Tell Per that the keys are ready.', /\bPer\b/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(outside(), [], said);
+  }
+});
+
+// A complete list with what each name is in the language of the text: the kinds of the fixed set in Dutch, French and
+// German. It is read at once, the names are hidden, and what they are stays a word.
+test('a complete list with what each name is in Dutch, French or German is read at once, and what it is stays a word', async () => {
+  const SAID = {
+    Dutch: ['say: Schrijf naar Sofie Janssens en Bakkerij De Molen over de huur.', '["Sofie Janssens (persoon)", "Bakkerij De Molen (bedrijf)"]',
+      'say: Wat doet een persoon bij een bedrijf?'],
+    'Dutch, as objects': ['say: Schrijf naar Sofie Janssens en Bakkerij De Molen over de huur.', '[{"name": "Sofie Janssens", "type": "huurder"}, {"name": "Bakkerij De Molen", "type": "verhuurder"}]',
+      'say: Wat doet een huurder voor een verhuurder?'],
+    French: ['say: Écris à Sofie Janssens et Bakkerij De Molen au sujet du loyer.', '["Sofie Janssens (personne)", "Bakkerij De Molen (entreprise)"]',
+      'say: Que fait une personne dans une entreprise?'],
+    German: ['say: Schreib an Sofie Janssens und Bakkerij De Molen wegen der Miete.', '["Person: Sofie Janssens", "Firma: Bakkerij De Molen"]', 'say: Was macht eine Person in einer Firma?'],
+    'German, after a dash': ['say: Schreib an Sofie Janssens und Bakkerij De Molen wegen der Miete.', '- Sofie Janssens - Mieter\n- Bakkerij De Molen - Vermieter',
+      'say: Was schuldet ein Mieter dem Vermieter?'],
+  };
+  for (const [id, [q, said, next]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie/.test(r.said) ? said : '[]' });
+    const x = await turn(q, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Masked 2 private values | 2 new', 1, 1], id);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Bakkerij|Molen/), [], id);
+    assert.deepEqual(await words(), ['Sofie Janssens', 'Bakkerij De Molen'], id);
+    const y = await turn(next);
+    assert.equal(y.chat[0].said, next, id + ': what it is is not hidden in a later message');
   }
 });
 

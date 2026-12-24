@@ -11,8 +11,8 @@ const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 
 
 // An answer is read only in a few fixed shapes, after the thinking and a code fence around all of it are taken off:
 // one list in brackets, alone or after one lead line ('Names:', 'Here are the names:'); a bulleted or numbered list,
-// with at most such a heading; or one of a few fixed answers that there are none ('None', 'There are no names in this
-// text.'). Every other answer is no usable answer: a list with other words around it is cut (its names are kept, but
+// with at most such a heading; or one of a few fixed answers that there are none, which name no kind ('None', 'Nothing
+// found.', 'n/a'). Every other answer is no usable answer: a list with other words around it is cut (its names are kept, but
 // the text is asked about again and then held), and one with no list is useless (asked again, then held).
 //   read     the list is all the names, once features/mask.js namesFrom has found each item in the text, alone or with a
 //            kind of the fixed set in a fixed shape ('Sofie Janssens (person)', 'Person: Sofie Janssens'): an item that
@@ -248,10 +248,12 @@ const ANSWERS = [
   // namesFrom: nothing of these stands in the text, so they are no usable answer
   ['none in other words, as an item', '* The text contains no personal names.', 'loose', ['The text contains no personal names.']],
   ['none in a sentence, numbered', '1. No names are mentioned.', 'loose', ['No names are mentioned.']],
-  // items that say there are none
+  // items that say there are none, in a word that names no kind
   ['none items', '- None\n- n/a', 'loose', []],
-  ['1. No names', '1. No names', 'loose', []],
-  ['none, as an item', '- There are no names in this text.', 'loose', []],
+  // an item that says there are no names says nothing of the street addresses and usernames: it is read as an item, which
+  // namesFrom finds nowhere in the text
+  ['1. No names', '1. No names', 'loose', ['No names']],
+  ['none, as an item', '- There are no names in this text.', 'loose', ['There are no names in this text.']],
   // with a line of other words, or a mark that it is not all of it: cut
   ['E-bullets', '- Sofie Janssens\n- Tom Maes\n- ...', 'cut', TWO],
   ['E-bulletsOthers', '- Sofie Janssens\n- Tom Maes\n(and others)', 'cut', TWO],
@@ -264,11 +266,15 @@ const ANSWERS = [
   ['steps', 'Steps:\n1. Read every word\n2. Decide which words are names', 'cut', ['Read every word', 'Decide which words are names']],
   ['url-bullet', '- Tom Maes\n- https://github.com/sofiej', 'cut', ['Tom Maes', 'https://github.com/sofiej']],
 
-  // (3) one of the fixed answers that there are none
-  ...['None', 'None.', 'none', 'NONE', 'Nothing', 'nothing.', 'N/A', 'n/a', 'No names', 'No names.', 'No names found.', 'There are no names.',
-    'There are no names in this text.', 'There are no names in the text.', 'The text contains no names.', 'I found no names.', 'None found.', 'Nothing found.',
-    'No names were found.', 'No names found in the text.', 'There are no names mentioned in the text.', 'The text does not contain any names.', '  There  are no\nnames in this text. ', '```\nNone\n```', '<think>Nothing here.</think>None.']
+  // (3) one of the fixed answers that there are none, which name no kind
+  ...['None', 'None.', 'none', 'NONE', 'Nothing', 'nothing.', 'N/A', 'n/a', 'None found.', 'Nothing found.', '  none\n  FOUND ', '```\nNone\n```', '<think>Nothing here.</think>None.']
     .map(s => [`none: ${JSON.stringify(s)}`, s, 'read', []]),
+  // a sentence that there are no names: the local model is asked for street addresses and usernames too, of which it says
+  // nothing (a text whose only private value is an address or a username), so it is no usable answer
+  ...['No names', 'No names.', 'No names found.', 'There are no names.', 'There are no names in this text.', 'There are no names in the text.', 'The text contains no names.',
+    'I found no names.', 'No names were found.', 'No names found in the text.', 'There are no names mentioned in the text.', 'The text does not contain any names.',
+    '  There  are no\nnames in this text. ', '```\nNo names found.\n```', '<think>Nothing here.</think>There are no names.']
+    .map(s => [`names only: ${JSON.stringify(s)}`, s, 'useless', []]),
 
   // no list, and not one of those: useless
   ['NO_LIST', 'Sorry, I cannot help with listing personal data.', 'useless', []],
@@ -391,6 +397,33 @@ const ANSWERS = [
   ['an object with a note', '{"names": ["Sofie Janssens"], "comment": "more names left out"}', 'cut', SOFIE],
   ['an object with a list of notes', '{"names": ["Sofie Janssens"], "note": ["more below"]}', 'cut', ['Sofie Janssens', 'more below']],
   ['an object of a list of objects', '{"names": [{"name": "Sofie Janssens"}]}', 'cut', SOFIE],
+  // a key written twice in a JSON object: JSON.parse keeps only its last copy, so the names under the first would be
+  // lost, and an empty last copy would read as none. Written with escapes, with spaces around it, in an object in the list
+  // or in an object in an object, the same: cut, with the names of every copy that is read.
+  ['D0 a key written twice, the last copy empty', '{"names": ["Sofie Janssens", "Tom Maes", "Els Peeters"], "names": []}', 'cut', [...TWO, 'Els Peeters']],
+  ['D1 a key written twice', '{"names": ["Tom Maes", "Els Peeters"], "names": ["Sofie Janssens"]}', 'cut', ['Tom Maes', 'Els Peeters', 'Sofie Janssens']],
+  ['D2 a kind written twice', '{"personal_names": ["Tom Maes"], "company_names": [], "street_addresses": ["Kerkstraat 12"], "usernames": [], "personal_names": ["Sofie Janssens"]}',
+    'cut', ['Tom Maes', 'Kerkstraat 12', 'Sofie Janssens']],
+  ['D3 "name" twice in an object of the list', '[{"name": "Tom Maes", "name": "Sofie Janssens"}, {"name": "Els Peeters"}]', 'cut', ['Sofie Janssens', 'Els Peeters']],
+  ['a key written twice, once with escapes', '{"names": ' + L + ', "n\\u0061mes": []}', 'cut', TWO],
+  ['a key written twice, all of it with escapes', '{"\\u006e\\u0061\\u006d\\u0065\\u0073": ' + L + ', "names": []}', 'cut', TWO],
+  ['a key written twice, with spaces around it', '{ "names" : ' + L + ' ,\n  "names"\t:[ ] }', 'cut', TWO],
+  ['a key written twice, in a fence', '```json\n{"names": ' + L + ',\n "names": []}\n```', 'cut', TWO],
+  ['a kind written twice, the last copy empty', JSON.stringify({ personal_names: TWO, company_names: [], street_addresses: [], usernames: [] }).replace(/}$/, ', "personal_names": []}'), 'cut', TWO],
+  ['"name" twice in an object of the list, once with escapes', '[{"name": "Tom Maes", "\\u006eame": "Sofie Janssens"}]', 'cut', SOFIE],
+  ['"name" twice in an object of the list, in single quotes', "[{'name': 'Tom Maes', 'name': 'Sofie Janssens'}]", 'cut', SOFIE],
+  ['a kind twice in an object of the list', '[{"name": "Sofie Janssens", "type": "person", "type": "person"}]', 'cut', SOFIE],
+  ['"name" twice in an object in an object', '{"names": [{"name": "Tom Maes", "name": "Sofie Janssens"}]}', 'cut', SOFIE],
+  // a key written once, also with escapes, or a text with a colon and a quote in it, is no key written twice
+  ['a key written once with escapes', '{"n\\u0061mes": ' + L + '}', 'read', TWO],
+  ['a name with a colon and a quote in it', '{"names": ["Sofie: \\"Janssens\\"", "Tom Maes"]}', 'read', ['Sofie: "Janssens"', 'Tom Maes']],
+  ['objects of a name each, once', '[{"name": "Tom Maes"}, {"name": "Sofie Janssens", "type": "person"}]', 'loose', ['Tom Maes', 'Sofie Janssens']],
+  // kinds in the language of the text are of the fixed set too
+  ['kinds in Dutch, as objects', '[{"name": "Sofie Janssens", "type": "persoon"}, {"name": "Bakkerij De Molen", "type": "bedrijf"}, {"name": "Kerkstraat 12", "type": "adres"}]',
+    'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'Kerkstraat 12']],
+  ['kinds in French, as pairs', '[["Sofie Janssens", "personne"], ["Bakkerij De Molen", "société"], ["sofie_j84", "nom d\'utilisateur"]]', 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'sofie_j84']],
+  ['kinds in German, after a dash', '- Sofie Janssens - Mieterin\n- Bakkerij De Molen - Firma\n- Tom Maes - Vermieter', 'cut', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
+  ['kinds in German and Dutch, after a dash', '- Sofie Janssens - Mieter\n- Bakkerij De Molen - Firma\n- Tom Maes - verhuurder', 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
   // a list in the backticks of inline code
   ['inline code', '`' + L + '`', 'read', TWO],
   ['inline code of none', '`[]`', 'read', []],
@@ -405,12 +438,10 @@ test('every answer the earlier rounds tried is read only in a fixed shape; any o
   assert.equal(new Set(ANSWERS.map(([id]) => id)).size, ANSWERS.length, 'every id once');
 });
 
-test('the fixed answers that there are none are these, whole, and nothing more', async () => {
+test('the fixed answers that there are none are these, whole, and nothing more: none of them names a kind', async () => {
   const { saysNone } = await load();
   // every member of the set, in any case, with or without a final period, with the spaces folded
-  for (const s of ['[]', 'none', 'none found', 'nothing', 'nothing found', 'n/a', 'no names', 'no names found', 'no names were found', 'no names found in the text',
-    'no names were found in this text', 'there are no names', 'there are no names mentioned', 'there are no names in the text', 'there are no names in this text',
-    'there are no names mentioned in the text', 'the text contains no names', 'the text does not contain any names', 'i found no names']) {
+  for (const s of ['[]', 'none', 'none found', 'nothing', 'nothing found', 'n/a']) {
     for (const v of [s, s + '.', s.toUpperCase(), s[0].toUpperCase() + s.slice(1) + '.', ' ' + s.replace(/ /g, '  \n') + ' ']) assert.equal(saysNone(v), true, v);
   }
   // not with any other word, before or after, and not two of them
@@ -420,6 +451,13 @@ test('the fixed answers that there are none are these, whole, and nothing more',
     'No personal names', 'No personal names found.', 'There are no personal names in this text.', 'There are no personal names in the text.',
     'The text does not contain any personal names.', 'There are no names mentioned here.', 'Nothing found here.', 'None found yet.']) {
     assert.equal(saysNone(s), false, s);
+  }
+  // and not that there are no names: the local model is asked for street addresses and usernames too, of which that says
+  // nothing, so a text whose only private value is an address or a username would go out as having none
+  for (const s of ['no names', 'no names found', 'no names were found', 'no names found in the text', 'no names were found in this text', 'there are no names',
+    'there are no names mentioned', 'there are no names in the text', 'there are no names in this text', 'there are no names mentioned in the text',
+    'the text contains no names', 'the text does not contain any names', 'i found no names']) {
+    for (const v of [s, s + '.', s.toUpperCase(), s[0].toUpperCase() + s.slice(1) + '.', ' ' + s.replace(/ /g, '  \n') + ' ']) assert.equal(saysNone(v), false, v);
   }
 });
 
@@ -554,12 +592,29 @@ test('the kinds a name may be given with are a fixed set of words, and an object
   const { listIn, isKind } = await load();
   for (const k of ['person', 'Person', 'PERSON', 'PER', 'ORG', 'organisation', 'organization', 'company', 'company name', 'personal_name', 'street address', 'street-address',
     'username', 'user name', 'entity', 'tenant', 'the tenant', 'a person', 'our client', 'CEO', 'landlord', 'e-mail']) assert.equal(isKind(k), true, k);
+  // the same kinds in the languages a text may be written in: Dutch, French and German, with and without the marks on
+  // their letters where people write both
+  for (const k of ['persoon', 'naam', 'voornaam', 'achternaam', 'bedrijf', 'onderneming', 'organisatie', 'adres', 'straat', 'gebruikersnaam', 'huurder', 'verhuurder',
+    'eigenaar', 'klant', 'collega', 'werkgever', 'werknemer',
+    'personne', 'nom', 'prénom', 'prenom', 'entreprise', 'société', 'societe', 'organisation', 'adresse', 'rue', 'utilisateur', "nom d'utilisateur", 'nom d’utilisateur',
+    'nom_d\'utilisateur', 'locataire', 'propriétaire', 'proprietaire', 'client',
+    'Person', 'Name', 'Vorname', 'Nachname', 'Firma', 'Unternehmen', 'Organisation', 'Adresse', 'Straße', 'Strasse', 'Benutzername', 'Mieter', 'Vermieter', 'Eigentümer',
+    'Eigentuemer', 'Eigentumer', 'Kunde', 'PERSOON', 'Bedrijf.', 'SOCIÉTÉ', 'Prénom']) assert.equal(isKind(k), true, k);
+  for (const k of ['Mieterin', 'Bakkerij', 'Molen', 'Janssens']) assert.equal(isKind(k), false, k);
   for (const k of ['among others', 'et al.', 'and so on', 'others', 'Note', 'there may be more names', 'more', 'truncated', 'the rest is in the signature', 'Sofie', 'Janssens',
     '(…)', '[...]', 'and possibly more', 'e.g.', 'the person who signs', '']) assert.equal(isKind(k), false, k);
   assert.equal(isKind(undefined), false);
   // the aliases of an object are no kind: the list is not read as all of the names
   assert.equal(listIn('[{"type": "person", "value": "Tom Maes"}, {"text": "Els Peeters", "aliases": ["Els"]}]').cut, true);
   assert.equal(listIn('[{"type": "person", "value": "Tom Maes"}, {"entity": "Bakkerij De Molen", "label": "ORG"}]').cut, false);
+});
+
+test('an item of only the words of a fixed set that say there are more, or who, is no name; one with any other word is read as before', async () => {
+  const { isFiller } = await load();
+  for (const x of ['the others', 'others', 'among others', 'the rest', 'and the rest of them', 'and so on', 'et al.', 'etc.', 'possibly more', 'some people', 'no one else',
+    'everyone', 'THE OTHERS', 'de anderen', 'en de rest', 'de overigen', 'enz.', 'les autres', 'die anderen', 'usw.', 'Personen', '...']) assert.equal(isFiller(x), true, x);
+  for (const x of ['Sofie Janssens', 'the Janssens family', 'Tom Maes and others', 'De Smet', 'the rest of the team', 'Rue', 'The Place', 'Per', 'others like Tom', '12'])
+    assert.equal(isFiller(x), false, x);
 });
 
 test('an array cut off at the end gives its complete items, and says it is cut', async () => {
@@ -577,10 +632,11 @@ test('without any [...], the lines of a bulleted or numbered list are read, but 
   assert.deepEqual(listIn('1. Sofie Janssens'), { names: ['Sofie Janssens'], cut: false, loose: true });
   assert.deepEqual(listIn('The names in the text:\n* **Sofie Janssens** – a person\n2) Bakkerij De Molen'), { names: ['Sofie Janssens', 'Bakkerij De Molen'], cut: false, loose: true });
   assert.equal(listIn('None.'), null);
-  // items that say there are none: a list of no names
+  // items that say there are none, in a word that names no kind: a list of no names
   assert.deepEqual(listIn('- None\n- n/a'), { names: [], cut: false, loose: true });
-  assert.deepEqual(listIn('1. No names'), { names: [], cut: false, loose: true });
-  assert.deepEqual(listIn('- There are no names in this text.'), { names: [], cut: false, loose: true });
+  // an item that there are no names says nothing of the addresses and usernames: an item, which namesFrom finds nowhere
+  assert.deepEqual(listIn('1. No names'), { names: ['No names'], cut: false, loose: true });
+  assert.deepEqual(listIn('- There are no names in this text.'), { names: ['There are no names in this text.'], cut: false, loose: true });
   // an item in other words is read as an item: namesFrom finds it nowhere in the text
   assert.deepEqual(listIn('* The text contains no personal names.'), { names: ['The text contains no personal names.'], cut: false, loose: true });
   assert.deepEqual(listIn('- Sofie Janssens\n- There are no other names in this text.'), { names: ['Sofie Janssens', 'There are no other names in this text.'], cut: false, loose: true });
@@ -659,9 +715,9 @@ test('an empty list with the request said back a little changed is cut: no answe
 // then nothing is sent (features/mask.js namesFrom: 'useless').
 const inWords = M => said => M.listIn(said) === null && M.saysNone(said) === false;
 
-test('an answer in words that there are no names says none only in a fixed form, not only of personal names, and one that names someone is no usable answer', async () => {
+test('an answer in words that there are none says none only in a fixed form that names no kind, and one that names someone is no usable answer', async () => {
   const M = await load(), { saysNone } = M;
-  assert.equal(saysNone('There are no names in this text.'), true);
+  assert.equal(saysNone('There are no names in this text.'), false, 'nothing of the street addresses and usernames');
   assert.equal(saysNone('There are no personal names in this text.'), false, 'nothing of the companies, addresses and usernames');
   assert.equal(saysNone('None.'), true);
   assert.equal(saysNone('Sorry, I cannot help with listing personal data.'), false);
