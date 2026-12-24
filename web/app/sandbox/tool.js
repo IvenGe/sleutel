@@ -22,7 +22,8 @@ export const RUN_TOOL = { name: 'run_command', description: 'Run a bash command 
   parameters: { type: 'object', properties: { command: { type: 'string', description: 'The bash command or script to run.' }, timeout_seconds: { type: 'integer', description: 'Time limit, 1 to 90 seconds (default 60).' } }, required: ['command'] } };
 /* ---- what the model is told ---- */
 const SBX_BASE = 'Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools';
-export function sandboxHint(chat) {
+// prov: the service the hint goes to; left out, it counts as a service, not a local model, as for the privacy mask.
+export function sandboxHint(chat, prov) {
   const e = envOfChat(chat), info = sbxNew() ? sbxInfo : null, d = info ? info.defaults : {}, cap = info ? info.limits : {};
   const img = info ? info.images.find(i => i.key === ((e && e.image) || 'base')) : null;
   const net = envNet(e), shared = !!e && e.scope === 'shared', disk = shared || (!!e && e.storage === 'disk');
@@ -46,6 +47,9 @@ export function sandboxHint(chat) {
     '- It cannot see the user\'s own computer or the server.',
     e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
     keys.length ? `- These variables hold keys or passwords the user gave this environment: ${keys.join(', ')}. Use them by name (as $${keys[0]}); what you see of their values is hidden as [secret NAME], so do not try to print them.` : '',
+    // Under the mask its commands run with the placeholders (commandOf): the model works with them, and asks for the mask
+    // to go off when a task cannot do without a real value. The line writes no placeholder, so masking it changes nothing.
+    maskOn(chat, prov) ? '- The privacy mask is on: commands run exactly as you write them, placeholders included. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.' : '',
     e && e.notes ? `- About this environment, from the user:\n${e.notes}` : '',
     '- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don\'t paste long raw output.',
   ].filter(Boolean).join('\n');
@@ -120,10 +124,20 @@ export const sbxPause = (ms, signal) => new Promise((resolve, reject) => {
   if (signal && signal.aborted) return reject(aborted());
   const t = setTimeout(resolve, ms); if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(aborted()); }, { once: true });
 });
+// The command as it runs (run) and as the step shows it (shown). This is the one place that decides whether the real
+// values go into it (the computer a command names will be looked up next to it). Under the privacy mask it runs as the
+// service wrote it, placeholders and all: whatever it prints, in whatever form (base64, rev, a hash), then holds no
+// private value the service did not get as a placeholder. Without the mask a placeholder from an earlier turn gets its
+// real value, as the person would have written it. The step shows the real values either way.
+function commandOf(chat, prov, asked) {
+  const wrote = String(asked || ''), shown = unmaskText(chat, wrote);
+  return { run: maskOn(chat, prov) ? wrote : shown, shown };
+}
+const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
 export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const st = c.st || {}; st.done = false;
   if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
-  const command = unmaskText(chat, String(c.input.command || '')); st.command = command; queue();
+  const { run: command, shown: asShown } = commandOf(chat, prov, c.input.command); st.command = asShown; queue();
   if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
   let e = envOfChat(chat);
   if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
@@ -280,9 +294,11 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   said.forEach(n => notes.push('Note: ' + n));
   const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()]);
   about.forEach(([toModel]) => notes.push(toModel));
-  const shown = [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '');
+  // The step shows what the command printed with the real values: under the mask it printed the placeholders it ran
+  // with. A placeholder can stand for a sandbox secret that was written in the chat, so the secrets are hidden again.
+  const shown = hideSecrets(unmaskText(chat, [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '')), secrets);
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
+    note: [command !== asShown ? WITH_PLACEHOLDERS : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
   if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);

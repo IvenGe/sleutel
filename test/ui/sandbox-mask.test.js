@@ -2,8 +2,9 @@
 // The privacy mask and the sandbox computer (sandbox/tool.js, features/python.js runFiles): what the mask keeps from the
 // service (pictures, PDFs without readable text, files that are not text) stays out of the sandbox too, as a command
 // could print it back to the model; the model is told which files, and why. A PDF whose text was read on this device is
-// there as that text, as it is: the commands come with the real values and what they print is masked. These tests need
-// a sandbox runner:
+// there as that text. Commands run as the service wrote them, with the placeholders: what they print, in whatever form
+// (base64, a hash), holds no private value the service did not get as a placeholder. The step shows the real values,
+// and says that the command ran with placeholders; the model is told so too. These tests need a sandbox runner:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sandbox-mask.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -45,6 +46,15 @@ async function ask(text) {
   await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: 90000, polling: 50 });
 }
 const notes = () => page.locator('.msg-assistant').last().locator('.cmd-note').allTextContents();
+// The command steps of the last reply as the screen shows them: the command, what it printed, and its note.
+const shownSteps = () => page.locator('.msg-assistant').last().evaluate(m => [...m.querySelectorAll('.step')].filter(s => s.querySelector('.cmd-in')).map(s => {
+  const t = q => { const x = s.querySelector(q); return x ? x.textContent : ''; };
+  return { command: t('.cmd-in'), output: t('.cmd-body pre:not(.cmd-in)'), note: t('.cmd-note') };
+}));
+// What the step of a command that ran with placeholders says, and what the model is told about it.
+const PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
+const HINT = '- The privacy mask is on: commands run exactly as you write them, placeholders included. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.';
+const system = r => { const s = r.body.system; return Array.isArray(s) ? s.map(x => (x && x.text) || '').join('\n') : String(s || ''); };
 const maskIs = on => page.waitForFunction(v => !!window.__sl.S.mask.on === v, on);
 
 // The mask, from the + menu.
@@ -94,17 +104,19 @@ test('with the mask on, a PDF with text is in the sandbox as its text, a scan is
     await page.setInputFiles('#file', [{ name: 'contract.pdf', mimeType: 'application/pdf', buffer: pdf(['Contract between Acme Holding NV and Jan.', 'Contact: jan@voorbeeld.be']) },
       { name: 'scan.pdf', mimeType: 'application/pdf', buffer: pdf([]) }]);
     await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 2);
-    // The model writes the e-mail address as its placeholder; the command runs with the address itself, and finds it.
+    // The model writes the e-mail address as its placeholder, and the command runs with that placeholder.
     await ask('run: ls /workspace/data; grep -c jan@voorbeeld.be /workspace/data/contract.pdf.txt; grep Contract /workspace/data/contract.pdf.txt');
     const run = runs.pop();
-    assert.match(run.command, /^ls \/workspace\/data; grep -c jan@voorbeeld\.be /);
+    assert.match(run.command, /^ls \/workspace\/data; grep -c ⟦EMAIL-1⟧ /);
     assert.deepEqual(run.files.map(f => [f.name, Buffer.from(f.b64, 'base64').toString()]), [['contract.pdf.txt', '--- page 1 ---\nContract between Acme Holding NV and Jan.\nContact: jan@voorbeeld.be']]);
     assert.match(sent().slice(-2)[0].said, /grep -c ⟦EMAIL-1⟧ /);                    // as the model got the message
+    // grep -c finds no placeholder in contract.pdf.txt, which still holds the real address: 0 here. The step that puts
+    // the masked text of the files in the sandbox (MASK-AFTER step 5) brings the 1 back.
     assert.deepEqual(results(), ['Note: scan.pdf is kept out of /workspace/data because of the privacy mask, which cannot mask pictures, PDFs without readable text or files that are not text.\n'
       + 'Note: dot.png went to /workspace/data before the privacy mask was turned on, and is still there. Leave it alone while the mask is on: it cannot mask what is in it.\n'
       + 'Note: because of the privacy mask, contract.pdf is in /workspace/data only as the text read from it: contract.pdf.txt.\n'
-      + ok('contract.pdf.txt\ndot.png\n1\nContract between ⟦ORG-1⟧ and Jan.\n')]);
-    assert.deepEqual(await notes(), ['Not in the sandbox because of the privacy mask: scan.pdf · In the sandbox from before the privacy mask: dot.png · Only as text, because of the privacy mask: contract.pdf']);
+      + ok('contract.pdf.txt\ndot.png\n0\nContract between ⟦ORG-1⟧ and Jan.\n')]);
+    assert.deepEqual(await notes(), [PLACEHOLDERS + ' · Not in the sandbox because of the privacy mask: scan.pdf · In the sandbox from before the privacy mask: dot.png · Only as text, because of the privacy mask: contract.pdf']);
     // Said once: the next command of the chat is not told again.
     await ask('run: ls /workspace/data | wc -l');
     assert.deepEqual(results(), [ok('2\n')]);
@@ -114,6 +126,60 @@ test('with the mask on, a PDF with text is in the sandbox as its text, a scan is
   await ask('run: ls /workspace/data');
   assert.deepEqual(runs.pop().files.map(f => f.name), ['contract.pdf', 'scan.pdf']);
   assert.deepEqual(results(), [ok('contract.pdf\ncontract.pdf.txt\ndot.png\nscan.pdf\n')]);
+});
+
+// A command runs as the service wrote it: a command that prints the placeholder in another form gives the service that
+// form of the placeholder, never that of the value (with the real value put in, base64 would hand it out whole).
+test('with the mask on, a command that prints a private value in another form gives the service only the placeholder in that form', { skip }, async () => {
+  await page.click('#newChat');
+  await maskOn();
+  const ph = /⟦EMAIL-\d+⟧/;
+  app.model.script(r => r.stream && !r.results.length && ph.test(r.said) ? { tools: [{ name: 'run_command', input: { command: `echo -n '${ph.exec(r.said)[0]}' | base64`, timeout_seconds: 30 } }] } : null);
+  try { await ask('write to sofie.janssens@example.com'); } finally { app.model.script(null); await maskOff(); }
+  const b64 = s => Buffer.from(s).toString('base64'), away = JSON.stringify(sent().slice(-2).map(r => r.body));
+  assert.equal(away.includes(b64('sofie.janssens@example.com')), false, 'the base64 of the address did not go to the service');
+  assert.equal(away.includes('sofie.janssens@example.com'), false, 'the address did not go to the service');
+  assert.equal(runs.pop().command, "echo -n '⟦EMAIL-1⟧' | base64");
+  assert.deepEqual(results(), [ok(b64('⟦EMAIL-1⟧') + '\n')]);
+});
+
+// The model knows that its commands get the placeholders, so it works with them, and tells the person when a task
+// needs a real value. Without the mask, or for a local model on this device, commands get the real values: no such line.
+test('with the mask on the model is told that commands run with placeholders, and not with the mask off', { skip }, async () => {
+  await page.click('#newChat');
+  await maskOn();
+  let local;
+  try {
+    await ask('say: Hello.');
+    local = await page.evaluate(() => window.__sl.sandboxHint(window.__sl.current(), 'local'));
+  } finally { await maskOff(); }
+  const on = system(sent().pop());
+  assert.ok(on.includes('# Your sandbox computer\n'), 'the request tells the model about its sandbox');
+  assert.ok(on.slice(on.indexOf('# Your sandbox computer')).split('\n').includes(HINT), 'the hint says that commands run with placeholders');
+  assert.equal(local.includes('placeholders'), false, 'a local model is not told about placeholders');
+  await ask('say: Hello again.');
+  const off = system(sent().pop());
+  assert.ok(off.includes('# Your sandbox computer\n'));
+  assert.equal(off.includes('placeholders included'), false, 'with the mask off the model is not told about placeholders');
+});
+
+test('the step of a command under the mask says that it ran with placeholders', { skip }, async () => {
+  await page.click('#newChat');
+  await maskOn();
+  try {
+    await ask('run: echo to jan@voorbeeld.be');
+    assert.equal(runs.pop().command, 'echo to ⟦EMAIL-1⟧');
+    assert.deepEqual(results(), [ok('to ⟦EMAIL-1⟧\n')]);
+    // The step shows the real values, and says why the command did not get them.
+    assert.deepEqual(await shownSteps(), [{ command: '$ echo to jan@voorbeeld.be', output: 'to jan@voorbeeld.be\n', note: PLACEHOLDERS }]);
+    // A command without a placeholder ran as it is shown: nothing to say.
+    await ask('run: echo plain');
+    assert.deepEqual(await shownSteps(), [{ command: '$ echo plain', output: 'plain\n', note: '' }]);
+  } finally { await maskOff(); }
+  // With the mask off a placeholder from before gets its real value, as before, and the step says nothing about it.
+  await ask('run: echo to ⟦EMAIL-1⟧');
+  assert.equal(runs.pop().command, 'echo to jan@voorbeeld.be');
+  assert.deepEqual(await shownSteps(), [{ command: '$ echo to jan@voorbeeld.be', output: 'to jan@voorbeeld.be\n', note: '' }]);
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
