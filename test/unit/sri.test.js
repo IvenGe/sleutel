@@ -45,6 +45,16 @@ test('every script tag of index.html that loads from another site has a sha384 i
   for (const [tag, src] of tags) assert.equal(/ integrity="([^"]+)"/.exec(tag)[1], H[src], `the hash of ${src} is the one of HASHES`);
 });
 
+// The sanitizer of every reply (ui/markdown.js) is the newest DOMPurify 3.x that cdnjs gave when its hooks were last run
+// against it: 3.5.2 on 2026-12-24, which copies the arrays of its config against prototype pollution. A tag that goes
+// back to an older one fails here.
+test('the page loads DOMPurify 3.5.2 or a newer 3.x', () => {
+  const src = outsideTags(read('index.html')).map(([, s]) => s).find(s => s.includes('/dompurify/'));
+  const [maj, min, patch] = (/\/dompurify\/(\d+)\.(\d+)\.(\d+)\/purify\.min\.js$/.exec(src || '') || []).slice(1).map(Number);
+  assert.equal(maj, 3, src);
+  assert.ok(min > 5 || (min === 5 && patch >= 2), `${src} is older than 3.5.2`);
+});
+
 test('every CDN script address in web/app is in HASHES, and HASHES holds nothing else', () => {
   const want = new Set(), H = hashes();
   for (const file of fs.readdirSync(APP, { recursive: true }).filter(f => f.endsWith('.js')).sort()) {

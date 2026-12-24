@@ -14,7 +14,7 @@ import { LIBS } from '../chat/system.js';
 // for a PDF, which run no code).
 export const HASHES = Object.freeze({
   'https://cdnjs.cloudflare.com/ajax/libs/marked/4.3.0/marked.min.js': 'sha384-QsSpx6a0USazT7nK7w8qXDgpSAPhFsb2XtpoLFQ5+X2yFN6hvCKnwEzN8M5FWaJb',
-  'https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.1/purify.min.js': 'sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV',
+  'https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.2/purify.min.js': 'sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL',
   'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js': 'sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js': 'sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG',
   // LIBS of chat/system.js: PDF and PowerPoint files.
