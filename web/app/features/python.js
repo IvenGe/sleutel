@@ -66,7 +66,11 @@ addEventListener('message', e => {
 });`;
 const pyPage = () => `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PY_POLICY}"><script>const PAGE = ${inScript(location.origin)};\n${PY_RELAY}</script>`;
 // The frame, made at the first Run and kept in the body, so that a redraw of the thread keeps it and the Python it
-// loaded. Stop and the time limit take it away, which ends its worker; the next Run makes a new one.
+// loaded. Stop and the time limit take it away, which ends its worker; the next Run makes a new one. A frame serves
+// one chat: what a run leaves in it (Python's globals, the files in /data, a hook or a timer its code set in the
+// worker) stays with that chat, so the code of one chat never reads the files of another, a private one included,
+// nor speaks for its runs. A run of another chat takes the frame away first, when no run is in it (one at a time);
+// it costs that run a new load of Python.
 let pyFrame = null, pyRuns = 0, pyHeard = false;
 const PY_WAIT = new Map();   // run id -> { frame, take(t, x), end(result) } of a run that waits for its answer
 // Runs go to the frame one at a time, in the order they were asked for: the relay stamps what the worker says with
@@ -75,11 +79,12 @@ const PY_WAIT = new Map();   // run id -> { frame, take(t, x), end(result) } of 
 const PY_QUEUE = [];         // runs that wait for their turn: { start(), over }
 let pyNow = null;            // the run in the frame now
 function pyNext() { if (!pyNow && PY_QUEUE.length) { pyNow = PY_QUEUE.shift(); pyNow.start(); } }
-function pythonFrame() {
+function pythonFrame(owner) {
+  if (pyFrame && pyFrame.owner !== owner) dropFrame(pyFrame);
   if (pyFrame) return pyFrame;
   if (!pyHeard) { pyHeard = true; addEventListener('message', fromPython); }   // one listener for every frame and run
   const f = el('iframe', 'py-frame'); f.setAttribute('sandbox', 'allow-scripts'); f.srcdoc = pyPage();
-  const frame = { el: f, ready: new Promise(r => f.addEventListener('load', r, { once: true })) };
+  const frame = { el: f, owner, ready: new Promise(r => f.addEventListener('load', r, { once: true })) };
   document.body.appendChild(f); frame.win = f.contentWindow;
   return pyFrame = frame;
 }
@@ -288,7 +293,7 @@ async function runPython(chat, m, key, code) {
     // and the run before it goes on.
     const stop = why => { if (job.over) return; const f = frame; end({ error: why }); if (f) dropFrame(f); pyNext(); };
     function start() {
-      frame = pythonFrame(); live.status = 'Starting Python…'; repaint();
+      frame = pythonFrame(chat.id); live.status = 'Starting Python…'; repaint();
       timer = setTimeout(() => stop('Stopped after 3 minutes.'), 180000);
       PY_WAIT.set(run, { frame, end: r => { end(r); pyNext(); }, take: (t, x) => {
         if (t === 'done') { end(doneOf(x)); pyNext(); }

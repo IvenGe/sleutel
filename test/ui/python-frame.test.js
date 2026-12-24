@@ -88,14 +88,31 @@ test('the Python frame has allow-scripts and not allow-same-origin', async () =>
   assert.equal(f[0].display, 'none', 'nobody sees the frame');
   assert.ok(f[0].page.startsWith(`<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">`), f[0].page.slice(0, 300));
   assert.ok(!f[0].page.includes('#probe'), 'the code of a reply never goes into the page of the frame');
-  // A redraw keeps the frame and the Python it loaded.
+  // A redraw keeps the frame and the Python it loaded, for the next run of the same chat.
+  await put(ui, 'print("first")', 'print("again")'); await run(0);
+  assert.equal((await result(0)).out.trim(), 'first');
   const loads = py.loads;
   await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
   await ui.sl(() => window.__sl.renderAll());
-  await put(ui, 'print("again")'); await run(0);
-  assert.equal((await result(0)).out.trim(), 'again');
+  await run(1);
+  assert.equal((await result(1)).out.trim(), 'again');
   assert.deepEqual((await frames()).map(f => f.old), [true], 'the same frame ran it');
   assert.equal(py.loads, loads, 'Python was not loaded again');
+});
+
+test('a run of another chat has a frame of its own: the files and the Python of a chat stay with it', async () => {
+  // A private chat, which never leaves this browser, with a file of its own.
+  const secret = '<file name="secret.txt" type="text/plain">\nTOPSECRET\n</file>';
+  const a = await putWith(ui, [{ type: 'text', text: 'Work it out.' }, { type: 'text', fileName: 'secret.txt', text: secret }], '#probe file secret.txt');
+  await ui.sl(a => { const sl = window.__sl; sl.chats.find(c => c.id === a).private = true; sl.saveChats(); }, a);
+  await run(0);
+  assert.equal((await result(0)).out, 'file secret.txt 9\n', 'the chat reads its own file');
+  const loads = py.loads;
+  await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
+  await put(ui, '#probe file secret.txt'); await run(0);
+  assert.equal((await result(0)).out, 'file secret.txt missing\n', 'another chat does not');
+  assert.deepEqual((await frames()).map(f => f.old), [false], 'it ran in a new frame, and the frame of the first chat went');
+  assert.equal(py.loads, loads + 1, 'with Python loaded anew');
 });
 
 test('print output and a chart picture are shown and kept in the message', async () => {
