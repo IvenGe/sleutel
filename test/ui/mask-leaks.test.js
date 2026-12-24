@@ -320,7 +320,8 @@ test('what a command prints is read for names before it goes to the service', { 
   await fresh({ sandbox: { on: true, approve: 'never' } });
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens')(r) : null);
   // The name is in no message: the command makes it, so only what it prints holds it. (A picture with the name in it
-  // no longer reaches the sandbox under the mask: test/ui/sandbox-mask.test.js.)
+  // no longer reaches the sandbox under the mask, and a text file is there masked, with the placeholders in its text
+  // and its name: test/ui/sandbox-mask.test.js.)
   await ui.say('run: echo "Photo by $(echo U29maWUgSmFuc3NlbnM= | base64 -d), Gent"');
   await ui.reply(/Result:/, 90000);
   const [, after] = sent('chat');

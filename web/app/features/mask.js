@@ -434,6 +434,12 @@ async function readFiles(chat, signal, tally, say) {
   }
 }
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
+// The words a chat hides as names, the longest first: yours, those the local model found in it, those of your own texts.
+const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
+// What masking a text in a chat depends on, as a short key: its map (how many entries, the newest one) and the words it
+// hides. Under the same key a text is masked as it was before, so a copy masked then can be used again: the sandbox
+// keeps its files by it (sandbox/tool.js), which would otherwise mask every file again for every command.
+export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
 export function maskText(chat, text) {
   if (!text) return text;
   const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
@@ -442,7 +448,7 @@ export function maskText(chat, text) {
   const next = kind => { const re = new RegExp(`^⟦${kind}-(\\d+)⟧$`); return `⟦${kind}-${Math.max(0, ...Object.keys(map).map(k => +(re.exec(k) || [0, 0])[1])) + 1}⟧`; };
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
-  const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
+  const words = hiddenWords(chat);
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to

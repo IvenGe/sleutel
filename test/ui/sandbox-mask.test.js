@@ -1,22 +1,26 @@
 'use strict';
 // The privacy mask and the sandbox computer (sandbox/tool.js, features/python.js runFiles): what the mask keeps from the
 // service (pictures, PDFs without readable text, files that are not text) stays out of the sandbox too, as a command
-// could print it back to the model; the model is told which files, and why. A PDF whose text was read on this device is
-// there as that text. Commands run as the service wrote them, with the placeholders: what they print, in whatever form
-// (base64, a hash), holds no private value the service did not get as a placeholder. The step shows the real values,
-// and says that the command ran with placeholders; the model is told so too. These tests need a sandbox runner:
+// could print it back to the model; the model is told which files, and why. The files that do go are masked as the
+// service sees them: a text file, and a PDF whose text was read on this device as that text, hold the placeholders, also
+// in their names, and the model is told the name a file has there. Commands run as the service wrote them, with the
+// placeholders: what they print, in whatever form (base64, a hash), holds no private value the service did not get as a
+// placeholder. The step shows the real values, and says that the command ran with placeholders; the model is told so
+// too. A file a command leaves downloads with the real values. These tests need a sandbox runner:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sandbox-mask.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const { stack, open, done } = require('./lib');
 
 const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
 let app, ui, page;
 const runs = [];      // what the page asked the sandbox on the server to run
+const fetched = [];   // the paths of the files it fetched from there
 before(async () => {
   if (skip) return;
   app = await stack(); ui = await open(app); page = ui.page;
-  page.on('request', r => { if (/\/api\/sandbox\/run$/.test(r.url())) runs.push(r.postDataJSON()); });
+  page.on('request', r => { if (/\/api\/sandbox\/run$/.test(r.url())) runs.push(r.postDataJSON()); if (/\/api\/sandbox\/file$/.test(r.url())) fetched.push(r.postDataJSON().path); });
   await ui.use('anthropic', 'claude-haiku-5-5');
   await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.approve = 'never'; S.autoTitle = false; window.__sl.saveSettings(); window.__sl.renderModes(); });
 });
@@ -53,9 +57,20 @@ const shownSteps = () => page.locator('.msg-assistant').last().evaluate(m => [..
 }));
 // What the step of a command that ran with placeholders says, and what the model is told about it.
 const PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
-const HINT = '- The privacy mask is on: commands run exactly as you write them, placeholders included. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.';
+const HINT = '- The privacy mask is on: commands run exactly as you write them, placeholders included, and the files in /workspace/data hold placeholders where the user\'s files hold private values. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.';
 const system = r => { const s = r.body.system; return Array.isArray(s) ? s.map(x => (x && x.text) || '').join('\n') : String(s || ''); };
 const maskIs = on => page.waitForFunction(v => !!window.__sl.S.mask.on === v, on);
+const text = f => Buffer.from(f.b64, 'base64').toString();                       // a file as it went to the sandbox
+const b64 = s => Buffer.from(s).toString('base64');
+const chips = n => page.waitForFunction(k => document.querySelectorAll('#chips .chip').length === k, n);
+// Words to always hide (Settings › Modes › Privacy mask): here the names the mask knows, as no local model looks for them.
+const hide = list => ui.sl(w => { const sl = window.__sl; sl.S.mask.words = w; sl.saveSettings(); }, list);
+// The files a command left, as the list under the reply names them, and one of them as it downloads.
+const offered = () => page.locator('.msg-assistant').last().locator('.sbx-files button');
+async function download(name) {
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), offered().filter({ hasText: name }).click()]);
+  return { name: d.suggestedFilename(), bytes: fs.readFileSync(await d.path()) };
+}
 
 // The mask, from the + menu.
 async function maskOn() {
@@ -108,14 +123,13 @@ test('with the mask on, a PDF with text is in the sandbox as its text, a scan is
     await ask('run: ls /workspace/data; grep -c jan@voorbeeld.be /workspace/data/contract.pdf.txt; grep Contract /workspace/data/contract.pdf.txt');
     const run = runs.pop();
     assert.match(run.command, /^ls \/workspace\/data; grep -c ⟦EMAIL-1⟧ /);
-    assert.deepEqual(run.files.map(f => [f.name, Buffer.from(f.b64, 'base64').toString()]), [['contract.pdf.txt', '--- page 1 ---\nContract between Acme Holding NV and Jan.\nContact: jan@voorbeeld.be']]);
+    // The text of the PDF is there as the service got it, with the placeholders, so the command finds the address.
+    assert.deepEqual(run.files.map(f => [f.name, text(f)]), [['contract.pdf.txt', '--- page 1 ---\nContract between ⟦ORG-1⟧ and Jan.\nContact: ⟦EMAIL-1⟧']]);
     assert.match(sent().slice(-2)[0].said, /grep -c ⟦EMAIL-1⟧ /);                    // as the model got the message
-    // grep -c finds no placeholder in contract.pdf.txt, which still holds the real address: 0 here. The step that puts
-    // the masked text of the files in the sandbox (MASK-AFTER step 5) brings the 1 back.
     assert.deepEqual(results(), ['Note: scan.pdf is kept out of /workspace/data because of the privacy mask, which cannot mask pictures, PDFs without readable text or files that are not text.\n'
       + 'Note: dot.png went to /workspace/data before the privacy mask was turned on, and is still there. Leave it alone while the mask is on: it cannot mask what is in it.\n'
       + 'Note: because of the privacy mask, contract.pdf is in /workspace/data only as the text read from it: contract.pdf.txt.\n'
-      + ok('contract.pdf.txt\ndot.png\n0\nContract between ⟦ORG-1⟧ and Jan.\n')]);
+      + ok('contract.pdf.txt\ndot.png\n1\nContract between ⟦ORG-1⟧ and Jan.\n')]);
     assert.deepEqual(await notes(), [PLACEHOLDERS + ' · Not in the sandbox because of the privacy mask: scan.pdf · In the sandbox from before the privacy mask: dot.png · Only as text, because of the privacy mask: contract.pdf']);
     // Said once: the next command of the chat is not told again.
     await ask('run: ls /workspace/data | wc -l');
@@ -136,7 +150,7 @@ test('with the mask on, a command that prints a private value in another form gi
   const ph = /⟦EMAIL-\d+⟧/;
   app.model.script(r => r.stream && !r.results.length && ph.test(r.said) ? { tools: [{ name: 'run_command', input: { command: `echo -n '${ph.exec(r.said)[0]}' | base64`, timeout_seconds: 30 } }] } : null);
   try { await ask('write to sofie.janssens@example.com'); } finally { app.model.script(null); await maskOff(); }
-  const b64 = s => Buffer.from(s).toString('base64'), away = JSON.stringify(sent().slice(-2).map(r => r.body));
+  const away = JSON.stringify(sent().slice(-2).map(r => r.body));
   assert.equal(away.includes(b64('sofie.janssens@example.com')), false, 'the base64 of the address did not go to the service');
   assert.equal(away.includes('sofie.janssens@example.com'), false, 'the address did not go to the service');
   assert.equal(runs.pop().command, "echo -n '⟦EMAIL-1⟧' | base64");
@@ -180,6 +194,118 @@ test('the step of a command under the mask says that it ran with placeholders', 
   await ask('run: echo to ⟦EMAIL-1⟧');
   assert.equal(runs.pop().command, 'echo to jan@voorbeeld.be');
   assert.deepEqual(await shownSteps(), [{ command: '$ echo to jan@voorbeeld.be', output: 'to jan@voorbeeld.be\n', note: '' }]);
+});
+
+// What is in an attached text file reaches the sandbox only as the service got it: with the placeholders, also in its
+// name. A command that prints the files in another form (base64) then gives no private value away. The model is told
+// the name the file has in /workspace/data, which the sandbox's rule for names makes of the placeholder.
+test('with the mask on, an attached text file is in the sandbox with placeholders, also in its name, and the model is told the name', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Sofie Janssens']);
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Call Sofie Janssens at home about the lease.\n') },
+      { name: 'Sofie Janssens.txt', mimeType: 'text/plain', buffer: Buffer.from('Mail sofie@example.com about the lease.\n') }]);
+    await chips(2);
+    await ask('run: export LC_ALL=C; cd /workspace/data && for f in *; do echo "$f $(base64 -w0 "$f")"; done');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['notes.txt', 'Call ⟦NAME-1⟧ at home about the lease.\n'], ['_NAME-1_.txt', 'Mail ⟦EMAIL-1⟧ about the lease.\n']]);
+    assert.deepEqual(results(), ['Note: because of the privacy mask, ⟦NAME-1⟧.txt is in /workspace/data as _NAME-1_.txt.\n'
+      + ok(`_NAME-1_.txt ${b64('Mail ⟦EMAIL-1⟧ about the lease.\n')}\nnotes.txt ${b64('Call ⟦NAME-1⟧ at home about the lease.\n')}\n`)]);
+    // Nothing that went to the service holds a private value, written out or in base64.
+    const away = JSON.stringify(sent().slice(-2).map(r => r.body)), decoded = (away.match(/[A-Za-z0-9+/]{16,}={0,2}/g) || []).map(w => Buffer.from(w, 'base64').toString());
+    assert.deepEqual([away, ...decoded].filter(t => /Sofie|Janssens|sofie@example\.com/.test(t)), []);
+    assert.deepEqual(await notes(), ['In the sandbox as _NAME-1_.txt: Sofie Janssens.txt']);
+    // Said once: the next command of the chat is not told again.
+    await ask('run: ls /workspace/data | wc -l');
+    assert.deepEqual(results(), [ok('2\n')]);
+    assert.deepEqual(await notes(), []);
+  } finally { await maskOff(); await hide([]); }
+});
+
+// A file that went to the sandbox before the mask was on is there under its own name. Under the mask it goes again with
+// the name the mask gives it, and the copy from before stays, as no upload takes its place: the model and the step say
+// so, as they do for a picture sent before.
+test('a text file sent before the mask under a name the mask changes is named in the note about what stays from before the mask', { skip }, async () => {
+  await page.click('#newChat');
+  await page.setInputFiles('#file', [{ name: 'Sofie Janssens.txt', mimeType: 'text/plain', buffer: Buffer.from('Call her at home.\n') }]);
+  await chips(1);
+  await ask('run: ls /workspace/data');
+  assert.deepEqual(runs.pop().files.map(f => f.name), ['Sofie Janssens.txt']);
+  await hide(['Sofie Janssens']);
+  await maskOn();
+  try {
+    await ask('run: LC_ALL=C ls /workspace/data');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['_NAME-1_.txt', 'Call her at home.\n']]);
+    assert.deepEqual(results(), ['Note: ⟦NAME-1⟧.txt went to /workspace/data before the privacy mask was turned on, and is still there. Leave it alone while the mask is on: it cannot mask what is in it.\n'
+      + 'Note: because of the privacy mask, ⟦NAME-1⟧.txt is in /workspace/data as _NAME-1_.txt.\n'
+      + ok('⟦NAME-1⟧.txt\n_NAME-1_.txt\n')]);
+    assert.deepEqual(await notes(), ['In the sandbox from before the privacy mask: Sofie Janssens.txt · In the sandbox as _NAME-1_.txt: Sofie Janssens.txt']);
+  } finally { await maskOff(); await hide([]); }
+});
+
+// Under the mask a command writes the placeholders it ran with into its files, and into their names, as the service
+// wrote them (⟦NAME-1⟧) or as the sandbox's rule for names made them (_NAME-1_). The list under the reply names them, and
+// they download, with the real values, also once the mask is off. A file that is not text downloads as it is.
+test('a file a command writes with a placeholder downloads with the real value and name', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Sofie Janssens']);
+  await maskOn();
+  try {
+    await ask('run: mkdir -p /workspace/out && cd /workspace/out && echo "Dear Sofie Janssens," > "letter Sofie Janssens.txt" && echo "for Sofie Janssens" > _NAME-1_.txt && printf "\\377 Sofie Janssens" > raw.bin && echo "no name here" > plain.txt');
+    assert.equal(runs.pop().command, 'mkdir -p /workspace/out && cd /workspace/out && echo "Dear ⟦NAME-1⟧," > "letter ⟦NAME-1⟧.txt" && echo "for ⟦NAME-1⟧" > _NAME-1_.txt && printf "\\377 ⟦NAME-1⟧" > raw.bin && echo "no name here" > plain.txt');
+    assert.deepEqual((await offered().allInnerTexts()).map(t => t.trim()).sort(), ['Sofie Janssens.txt (1 KB)', 'letter Sofie Janssens.txt (1 KB)', 'plain.txt (1 KB)', 'raw.bin (1 KB)']);
+    fetched.length = 0;
+    assert.deepEqual(await download('letter Sofie Janssens.txt'), { name: 'letter Sofie Janssens.txt', bytes: Buffer.from('Dear Sofie Janssens,\n') });
+    assert.deepEqual(await download(/^\s*Sofie Janssens\.txt/), { name: 'Sofie Janssens.txt', bytes: Buffer.from('for Sofie Janssens\n') });
+    assert.deepEqual(await download('raw.bin'), { name: 'raw.bin', bytes: Buffer.concat([Buffer.from([0xff]), Buffer.from(' ⟦NAME-1⟧')]) });
+    assert.deepEqual(await download('plain.txt'), { name: 'plain.txt', bytes: Buffer.from('no name here\n') });
+    // The page fetched each file by its name in the sandbox.
+    assert.deepEqual(fetched, ['letter ⟦NAME-1⟧.txt', '_NAME-1_.txt', 'raw.bin', 'plain.txt']);
+  } finally { await maskOff(); }
+  try {
+    assert.deepEqual(await download('letter Sofie Janssens.txt'), { name: 'letter Sofie Janssens.txt', bytes: Buffer.from('Dear Sofie Janssens,\n') });
+  } finally { await hide([]); }
+});
+
+// A text masked before the mask knew a name holds that name. Once the mask has learnt it, the file is masked again and
+// goes to the sandbox again in place of the copy there; while nothing changes it does not go again. With the mask off
+// the file goes as it is, in place of the masked copy.
+test('a file masked again after the mask learnt a new name goes to the sandbox again', { skip }, async () => {
+  await page.click('#newChat');
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Call Sofie Janssens at home.\n') }]);
+    await chips(1);
+    await ask('run: cat /workspace/data/notes.txt');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['notes.txt', 'Call Sofie Janssens at home.\n']]);
+    await hide(['Sofie Janssens']);                  // the mask learns the name
+    await ask('run: cat /workspace/data/notes.txt');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['notes.txt', 'Call ⟦NAME-1⟧ at home.\n']]);
+    assert.deepEqual(results(), [ok('Call ⟦NAME-1⟧ at home.\n')]);
+    await ask('run: cat /workspace/data/notes.txt');
+    assert.deepEqual(runs.pop().files, []);
+  } finally { await maskOff(); await hide([]); }
+  await ask('run: cat /workspace/data/notes.txt');
+  assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['notes.txt', 'Call Sofie Janssens at home.\n']]);
+  assert.deepEqual(results(), [ok('Call Sofie Janssens at home.\n')]);
+});
+
+// The sandbox's rule for names takes letters such as ë out of a name, and the mask would no longer find the name in what
+// that leaves: the name is masked first, as it was attached. features/python.js runFiles does not give that name yet
+// (a line for the merge after SECURITY-RENDER, which has that file): until then Zoë Lefèvre.txt is Zo_ Lef_vre.txt there.
+const RAW = 'runFiles gives the name as attached (raw) once its line for the merge is in';
+test('with the mask on, a file named after a person with letters the sandbox replaces is there under its placeholder', { skip, todo: skip ? undefined : RAW }, async () => {
+  await page.click('#newChat');
+  await hide(['Zoë Lefèvre']);
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'Zoë Lefèvre.txt', mimeType: 'text/plain', buffer: Buffer.from('Call Zoë Lefèvre at home.\n') }]);
+    await chips(1);
+    await ask('run: LC_ALL=C ls /workspace/data');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['_NAME-1_.txt', 'Call ⟦NAME-1⟧ at home.\n']]);
+    assert.deepEqual(results(), ['Note: because of the privacy mask, ⟦NAME-1⟧.txt is in /workspace/data as _NAME-1_.txt.\n' + ok('_NAME-1_.txt\n')]);
+    assert.deepEqual(await notes(), ['In the sandbox as _NAME-1_.txt: Zoë Lefèvre.txt']);
+  } finally { await maskOff(); await hide([]); }
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
