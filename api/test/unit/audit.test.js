@@ -215,3 +215,14 @@ test('DELETE /sandbox/audit throws the log away, and is fine when there is none'
   r = await call(audit, 'DELETE', '/sandbox/audit', { account: { dir } });
   assert.deepEqual(r.body, { ok: true });
 });
+
+test('settings the disk cannot read for one moment (accounts.settingsOf throws): no command is written down readable, and the log is not shown with its commands', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-audit-')), logged = [];
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const audit = createAudit({ settingsOf: () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); }, now: () => 1700000000000, log: (...a) => logged.push(a) });
+  audit.record(dir, 'run', run({ command: 'cat ~/secret-notes.txt' }), 200, answer({ exit: 0 }));
+  assert.equal(fs.existsSync(path.join(dir, 'sandbox-log.jsonl')), false, 'no line with the command readable: encryption may be on');
+  assert.match(logged.map(l => l.join(' ')).join('\n'), /sandbox log.*EIO/);
+  fs.writeFileSync(path.join(dir, 'sandbox-log.jsonl'), JSON.stringify({ t: 1, what: 'run', cmd: 'ls' }) + '\n');
+  await assert.rejects(call(audit, 'GET', '/sandbox/audit', { account: { dir } }), /EIO/, 'the route fails (500) rather than show the commands');
+});

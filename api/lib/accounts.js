@@ -303,8 +303,16 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
       return now() - lastSeen(dir, meta) < (awayDays + 1) * 86400e3;      // the day is kept, not the hour: the day itself still counts
     });
   }
-  // The settings the user saved in the app; nothing when there are none.
-  const settingsOf = dir => (files.readJson(path.join(dir, 'settings.json'), null) || {}).data || {};
+  // The settings the user saved in the app; nothing when there are none, or when the file holds no settings (cut off,
+  // damaged: as storage.js reads the lock of an account). A read the disk refuses for one moment throws (files.readHead),
+  // so encryption that is on is never taken for off: a scheduled task would write its question and answer readable,
+  // and the sandbox log the commands (tasks.js, audit.js).
+  const settingsOf = dir => {
+    const head = files.readHead(path.join(dir, 'settings.json'));
+    let data = null;
+    if (head) try { data = JSON.parse(head.text); } catch { data = null; }
+    return isObject(data) ? data : {};
+  };
 
   return { open, at, dirs, activeDirs, settingsOf, change };
 };

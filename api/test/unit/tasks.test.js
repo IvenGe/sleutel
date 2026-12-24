@@ -8,15 +8,17 @@ const assert = require('node:assert/strict');
 const createTasks = require('../../lib/tasks');
 const { sha } = require('../../lib/sync-rules');
 const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
+const { headOfText } = require('../../lib/files');
 
 const ANN = '/users/ann', NOON = Date.UTC(2026, 0, 15, 12, 0, 0);      // a Thursday, 13:00 in Brussels
 const settled = () => new Promise(r => setImmediate(r));                // lets what runs in the background finish
 // answer: what the model service gives ({ text, usage, sources }), an Error, or a function of what was asked.
-// s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail.
+// s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail. s.readSettings: what
+// the read of the settings does instead (accounts.settingsOf throws when the disk refuses it), when a test wants that to fail.
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
   const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, ask, services, now: clock.now, log: (...a) => logged.push(a),
+  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => (s.readSettings ? s.readSettings(dir) : s.settings[dir] || {}), ask, services, now: clock.now, log: (...a) => logged.push(a),
     spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
@@ -249,15 +251,90 @@ test('a chat that was encrypted while the model was busy is left as it is too', 
   assert.equal(asked.length, 1); assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), sealed); assert.equal(files.disk.has(ANN + '/index.json'), false);
 });
 
+// The disk refuses the reads of a file whose name holds part for one moment (EMFILE: too many open files), as files.js
+// meets that: its strict reads (readText, readHead, readHeadStart) throw, and its lenient readJson gives what it was
+// told to give. skip: how many reads of that file go through first; times: how many are refused after them.
+const refuseReads = (files, part, { skip = 0, times = 1, code = 'EMFILE' } = {}) => {
+  let reads = 0;
+  const refused = f => { if (!String(f).includes(part)) return false; const n = reads++; return n >= skip && n < skip + times; };
+  const failure = f => Object.assign(new Error(`${code}: the disk refused, open '${f}'`), { code });
+  for (const name of ['readText', 'readHead', 'readHeadStart']) { const real = files[name]; files[name] = f => { if (refused(f)) throw failure(f); return real(f); }; }
+  const lenient = files.readJson; files.readJson = (f, d) => (refused(f) ? d : lenient(f, d));
+};
+// File f holds text that is no record (cut off, or written by hand): what files.js reads of it from then on.
+const damage = (files, f, text) => {
+  const { readText, readHead, readJson } = files;
+  files.readText = g => (g === f ? text : readText(g));
+  files.readHead = g => (g === f ? headOfText(text) : readHead(g));
+  files.readJson = (g, d) => { if (g !== f) return readJson(g, d); try { return JSON.parse(text); } catch { return d; } };
+};
+const talk = { id: 'tasktask-1', title: 'A long talk', messages: [1, 2, 3, 4, 5, 6].map(n => ({ role: n % 2 ? 'user' : 'assistant', content: [{ type: 'text', text: 'message ' + n }] })) };
+const textsOf = chat => chat.messages.map(m => m.content[0].text);
+
+test('a chat the disk cannot read for one moment (EMFILE) when the answer is added to it: nothing is written, the run fails, and the next run adds to the whole conversation (data loss)', async () => {
+  const { tasks, files, asked, store, stored, logged } = setup(), file = ANN + '/chats/tasktask-1.json', idx = { rev: 40, chats: { 'tasktask-1': 40 }, deleted: {} };
+  files.disk.set(file, { rev: 40, data: talk }); files.disk.set(ANN + '/index.json', idx);
+  refuseReads(files, '/chats/tasktask-1.json', { skip: 1 });      // the look before the model is asked reads it; the read in the change is refused
+  await assert.rejects(tasks.runTask(ANN, task()), /EMFILE/);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(files.disk.get(file), { rev: 40, data: talk }, 'the conversation is as it was, not the question and the answer of the task alone');
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), idx); assert.deepEqual(files.log, [], 'nothing was written');
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);      // the disk reads again: the next run is an ordinary one
+  assert.deepEqual(textsOf(files.disk.get(file).data), ['message 1', 'message 2', 'message 3', 'message 4', 'message 5', 'message 6', 'What happened?', 'The answer.']);
+  // through the round: the run is written down as failed, and logged
+  files.disk.set(file, { rev: 40, data: talk }); store([task({ nextRun: NOON })]);
+  refuseReads(files, '/chats/tasktask-1.json', { skip: 1 });
+  await tasks.tick(); await settled();
+  assert.equal(stored()[0].lastResult, 'error: The answer could not be saved.'); assert.equal(logged.at(-1)[0], 'task'); assert.equal(logged.at(-1)[1].code, 'EMFILE');
+  assert.deepEqual(files.disk.get(file), { rev: 40, data: talk });
+});
+
+test('a chat the disk cannot read for one moment before the model is asked: the model is not asked, nothing is written, and the run says so', async () => {
+  const { tasks, files, asked, logged } = setup(), file = ANN + '/chats/tasktask-1.json';
+  files.disk.set(file, { rev: 40, data: talk });
+  refuseReads(files, '/chats/tasktask-1.json', { code: 'EIO' });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The server could not read the chat or the settings just now.' });
+  assert.equal(asked.length, 0, 'nobody paid for an answer that could not be kept'); assert.deepEqual(files.log, []);
+  assert.equal(logged.length, 1); assert.equal(logged[0][0], 'task'); assert.equal(logged[0][1].code, 'EIO');
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(files.disk.get(file).data.messages.length, 8);
+});
+
+test('a chat whose file holds no record (cut off, or no chat at all) is not written over: before the model is asked, or when it was damaged while the model was busy (data loss)', async () => {
+  const { tasks, files, asked } = setup(), file = ANN + '/chats/tasktask-1.json', whole = JSON.stringify({ rev: 40, data: talk });
+  damage(files, file, whole.slice(0, whole.length - 20));
+  assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The chat cannot be read.' });
+  assert.equal(asked.length, 0); assert.deepEqual(files.log, [], 'nothing was written');
+  const later = setup();
+  later.s.answer = () => { damage(later.files, file, '{"rev":41,"data":{"id":"tasktask-1","messages":[{"role":"us'); return { text: 'Too late.' }; };
+  later.files.disk.set(file, { rev: 40, data: talk });
+  assert.deepEqual(await later.tasks.runTask(ANN, task()), { error: 'The chat cannot be read.' });
+  assert.equal(later.asked.length, 1); assert.deepEqual(later.files.log, []);
+  for (const kept of [{ rev: 6, data: 'not a chat at all' }, { rev: 6 }, null, [1, 2]]) {      // a record of something else, or no record
+    const other = setup(); other.files.disk.set(file, kept);
+    assert.deepEqual(await other.tasks.runTask(ANN, task()), { error: 'The chat cannot be read.' }, JSON.stringify(kept));
+    assert.deepEqual(other.files.disk.get(file), kept); assert.deepEqual(other.files.log, []); assert.equal(other.asked.length, 0);
+  }
+});
+
+test('settings the disk cannot read for one moment: before the model is asked nothing is asked or written; after it answered, nothing is written (encryption may have been turned on)', async () => {
+  const { tasks, files, asked, s, logged } = setup(), file = ANN + '/chats/tasktask-1.json', refused = () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); };
+  files.disk.set(file, { rev: 40, data: talk });
+  s.readSettings = refused;
+  assert.deepEqual(await tasks.runTask(ANN, task()), { error: 'The server could not read the chat or the settings just now.' });
+  assert.equal(asked.length, 0); assert.deepEqual(files.log, []); assert.equal(logged[0][1].code, 'EIO');
+  let reads = 0;
+  s.readSettings = () => { if (++reads > 1) refused(); return {}; };      // read before the model is asked; refused in the change
+  await assert.rejects(tasks.runTask(ANN, task()), /EIO/);
+  assert.equal(asked.length, 1); assert.deepEqual(files.disk.get(file), { rev: 40, data: talk }); assert.deepEqual(files.log, []);
+});
+
 test('a chat that was stored without its list of messages gets one, and the rest of it is kept', async () => {
   const { tasks, files } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', title: 'Kept', messages: 'none' } });
   assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined });
   const chat = files.disk.get(ANN + '/chats/tasktask-1.json').data;
   assert.equal(chat.title, 'Kept'); assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant']);
-  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 6, data: 'not a chat at all' });      // what is no chat makes place for a new one
-  assert.equal((await tasks.runTask(ANN, task())).ok, true);
-  assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages.length, 2);
 });
 
 test('a task that is still running does not start a second time', async () => {

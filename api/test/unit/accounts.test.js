@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const createAccounts = require('../../lib/accounts');
 const { fakeClock, fakeFiles } = require('./fakes');
+const { headOfText } = require('../../lib/files');
 
 // The clock starts on 14 November 2023, 22:13:20 UTC. writes counts how often a record was written.
 function setup(more = {}) {
@@ -169,6 +170,27 @@ test('settingsOf gives what the user saved in the app, and nothing when there is
   assert.deepEqual(accounts.settingsOf('/data/users/abc'), {});
   files.disk.set('/data/users/abc/settings.json', null);
   assert.deepEqual(accounts.settingsOf('/data/users/abc'), {});
+});
+
+test('settingsOf: a read of the settings the disk refuses for one moment (EIO, EMFILE) throws, so encryption that is on is never taken for off; a file that holds no settings counts as none, as storage.js takes it (data loss)', () => {
+  const { accounts, files } = setup(), dir = '/data/users/abc', f = dir + '/settings.json';
+  files.disk.set(f, { rev: 7, by: 'p1:tab-1', wid: '', k: 'fp-1', hist: [], shas: [], at: 7, data: { theme: 'dark', lock: { salt: 'fp-1', iter: 1 }, vault: { enc: 'sealed' } } });
+  assert.deepEqual(accounts.settingsOf(dir).lock, { salt: 'fp-1', iter: 1 });
+  for (const code of ['EIO', 'EMFILE']) {
+    const { readHead, readText, readJson } = files, failure = () => Object.assign(new Error(code + ': the disk refused, open ' + f), { code });
+    files.readHead = g => { if (g === f) throw failure(); return readHead(g); };
+    files.readText = g => { if (g === f) throw failure(); return readText(g); };
+    files.readJson = (g, d) => (g === f ? d : readJson(g, d));      // the lenient read gives what it was told to give, as files.js does
+    assert.throws(() => accounts.settingsOf(dir), new RegExp(code), 'a task would write its answer readable, the sandbox log the commands');
+    Object.assign(files, { readHead, readText, readJson });
+  }
+  const { readHead, readJson } = files;
+  files.readHead = g => (g === f ? headOfText('{"rev":7,"data":{"lock":{"sa') : readHead(g));
+  files.readJson = (g, d) => (g === f ? d : readJson(g, d));
+  assert.deepEqual(accounts.settingsOf(dir), {}, 'cut off: no settings, as storage.js reads them (lockIn)');
+  files.readHead = readHead; files.readJson = readJson;
+  files.disk.set(f, { rev: 8, data: ['a', 'list'] });
+  assert.deepEqual(accounts.settingsOf(dir), {});
 });
 
 /* ---------------- change: one step of an account, written durably and in order (SYNC-DESIGN 3.1, 3.2) ---------------- */
