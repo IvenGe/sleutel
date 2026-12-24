@@ -11,6 +11,9 @@
 //   'Delete chat on A removes it on B after a round, and a chat that B lacks is never deleted on the server' failed with
 //   "the chat that B lacks is still on the server": B's store had lost the chat, and today's push sent a delete for every
 //   chat its notes knew and its list did not hold.
+//   'a chat deleted before the first check after the update, ...' failed with "waited for the delete on the server":
+//   today's pull after the reload brought the page's own last upload of the chat back (its revision was above the
+//   cursor of the pull before that upload), which put the deleted chat back in the list before a push sent the delete.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
@@ -101,4 +104,29 @@ test('Delete chat on A removes it on B after a round, and a chat that B lacks is
   // A still has it.
   await round(A);
   assert.equal(await holds(A, kept), true);
+});
+
+// The first page load after the update starts with the notes of the page before, which know no revisions, and the
+// person deletes a chat before this device has checked with the server. The delete still reaches the server, on the
+// revision of the copy this device had synced, and the chat does not come back.
+test('a chat deleted before the first check after the update, with the notes of the page before, is deleted on the server', async () => {
+  const id = await chatOn(A, 'say: Gone before the check.', /Gone before the check/);
+  // The notes as the page before Release 1 wrote them: the cursor and the signatures, no revisions.
+  await A.sl(() => {
+    const k = Object.keys(localStorage).find(k => /\.sync\.v1$/.test(k)), m = JSON.parse(localStorage.getItem(k));
+    for (const f of ['pv', 'rev', 'del', 'held', 'boot', 'conflicts']) delete m[f];
+    localStorage.setItem(k, JSON.stringify(m));
+  });
+  // Loaded again while the server cannot be asked: no round, so no check, before the delete.
+  await A.page.route(/\/api\/sync/, r => r.abort());
+  try {
+    await A.page.reload();
+    await A.page.waitForFunction(i => window.__sl && window.__sl.sync && window.__sl.sync.on() && window.__sl.app.chats.some(c => c.id === i), id, { timeout: 30000 });
+    await deleteOpen(A, id);
+    assert.equal(await holds(A, id), false);
+  } finally { await A.page.unroute(/\/api\/sync/); }
+  await until('the delete on the server', async () => { await round(A); return (await probe.serverCopy(app)).deleted.some(([d]) => d === id); });
+  assert.equal(await probe.chatOnServer(app, id), null);
+  for (let i = 0; i < 2; i++) await round(A);
+  assert.equal(await holds(A, id), false, 'and it does not come back');
 });

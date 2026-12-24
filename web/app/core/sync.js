@@ -266,17 +266,32 @@ async function startCheck() {
   const r = p1Start(meta, app.chats, { ...b.list, boot: b.boot }, { lockTag: lockTag(S) });
   meta = notesOf(r.meta);
   for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
-  // A delete the person made before this device had ever checked (deleted() marks it -1: the page before knew no
-  // revisions) goes on the revision the list gives, when that is the copy this device had synced (at most since); on a
-  // newer copy it goes on 0, so that the server answers with a conflict and the chat comes back, as one changed
-  // elsewhere. A chat the server does not hold has nothing to delete.
-  const live = new Map((Array.isArray(b.list.chats) ? b.list.chats : []).filter(p => Array.isArray(p)).map(p => [p[0], p[1]]));
-  for (const id of Object.keys(meta.del)) {
-    if (meta.del[id] !== -1) continue;
-    const L = live.get(id);
-    if (!Number.isFinite(L)) delete meta.del[id]; else put(meta.del, id, L <= (meta.since || 0) ? L : 0);
-  }
+  if (!(await earlyDeletes(b.list))) return false;
   saveMeta();
+  return true;
+}
+// A delete the person made before this device had ever checked (deleted() marks it -1 and keeps the signature of the
+// copy it had synced: the page before knew no revisions) goes on the revision of the server's copy when that copy is
+// the one this device had synced: at most since, or signing as it did. A copy that changed elsewhere since goes on 0,
+// so that the server answers with a conflict and the chat comes back, as one changed after the delete. A chat the
+// server does not hold has nothing to delete. Says false when the app was locked meanwhile.
+async function earlyDeletes(list) {
+  const early = Object.keys(meta.del).filter(id => meta.del[id] === -1);
+  if (!early.length) return true;
+  const since = meta.since || 0, live = new Map((Array.isArray(list.chats) ? list.chats : []).filter(p => Array.isArray(p)).map(p => [p[0], p[1]]));
+  const settle = (id, rev) => { if (rev === null) delete meta.del[id]; else put(meta.del, id, rev); delete meta.sig[id]; };
+  const ask = [];
+  for (const id of early) { const L = live.get(id); if (!Number.isFinite(L)) settle(id, null); else if (L <= since) settle(id, L); else ask.push(id); }
+  for (let i = 0; i < ask.length; i += 100) {
+    const want = ask.slice(i, i + 100), b = await api('GET', pullPath(since, '&ids=' + want.join(',')));
+    for (const rec of Array.isArray(b.chats) ? b.chats : []) {
+      if (!isObj(rec) || !want.includes(rec.id) || at(meta.del, rec.id) !== -1) continue;
+      const data = await open(rec.data);
+      if (paused()) return false;
+      settle(rec.id, data && signature(lockTag(S), data) === at(meta.sig, rec.id) ? rec.rev : 0);
+    }
+  }
+  for (const id of ask) if (at(meta.del, id) === -1) settle(id, 0);      // not shown to this device: the server decides
   return true;
 }
 
@@ -522,13 +537,13 @@ async function signOut() {
 // moment the notes say which go from the server, each on the revision it had (p1Delete); the push sends those deletes
 // and none it works out itself (H1). A chat that never reached the server is only removed. Before this device has ever
 // checked with the server (notes of the page before Release 1, which knew no revisions), a chat it had synced is
-// marked -1: the start check finds its revision.
+// marked -1, with the signature it had synced: the start check finds its revision (earlyDeletes).
 function deleted(ids) {
   const gone = new Set(ids || []);
   if (ACCT && gone.size) {
-    const early = meta.pv ? [] : [...gone].filter(id => own(meta.sig, id) && !(at(meta.rev, id) > 0));
+    const early = meta.pv ? [] : [...gone].filter(id => own(meta.sig, id) && !(at(meta.rev, id) > 0)).map(id => [id, meta.sig[id]]);
     meta = notesOf(p1Delete(meta, [...gone], { chats: app.chats, lockTag: lockTag(S) }));
-    for (const id of early) put(meta.del, id, -1);
+    for (const [id, sig] of early) { put(meta.del, id, -1); put(meta.sig, id, sig); }
     for (const id of gone) { removed.add(id); wanted.delete(id); forced.delete(id); }
     saveMeta();
   }
