@@ -13,32 +13,61 @@ import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
-import { carriedBack, deleteApplies, deletedHere, hasPasswords, isChat, keysOfBoth, localChatWins, lockTag, mergePasswords, mergesOnKeep, projectsAfterPull,
-  secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-rules.js';
+import { carriedBack, hasPasswords, keysOfBoth, lockTag, mergePasswords, mergesOnKeep, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Push, p1Start, p1Tombstone,
+  projectsAfterPull, secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
 // With encryption on, everything sent is sealed with the passphrase key first: the server only ever sees ciphertext.
 
-// What this browser remembers of the last sync: the server's clock at the last pull (since), the signatures of
-// every chat (sig), of the settings (set) and of the projects (proj) as they last went up or came down, and the lock
-// of the server's settings as this device last saw them come down or put them up (lockSeen: its tag, '' for none).
-const meta = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, read(LS_SYNC, {}));
+// What this browser remembers of the last sync (the notes, SYNC-DESIGN 4.1), under today's key: the cursor of the
+// server's revisions this device has seen up to (since), the signatures of every chat (sig), of the settings (set)
+// and of the projects (proj) as they last went up or came down, the lock of the server's settings as this device last
+// saw them come down or put them up (lockSeen: its tag, '' for none); and since Release 1 (pv: 1) the revision of each
+// chat as last seen (rev, the base of its next upload), the chats the person deleted here with the revision they had
+// (del: the only source of deletes), the chats that are not sent (held: too big, or held for their conflicts), and
+// the server's boot at the last start check (boot). Notes without pv were written by the page before Release 1.
+const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+const own = (o, k) => isObj(o) && Object.prototype.hasOwnProperty.call(o, k);
+const at = (o, k) => (own(o, k) ? o[k] : undefined);
+// A chat id is data (it may be __proto__): the maps of the notes get it as a property of their own.
+const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+const notesOf = m => {
+  const n = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, isObj(m) ? m : {});
+  for (const k of ['sig', 'rev', 'del', 'held']) if (!isObj(n[k])) n[k] = {};
+  return n;
+};
+let meta = notesOf(read(LS_SYNC, {}));
 // A page from before kept no lockSeen: the lock this device has stands in for it.
 if (typeof meta.lockSeen !== 'string') meta.lockSeen = lockTag(S);
 const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
-// on: this account syncs. busy: a pull or a push is under way, and again: another one was asked for meanwhile.
-// pulled: a pull has succeeded since the page loaded. carry: the chats this device had before it joined an
-// encrypted account, kept until it is unlocked. kept: the secrets it held when another device changed the lock, kept
-// aside (out of the settings) until it is unlocked.
-let on = false, state = ACCT ? 'starting' : 'local', timer = null, busy = false, again = false, lastOk = 0, pulled = false, carry = [], kept = null;
+// The ids of this page load (4.1). TAB labels the engine's requests: the server sends what this tab wrote back as
+// "same", without its data (no echo). A reload or a duplicated tab gets another, so two tabs never share one. API_TAB
+// labels the reads and writes that go through SYNC.api, so that what a feature or a test reads is never taken for the
+// engine's own. sleutel.dev is this browser's id, made once, for version 2.
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+const TAB = 'p1-' + randomId(), API_TAB = 'p1-' + randomId();
+const DEV = (() => { try { let d = localStorage.getItem('sleutel.dev'); if (!d) { d = randomId(); localStorage.setItem('sleutel.dev', d); } return d; } catch { return ''; } })();
+// on: this account syncs. pulled: a pull has succeeded since the page loaded. carry: the chats this device had before
+// it joined an encrypted account, kept until it is unlocked. kept: the secrets it held when another device changed the
+// lock, kept aside (out of the settings) until it is unlocked. limits: maxChat and maxBody of /api/me, in bytes.
+// halted: why the rounds send nothing more ('sync2': this account moved on to version 2; {lock}: the server refused
+// what this device sealed, under the lock it has now: L3a puts the lock's question there). problem: why the last round
+// stopped on a 413 or a 507 ({status, why}), for the status line.
+let on = false, state = ACCT ? 'starting' : 'local', timer = null, lastOk = 0, pulled = false, carry = [], kept = null;
+let limits = {}, halted = null, problem = null;
+// wanted: the chats to fetch by ids= (the start check, conflicts, shortened copies changed here, a chat this tab wrote
+// that is no longer here), and forced those of the start check, which are merged whatever the notes say. removed: the
+// chats the person deleted in this page load.
+const wanted = new Set(), forced = new Set(), removed = new Set();
 const toldTooBig = new Set();
 
-const sigOf = c => signature(lockTag(S), c);
 const setSig = () => signature(lockTag(S), syncedSettings(S));
 const projSig = () => signature(lockTag(S), app.projects);
 const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
-const streamingHere = id => app.streaming && app.streaming.chatId === id;   // the chat that is being answered right now is left alone
+const streamingHere = id => !!app.streaming && app.streaming.chatId === id;   // the chat that is being answered right now is left alone
+// A busy chat takes nothing from a pull and is not sent (5.7): the chat a reply streams into.
+const busy = id => streamingHere(id);
 
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
@@ -51,8 +80,8 @@ async function init() {
   const email = addressIn(me);
   if (!email) { setState('local'); return; }
   if (email !== ACCT) { switchAccount(email); return; }
+  limits = { maxChat: me.maxChat, maxBody: me.maxBody };
   on = true; setState(paused() ? 'locked' : 'syncing');
-  if (app.chats.some(c => c._slim)) meta.since = 0;          // fetch the full copies of chats this browser had to shorten
   await pull();
   keepInStep();
 }
@@ -120,28 +149,56 @@ function takeProjects(theirs) {
   if (!changedHere) meta.proj = projSig();
   writeProjectsLocal();
 }
-// The three below say whether anything changed here.
-// sealed: the chat came sealed from the server.
-function takeChat(theirs, sealed) {
-  if (streamingHere(theirs.id)) return false;
-  const i = app.chats.findIndex(c => c.id === theirs.id), mine = app.chats[i];
-  if (localChatWins(mine, theirs, meta.sig[theirs.id], sigOf)) return false;   // newer edits here win
-  theirs.messages.forEach(m => { delete m.pending; });
-  if (mine) app.chats[i] = theirs; else app.chats.push(theirs);
-  // A chat that comes readable while encryption is on (an older server wrote the answers of scheduled tasks that
-  // way) is not marked as sent: the next push sends it sealed, in place of the readable copy on the server.
-  if (S.lock && !sealed) delete meta.sig[theirs.id]; else meta.sig[theirs.id] = sigOf(theirs);
-  return true;
-}
-function takeDelete(id) {
-  const i = app.chats.findIndex(c => c.id === id);
-  let gone = false;
-  if (i >= 0 && deleteApplies(app.chats[i], meta.sig[id], sigOf)) {
-    if (streamingHere(id)) app.streaming.controller.abort();
-    app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null; gone = true;
+// A record of a pull page or of an ids= answer ({id, rev, k, hist, data} or {id, rev, same}), through the rows of
+// p1Incoming (5.12): skip (busy: the cursor stays below it, or it stays on the fetch list), own (this tab's own write:
+// only its revision is noted), take or merge (the chat takes its place here), same (only the notes), and deleted or
+// unreadable (nothing). Says 'skip', or whether a chat here changed. Opening a sealed copy waits, so the chat here is
+// looked up after that, and nothing is taken when the app was locked meanwhile (its chats are put away). Nothing of
+// this is inferred: a chat that is not in the answer stays as it is.
+async function takeRecord(rec) {
+  const id = rec.id, sealed = !!(rec.data && rec.data.enc), data = rec.same ? undefined : await open(rec.data);
+  if (paused()) return false;
+  const i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
+  const res = p1Incoming(local, { ...rec, data }, { busy, forced: forced.has(id), lockTag: lockTag(S), sig: at(meta.sig, id), rev: at(meta.rev, id),
+    del: at(meta.del, id), now: Date.now(), dev: DEV });
+  if (res.action === 'skip') return 'skip';
+  forced.delete(id); wanted.delete(id);
+  if (res.action === 'own') {
+    put(meta.rev, id, rec.rev);
+    // This tab's write of a chat that is no longer here. Deleted by the person (before the write's answer came, or
+    // after it): the delete is of that revision. Gone for another reason (a relock emptied the list): fetched again.
+    if (res.del !== undefined) { if (own(meta.del, id) || removed.has(id)) put(meta.del, id, res.del); else if (!local) wanted.add(id); }
+    return false;
   }
-  delete meta.sig[id];
-  return gone;
+  if (res.action !== 'take' && res.action !== 'merge' && res.action !== 'same') return false;
+  if (res.action !== 'same') { if (i >= 0) app.chats[i] = res.chat; else app.chats.push(res.chat); }
+  put(meta.rev, id, rec.rev);
+  // A merge that holds something the server's copy lacks stays changed here (sig null), and goes up on rec.rev. A chat
+  // that comes readable while encryption is on (an older server wrote the answers of scheduled tasks that way) is not
+  // marked as sent either: the next push sends it sealed, in place of the readable copy on the server.
+  if (typeof res.sig !== 'string' || (S.lock && !sealed)) delete meta.sig[id]; else put(meta.sig, id, res.sig);
+  if (res.action === 'merge' && res.kept) emit('notice', `Two versions of “${res.chat.title || 'a chat'}” were kept.`);
+  return res.action !== 'same';
+}
+// A tombstone [id, rev] of a pull page or of an ids= answer, through p1Tombstone: deleted on both sides, or a copy here
+// that nobody changed, goes ('gone'); a copy changed here stays, on the tombstone's revision, so that the push brings
+// it back ('kept'). A busy chat waits ('skip'). Says what happened, or false.
+function takeTomb(pair) {
+  if (!Array.isArray(pair) || typeof pair[0] !== 'string') return false;
+  const [id, rev] = pair, i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
+  if (local && busy(id)) return 'skip';
+  forced.delete(id); wanted.delete(id);
+  const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
+  if (t.action === 'both' || t.action === 'remove') {
+    delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
+    if (!local) return false;
+    app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null;
+    return 'gone';
+  }
+  if (t.action !== 'keep') return false;
+  put(meta.rev, id, rev);
+  if (t.chat) { app.chats[i] = t.chat; return 'kept'; }
+  return false;
 }
 function takeCarried() {
   if (!carry.length) return false;
@@ -166,7 +223,9 @@ async function relock(theirs, first) {
   if (!kept) kept = Object.fromEntries(Object.keys(empty).map(k => [k, S[k]]));
   Object.assign(S, empty);
   dropLocalCopy();
-  Object.assign(meta, { since: 0, sig: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
+  // The chats come again from the start once it is unlocked; the deletes the person made here still go.
+  Object.assign(meta, { since: 0, sig: {}, rev: {}, held: {}, conflicts: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
+  wanted.clear(); forced.clear();
   emit('relocked', key);
 }
 
@@ -182,79 +241,172 @@ function takeKept() {
   writeSettingsLocal();
 }
 
-// The work of a pull: what changed on the server since the last one is fetched and taken in. Says whether sync can go
-// on: not after a relock, when this device has to be unlocked with the new passphrase first, nor when the app was
-// locked while the pull was under way.
-async function takeNews() {
-  takeKept();
-  const r = await api('GET', '/sync?since=' + meta.since), first = !meta.since;
-  // Locked while the answer was on its way: nothing sealed in it can be opened now. None of it is taken and since stays,
-  // so that the pull that unlocking starts asks for all of it again.
-  if (paused()) { setState('locked'); return false; }
-  // changed: what this device holds (its settings, projects or chats) is no longer what it was. That is told
-  // ('data-changed') once the pull is done; a relock, which empties the chats and projects here, tells it too.
+/* ---- The round of Release 1 (5.12): pull every page, fetch, push ---- */
+
+// The engine's requests carry the label of Release 1 (pv: 1) and this tab's id; since= stays first in a pull's query.
+const pullPath = (since, more = '') => `/sync?since=${since}&pv=1&tab=${TAB}${more}`;
+// One answer of the server as p1AfterPush reads it, {status, body}. No answer at all (the network) throws, as api() does.
+async function answerOf(method, path, body) {
+  try { return { status: 200, body: await api(method, path, body) }; }
+  catch (e) { if (e.auth) return { status: 401, body: null }; if (Number.isFinite(e.status)) return { status: e.status, body: e.body }; throw e; }
+}
+const stopped = s => Object.assign(new Error(s), { stop: s });
+
+// The start check (5.12, p1Start): when the notes come from the page before Release 1 (no pv), are marked stale (H2),
+// or an answer carries another boot (the API started again, as after a restore from a backup). The content-free list
+// says what the server holds; a chat it went back on or lost counts as changed here and goes up, one that differs here
+// is fetched and merged (forced), and one this browser lost comes back. Nothing is deleted for being absent (H1).
+// Says false when the app was locked meanwhile.
+async function startCheck() {
+  const b = await api('GET', pullPath(meta.since || 0, '&list=1'));
+  if (paused()) return false;
+  if (!isObj(b.list)) {                    // a server that keeps no list has nothing to check against
+    meta.pv = 1; if (b.boot !== undefined) meta.boot = b.boot; delete meta.stale; saveMeta(); return true;
+  }
+  const r = p1Start(meta, app.chats, { ...b.list, boot: b.boot }, { lockTag: lockTag(S) });
+  meta = notesOf(r.meta);
+  for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
+  // A delete the person made before this device had ever checked (deleted() marks it -1: the page before knew no
+  // revisions) goes on the revision the list gives, when that is the copy this device had synced (at most since); on a
+  // newer copy it goes on 0, so that the server answers with a conflict and the chat comes back, as one changed
+  // elsewhere. A chat the server does not hold has nothing to delete.
+  const live = new Map((Array.isArray(b.list.chats) ? b.list.chats : []).filter(p => Array.isArray(p)).map(p => [p[0], p[1]]));
+  for (const id of Object.keys(meta.del)) {
+    if (meta.del[id] !== -1) continue;
+    const L = live.get(id);
+    if (!Number.isFinite(L)) delete meta.del[id]; else put(meta.del, id, L <= (meta.since || 0) ? L : 0);
+  }
+  saveMeta();
+  return true;
+}
+
+// The settings of a pull page, as today's page takes them (E2 merges them path by path): says 'stop' after a relock
+// or when the app was locked meanwhile, else whether they changed here.
+async function settingsNews(data, first) {
+  const theirs = { ...data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig();
+  const verdict = settingsVerdict(theirs.lock, S.lock, was !== meta.set, first, moved);
+  if (verdict === 'relock') {
+    await relock(theirs, first);
+    emit('data-changed'); setState('locked'); emit('passphrase-needed'); return 'stop';
+  }
   let changed = false;
-  if (r.settings && r.settings.data) {
-    const theirs = { ...r.settings.data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig();
-    const verdict = settingsVerdict(theirs.lock, S.lock, was !== meta.set, first, moved);
-    if (verdict === 'relock') {
-      await relock(theirs, first);
-      emit('data-changed'); setState('locked'); emit('passphrase-needed'); return false;
+  if (verdict === 'keep') {
+    if (await keepSettings(theirs)) { writeSettingsLocal(); emit('settings-replaced'); }
+  } else {
+    // When the merged saved passwords hold something the server lacks, the settings are not marked as synced (as
+    // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
+    // also when they are the very settings this device sent last (its edit of an item is newer than the one another
+    // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
+    const sendBack = await takeSettings(theirs, verdict === 'mix');
+    // Locked while the vault was being opened: nothing was taken, and nothing is marked as taken.
+    if (paused()) { setState('locked'); return 'stop'; }
+    // null: the lock here changed meanwhile, and the settings here stay, to go up with the next push. Otherwise they
+    // were taken, and the screen is drawn again in every case: the settings hold new objects now. Whether they came
+    // back as this device had them is told along: that is no news, and the offer to undo a change in Settings stays.
+    if (sendBack !== null) {
+      const now = setSig();
+      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
+      emit('settings-replaced', now === was); changed = true;
     }
-    if (verdict === 'keep') {
-      if (await keepSettings(theirs)) { writeSettingsLocal(); emit('settings-replaced'); }
-    } else {
-      // When the merged saved passwords hold something the server lacks, the settings are not marked as synced (as
-      // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
-      // also when they are the very settings this device sent last (its edit of an item is newer than the one another
-      // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-      const sendBack = await takeSettings(theirs, verdict === 'mix');
-      // Locked while the vault was being opened: nothing was taken, and nothing is marked as taken.
-      if (paused()) { setState('locked'); return false; }
-      // null: the lock here changed meanwhile, and the settings here stay, to go up with the next push. Otherwise they
-      // were taken, and the screen is drawn again in every case: the settings hold new objects now. Whether they came
-      // back as this device had them (as its own do on the pull after its push) is told along: that is no news, and the
-      // offer to undo a change in Settings stays.
-      if (sendBack !== null) {
-        const now = setSig();
-        if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
-        emit('settings-replaced', now === was); changed = true;
-      }
-    }
-    meta.lockSeen = lockTag(theirs);
   }
-  if (r.projects && r.projects.data !== undefined) {
-    const theirs = await open(r.projects.data);
-    if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
-  }
-  for (const rec of r.chats || []) { const theirs = await open(rec.data); if (isChat(theirs) && takeChat(theirs, !!(rec.data && rec.data.enc))) changed = true; }
-  // Locked while the answer was being opened: what came after the lock could not be opened, and the chats here are put
-  // away. The deletions are not taken against them and since stays: the pull after unlocking takes the whole answer in.
-  if (paused()) { setState('locked'); return false; }
-  const gone = (r.deleted || []).filter(id => takeDelete(id));
-  if (gone.length) changed = true;
-  if (takeCarried()) changed = true;
-  meta.since = r.now; saveMeta();
-  if (changed) { writeChatsLocal(); emit('data-changed'); }
-  // The chats another device deleted are told as a delete made here is: their shared links, which the server took back
-  // with them, leave the list of links (features/shares.js).
+  meta.lockSeen = lockTag(theirs);
+  return changed;
+}
+
+// What a pull or a fetch took in is kept and told once it is done: the chats here are written to this browser (changed:
+// a take, a merge or a removal; not own and not same, which change nothing on screen), the notes after them, and the
+// chats another device deleted are told as a delete made here is (their shared links leave the list: features/shares.js).
+function taken(changed, gone) {
+  if (changed) writeChatsLocal();
+  saveMeta();
+  if (changed) emit('data-changed');
   if (gone.length) emit('chats-deleted', gone);
+}
+
+// Every page of what changed on the server since the cursor, while more come. Says false when the round cannot go on:
+// after a relock (this device has to be unlocked with the new passphrase first), or when the app was locked meanwhile:
+// then none of the page is taken and since stays, so that the pull that unlocking starts asks for it again.
+async function pullAll() {
+  takeKept();
+  const first = !meta.since;
+  let cursor = meta.since || 0, skipped = [], changed = false, starts = 0;
+  const gone = [];
+  for (let pages = 0; ; pages++) {
+    const b = await api('GET', pullPath(cursor));
+    if (paused()) { setState('locked'); return false; }
+    // The API started again since the last check (a restore from a backup goes with a restart): the start check first,
+    // then the pull again from the cursor.
+    if (b.boot !== undefined && b.boot !== meta.boot) {
+      if (++starts > 2) throw new Error('the server keeps starting again');
+      if (!(await startCheck())) { setState('locked'); return false; }
+      cursor = meta.since || 0; skipped = []; continue;
+    }
+    if (b.settings && b.settings.data) {
+      const r = await settingsNews(b.settings.data, first);
+      if (r === 'stop') return false;
+      if (r) changed = true;
+    }
+    if (b.projects && b.projects.data !== undefined) {
+      const theirs = await open(b.projects.data);
+      if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
+    }
+    for (const rec of Array.isArray(b.chats) ? b.chats : []) {
+      if (!isObj(rec) || typeof rec.id !== 'string') continue;
+      const r = await takeRecord(rec);
+      if (r === 'skip') skipped.push(rec.rev); else if (r) changed = true;
+    }
+    // Locked while the answer was being opened: what came after the lock could not be opened, and the chats here are
+    // put away. The deletions are not taken against them and since stays: the pull after unlocking takes it all in.
+    if (paused()) { setState('locked'); return false; }
+    for (const pair of Array.isArray(b.deleted) ? b.deleted : []) {
+      const r = takeTomb(pair);
+      if (r === 'skip') skipped.push(pair[1]); else if (r === 'gone') { gone.push(pair[0]); changed = true; } else if (r === 'kept') changed = true;
+    }
+    if (!b.more) { cursor = b.now; break; }
+    if (!(b.now > cursor) || pages > 100000) throw new Error('a page of the pull did not get on');
+    cursor = b.now;
+  }
+  if (takeCarried()) changed = true;
+  // The cursor stays below a chat that was skipped (busy), so that it comes again with the next pull (p1Cursor).
+  meta.since = p1Cursor({ now: cursor }, skipped);
+  taken(changed, gone);
   lastOk = Date.now(); pulled = true; setState('ok');
   return true;
 }
-async function pull() {
-  if (!on || paused()) { if (on) setState('locked'); return; }
-  if (busy) { again = true; return; }
-  busy = true;
-  let news = 'none';                                                   // 'taken', 'locked' (also after a relock), or none when it failed
-  try { news = await takeNews() ? 'taken' : 'locked'; } catch (e) { setState(e.auth ? 'expired' : 'offline'); }
-  finally { busy = false; }
-  if (news === 'locked') return;
-  if (again) { again = false; pull(); return; }
-  schedule(0, news === 'taken');
+
+// The chats on the fetch list, by ids= (in requests of at most 100, each paged by the server: left), whatever since is:
+// they come with their data, and go through the same rows as a pull's. A busy one stays on the list for the next round.
+async function fetchAll() {
+  let changed = false;
+  const gone = [];
+  for (let n = 0; n < 3 && wanted.size; n++) {
+    let want = [...wanted].slice(0, 100);
+    for (let i = 0; want.length && i < 1000; i++) {
+      const b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(',')));
+      if (paused()) { setState('locked'); return false; }
+      const left = new Set(Array.isArray(b.left) ? b.left : []), seen = new Set();
+      for (const rec of Array.isArray(b.chats) ? b.chats : []) {
+        if (!isObj(rec) || typeof rec.id !== 'string') continue;
+        seen.add(rec.id);
+        if ((await takeRecord(rec)) === true) changed = true;
+      }
+      if (paused()) { setState('locked'); return false; }
+      for (const pair of Array.isArray(b.deleted) ? b.deleted : []) {
+        if (Array.isArray(pair)) seen.add(pair[0]);
+        const r = takeTomb(pair);
+        if (r === 'gone') { gone.push(pair[0]); changed = true; } else if (r === 'kept') changed = true;
+      }
+      // Asked for and neither sent nor left for the next page: the server holds no such chat.
+      for (const id of want) if (!seen.has(id) && !left.has(id)) { wanted.delete(id); forced.delete(id); }
+      want = want.filter(id => left.has(id));
+    }
+  }
+  taken(changed, gone);
+  return true;
 }
-// The steps of push. Each sends what was changed here since the last sync, and once the server has it, remembers
-// that it went up (and, for the settings, the lock the server has now).
+
+// The steps of push. The settings and the projects go up as today's page sends them (E2 labels them); once the server
+// has them, sync remembers that they went up (and, for the settings, the lock the server has now).
 async function sendSettings() {
   const ss = setSig(), tag = lockTag(S);
   if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; meta.lockSeen = tag; saveMeta(); }
@@ -263,59 +415,101 @@ async function sendProjects() {
   const ps = projSig();
   if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
 }
-// The chats changed here, as they go over the line (put), and the signature of each by its id (sigs). The chat that is
-// being answered right now goes with a later push.
-async function changedChats() {
-  const sigs = {}, put = [];
-  for (const c of app.chats) {
-    if (!syncable(c) || streamingHere(c.id)) continue;
-    const s = sigOf(c); if (meta.sig[c.id] !== s) { put.push(await wireChat(c)); sigs[c.id] = s; }
-  }
-  return { put, sigs };
-}
-// The changed chats and the ids of the chats deleted here, in one request after the other (uploadBatches says what goes
-// together). After each request, sync remembers what the server now has.
-async function sendChats(put, sigs) {
-  const send = async (p, d) => {
-    await api('POST', '/batch', { put: p, del: d });
-    p.forEach(c => { meta.sig[c.id] = sigs[c.id]; }); d.forEach(id => { delete meta.sig[id]; }); saveMeta();
-  };
-  for (const batch of uploadBatches(put, deletedHere(meta.sig, app.chats), { tooBig: tellTooBig })) await send(batch.put, batch.del);
-}
-// Once per device: the chats of scheduled tasks that this device took in readable before it knew better (takeChat)
+// Once per device: the chats of scheduled tasks that this device took in readable before it knew better (takeRecord)
 // are sent again, sealed. An older server wrote them that way while encryption was on.
 function resendTaskChatsSealed() {
   if (!S.lock || meta.sealedTasks) return;
   app.chats.forEach(c => { if (c.taskId || (c.messages || []).some(m => m && m.task)) delete meta.sig[c.id]; });
   meta.sealedTasks = 1; saveMeta();
 }
-// The settings go up whole, over the server's. So when they wait to go up, the news is taken in first, unless the pull
-// this push ends did that just now (merged): the saved passwords another device added or deleted are merged into them
-// (keep), and a lock that another device set or removed is taken instead of being undone (settingsVerdict).
-async function push(merged = false) {
-  if (!on || paused()) return;
-  if (busy) { again = true; return; }
-  clearTimeout(timer); busy = true;
-  try {
-    if (merged !== true && setSig() !== meta.set && !(await takeNews())) return;
-    await sendSettings();
-    await sendProjects();
-    resendTaskChatsSealed();
-    const { put, sigs } = await changedChats();
-    await sendChats(put, sigs);
-    lastOk = Date.now(); setState('ok');
-  } catch (e) { setState(e.auth ? 'expired' : 'offline'); if (!e.auth) timer = setTimeout(push, 20000); }
-  finally { busy = false; }
-  if (again) { again = false; pull(); }
+// The chats changed here go up in batches under maxBody, each on its base (the revision this device last had of it),
+// and the deletes the person made here in the last one (p1Push); each answer through p1AfterPush. A conflict is
+// fetched and merged, and goes up again on the next pass. Says false when the round stops: locked meanwhile, or the
+// server refused what this device sealed (halted, state 'locked'). A 413 or a 507 stops the round as offline, with
+// nothing counted as sent (problem keeps why); a 401 as signed out.
+async function pushChats() {
+  for (let pass = 0; pass < 4; pass++) {
+    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, busy, { lockTag: tag, now: Date.now() });
+    if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
+    if (p.needIds.length) { for (const id of p.needIds) wanted.add(id); if (!(await fetchAll())) return false; continue; }
+    for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
+    if (!p.steps.length) return true;
+    for (const step of p.steps) {
+      if (step.kind !== 'batch') continue;
+      const sent = [], data = [];
+      for (const id of step.put) {
+        const c = app.chats.find(x => x.id === id);
+        if (!c) continue;                                   // deleted meanwhile: its delete goes with a later batch
+        data.push(await wireChat(wire(c))); sent.push(id);
+      }
+      if (paused() || lockTag(S) !== tag) return false;     // locked, or the lock changed, while sealing: nothing goes
+      const answer = await answerOf('POST', '/batch', { pv: 1, tab: TAB, put: data, base: step.base, del: step.del, done: step.done });
+      const a = p1AfterPush(meta, { ...step, put: sent }, answer, Date.now());
+      meta = notesOf(a.meta);
+      // A chat the person deleted while it was on its way: its delete is of the revision it just got.
+      for (const id of sent) if (removed.has(id) && !app.chats.some(c => c.id === id) && Number.isFinite(at(meta.rev, id))) put(meta.del, id, meta.rev[id]);
+      for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
+      saveMeta();
+      if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw stopped('offline'); }
+      if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
+      if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
+      if (a.state) throw stopped(a.state);
+      if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
+    }
+    if (!wanted.size) return true;
+    if (!(await fetchAll())) return false;
+  }
+  return true;
 }
-// A chat over 95 MB stays in this browser. That is said once per chat while the page is open.
-function tellTooBig(c) {
-  if (toldTooBig.has(c.id)) return;
-  toldTooBig.add(c.id);
-  emit('notice', 'One chat is larger than 95 MB with its files and stays only in this browser. Remove big attachments to sync it.');
+
+// What every round does first: the start check when it is due, every page of the pull, the fetches. Says whether the
+// round can go on. Nothing is taken and nothing is sent while the app is locked without its key.
+async function pullPart() {
+  if (!on) return false;
+  if (paused()) { setState('locked'); return false; }
+  if (halted && halted.why === 'sync2') { setState('sync2'); return false; }
+  if (!meta.pv || meta.stale) { if (!(await startCheck())) { setState('locked'); return false; } }
+  return await pullAll() && await fetchAll();
 }
-// A push in ms (one that waits is replaced by it). merged: a pull has just taken the news in, so the push does not.
-function schedule(ms = 1500, merged = false) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(() => push(merged), ms); }
+// A whole round (5.12): the pull part, then the push. The page never uploads before it has seen the server's newer copies.
+async function wholeRound() {
+  if (!(await pullPart())) return;
+  // Refused for its lock: nothing more goes up while the lock here is the one the server refused.
+  if (halted && halted.why === 'lock') { if (halted.tag === lockTag(S)) { setState('locked'); return; } halted = null; }
+  await sendSettings();
+  await sendProjects();
+  resendTaskChatsSealed();
+  if (!(await pushChats())) return;
+  problem = null; lastOk = Date.now(); setState('ok');
+}
+// A pull on its own (every half minute, Sync now, a page looked at again): the pull part, and then a whole round, which
+// sends what is new here, as today's page pushed after each pull.
+async function pullRound() { if (await pullPart()) schedule(0); }
+// One at a time. Asked for while one runs, it runs once after it (a whole round when a push was asked for meanwhile), and
+// whoever asked waits for that one: a pull or a push asked for after a change always sees the change.
+let running = null, queued = null, queuedWhole = false;
+function run(whole) {
+  if (!running) {
+    if (whole) clearTimeout(timer);
+    running = (whole ? wholeRound() : pullRound()).catch(e => { setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
+      .finally(() => { running = null; });
+    return running;
+  }
+  queuedWhole = queuedWhole || whole;
+  if (!queued) queued = running.then(() => { const w = queuedWhole; queued = null; queuedWhole = false; return run(w); });
+  return queued;
+}
+function pull() { if (!on) return Promise.resolve(); if (paused()) { setState('locked'); return Promise.resolve(); } return run(false); }
+function push() { if (!on || paused()) return Promise.resolve(); return run(true); }
+// A chat over the largest the server takes stays in this browser. That is said once per chat while the page is open.
+function tellTooBig(id) {
+  if (toldTooBig.has(id)) return;
+  toldTooBig.add(id);
+  const mb = Number.isFinite(limits.maxChat) && limits.maxChat > 0 ? Math.floor(limits.maxChat / 1048576) : 95;
+  emit('notice', `One chat is larger than ${mb} MB with its files and stays only in this browser. Remove big attachments to sync it.`);
+}
+// A round in ms (one that waits is replaced by it).
+function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
 // Sleutel was unlocked (ui/lock.js): sync goes on. What else this browser keeps sealed hears it once the pull that this
 // starts has ended (features/kb.js): it then follows the lock as the server has it, not one changed elsewhere meanwhile.
 async function resume() { if (on) await pull(); emit('unlocked'); }
@@ -324,6 +518,34 @@ async function signOut() {
   forgetDevice();
 }
 
-// What the rest of the app uses of sync. fresh: this account's settings have arrived from the server.
+// The person deleted these chats here (Delete chat, Delete all chats in Settings): they leave the list, and in the same
+// moment the notes say which go from the server, each on the revision it had (p1Delete); the push sends those deletes
+// and none it works out itself (H1). A chat that never reached the server is only removed. Before this device has ever
+// checked with the server (notes of the page before Release 1, which knew no revisions), a chat it had synced is
+// marked -1: the start check finds its revision.
+function deleted(ids) {
+  const gone = new Set(ids || []);
+  if (ACCT && gone.size) {
+    const early = meta.pv ? [] : [...gone].filter(id => own(meta.sig, id) && !(at(meta.rev, id) > 0));
+    meta = notesOf(p1Delete(meta, [...gone], { chats: app.chats, lockTag: lockTag(S) }));
+    for (const id of early) put(meta.del, id, -1);
+    for (const id of gone) { removed.add(id); wanted.delete(id); forced.delete(id); }
+    saveMeta();
+  }
+  app.chats = app.chats.filter(c => !gone.has(c.id));
+}
+
+// SYNC.api: a call to the server for the parts of the app. Reads of /sync and writes to /batch made through it carry
+// the label of Release 1 with an id of their own (API_TAB), so that what they read is never the engine's own "same" and
+// the server never keeps them aside as an old page's proposals; every other route goes as it is.
+function labelled(method, path, body, signal) {
+  const route = String(path);
+  if (/^\/sync(\?|$)/.test(route) && !/[?&]pv=/.test(route)) return api(method, route + (route.includes('?') ? '&' : '?') + 'pv=1&tab=' + API_TAB, body, signal);
+  if (route === '/batch' && isObj(body) && body.pv === undefined) return api(method, route, { pv: 1, tab: API_TAB, ...body }, signal);
+  return api(method, path, body, signal);
+}
+
+// What the rest of the app uses of sync. fresh: this account's settings have arrived from the server. deleted: the
+// person deleted chats here. problem: why the last round stopped on a 413 or a 507 ({status, why}), or null.
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
-  api, open, wrap, paused, fresh: () => pulled };
+  api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem };

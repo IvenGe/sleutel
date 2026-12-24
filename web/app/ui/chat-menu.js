@@ -33,7 +33,7 @@ export const deleteEntry = (c, note = '') => ({ label: 'Delete', icon: I.trash, 
 async function deleteChat(c, note) {
   if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}.${note ? ' ' + note : ''} This can't be undone.`, 'Delete chat'))) return;
   if (app.streaming && app.streaming.chatId === c.id) app.streaming.controller.abort();
-  app.chats = app.chats.filter(x => x.id !== c.id);
+  SYNC.deleted([c.id]);                     // it leaves the list, and the notes say its delete goes to the server (core/sync.js)
   if (app.currentId === c.id) app.currentId = null;
   saveChats();
   filesGoWith([c]);                         // its files on the server go too, once the server has the delete (core/stored.js)

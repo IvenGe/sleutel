@@ -54,7 +54,7 @@ function wireChatData() {
     if (!(await confirmDialog('Delete all chats?', `${wipeText(n, linksTo(list))} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
     if (app.streaming) app.streaming.controller.abort();
     const all = app.chats, ids = all.map(c => c.id);
-    app.chats = []; app.currentId = null; saveChats();
+    SYNC.deleted(ids); app.currentId = null; saveChats();     // they leave the list, and their deletes go to the server (core/sync.js)
     filesGoWith(all);                               // their files on the server go too, once the server has the deletes (core/stored.js)
     renderAll(); toast('All chats deleted');
     emit('chats-deleted', ids);                       // the list of shared links lets theirs go at once (features/shares.js)

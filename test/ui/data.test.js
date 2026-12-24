@@ -36,15 +36,19 @@ const chat = (id, title, extra = {}) => ({ id, title, pinned: false, createdAt: 
 // 30 seconds): a chat that a test then takes out here only (goes()) comes back from the server as news. So the test
 // goes on once a pull that came after them has ended, which is when the cursor this device has seen up to (since) is
 // past them. The server is read as a device of Release 1 reads it (test/ui/sync-probe.js); its now is where a pull from
-// 0 ends: the account's revision (today's server: its clock).
+// 0 ends: the account's revision (today's server: its clock). The chats that leave, here or on the server, are deleted as
+// a person deletes them (SYNC.deleted): a page of Release 1 sends no delete it works out itself (today's page did, for a
+// chat its list no longer held).
 async function chats(list, open = null) {
   const want = list.filter(c => !c.private).map(c => c.id).sort().join(), all = list.map(c => c.id).sort().join();
   for (let i = 0; i < 60; i++) {
-    await ui.sl(async ([list, open]) => {
-      const sl = window.__sl;
+    const there = (await probe.serverCopy(app)).chats.map(c => c.id);
+    await ui.sl(async ([list, open, there]) => {
+      const sl = window.__sl, keep = new Set(list.map(c => c.id));
+      if (sl.sync.deleted) sl.sync.deleted([...new Set([...sl.app.chats.map(c => c.id), ...there])].filter(id => !keep.has(id)));
       sl.app.chats.splice(0, sl.app.chats.length, ...structuredClone(list)); sl.app.currentId = open; sl.saveChats(); sl.renderAll();
       await sl.sync.push();
-    }, [list, open]);
+    }, [list, open, there]);
     const r = await probe.serverCopy(app);
     if (r.chats.map(x => x.id).sort().join() === want && await ui.sl(n => window.__sl.app.chats.length === n, list.length)) {
       const taken = await ui.sl(async ([now, all]) => {
@@ -242,7 +246,9 @@ test('Archived chats follows the chats while its page is open: Delete all, Impor
     await pullUntil(other, () => window.__sl.app.chats.length === 2, 'the imported chats on the other device');
     await other.sl(() => {
       const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'c-fol-e'); c.archived = true; c.archivedAt = c.updatedAt = Date.now();
-      sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-fol-d'), 1); sl.saveChats(); sl.renderAll();
+      // deleted there as a person deletes it (SYNC.deleted; today's page sent the delete of a chat it no longer had)
+      if (sl.sync.deleted) sl.sync.deleted(['c-fol-d']); else sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-fol-d'), 1);
+      sl.saveChats(); sl.renderAll();
     });
     for (let i = 0; ; i++) {
       await other.sl(() => window.__sl.sync.push());
@@ -523,7 +529,11 @@ test('A shared chat that another device deleted leaves the list of links once it
     await settings('data');
     assert.equal(await heading('ss-setShares'), 'Shared links (1)');
     await page.focus('#wipeBtn');
-    await other.sl(() => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1); sl.saveChats(); sl.renderAll(); });
+    await other.sl(() => {      // deleted there as a person deletes it (SYNC.deleted; today's page sent the delete of a chat it no longer had)
+      const sl = window.__sl;
+      if (sl.sync.deleted) sl.sync.deleted(['c-far-del']); else sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === 'c-far-del'), 1);
+      sl.saveChats(); sl.renderAll();
+    });
     for (let i = 0; ; i++) {
       await other.sl(() => window.__sl.sync.push());
       if (!(await probe.serverCopy(app)).chats.some(x => x.id === 'c-far-del')) break;

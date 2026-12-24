@@ -31,6 +31,7 @@ async function sealedSecrets() {
 // The settings: with encryption on, the keys, connectors, memory and saved passwords travel in a sealed vault next to
 // the rest.
 export const wireSettings = async () => { const d = syncedSettings(S); return S.lock ? { ...withoutSecrets(d), vault: await sealedSecrets() } : d; };
-// A chat: sealed, with its id (the server files it by that) and the time of its last change left readable.
-export const wireChat = async c => S.lock ? { id: c.id, updatedAt: c.updatedAt, enc: await seal(c, app.vaultKey) } : c;
+// A chat: sealed, with its id (the server files it by that), the time of its last change and the lock it is sealed
+// under (k: the lock's salt, which the server checks against the account's lock) left readable.
+export const wireChat = async c => S.lock ? { id: c.id, updatedAt: c.updatedAt, enc: await seal(c, app.vaultKey), k: S.lock.salt } : c;
 export const wireProjects = () => wrap(app.projects);
