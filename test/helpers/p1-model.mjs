@@ -94,12 +94,14 @@ export function standInMerge3(base, mine, theirs, schema, path = '') {
 }
 /* ---------------- the merges of the page part (web/app/core/sync-rules.js) ---------------- */
 // The page's own mergeChat (5.2) and merge3 (5.3), as the model calls them: mergeChat(UNKNOWN, mine, theirs) and
-// merge3(UNKNOWN, mine, theirs, 'settings' | 'projects'). The page's rules read the model's UNKNOWN (null) as no base,
-// and take the schemas by those names. They need no clock: an aside gets at 0 and dev '' without a ctx.
+// merge3(UNKNOWN, mine, theirs, 'settings' | 'projects'), and a proposal of an old page as mergeChat(UNKNOWN, proposal,
+// the chat here, {shown: 'theirs'}), so that the conversation shown here stays shown (5.4 planLegacy; the stand-in
+// ignores it). The page's rules read the model's UNKNOWN (null) as no base, and take the schemas by those names. They
+// need no clock: an aside gets at 0 and dev '' without a ctx.
 const PAGE_RULES = new URL('../../web/app/core/sync-rules.js', import.meta.url);
 export async function pageMerges() {
   const R = await import(PAGE_RULES.href);
-  return { mergeChat: (base, mine, theirs) => R.mergeChat(base, mine, theirs), merge3: (base, mine, theirs, schema, path = '') => R.merge3(base, mine, theirs, schema, path) };
+  return { mergeChat: (base, mine, theirs, ctx) => R.mergeChat(base, mine, theirs, ctx), merge3: (base, mine, theirs, schema, path = '') => R.merge3(base, mine, theirs, schema, path) };
 }
 // SYNC_P1_MERGES=page: every P1Device that is not handed its merges uses the page's (pageMerges) in place of the
 // stand-ins. The tests of api/test/sync-v1.test.js build their devices without merges, so this is how they run on the
@@ -194,7 +196,7 @@ export function p1Legacy(items, local, meta, ctx) {
     const id = p.id, c = current(id);
     if (c && (c._slim || (ctx.fetchIds && ctx.fetchIds.has(id)))) { out.fetchIds.push(id); continue; }      // fetched first; the item waits
     if (c) {
-      const r = ctx.mergeChat(UNKNOWN, p.data, c);
+      const r = ctx.mergeChat(UNKNOWN, p.data, c, { shown: 'theirs' });
       if (ctx.sigOf(r.chat) === ctx.sigOf(c)) { if (ctx.sigOf(c) === (meta.sig || {})[id]) out.done.push(p.pid); else out.merged[p.pid] = id; }
       else { results.set(id, r.chat); out.merged[p.pid] = id; }
     } else if (meta.del && meta.del[id] !== undefined) {                 // deleted here meanwhile: the old page's change wins
