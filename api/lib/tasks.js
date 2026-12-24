@@ -6,24 +6,31 @@
 const path = require('path');
 const { isId } = require('./ids');
 const { nextRun, zoneOf, dayOf, sameSchedule } = require('./schedule');
+const { nextRev, headOf, writerTag } = require('./sync-rules');
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
 const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
 const REPEATS = ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'];
+// The index is keyed by chat ids, and an id may be the name of a property of every object (constructor): only own
+// properties count, and they are made as own properties.
+const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
+const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
 
-// userDirs(): the folders of the users the scheduler works for. accountAt(dir): the chats in a folder and their index.
-// settingsOf(dir): what the user saved in the app. nextRev(): the next revision number.
+// userDirs(): the folders of the users the scheduler works for. accountAt(dir): the account in a folder (accounts.at):
+// where its chats are, and its change (accounts.change), through which a run writes its answer (SYNC-DESIGN 3.6).
+// settingsOf(dir): what the user saved in the app.
 // ask(keys, service, model, system, prompt, web): asks a model service. services: the names of the services a task may use.
 // spent(dir, { day, provider, model, usage, site }): told of every answer a model gave, for the count of what tasks cost.
-module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, nextRev, ask, services, now, log, spent = () => {} }) {
+module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, ask, services, now, log, spent = () => {} }) {
   const runningTasks = new Set();
   // With encryption on, the server can do nothing for a task: the keys of the user are sealed, and question and
   // answer would have to be written where the server can read them. So nothing runs and nothing is written; the
   // task waits, says why in the list, and picks up when encryption is off again.
   const PAUSED = 'encryption is on';
   const locked = dir => !!settingsOf(dir).lock;
-  // The chat as it is kept now; nothing when there is none.
-  const chatIn = file => { const kept = files.readJson(file, null), data = kept && kept.data; return data && typeof data === 'object' && !Array.isArray(data) ? data : null; };
+  // The chat in a record as it is kept; nothing when there is none.
+  const chatOf = kept => { const data = kept && kept.data; return data && typeof data === 'object' && !Array.isArray(data) ? data : null; };
+  const chatIn = file => chatOf(files.readJson(file, null));
 
   // Runs one task now: asks the model and adds question and answer to the chat of the task. Gives { chatId, ok, error }
   // when it did, { busy: true } when the task was running already, { paused } while encryption is on, and { error }
@@ -50,19 +57,28 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       // What the answer cost is passed on at once, whatever becomes of the answer: it is spent. The day is the one on
       // the calendar of the task's time zone, as the page counts its own days. A count that fails does not stop the run.
       if (result.usage) try { spent(dir, { day: dayOf(now(), zoneOf(task)), provider: task.provider, model: task.model, usage: result.usage, site: !!result.site }); } catch (e) { log('task spend', e); }
-      if (locked(dir)) return { paused: PAUSED };      // switched on while the model was busy: the answer may no longer be written down
-      // Add to the chat of this task. Chat and index are read only now: the user may have changed them while the model was busy.
-      const at = now(), a = accountAt(dir), file = a.chatFile(chatId), kept = chatIn(file);
-      if (kept && kept.enc) return { error: 'The chat is encrypted.' };
-      const chat = kept || { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
-      if (!Array.isArray(chat.messages)) chat.messages = [];      // the server stores a chat as it is sent, also one without its list of messages
-      chat.messages.push({ role: 'user', content: [{ type: 'text', text: task.prompt }], task: task.id, at });
-      chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
-      if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
-      chat.updatedAt = at; chat.unread = true;
-      const rev = nextRev(); files.writeJson(file, { rev, data: chat });
-      a.idx.chats[chatId] = rev; delete a.idx.deleted[chatId]; a.saveIdx();
-      return { chatId, ok: !result.error, error: result.error };
+      // Add to the chat of this task, in one step of the account's change (3.6), now that the answer is in: nothing is
+      // read before the model was asked and written after it, so what the user changed meanwhile is kept, and the
+      // revision is the account's next, above every cursor a device holds. In that step: the chat is read; with
+      // encryption on (switched on while the model was busy) nothing is written; else the messages are added, each
+      // with the task and the moment, and the chat is written as the task's version, its history going on from the
+      // version it replaces ([old rev, old wid]), live or deleted.
+      return accountAt(dir).change((idx, io) => {
+        if (locked(dir)) return { paused: PAUSED };      // the answer may no longer be written down
+        const at = now(), file = io.chatFile(chatId), rec = io.readFile(file, null), kept = chatOf(rec);
+        if (kept && kept.enc) return { error: 'The chat is encrypted.' };
+        const chat = kept || { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
+        if (!Array.isArray(chat.messages)) chat.messages = [];      // the server stores a chat as it is sent, also one without its list of messages
+        chat.messages.push({ role: 'user', content: [{ type: 'text', text: task.prompt }], task: task.id, at });
+        chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
+        if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
+        chat.updatedAt = at; chat.unread = true;
+        const old = own(idx.chats, chatId) ? idx.chats[chatId] : rec && Number.isFinite(rec.rev) ? rec.rev : own(idx.deleted, chatId) ? idx.deleted[chatId] : 0;
+        const rev = nextRev(idx, at), prev = rec && typeof rec === 'object' ? rec : {};
+        io.write(file, headOf(old ? { rev: old, wid: prev.wid, hist: prev.hist, shas: prev.shas } : null, chat, { rev, by: writerTag({ task: task.id }), wid: '', now: at, fp: '' }));
+        put(idx.chats, chatId, rev); delete idx.deleted[chatId];
+        return { chatId, ok: !result.error, error: result.error };
+      });
     } finally { runningTasks.delete(tag); }
   }
   // The tasks of a user. A file that is not there, cannot be read or holds something else than a list of tasks counts as empty.

@@ -43,6 +43,8 @@ const webFetch = (url, options) => fetch(url, options);
 const log = (...a) => console.error(...a);
 
 const files = createFiles({ now, pid: process.pid });
+// The revisions of the knowledge files: one counter for the process. The records of an account (chats, settings,
+// projects) count their revisions in the account itself (its index, through accounts.change: SYNC-DESIGN 3.2).
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started: now() });
@@ -51,14 +53,15 @@ const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
 const fileStore = createFileStore({ files, now, pid: process.pid });
 const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts.at, dirs: accounts.dirs, limits: config.files, now, log });
-// A deleted chat takes its public links with it, and its files once their grace is over (chat-files.js settles it
-// right after the delete); settings with encryption on take the commands out of the sandbox log.
-const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
+// A deleted chat takes its public links with it; it goes to the trash, which keeps its files while it can come back
+// (chat-files.js settles them right after the delete, and the hourly sweep once its trash entry is gone); settings with
+// encryption on take the commands out of the sandbox log. Every change goes through the account's change.
+const storage = createStorage({ files, now, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
 const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log, spent: spend.add });
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent: spend.add });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 
 // Every part brings its own routes. A new part is one more name in this list.

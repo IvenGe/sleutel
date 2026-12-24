@@ -1,9 +1,12 @@
 'use strict';
 // Scheduled tasks (lib/tasks.js): running one task, the scheduler's round, and the routes, on records kept in
-// memory, with a made-up model service and a clock that only moves when the test says so.
+// memory, with a made-up model service and a clock that only moves when the test says so. A run writes its answer
+// through the change of the account (fakeChange): its chat as a head (SYNC-DESIGN 3.1) under the account's own
+// revisions, which follow the clock (sync-rules nextRev), and the index last.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const createTasks = require('../../lib/tasks');
+const { sha } = require('../../lib/sync-rules');
 const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
 
 const ANN = '/users/ann', NOON = Date.UTC(2026, 0, 15, 12, 0, 0);      // a Thursday, 13:00 in Brussels
@@ -12,9 +15,8 @@ const settled = () => new Promise(r => setImmediate(r));                // lets 
 // s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail.
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
   const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
-  let rev = 100;
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, nextRev: () => ++rev, ask, services, now: clock.now, log: (...a) => logged.push(a),
+  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => s.settings[dir] || {}, ask, services, now: clock.now, log: (...a) => logged.push(a),
     spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
@@ -22,6 +24,8 @@ function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sourc
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
   return { clock, files, asked, logged, spends, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
 }
+// The head a task writes (3.6): by the task, no write id, readable (k ''), data the last key.
+const taskHead = (rev, data, { hist = [], shas = [sha(data)], at = rev } = {}) => ({ rev, by: 'task:task-1', wid: '', k: '', hist, shas, at, data });
 const task = (more = {}) => ({ id: 'task-1', title: 'Morning news', prompt: 'What happened?', time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', provider: 'anthropic', model: 'claude-x', web: true, enabled: true, ...more });
 
 test('a run asks the model and adds question and answer to a new chat of the task', async () => {
@@ -29,10 +33,10 @@ test('a run asks the model and adds question and answer to a new chat of the tas
   const r = await tasks.runTask(ANN, task());
   assert.deepEqual(r, { chatId: 'tasktask-1', ok: true, error: undefined });
   assert.equal(asked.length, 1);
-  assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), { rev: 101, data: { id: 'tasktask-1', title: 'Morning news', pinned: false, createdAt: NOON, taskId: 'task-1', updatedAt: NOON, unread: true, messages: [
+  assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), taskHead(NOON, { id: 'tasktask-1', title: 'Morning news', pinned: false, createdAt: NOON, messages: [
     { role: 'user', content: [{ type: 'text', text: 'What happened?' }], task: 'task-1', at: NOON },
-    { role: 'assistant', content: [{ type: 'text', text: 'The answer.' }], provider: 'anthropic', model: 'claude-x', task: 'task-1', at: NOON, usage: { in: 3, out: 4 } }] } });
-  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': 101 }, deleted: {} });
+    { role: 'assistant', content: [{ type: 'text', text: 'The answer.' }], provider: 'anthropic', model: 'claude-x', task: 'task-1', at: NOON, usage: { in: 3, out: 4 } }], taskId: 'task-1', updatedAt: NOON, unread: true }));
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': NOON }, deleted: {}, rev: NOON });
 });
 
 test('the model gets the keys, the service, the model and the question, and is told that nobody is waiting', async () => {
@@ -120,9 +124,9 @@ test('a next run goes into the same chat, which becomes unread again', async () 
   clock.tick(86400e3);
   const r = await tasks.runTask(ANN, task({ chatId: 'tasktask-1' }));
   const now = files.disk.get(ANN + '/chats/tasktask-1.json');
-  assert.equal(r.chatId, 'tasktask-1'); assert.equal(now.rev, 102); assert.equal(now.data.messages.length, 4);
+  assert.equal(r.chatId, 'tasktask-1'); assert.equal(now.rev, NOON + 86400e3); assert.equal(now.data.messages.length, 4); assert.deepEqual(now.hist, [[NOON, '']]);
   assert.equal(now.data.title, 'Renamed by the user'); assert.equal(now.data.createdAt, NOON); assert.equal(now.data.updatedAt, NOON + 86400e3); assert.equal(now.data.unread, true);
-  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': 102 }, deleted: {} });
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': NOON + 86400e3 }, deleted: {}, rev: NOON + 86400e3 });
 });
 
 test('the chat of a task is the one the task names, when that is a usable id', async () => {
@@ -137,7 +141,25 @@ test('a chat that was thrown away comes back when its task runs again', async ()
   const { tasks, files } = setup();
   files.disk.set(ANN + '/index.json', { chats: {}, deleted: { 'tasktask-1': 50 } });
   await tasks.runTask(ANN, task());
-  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': 101 }, deleted: {} });
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': NOON }, deleted: {}, rev: NOON });
+  assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json').hist, [[50, '']], 'it goes on from its delete');
+});
+
+test('a run writes its answer in one change of the account, after the model answered: under the next revision of the account, by the task, with [old rev, old wid] added to the history (3.6)', async () => {
+  const { tasks, files, s } = setup(), ahead = NOON + 5000;      // the counter of the account is ahead of the clock: two devices wrote in one millisecond, or the clock went back
+  const before = { id: 'tasktask-1', title: 'Kept', messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }] }] };
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: ahead, by: 'p1:tab-1', wid: 'dev-1.7', k: '', hist: [[ahead - 9, 'dev-1.6']], shas: ['0123456789abcdef'], at: ahead, data: before });
+  files.disk.set(ANN + '/index.json', { rev: ahead, chats: { 'tasktask-1': ahead }, deleted: {} });
+  s.answer = () => { files.log.length = 0; return { text: 'The answer.' }; };      // what was written before the answer came is not counted
+  await tasks.runTask(ANN, task({ chatId: 'tasktask-1' }));
+  const h = files.disk.get(ANN + '/chats/tasktask-1.json');
+  assert.deepEqual(Object.keys(h), ['rev', 'by', 'wid', 'k', 'hist', 'shas', 'at', 'data']);
+  assert.equal(h.rev, ahead + 1, 'above every revision a device may hold as its cursor, not the clock');
+  assert.equal(h.by, 'task:task-1'); assert.equal(h.wid, ''); assert.equal(h.at, NOON);
+  assert.deepEqual(h.hist, [[ahead, 'dev-1.7'], [ahead - 9, 'dev-1.6']]); assert.deepEqual(h.shas, [sha(h.data), '0123456789abcdef']);
+  assert.deepEqual(h.data.messages.map(m => [m.role, m.task, m.at]), [['user', undefined, undefined], ['user', 'task-1', NOON], ['assistant', 'task-1', NOON]]);
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), { rev: ahead + 1, chats: { 'tasktask-1': ahead + 1 }, deleted: {} });
+  assert.deepEqual(files.log, [['write', ANN + '/chats/tasktask-1.json'], ['write', ANN + '/index.json']], 'the record first, the index last, both durably');
 });
 
 test('a chat keeps at most its last 400 messages', async () => {
@@ -252,7 +274,7 @@ test('the index of chats is read after the model answered, so what changed in th
   const { tasks, files, s } = setup();
   s.answer = () => { files.disk.set(ANN + '/index.json', { chats: { 'made-meanwhile': 77 }, deleted: {} }); return { text: 'Done.' }; };
   await tasks.runTask(ANN, task());
-  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'made-meanwhile': 77, 'tasktask-1': 101 }, deleted: {} });
+  assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'made-meanwhile': 77, 'tasktask-1': NOON }, deleted: {}, rev: NOON });
 });
 
 test('the round gives a new task its first time and does not run it yet', async () => {
@@ -331,7 +353,12 @@ test('a task that was stored with days that are no days of the week runs every d
 });
 
 // Makes every write of a file whose name holds `part` fail, the way a full disk does.
-const refuse = (files, part) => { const write = files.writeJson; files.writeJson = (f, v) => { if (f.includes(part)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); write(f, v); }; return () => { files.writeJson = write; }; };
+// A disk that refuses every write of a file whose name holds part, durable or not; the function it gives takes it back.
+const refuse = (files, part) => {
+  const plain = files.writeJson, durable = files.writeJsonDurable, no = f => { if (f.includes(part)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
+  files.writeJson = (f, v) => { no(f); plain(f, v); }; files.writeJsonDurable = (f, v) => { no(f); durable(f, v); };
+  return () => { files.writeJson = plain; files.writeJsonDurable = durable; };
+};
 
 test('a run that breaks off after the model answered is logged and written down as failed', async () => {
   const { tasks, store, stored, files, logged } = setup();

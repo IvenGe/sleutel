@@ -85,8 +85,9 @@ function fakeRes() {
 // Calls one route of a part the way lib/app.js does. Gives { status, body } of the JSON answer (both undefined
 // when the route answered in another way), bodyReads (how often the route asked for the body) and res.
 // Options: email, account, body (what the request carries; an Error to make reading it fail), query, res, req (the
-// request as a stream, for the routes that read their bytes themselves).
-async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes(), req } = {}) {
+// request as a stream, for the routes that read their bytes themselves), ua and addr (the caller's browser and
+// address, as lib/app.js tells them).
+async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes(), req, ua = '', addr = '' } = {}) {
   const router = createRouter();
   for (const route of part.routes) router.add(...route);
   const route = router.find(method, path);
@@ -94,7 +95,7 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
   const out = { found: true, bodyReads: 0, res };
   await route.handler({ email, account, query: new URLSearchParams(query), match: route.match,
     body: async () => { out.bodyReads++; if (body instanceof Error) throw body; return body === undefined ? {} : body; },
-    reply: (status, b) => { out.status = status; out.body = b; }, res, req });
+    reply: (status, b) => { out.status = status; out.body = b; }, res, req, ua, addr });
   return out;
 }
 

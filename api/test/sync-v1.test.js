@@ -183,8 +183,8 @@ test('today: an unlabelled upload is written into the record at once', async t =
   const api = await apiFor(t), c = chat('chat-1');
   const r = await ok(p0(api).batch({ put: [c] }));
   assert.deepEqual(Object.keys(r), ['revs', 'now']); assert.equal(r.now, r.revs['chat-1']);
-  assert.deepEqual(disk(api).chats['chat-1'], { rev: r.revs['chat-1'], data: c });
-  const { rev: floor, ...index } = disk(api).index; assert.deepEqual(index, { chats: { 'chat-1': r.revs['chat-1'] }, deleted: {} }); assert.ok(floor <= r.revs['chat-1'], `${floor} <= ${r.revs['chat-1']}`);      // rev: the revision floor of the account's first request (3.2, since S1c)
+  const h = disk(api).chats['chat-1']; assert.equal(h.rev, r.revs['chat-1']); assert.deepEqual(h.data, c);      // a head since step 1 (3.1): rev, data and more
+  const { rev, ...index } = disk(api).index; assert.deepEqual(index, { chats: { 'chat-1': r.revs['chat-1'] }, deleted: {} }); assert.equal(rev, r.revs['chat-1']);      // rev: the counter of the account, at its last change (3.2 nextRev)
   assert.deepEqual(disk(api).legacy, []);
 });
 
@@ -232,7 +232,7 @@ test('today: unlabelled settings and projects replace the stored ones', async t 
   const a = await ok(p0(api).settings({ theme: 'light' })), b = await ok(p0(api).projects([{ id: 'proj-1', name: 'Garden' }]));
   assert.ok(a.rev && b.rev > a.rev);
   const c = await ok(p0(api).settings({ theme: 'dark' }));
-  assert.deepEqual(disk(api).settings, { rev: c.rev, data: { theme: 'dark' } }); assert.deepEqual(disk(api).projects, { rev: b.rev, data: [{ id: 'proj-1', name: 'Garden' }] });
+  assert.deepEqual([disk(api).settings.rev, disk(api).settings.data], [c.rev, { theme: 'dark' }]); assert.deepEqual([disk(api).projects.rev, disk(api).projects.data], [b.rev, [{ id: 'proj-1', name: 'Garden' }]]);      // heads since step 1 (3.1)
 });
 
 test('Release 1: unlabelled settings and projects become proposals, answered with the revision the server holds (3.5)', { todo: STEP1 + ': today they replace the stored ones' }, async t => {
@@ -728,7 +728,7 @@ test('Release 1: two unlabelled batches that overlap both become proposals, and 
   assert.deepEqual(Object.keys(disk(api).index.chats), ['chat-old']);
 });
 
-test('Release 1: a change in the same millisecond as a labelled sync is in the next sync (index-race)', { todo: STEP1 + ': today the change gets the revision the sync gave as "now"' }, async t => {
+test('Release 1: a change in the same millisecond as a labelled sync is in the next sync (index-race)', { todo: STEP1 + ': the change comes in the next sync (today\'s routes do so since the revisions are the account\'s: the test on today\'s routes in section 3.1, 3.2 below), the labelled pull is not there' }, async t => {
   const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))); clock.set('2030-01-01T00:00:00Z');      // the clock stands still
   const api = await apiFor(t, { clock }), reader = p1(api, 'tab-reader'), writer = p1(api, 'tab-writer');
   const first = await ok(reader.pull(0));
@@ -847,7 +847,7 @@ test('Release 1: the first labelled sync of an 80 MB account comes in pages, and
 /* Release 1: what is on disk (3.1, 3.2)                                                                    */
 /* ======================================================================================================== */
 
-test('Release 1: a record is a head with data last: rev, by, wid, k, hist, shas, at, data (3.1 headOf)', { todo: STEP1 + ': today a record is { rev, data }' }, async t => {
+test('Release 1: a record is a head with data last: rev, by, wid, k, hist, shas, at, data (3.1 headOf)', async t => {
   const api = await apiFor(t), tab = p1(api);
   const r1 = await p1put(tab, chat('chat-1', ['one'])), r2 = await p1put(tab, chat('chat-1', ['two']), r1), r3 = await p1put(tab, chat('chat-1', ['three']), r2);
   const text = fs.readFileSync(path.join(api.user, 'chats', 'chat-1.json'), 'utf8'), h = JSON.parse(text);
@@ -859,7 +859,7 @@ test('Release 1: a record is a head with data last: rev, by, wid, k, hist, shas,
   for (const d of [api.user, path.join(api.user, 'chats')]) assert.deepEqual(fs.readdirSync(d).filter(f => /\.tmp$|\.new$/.test(f)), [], 'no half-written file is left in ' + d);
 });
 
-test('Release 1: a delete moves the record to the trash, and the tombstone is kept for good (3.1)', { todo: STEP1 + ': today the file is unlinked' }, async t => {
+test('Release 1: a delete moves the record to the trash, and the tombstone is kept for good (3.1)', { todo: STEP1 + ': the trash and the tombstone are there (the test of today\'s routes below), the labelled pull with deleted as [id, rev] is not' }, async t => {
   const api = await apiFor(t), tab = p1(api);
   const r = await p1put(tab, chat('chat-1'));
   const d = (await ok(tab.batch({ del: ['chat-1'], base: { 'chat-1': r } }))).revs['chat-1'];
@@ -891,7 +891,43 @@ test('a chat file the index lacked (POST /batch\'s race) is listed at the first 
   assert.equal(api.log.join('').match(/listed chat-unlisted/g).length, 1);
 });
 
-test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', { todo: STEP1 }, async t => {
+test('on today\'s routes a delete moves the record whole to trash/<id>@<rev>.json as { at, by, rec }, and its tombstone is still in the pull after three more writes and a restart (3.1)', async t => {
+  const api = await apiFor(t), c = chat('chat-1', ['q', 'a']);
+  const r = (await ok(p0(api).batch({ put: [c] }))).revs['chat-1'], file = path.join(api.user, 'chats', 'chat-1.json'), kept = fs.readFileSync(file, 'utf8');
+  const d = (await ok(p0(api).batch({ del: ['chat-1'] }))).revs['chat-1'];
+  assert.ok(d > r); assert.equal(fs.existsSync(file), false, 'the file of the chat left chats/');
+  const text = fs.readFileSync(path.join(api.user, 'trash', `chat-1@${r}.json`), 'utf8'), entry = JSON.parse(text);
+  assert.deepEqual(Object.keys(entry), ['at', 'by', 'rec']); assert.match(entry.by, /^p0:[0-9a-f]{12}$/); assert.ok(entry.at > 0);
+  assert.equal(text, `{"at":${entry.at},"by":${JSON.stringify(entry.by)},"rec":${kept}}`, 'the record whole, byte for byte');
+  for (let i = 0; i < 3; i++) await ok(p0(api).batch({ put: [chat('chat-x' + i)] }));
+  await api.restart();
+  assert.deepEqual((await ok(p0(api).pull(0))).deleted, ['chat-1']); assert.deepEqual(disk(api).index.deleted, { 'chat-1': d });
+  assert.deepEqual(disk(api).trash, [`chat-1@${r}.json`]);
+});
+
+test('on today\'s routes the first request after a start, a pull, repairs what a crash left: never a tombstone for a missing file; its now is the revision of the account, so a write in the same millisecond comes in the next pull (3.2, index-race)', async t => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  const user = folder.today(dir, { chats: [{ rev: 100, data: chat('chat-ok') }, { rev: 150, data: chat('chat-moved') }],
+    files: { 'chats/chat-unlisted.json': JSON.stringify({ rev: 120, data: chat('chat-unlisted') }), 'trash/chat-trashed@170.json': JSON.stringify({ at: 1, by: 'p0:0123456789ab', rec: { rev: 170, data: chat('chat-trashed') } }) } });
+  const idx = JSON.parse(fs.readFileSync(path.join(user, 'index.json'), 'utf8'));
+  Object.assign(idx.chats, { 'chat-moved': 130, 'chat-lost': 160, 'chat-trashed': 170 });      // an index write that did not happen, a file that is gone, a delete cut short
+  fs.writeFileSync(path.join(user, 'index.json'), JSON.stringify(idx));
+  const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))), at = clock.set('2030-01-01T00:00:00Z');      // the clock stands still from here
+  const api = await apiFor(t, { dir, clock });
+  const s = await ok(p0(api).pull(0)), d = disk(api);
+  assert.deepEqual(s.chats.map(c => c.data.id).sort(), ['chat-moved', 'chat-ok', 'chat-unlisted']); assert.deepEqual(s.deleted, ['chat-trashed']);
+  assert.ok(d.index.rev >= at, 'the revision floor: at least the clock of the first request');
+  assert.equal(d.index.chats['chat-ok'], 100);
+  for (const id of ['chat-moved', 'chat-unlisted']) { assert.ok(d.index.chats[id] > at, id); assert.equal(d.chats[id].rev, d.index.chats[id], id); }
+  assert.ok(d.index.deleted['chat-trashed'] > at); assert.equal(d.index.chats['chat-lost'], undefined); assert.equal(d.index.deleted['chat-lost'], undefined, 'a missing file is no delete');
+  assert.match(api.log.join(''), /lost chat-lost/);
+  assert.equal(s.now, d.index.rev, 'the cursor is the revision of the account, not the clock');
+  const w = (await ok(p0(api).batch({ put: [chat('chat-same-ms')] }))).revs['chat-same-ms'];
+  assert.ok(w > s.now, `${w} > ${s.now}`);
+  assert.deepEqual((await ok(p0(api).pull(s.now))).chats.map(c => c.data.id), ['chat-same-ms']);
+});
+
+test('Release 1: the first request of an account after a start repairs what a crash left, and never writes a tombstone for a missing file (3.2 repairPlan)', { todo: STEP1 + ': the repair is there (the test of today\'s routes above), the labelled pull with list=1 is not' }, async t => {
   const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const user = folder.today(dir, {
     chats: [{ rev: 100, data: chat('chat-ok') }, { rev: 300, data: chat('chat-after-delete') }, { rev: 150, data: chat('chat-deleted-late') }],

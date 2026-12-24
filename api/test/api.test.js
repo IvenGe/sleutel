@@ -688,14 +688,19 @@ test('chats with an id that is not a plain name are skipped, and nothing lands o
   assert.ok(fs.readdirSync(path.join(main.dataDir, 'users')).every(f => /^[0-9a-f]{32}$/.test(f)));
 });
 
+// The records of an account count their revisions in the account (SYNC-DESIGN 3.2 nextRev), the knowledge files of
+// all accounts on one counter of their own (revisions.js): each list rises on its own. Changed on purpose in step 1,
+// where the two counters split: one sorted list of both no longer holds within one millisecond.
 test('revisions only go up, whatever is written, and are the time of the change', async () => {
-  const p = who(), revs = [], t0 = Date.now();
+  const p = who(), revs = [], kb = [], t0 = Date.now();
   for (let i = 0; i < 4; i++) {
-    revs.push((await ok(p.put('/settings', { data: { i } }))).rev, (await ok(p.post('/batch', { put: [chat('chat-rev-' + i)] }))).revs['chat-rev-' + i], (await ok(p.put('/kb/doc-rev-' + i, { data: 'x' }))).rev,
-      (await ok(p.put('/projects', { data: [] }))).rev, (await ok(p.post('/batch', { del: ['chat-rev-' + i] }))).revs['chat-rev-' + i]);
+    revs.push((await ok(p.put('/settings', { data: { i } }))).rev, (await ok(p.post('/batch', { put: [chat('chat-rev-' + i)] }))).revs['chat-rev-' + i]); kb.push((await ok(p.put('/kb/doc-rev-' + i, { data: 'x' }))).rev);
+    revs.push((await ok(p.put('/projects', { data: [] }))).rev, (await ok(p.post('/batch', { del: ['chat-rev-' + i] }))).revs['chat-rev-' + i]);
   }
-  assert.deepEqual(revs, [...revs].sort((a, b) => a - b)); assert.equal(new Set(revs).size, revs.length);
-  assert.ok(revs[0] >= t0 && revs[revs.length - 1] < Date.now() + 5000);      // a device may count on it that a later change, also after a restart, has a higher number
+  for (const list of [revs, kb]) {
+    assert.deepEqual(list, [...list].sort((a, b) => a - b)); assert.equal(new Set(list).size, list.length);
+    assert.ok(list[0] >= t0 && list[list.length - 1] < Date.now() + 5000);      // a device may count on it that a later change, also after a restart, has a higher number
+  }
 });
 
 test('the moment a sync names is never before the newest change, so nothing comes twice', async () => {
@@ -704,7 +709,7 @@ test('the moment a sync names is never before the newest change, so nothing come
   assert.ok(s.now >= newest, `${s.now} is before ${newest}`); assert.deepEqual(ids(await p.sync(s.now)), []);
 });
 
-test('a change in the same millisecond as a sync is in the next sync', { todo: 'it gets the revision the sync gave as "now", and the next sync asks for what is later than that' }, async () => {
+test('a change in the same millisecond as a sync is in the next sync', async () => {
   const p = who(timed); setClock('2030-01-01T00:00:00Z');      // later than any change another test makes on this API: the clock must be ahead of the last revision
   const first = await p.sync();                                 // this device will ask for everything after first.now
   await ok(p.post('/batch', { put: [chat('chat-same-ms')] }));  // another device stores a chat before the clock ticks
@@ -1879,21 +1884,30 @@ test('the data folder of an installation that has been in use is read as it is',
 });
 
 test('everything of a person is kept in a folder of their own, in files that only the server can read', async () => {
-  const p = who(), mine = chat('chat-0001'); runner.answer = null;
+  const p = who(), mine = chat('chat-0001'), t0 = Date.now(); runner.answer = null;
   const put = await ok(p.post('/batch', { put: [mine, chat('chat-0002')] })), del = await ok(p.post('/batch', { del: ['chat-0002'] }));
   const set = await ok(p.put('/settings', { data: { theme: 'dark' } })), pro = await ok(p.put('/projects', { data: [{ id: 'proj-1' }] })), doc = await ok(p.put('/kb/doc-0001', { data: 'notes' }));
   const [saved] = await save(p, [task('task-0001', { enabled: false })]), made = await share(p, { id: 'chat-0001', title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'] }, { role: 'model', text: 'hi', model: 'Claude' }] });
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'ls' }));
   const walk = (dir, rel = '') => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? [rel + e.name + '/', ...walk(path.join(dir, e.name), rel + e.name + '/')] : [rel + e.name]);
   const file = f => JSON.parse(fs.readFileSync(path.join(p.dir, f), 'utf8')), shared = path.join(main.dataDir, 'shares', made.id + '.json'), at = (await ok(p.get('/shares'))).shares[0].at;
-  assert.deepEqual(walk(p.dir).sort(), ['chats/', 'chats/chat-0001.json', 'index.json', 'kb/', 'kb/doc-0001.json', 'meta.json', 'projects.json', 'sandbox-log.jsonl', 'settings.json', 'shares.json', 'tasks.json']);
+  const gone = `trash/chat-0002@${put.revs['chat-0002']}.json`;      // a deleted chat goes to the trash (SYNC-DESIGN 3.1, step 1)
+  assert.deepEqual(walk(p.dir).sort(), ['chats/', 'chats/chat-0001.json', 'index.json', 'kb/', 'kb/doc-0001.json', 'meta.json', 'projects.json', 'sandbox-log.jsonl', 'settings.json', 'shares.json', 'tasks.json', 'trash/', gone]);
   for (const f of walk(p.dir)) assert.equal(fs.statSync(path.join(p.dir, f)).mode & 0o777, f.endsWith('/') ? 0o700 : 0o600, f);
   assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700); assert.equal(fs.statSync(shared).mode & 0o777, 0o600);
   assert.equal(path.basename(p.dir), crypto.createHash('sha256').update(p.email).digest('hex').slice(0, 32));      // the folder is named after the address, not by it
   assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now()); assert.match(file('meta.json').seenAt, /^\d{4}-\d\d-\d\d$/);
-  const { rev: floor, ...index } = file('index.json'); assert.deepEqual(index, { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } }); assert.ok(Number.isInteger(floor) && floor <= put.revs['chat-0001'], String(floor));      // rev: the revision floor of the account's first request (SYNC-DESIGN 3.2)
-  assert.deepEqual(file('chats/chat-0001.json'), { rev: put.revs['chat-0001'], data: mine });
-  assert.deepEqual(file('settings.json'), { rev: set.rev, data: { theme: 'dark' } }); assert.deepEqual(file('projects.json'), { rev: pro.rev, data: [{ id: 'proj-1' }] });
+  const { rev, ...index } = file('index.json'); assert.deepEqual(index, { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } }); assert.equal(rev, pro.rev);      // rev: the counter of the account, at its last change (SYNC-DESIGN 3.2 nextRev)
+  // the records are heads (SYNC-DESIGN 3.1): who wrote them (an unlabelled request: today's page, p0: and a hash), when, the
+  // revisions before and the shas of the versions, and the data last; a deleted chat's record is kept whole in the trash
+  const heads = { 'chats/chat-0001.json': [put.revs['chat-0001'], mine], 'settings.json': [set.rev, { theme: 'dark' }], 'projects.json': [pro.rev, [{ id: 'proj-1' }]] };
+  for (const [f, [rev, data]] of Object.entries(heads)) {
+    const h = file(f);
+    assert.deepEqual(Object.keys(h), ['rev', 'by', 'wid', 'k', 'hist', 'shas', 'at', 'data'], f); assert.deepEqual([h.rev, h.data, h.wid, h.k, h.hist], [rev, data, '', '', []], f);
+    assert.match(h.by, /^p0:[0-9a-f]{12}$/, f); assert.equal(h.shas.length, 1, f); assert.ok(h.at >= t0 && h.at <= Date.now(), f);
+  }
+  const trashed = file(gone);
+  assert.deepEqual(Object.keys(trashed), ['at', 'by', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p0:[0-9a-f]{12}$/);
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
   assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at }] });
   assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
