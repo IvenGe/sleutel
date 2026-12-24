@@ -93,6 +93,39 @@ test('redrawing a 2,000-message chat parses, sanitizes and highlights nothing ag
   await remove(id);                     // the tests after this one save and sync a page without it
 });
 
+// A coding chat: blocks of code of a usual size (30 lines, about 1,500 characters, whose highlighted HTML is some 4.5 times
+// that), two in each reply. 200 replies are held whole. A chat larger than what is kept still finds the part that was kept,
+// on each redraw: the thread is drawn in order, and a cache that put away the oldest for each new entry would find nothing.
+const codeOf = (i, k) => Array.from({ length: 30 }, (_, j) => `  const value${i}_${k}_${j} = compute(${i}, ${j}); // step ${j}`).join('\n');
+const codingReply = i => Array.from({ length: 8 }, (_, j) => `Paragraph ${j} of reply ${i} says **what the code does**, with \`a name\` or two.`).join('\n\n')
+  + `\n\n${FENCE}js\nfunction part${i}() {\n${codeOf(i, 1)}\n}\n${FENCE}\n\n${FENCE}js\nfunction other${i}() {\n${codeOf(i, 2)}\n}\n${FENCE}\n\nThat is all.`;
+const codingChat = async n => {
+  const messages = [];
+  for (let i = 1; i <= n; i++) messages.push(user(`Question ${i}`), reply(codingReply(i)));
+  const id = await put(messages);
+  await ui.sl(id => window.__sl.openChat(id), id);
+  await sleep(2500);                    // the echo of the save from the server, which draws the thread again, is in
+  return id;
+};
+test('redrawing a coding chat of 200 replies with two blocks of 30 lines each highlights nothing again', { timeout: 240000 }, async t => {
+  const id = await codingChat(200);
+  const counts = await redrawCalls();
+  t.diagnostic(`counted in one redraw ${JSON.stringify(counts)}`);
+  assert.deepEqual(counts, NONE);
+  await remove(id);
+});
+test('a coding chat of 700 replies, more than is kept, still finds the part that was kept on each redraw', { timeout: 300000 }, async t => {
+  const id = await codingChat(700);
+  const one = await redrawCalls(), two = await redrawCalls();
+  t.diagnostic(`counted in two redraws ${JSON.stringify(one)} ${JSON.stringify(two)}`);
+  for (const c of [one, two]) {
+    assert.ok(c.highlight <= 840, `at least 4 in 10 of the 1,400 blocks are not highlighted again: ${c.highlight} were`);
+    assert.ok(c.parse <= 350 && c.sanitize <= 350, `at least half of the 700 replies are not parsed and sanitized again: ${c.parse} and ${c.sanitize} were`);
+    assert.equal(c.highlightAuto, 0);
+  }
+  await remove(id);
+});
+
 test('a reply that changes is drawn anew, and a block without a language is highlighted only when it is short', async () => {
   const long = Array.from({ length: 200 }, (_, i) => `SELECT name FROM orders WHERE id = ${i};`).join('\n');        // over 5,000 characters
   const id = await put([user('Again'), reply(`First words.\n\n${FENCE}\nSELECT 1 FROM t;\n${FENCE}\n\n${FENCE}\n${long}\n${FENCE}`)]);

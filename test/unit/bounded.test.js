@@ -99,3 +99,37 @@ test('clear forgets every entry, and the cache is as new after it', async () => 
   c.set('c', 'x'.repeat(19));               // the whole size is free again
   assert.strictEqual(c.get('c'), 'x'.repeat(19));
 });
+
+// The thread is drawn in order, and with a plain LRU a draw larger than the cache finds nothing the next time: the
+// oldest goes, and that is what the next draw asks for first. Given what round it is, the cache keeps what this round
+// used and leaves out what does not fit any more, so the next round still finds the part it holds; what only an
+// earlier round used goes first, so a new chat still comes in.
+test('a round larger than the cache still finds the part it holds the next round', async () => {
+  const bounded = await load();
+  let round = 1;
+  const c = bounded(3, 1e6, () => round), all = ['a', 'b', 'c', 'd', 'e'];
+  for (const k of all) if (c.get(k) === undefined) c.set(k, k.toUpperCase());
+  assert.deepStrictEqual(keys(c, all), ['a', 'b', 'c'], 'what came first in the round is kept, what did not fit is left out');
+  round = 2;
+  const hits = all.filter(k => { const v = c.get(k); if (v === undefined) c.set(k, k.toUpperCase()); return v !== undefined; });
+  assert.deepStrictEqual(hits, ['a', 'b', 'c'], 'the next round finds the part that was kept');
+  round = 3;
+  for (const k of ['x', 'y']) c.set(k, k);
+  assert.deepStrictEqual(keys(c, ['a', 'b', 'c', 'x', 'y']), ['c', 'x', 'y'], 'what only an earlier round used goes first');
+  assert.strictEqual(c.size, 3);
+});
+
+test('a round larger than the size still finds the part it holds', async () => {
+  const bounded = await load();
+  let round = 1;
+  const c = bounded(100, 30, () => round), all = ['a', 'b', 'c', 'd'];
+  for (const k of all) if (c.get(k) === undefined) c.set(k, 'x'.repeat(9));     // 10 each: three fit
+  assert.deepStrictEqual(keys(c, all), ['a', 'b', 'c']);
+  round = 2;
+  c.get('a'); c.get('c');               // used in this round
+  c.set('b', 'x'.repeat(19));           // set again, larger: 40 with a and c of this round, so b is left out
+  assert.deepStrictEqual(keys(c, all), ['a', 'c']);
+  round = 3;
+  c.set('e', 'x'.repeat(19));           // 40: a, the oldest and of round 2, goes for it
+  assert.deepStrictEqual(keys(c, ['a', 'c', 'e']), ['c', 'e']);
+});

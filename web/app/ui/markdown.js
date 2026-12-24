@@ -78,12 +78,15 @@ if (window.marked) marked.use({ renderer: {
 // from: the sanitized HTML of a text, by the text and the pictures option (the hooks above give the same HTML for the
 // same two), and the highlighted HTML of a block of code, by its language and its code. What the page adds after that
 // (tables, buttons, pictures, previews) is made on each draw, as it depends on the session. A text that is still being
-// written is never kept: it is another text with every piece. The thread is drawn in order, and a cache that holds less
-// than one draw of it keeps nothing the next draw asks for first (the oldest goes, and that is the next one asked): so
-// the entries hold a chat of some 2,000 messages (1,000 replies with 2,000 blocks of code), and the characters, counted
-// with the keys, are what bound the memory, to a few MB however many chats are opened. A chat whose texts are longer
-// than that is drawn as it would be without them.
-const madeHtml = bounded(4000, 4e6), litCode = bounded(8000, 2e6);
+// written is never kept: it is another text with every piece. The characters, counted with the keys, bound the memory:
+// about 10 MB at most (mostly strings of one byte a character), however many chats are opened. That holds a coding chat
+// of some 400 replies with two blocks of 30 lines each (highlighted HTML is some 4.5 times its code), or a chat of 2,000
+// short messages. A draw is one round of the caches (core/bounded.js): the thread is drawn in order, at once, and a
+// chat larger than what is kept still finds, on each redraw, the part that was kept, and only the rest is made again.
+let draws = 0, drawing = false;
+// A round lasts as long as the code that draws runs (the thread is drawn in one go), and ends before anything else runs.
+const draw = () => { if (!drawing) { drawing = true; draws++; queueMicrotask(() => { drawing = false; }); } return draws; };
+const madeHtml = bounded(4000, 4e6, draw), litCode = bounded(8000, 6e6, draw);
 // What was kept of a text goes with its chat: a chat deleted (here or on another device) leaves nothing of its words
 // in the page. Locked, every chat is put away, and so is this: the unlock dialog that then shows (ui/lock.js showUnlock:
 // Lock now, the idle lock, a relock from another device, a page that opens locked) empties the fields of Settings and
