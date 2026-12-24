@@ -333,6 +333,21 @@ test('a kept address written twice in other capitals with another address glued 
     ['X.BE-info@numonix.be', '⟦EMAIL-3⟧', '', 'Do not hide this'], ['-info@numonix.be', '⟦EMAIL-4⟧', '', 'Do not hide this']]);
   await close();
 });
+// A kept phone number in a longer number right after a date, and in a longer number with two digits and a letter after
+// it: the longer number held the kept one inside a group, but counted as cut off from a run before or after it, so it
+// went to the cloud model as it is ('say: On 03.12.2026 0475 12 34 567 now.'). Now it is hidden whole, with its own row.
+test('a longer number that holds a kept one is hidden whole after a date and before two digits and a letter', async () => {
+  const next = await keptInLonger(null, 'say: Call 0475 12 34 56 today.', '⟦PHONE-1⟧', 'say: On 03.12.2026 0475 12 34 567 now.');
+  assert.equal(next, 'say: On 03.12.2026 ⟦PHONE-2⟧ now.');
+  assert.doesNotMatch(raw(sent('chat').pop()), /0475 12 34 567/, 'the longer number went out as it is');
+  assert.equal((await turn('say: Ref 0475 12 34 569 12x now.')).said, 'say: Ref ⟦PHONE-3⟧ 12x now.');
+  assert.doesNotMatch(raw(sent('chat').pop()), /0475 12 34 56[79]/, 'a longer number went out as it is');
+  assert.deepEqual((await chat()).maskMap, { '⟦PHONE-1⟧': '0475 12 34 56', '⟦PHONE-2⟧': '0475 12 34 567', '⟦PHONE-3⟧': '0475 12 34 569' });
+  await openHidden();
+  assert.deepEqual(await rows(), [['0475 12 34 56', '⟦PHONE-1⟧', 'Sent as it is', 'Hide again'], ['0475 12 34 567', '⟦PHONE-2⟧', '', 'Do not hide this'],
+    ['0475 12 34 569', '⟦PHONE-3⟧', '', 'Do not hide this']]);
+  await close();
+});
 // A kept account number written in small letters: the values the chat knows were found in their case only, and the
 // pattern of account numbers takes capitals only, so it was hidden in part ('say: Pay be68 ⟦NUMBER-1⟧ ⟦IBAN-2⟧ today.').
 test('a kept account number written in small letters goes as it is', async () => {

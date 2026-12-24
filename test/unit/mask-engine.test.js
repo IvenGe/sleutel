@@ -312,6 +312,89 @@ test('a longer number that holds a kept one is hidden whole, also with a lone di
   assert.deepEqual(await run(I, 'BE68 5390 0754 7034', 'Pay BE68 5390 0754 70341 2 now.'), ['Pay ⟦IBAN-2⟧ 2 now.', { ...I, '⟦IBAN-2⟧': 'BE68 5390 0754 70341' }]);
 });
 
+// A longer number that holds the kept one inside a group, one gap after a date or an amount: the pattern of numbers reads
+// a date on its own, and an amount (1.250,00) ends no run it reads, so the longer number holds nothing of the text
+// before the gap, and it is hidden whole. Since 3454711 a hit that starts with digits after a gap and two digits
+// counted as cut off from a run before it, also after a date or an amount, and the longer number went to the cloud
+// model as it is ('On 03.12.2026 0475 12 34 567 now.'). After any other digits the hit is still cut off: a run that
+// reaches into it can be one the pattern reads otherwise once the kept value is let go (an account number before it, a
+// number that starts after another kept value), and then part of it would go out.
+test('a longer number that holds a kept one is hidden whole, also right after a date or an amount', async () => {
+  const P = { '⟦PHONE-1⟧': '0475 12 34 56' };
+  // [text, output, new rows]
+  for (const [text, want, rows] of [
+    ['On 03.12.2026 0475 12 34 567 now.', 'On 03.12.2026 ⟦PHONE-2⟧ now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    ['On 3.12.2026 0475 12 34 567 now.', 'On 3.12.2026 ⟦PHONE-2⟧ now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    ['On 2026-12-03 0475 12 34 567 now.', 'On 2026-12-03 ⟦PHONE-2⟧ now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    ['Pay 1.250,00 0475 12 34 567 now.', 'Pay 1.250,00 ⟦PHONE-2⟧ now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    ['On 03.12.2026 120475 12 34 56 now.', 'On 03.12.2026 ⟦NUMBER-1⟧ now.', { '⟦NUMBER-1⟧': '120475 12 34 56' }],
+    ['Pay 1.250,00 120475 12 34 56 now.', 'Pay 1.250,00 ⟦NUMBER-1⟧ now.', { '⟦NUMBER-1⟧': '120475 12 34 56' }],
+  ]) {
+    const [out, mk] = await keptAndNot(P, text, '0475 12 34 56');
+    assert.deepEqual([out, mk], [want, { ...P, ...rows }], `${text}: the longer number is hidden whole`);
+  }
+  // the kept number alone after a date goes as it is
+  assert.deepEqual((await keptAndNot(P, 'On 03.12.2026 0475 12 34 56 now.', '0475 12 34 56')).slice(0, 2), ['On 03.12.2026 0475 12 34 56 now.', P]);
+  // after other digits the hit is still cut off: nothing of the number before it goes out that does not without keep
+  for (const [map, kept, text, never] of [
+    [{ '⟦IP-1⟧': '192.168.1.2' }, '192.168.1.2', 'Tel 02 123 45 67-192.168.1.27@x.be now.', /123 45/],
+    [{ '⟦PHONE-1⟧': '0475 98 76 54' }, '0475 98 76 54', 'Ids BE68 5390 0754 70340475 98 76 54/+32 2 123 45 67 now.', /5390|123 45 67/],
+  ]) {
+    const [out, mk, none, m0] = await keptAndNot(map, text, kept);
+    assert.deepEqual([out, mk], [none, m0], `${text}: the same as without keep, with the kept value in place of its placeholder`);
+    assert.doesNotMatch(out, never, `${text}: part of the other number went out`);
+  }
+  // a kept card number glued to a year, after a number that starts after another kept value: the card number goes whole
+  const { masker, maskWith } = await load();
+  const two = { '⟦PHONE-1⟧': '02/123.45.67', '⟦NUMBER-2⟧': '4111 1111 1111 1111' }, m = { ...two };
+  assert.equal(maskWith(masker(), m, [], 'Tel: 02/123.45.67.987-65-4321 4111 1111 1111 11112026 today.', new Set(['02/123.45.67', '4111 1111 1111 1111'])),
+    'Tel: 02/123.45.67.⟦NUMBER-3⟧ 4111 1111 1111 11112026 today.');
+  assert.deepEqual(m, { ...two, '⟦NUMBER-3⟧': '987-65-4321' });
+});
+
+// A longer value that holds the kept one, with two digits and a letter one gap after it ('12x', '25th', '10am'): the
+// pattern of numbers takes no group that a letter follows, so those digits are no more of a run, and the longer value
+// is hidden whole. Since 3454711 (for a phone number since ccb7b1b) any two digits after a gap counted as more of the
+// run, and the longer value went to the cloud model as it is ('Call info@numonix.be7 12x now.'). Digits that the
+// pattern does take, or that are a kept value's, still cut the hit off: then it is masked as without keep.
+test('a longer value that holds a kept one is hidden whole, also with two digits and a letter after it', async () => {
+  const P = { '⟦PHONE-1⟧': '0475 12 34 56' }, E = { '⟦EMAIL-1⟧': 'info@numonix.be' }, A = { '⟦IP-1⟧': '192.168.1.2' };
+  for (const [map, kept, text, want, rows] of [
+    [P, '0475 12 34 56', 'Call 0475 12 34 567 12x now.', 'Call ⟦PHONE-2⟧ 12x now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    [P, '0475 12 34 56', 'Call 0475 12 34 567 25th now.', 'Call ⟦PHONE-2⟧ 25th now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    [P, '0475 12 34 56', 'Call 0475 12 34 567 10am now.', 'Call ⟦PHONE-2⟧ 10am now.', { '⟦PHONE-2⟧': '0475 12 34 567' }],
+    [E, 'info@numonix.be', 'Call info@numonix.be7 12x now.', 'Call ⟦EMAIL-2⟧ 12x now.', { '⟦EMAIL-2⟧': 'info@numonix.be7' }],
+    [A, '192.168.1.2', 'Hosts 192.168.1.27 12x ok.', 'Hosts ⟦IP-2⟧ 12x ok.', { '⟦IP-2⟧': '192.168.1.27' }],
+  ]) {
+    const [out, mk] = await keptAndNot(map, text, kept);
+    assert.deepEqual([out, mk], [want, { ...map, ...rows }], `${text}: the longer value is hidden whole`);
+  }
+  for (const [map, kept, text, want] of [
+    [E, 'info@numonix.be', 'Call info@numonix.be7 12 34 56 78 now.', 'Call info@numonix.be⟦NUMBER-1⟧ now.'],
+    [P, '0475 12 34 56', 'Call 0475 12 34 567 11 22 33 44 now.', 'Call 0475 12 34 56⟦NUMBER-1⟧ now.'],
+    [P, '0475 12 34 56', 'Call 0475 12 34 567 0475 12 34 56x now.', 'Call 0475 12 34 567 0475 12 34 56x now.'],
+    [P, '0475 12 34 56', 'Call 0475 12 34 5670475 12 34 567January now.', 'Call 0475 12 34 5670475 12 34 567January now.'],
+  ]) {
+    const [out, mk, none, m0] = await keptAndNot(map, text, kept);
+    assert.equal(out, want, `${text}: cut off from the run after it`);
+    assert.deepEqual([out, mk], [none, m0], `${text}: the same as without keep, with the kept value in place of its placeholder`);
+  }
+});
+
+// A kept company number that an address holds, where that address is cut off by the @ of the address after it, and that
+// a longer number holds as well ('els@x.be_780123.456.789-sales-info@numonix.be'): the longer number let the kept value
+// go, the pattern of addresses, which comes first, then read the address that is cut off, and the domain of the other
+// address went to the cloud model ('Mail ⟦EMAIL-1⟧@numonix.be now.'). A kept value that a hit cut off from a run holds is
+// now held, whatever other hit holds it: there the text is masked as without keep.
+test('a kept value that a cut-off address holds stays held, also where a longer number holds it too', async () => {
+  const C = { '⟦COMPANYNR-1⟧': '0123.456.789' };
+  const [out, mk, none, m0] = await keptAndNot(C, 'Mail els@x.be_780123.456.789-sales-info@numonix.be now.', '0123.456.789');
+  assert.equal(out, 'Mail ⟦EMAIL-1⟧0123.456.789⟦EMAIL-2⟧ now.');
+  assert.deepEqual([out, mk], [none, m0], 'the same as without keep, with the kept value in place of its placeholder');
+  const [again] = await keptAndNot(C, 'Mail 0123.456.7890/els@x.be_678780123.456.789-sales-info@numonix.be', '0123.456.789');
+  assert.doesNotMatch(again, /numonix/, `the domain of the other address went out: ${again}`);
+});
+
 // A kept address with another address glued to it by a dash, a dot or an underscore: the pattern of addresses reads the
 // kept address and the front of the other as one address (jan@x.be-info) that ends at the @ of the other. Before, that
 // hit counted as an address that holds the kept one: the kept address was hidden in it, the panel got that hit as a
