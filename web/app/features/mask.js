@@ -459,6 +459,8 @@ const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskW
 export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
 // A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
 const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u;
+// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
+const PH_FORMS = /(⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_)/;
 export function maskText(chat, text) {
   if (!text) return text;
   const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
@@ -472,12 +474,17 @@ export function maskText(chat, text) {
   // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
   // gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
   // escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
-  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. Any other value (an
-  // address, a number) is replaced wherever it stands, as it always was. A value the text does not hold is passed over
-  // first: a pattern made for each value of each text would make a long request slow.
+  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. A name in capitals
+  // (AME, ONE) can be part of a placeholder the text already holds: it is replaced only outside those (the sandbox's form
+  // counted when it is one of this chat), so that ⟦NAME-1⟧ does not become ⟦N⟦NAME-2⟧-1⟧; a name with a lowercase letter
+  // cannot stand inside one. Any other value (an address, a number) is replaced wherever it stands, as it always was. A
+  // value the text does not hold is passed over first: a pattern made for each value of each text would make a long
+  // request slow.
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
     if (!out.includes(real)) return;
-    out = WORDLIKE.test(real) ? out.replace(new RegExp(`${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), () => ph) : out.split(real).join(ph);
+    if (!WORDLIKE.test(real)) { out = out.split(real).join(ph); return; }
+    const re = new RegExp(`${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
+    out = /\p{Ll}/u.test(real) ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
   });
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to

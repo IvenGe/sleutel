@@ -463,6 +463,25 @@ test('a name the chat knows is hidden in a later file also where it stands glued
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
 });
 
+// A known value in capitals can be part of the kind of a placeholder that the same text already holds: AME of
+// ⟦NAME-1⟧, ONE of ⟦PHONE-1⟧, also as the sandbox writes them in a file name (_NAME-1_.txt). It is not replaced
+// there, so every placeholder stays whole; where it stands on its own it is hidden, and so it is in a file name that
+// only looks like one (REPORT_ACME-2024_final.pdf).
+test('a known value in capitals that is part of a placeholder is not replaced inside that placeholder', async () => {
+  await fresh();
+  const got = await ui.sl(async () => {
+    const { maskText } = await import('/app/features/mask.js');
+    const chat = { id: 'caps', messages: [], maskWords: ['Sofie Janssens', 'ACME', 'AME', 'ONE'] };
+    const first = maskText(chat, 'Sofie Janssens, ACME, AME and ONE, +32 475 12 34 56.');
+    return { first, again: maskText(chat, 'Sofie Janssens, AME, ONE and +32 475 12 34 56 in _NAME-1_.txt, _PHONE-1_.txt and REPORT_ACME-2024_final.pdf.'), map: chat.maskMap };
+  });
+  assert.deepEqual(got, {
+    first: '⟦NAME-1⟧, ⟦NAME-2⟧, ⟦NAME-3⟧ and ⟦NAME-4⟧, ⟦PHONE-1⟧.',
+    again: '⟦NAME-1⟧, ⟦NAME-3⟧, ⟦NAME-4⟧ and ⟦PHONE-1⟧ in _NAME-1_.txt, _PHONE-1_.txt and REPORT_⟦NAME-2⟧-2024_final.pdf.',
+    map: { '⟦PHONE-1⟧': '+32 475 12 34 56', '⟦NAME-1⟧': 'Sofie Janssens', '⟦NAME-2⟧': 'ACME', '⟦NAME-3⟧': 'AME', '⟦NAME-4⟧': 'ONE' },
+  });
+});
+
 test('a new name after a map with a gap gets a placeholder of its own', async () => {
   await fresh();
   const got = await ui.sl(async () => {
