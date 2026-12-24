@@ -242,7 +242,10 @@ for (const [provider, model] of [['anthropic', 'claude-sonnet-5'], ['openai', 'g
     await set({ mask: { on: true, detect: true, words: ['Numonix'] }, autoTitle: true }); await fresh();
     app.model.script(req => {
       if (req.stream || !/^List the personal names/.test(told(req))) return null;
-      return { text: /^<file name=/.test(req.said) ? 'Sure: ["Piet Janssens", "Brussels Office"]' : '<think>Names, let me see.</think>["Jan Peeters", "nobody else"]' };
+      // Answers in the fixed shapes the mask reads (features/mask-rules.js listIn): a list, also after thinking. A lead
+      // such as 'Sure:' or an item that is no name ('nobody else') is asked about once more, then the message is held
+      // (mask-reading.test.js), which is not what this test pins.
+      return { text: /^<file name=/.test(req.said) ? '["Piet Janssens", "Brussels Office"]' : '<think>Names, let me see.</think>["Jan Peeters"]' };
     });
     await attach([{ name: 'team.txt', mimeType: 'text/plain', buffer: Buffer.from('Contact: Piet Janssens at the Brussels Office, phone +32 470 12 34 56.\n') }]);
     pin.check(`${provider}: the mask: names are looked for twice, then the masked message and the name of the chat`, await sent(4, () => ask('say: Jan Peeters of Numonix (jan@example.com) wrote this.')));
