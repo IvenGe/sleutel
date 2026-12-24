@@ -17,8 +17,9 @@ const text1 = x => typeof x === 'string' ? x : undefined;
 // '-' for a space and a period at the end. Nothing else said of a name is a kind: not a note that the list goes on
 // ('among others', 'et al.'), and not a word of the text. The set holds the same words in Dutch, French and German, the
 // languages a text may be written in ('Sofie Janssens (persoon)', 'Firma: Bakkerij De Molen', 'Tom Maes (personne)'), with
-// and without the marks on their letters where people write both.
-const KIND = new RegExp(`^(?:(?:an?|the|our|my|their|his|her) )?(?:${['person', 'persons', 'people', 'personal name', 'name', 'full name', 'first name', 'last name', 'surname',
+// and without the marks on their letters where people write both, and with the articles of those languages as well
+// ('de verhuurder', 'la société', "l'entreprise", 'die Firma').
+const KIND = new RegExp(`^(?:(?:an?|the|our|my|their|his|her|de|het|een|le|la|les|une?|des|du|der|die|das|den|dem|ein|eine[mnrs]?) |l['’] ?)?(?:${['person', 'persons', 'people', 'personal name', 'name', 'full name', 'first name', 'last name', 'surname',
   'company', 'company name', 'organi[sz]ation', 'organi[sz]ation name', 'org', 'business', 'address', 'street address', 'street', 'username', 'user ?name', 'user',
   'handle', 'e ?mail(?: address)?', 'entity', 'type', 'per', 'loc', 'location', 'place', 'gpe', 'tenant', 'landlord', 'owner', 'ceo', 'cfo', 'cto', 'coo', 'director',
   'manager', 'client', 'customer', 'employee', 'colleague', 'contact', 'sender', 'recipient', 'author', 'signatory', 'neighbou?r', 'partner', 'lawyer', 'accountant',
@@ -32,14 +33,21 @@ const KIND = new RegExp(`^(?:(?:an?|the|our|my|their|his|her) )?(?:${['person', 
   'vorname', 'nachname', 'firma', 'unternehmen', 'stra(?:ß|ss)e', 'benutzername', 'mieter', 'vermieter', 'eigent(?:ü|ue|u)mer', 'kunde'].join('|')})$`, 'i');
 export const isKind = y => typeof y === 'string' && KIND.test(y.trim().replace(/\.$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' '));
 // The words of an item that only says there are more, or who, without naming anyone ('the others', 'among others', 'and
-// the rest of them', 'de anderen', 'les autres'): a fixed set, in English, Dutch, French and German, in any case. An item
-// of only such words is no name, also where the text writes it (features/mask.js namesFrom), and the list is cut. An
-// item with any other word is read as before.
+// the rest of them', 'de anderen', 'les autres'): a fixed set, in English, Dutch, French and German, in any case, with
+// the letters of their short forms ('o.a.', 'e.a.', 'u.a.'). A number, in digits or in a word up to ten, counts with them
+// ('two others', 'de 2 anderen'), but is none of them on its own. An item of only such words is no name, also where the
+// text writes it (features/mask.js namesFrom), unless the text writes it as a name ('An', 'Else', 'PLUS'), and the list
+// is cut. An item with any other word is read as before.
 const FILLER = new Set(['the a an and or of other others rest more remaining among possibly maybe so on etc et al similar people person persons name names everyone',
   'everybody all some few several many them they their list note notes plus also too else someone somebody anyone anybody nobody no one ones whole',
   'de het een en of andere anderen rest meer overige overigen onder enz enzovoort mensen persoon personen naam namen iedereen allen alle sommige enkele ze zij hen',
-  'hun lijst notitie ook nog', 'les autres etc personnes', 'die andere anderen usw personen'].join(' ').split(' '));
-export const isFiller = y => String(y).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(w => FILLER.has(w));
+  'hun lijst notitie ook nog', 'les autres etc personnes', 'die andere anderen usw personen', 'o e u'].join(' ').split(' '));
+const COUNT = new Set(['one two three four five six seven eight nine ten twee drie vier vijf zes zeven acht negen tien',
+  'un deux trois quatre cinq six sept huit neuf dix ein zwei drei fünf sechs sieben neun zehn'].join(' ').split(' '));
+export const isFiller = y => {
+  const w = String(y).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return w.every(x => FILLER.has(x) || COUNT.has(x) || /^\p{N}+$/u.test(x)) && (!w.length || w.some(x => FILLER.has(x)));
+};
 // The name an item of a list gives: the item itself, the text of a list in it that is no kind, or the name, value,
 // text, entity, span or word of an object (else its first text), as models that add the kind of each name write it.
 const NAME_KEYS = ['name', 'value', 'text', 'entity', 'span', 'word'], KIND_KEYS = ['type', 'kind', 'label', 'category', 'entity_type', 'entity_group', 'tag'];
@@ -122,7 +130,8 @@ const FENCE = /^```[\w-]*[ \t]*\n?([\s\S]*?)\n?[ \t]*```$/, LEAD_FENCE = /^([^\n
 // A JSON object as the whole answer is the list of all its texts when each key is a kind the local model was asked for
 // and each value a list of texts, and the keys are 'names' or name every kind it was asked for: personal names, company
 // and organisation names, street addresses and usernames ('{"names": [...]}', '{"personal_names": [...], "company_names":
-// [...], "street_addresses": [], "usernames": []}'). One that leaves a kind out says nothing of that kind (as 'No personal
+// [...], "street_addresses": [], "usernames": []}'). An item of a kind that says there are none ('"company_names":
+// ["None"]') is the empty list of that kind. One that leaves a kind out says nothing of that kind (as 'No personal
 // names'), one with any other key may hold a note, and one with a key written twice would lose the names of its first
 // copy (allKept): it stays as it is, which is cut.
 const KINDS = new Map([['names', 'all'], ...['people', 'persons', 'personal names', 'person names'].map(k => [k, 'person']),
@@ -133,7 +142,8 @@ function byKind(s) {
   if (!/^\{[\s\S]*\}$/.test(s)) return s;
   const o = parsed(s), v = o && o.value, e = v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : [], kinds = new Set(e.map(([k]) => kindOf(k)));
   const every = kinds.has('all') || ['person', 'company', 'address', 'user'].every(k => kinds.has(k));
-  return e.length && every && allKept(s, v) && e.every(([k, x]) => kindOf(k) && Array.isArray(x) && x.every(y => typeof y === 'string')) ? JSON.stringify(e.flatMap(([, x]) => x)) : s;
+  return e.length && every && allKept(s, v) && e.every(([k, x]) => kindOf(k) && Array.isArray(x) && x.every(y => typeof y === 'string'))
+    ? JSON.stringify(e.flatMap(([, x]) => x.filter(y => !NONE.test(y.trim())))) : s;
 }
 function whole(answer) {
   let s = thoughtOut(answer).trim(); const g = LEAD_FENCE.exec(s);
@@ -175,12 +185,13 @@ const ITEM = /^[ \t]*(?:[-*•+]|\d+[.)])[ \t]+(.+?)[ \t]*$/;
 // name and its kind (fixedItem; any other object or list in it, or one with a key written twice, makes it cut); one cut
 // off at the end of the answer, of which the complete items count (cut); and one of words without quotes. A [...] that
 // is no list even with its quotes mended gives the texts in quotes in it, and is cut. Without a [...] it reads the
-// lines of a bulleted or numbered list, leaving out an item that says there are none. A list that is not an array of
-// strings (in double or single quotes) is loose: it may be a list of something else (namesFrom: no answer when nothing
-// of it stands in the text). Of every list namesFrom checks each item against the text. More than one [...], words
-// before it other than one lead line, or any word after it: the names of every [...] count, but the answer is cut. So
-// is a bulleted list with a line of words that is no item and not its heading, or with words after a dash in an item
-// that are no kind.
+// lines of a bulleted or numbered list, leaving out an item that says there are none. An item that says there are none
+// next to one that names someone ('["Sofie Janssens", "None"]', '- None\n- Sofie Janssens') says two things at once:
+// the list is cut. A list that is not an array of strings (in double or single quotes) is loose: it may be a list of
+// something else (namesFrom: no answer when nothing of it stands in the text). Of every list namesFrom checks each item
+// against the text. More than one [...], words before it other than one lead line, or any word after it: the names of
+// every [...] count, but the answer is cut. So is a bulleted list with a line of words that is no item and not its
+// heading, or with words after a dash in an item that are no kind.
 export function listIn(answer) {
   const said = whole(answer);
   let names = null, cut = false, loose = false, inside = '', lists = 0, from = -1, to = -1;
@@ -194,10 +205,11 @@ export function listIn(answer) {
       const strict = got.value.every(x => typeof x === 'string'), list = got.value.map(nameOf).filter(x => typeof x === 'string' && !NONE.test(x.trim()));
       // a list of numbers or of empty objects names nothing: it is no list of names
       if (strict || list.length || b.cut) { add(list, !strict); if (b.cut || !got.value.every(fixedItem) || !allKept(b.json, got.value)) cut = true; }
+      if (list.length && got.value.map(nameOf).some(x => typeof x === 'string' && NONE.test(x.trim()))) cut = true;
     } else if (bare) {
       // words without quotes; of one cut off, the last may be part of a word
       const words = seg.replace(/^\[|\]$/g, '').split(/[,;\n]/).map(x => x.trim()), list = (b.cut ? words.slice(0, -1) : words).filter(x => x && !NONE.test(x));
-      if (list.length || b.cut) { add(list, true); if (b.cut) cut = true; }
+      if (list.length || b.cut) { add(list, true); if (b.cut || (list.length && words.some(x => x && NONE.test(x)))) cut = true; }
     } else {
       const list = [...seg.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)].map(q => q[1] !== undefined ? q[1] : q[2]).filter(x => x && !NONE.test(x));
       if (list.length) { add(list, true); cut = true; }
@@ -216,10 +228,12 @@ export function listIn(answer) {
     });
     // '**Sofie Janssens** – a person': the name without its markup and without its kind after a dash; words there that
     // are no kind ('- Sofie Janssens - and there are more') make it cut. An item that says there are none in a word that
-    // names no kind ('- None', '- Nothing found.') names no one.
-    const dashed = x => x.replace(/[*_`]+/g, '').split(/\s+[-–—]\s+/);
+    // names no kind ('- None', '- Nothing found.') names no one; next to one that names someone it makes the list cut.
+    const dashed = x => x.replace(/[*_`]+/g, '').split(/\s+[-–—]\s+/), none = x => NONE.test(x) || saysNone(x);
     if (items.some(x => { const d = dashed(x); return d.length > 2 || (d.length === 2 && !isKind(d[1])); })) cut = true;
-    if (items.length) add(items.map(x => dashed(x)[0].replace(/^["'“‘]+|["'”’,;]+$/g, '').trim()).filter(x => x && !NONE.test(x) && !saysNone(x)), true);
+    const plain = items.map(x => dashed(x)[0].replace(/^["'“‘]+|["'”’,;]+$/g, '').trim()).filter(Boolean);
+    if (plain.some(none) && plain.some(x => !none(x))) cut = true;
+    if (items.length) add(plain.filter(x => !none(x)), true);
   }
   if (!names) return null;
   const unquoted = t => t.replace(QUOTED, '""');
@@ -301,4 +315,33 @@ export function alsoSurnames(found, text) {
     if (as) { out.push(as); have.add(as.toLowerCase()); }
   }
   return out;
+}
+
+// Whether the text writes a word as a name: a word that is also a word for what a name is, or that only says there are
+// more ('Per', 'The Place', 'An', 'PLUS'). Each of its words has a capital wherever the text writes it (in any case, as
+// whole words), and, with lead, it stands at least once not at the start of a sentence or a line, where any word has
+// one. 'Per' in 'Per Olsen called. Per pays.' is a name; in a text that also says 'per month', or 'the landlord', 'the
+// others', it is a word.
+export function asName(text, y, lead) {
+  const t = String(text), words = String(y).trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  const hits = [...t.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${words.map(esc).join('\\s+')}(?![\\p{L}\\p{N}])`, 'giu'))];
+  return hits.length > 0 && hits.every(m => m[0].split(/\s+/).every(w => /^\p{Lu}/u.test(w)))
+    && (!lead || hits.some(m => !STARTS.test(t.slice(Math.max(0, m.index - 200), m.index))));
+}
+
+// The name in an item that gives it with what it is, in the fixed shapes that are read (features/mask.js namesFrom):
+// without what it is in brackets at its end ('Sofie Janssens (tenant)'), without a label in front ('Naam: Sofie
+// Janssens'), without what it is after a colon, a dash or a comma ('Jan: tenant', 'Tom Maes, de verhuurder'), or without
+// both ('Person: José García (CEO)'). Any other item is its own name. When the name left is a word for what a name is as
+// well ('Per: person', 'de verhuurder (persoon)'), it gives none (null): which of the two is the name is not said.
+export function nameIn(x) {
+  const strip = (y, cut) => {
+    y = y.trim(); let m;
+    if ((m = /^(.+?)\s*\(([^()]+)\)$/.exec(y)) && isKind(m[2])) return strip(m[1], true);
+    if ((m = /^([^:]+?)\s*:\s+(.+)$/.exec(y))) { if (isKind(m[1])) return strip(m[2], true); if (isKind(m[2])) return strip(m[1], true); }
+    if ((m = /^(.+?)(?:\s+[-–—]\s+|\s*,\s+)(.+)$/.exec(y)) && isKind(m[2])) return strip(m[1], true);
+    return cut && isKind(y) ? null : y;
+  };
+  return strip(String(x), false);
 }

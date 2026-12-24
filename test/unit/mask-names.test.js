@@ -424,6 +424,21 @@ const ANSWERS = [
   ['kinds in French, as pairs', '[["Sofie Janssens", "personne"], ["Bakkerij De Molen", "société"], ["sofie_j84", "nom d\'utilisateur"]]', 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'sofie_j84']],
   ['kinds in German, after a dash', '- Sofie Janssens - Mieterin\n- Bakkerij De Molen - Firma\n- Tom Maes - Vermieter', 'cut', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
   ['kinds in German and Dutch, after a dash', '- Sofie Janssens - Mieter\n- Bakkerij De Molen - Firma\n- Tom Maes - verhuurder', 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
+  // with the article of its language, as an English kind may have one ('the tenant')
+  ['kinds in Dutch with an article, after a dash', '- Sofie Janssens - de huurder\n- Bakkerij De Molen - het bedrijf\n- Tom Maes - de verhuurder', 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
+  ['kinds in French and German with an article, after a dash', "- Sofie Janssens - la locataire\n- Bakkerij De Molen - l'entreprise\n- Tom Maes - der Vermieter", 'loose', ['Sofie Janssens', 'Bakkerij De Molen', 'Tom Maes']],
+  // an item that says there are none next to one that names someone: the list says two things at once, and is cut. In a
+  // JSON object by kind, a kind of which the list says none is the empty list of that kind.
+  ['none next to a name', '["Sofie Janssens", "None"]', 'cut', SOFIE],
+  ['n/a next to a name', '["Sofie Janssens", "n/a"]', 'cut', SOFIE],
+  ['a dash next to a name', '["Sofie Janssens", "-"]', 'cut', SOFIE],
+  ['none in an object next to a name', '[{"name": "Sofie Janssens"}, {"name": "None"}]', 'cut', SOFIE],
+  ['none next to a name, in words without quotes', '[Sofie Janssens, None]', 'cut', SOFIE],
+  ['none before a name, in a bulleted list', '- None\n- Sofie Janssens', 'cut', SOFIE],
+  ['a dash after a name, in a bulleted list', '- Sofie Janssens\n- -', 'cut', SOFIE],
+  ['a line of dashes after a name, in a bulleted list', '- Sofie Janssens\n- ---', 'cut', SOFIE],
+  ['nothing found after a name, in a numbered list', '1. Sofie Janssens\n2. Nothing found.', 'cut', SOFIE],
+  ['none for one kind of an object by kind', '{"personal_names": ["Sofie Janssens"], "company_names": ["None"], "street_addresses": ["n/a"], "usernames": []}', 'read', SOFIE],
   // a list in the backticks of inline code
   ['inline code', '`' + L + '`', 'read', TWO],
   ['inline code of none', '`[]`', 'read', []],
@@ -615,6 +630,56 @@ test('an item of only the words of a fixed set that say there are more, or who, 
     'everyone', 'THE OTHERS', 'de anderen', 'en de rest', 'de overigen', 'enz.', 'les autres', 'die anderen', 'usw.', 'Personen', '...']) assert.equal(isFiller(x), true, x);
   for (const x of ['Sofie Janssens', 'the Janssens family', 'Tom Maes and others', 'De Smet', 'the rest of the team', 'Rue', 'The Place', 'Per', 'others like Tom', '12'])
     assert.equal(isFiller(x), false, x);
+  // a number of others, in a digit or a word, and the short forms of 'among others' ('o.a.', 'e.a.', 'u.a.'), say there
+  // are more as well; a number alone, or with any other word, is read as before
+  for (const x of ['o.a.', 'O.A.', 'e.a.', 'u.a.', 'two others', '2 others', 'and 3 more', 'twee anderen', 'de 2 anderen', 'deux autres', 'zwei andere', 'ten more people'])
+    assert.equal(isFiller(x), true, x);
+  for (const x of ['two', '2', '483920', 'Kerkstraat 12', 'Twee Torens', 'Tom Maes and two others', 'O. Peeters']) assert.equal(isFiller(x), false, x);
+});
+
+test('a kind in Dutch, French or German may have the article of its language, as an English one may', async () => {
+  const { isKind } = await load();
+  for (const k of ['de verhuurder', 'De huurder', 'het bedrijf', 'een klant', 'de persoon', 'la société', 'le locataire', 'une personne', 'du propriétaire', "l'entreprise",
+    'l’adresse', "l' utilisateur", 'die Firma', 'der Kunde', 'dem Vermieter', 'den Vermieter', 'das Unternehmen', 'eine Person', 'einem Mieter', 'ein Name', 'DIE FIRMA',
+    'de_verhuurder', 'de verhuurder.']) assert.equal(isKind(k), true, k);
+  // an article with a word that is no kind is no kind: these are names
+  for (const k of ['De Smet', 'De Molen', 'Le Monde', 'Die Hard', 'Der Spiegel', 'Het Volk', 'La Strada', "L'Oréal", 'de', 'die', 'les autres']) assert.equal(isKind(k), false, k);
+});
+
+test('a word that is also a word for what a name is, or that says there are more, is a name where the text writes it as one', async () => {
+  const { asName } = await load();
+  // with a capital wherever the text writes it
+  assert.equal(asName('Per Olsen called. Per wants the keys back.', 'Per'), true);
+  assert.equal(asName('We meet at The Place, the bar of Tom Maes.', 'The Place'), true);
+  assert.equal(asName('Marie Rue called. Ask Rue about the keys.', 'rue'), true, 'as the text writes it, not as the local model gave it');
+  // not where the text also writes it in small letters, or only so
+  assert.equal(asName('Per Olsen called. Per pays 500 euro per month.', 'Per'), false);
+  assert.equal(asName('Ask the landlord for the keys. Tom Maes knows.', 'the landlord'), false);
+  assert.equal(asName('Ask the landlord, Tom Maes, about the keys.', 'landlord'), false);
+  assert.equal(asName('Landlord: Tom Maes.', 'Landlord'), true, 'only at the start of a line: a name, unless lead is asked');
+  assert.equal(asName('Tell Per that the keys are ready.', 'Tom'), false, 'not in the text at all');
+  // lead: at least once not at the start of a sentence or a line
+  assert.equal(asName('An Peeters huurt het appartement. Vraag An naar de sleutels.', 'An', true), true);
+  assert.equal(asName('Else Vermeulen called. Tell Else the keys are ready.', 'Else', true), true);
+  assert.equal(asName('Koop de taart bij PLUS in Gent.', 'PLUS', true), true);
+  assert.equal(asName('Landlord: Tom Maes.', 'Landlord', true), false);
+  assert.equal(asName('An apple a day. An orange too.', 'An', true), false);
+  assert.equal(asName('Write to them.\nOthers: later.', 'Others', true), false);
+  assert.equal(asName('Write to Sofie Janssens, Tom Maes and the others.', 'the others', true), false);
+  assert.equal(asName('Or else? Else Vermeulen knows.', 'Else', true), false, 'also in small letters');
+});
+
+test('the name in an item that gives it with what it is, in a fixed shape, is the name without what it is', async () => {
+  const { nameIn } = await load();
+  for (const [x, n] of [['Sofie Janssens (tenant)', 'Sofie Janssens'], ['Person: José García (CEO)', 'José García'], ['Naam: Sofie Janssens', 'Sofie Janssens'],
+    ['Adres: Kerkstraat 12', 'Kerkstraat 12'], ['Tom Maes, de verhuurder', 'Tom Maes'], ['Tom Maes - landlord', 'Tom Maes'], ['Jan: tenant', 'Jan'], ['Tom Maes, the landlord', 'Tom Maes'],
+    ['Firma: Bakkerij De Molen (Firma)', 'Bakkerij De Molen'], ['  Sofie Janssens  ', 'Sofie Janssens'],
+    // any other item is its own name
+    ['Sofie Janssens', 'Sofie Janssens'], ['Kerkstraat 12, 9000 Gent', 'Kerkstraat 12, 9000 Gent'], ['Bakkerij De Molen (Gent)', 'Bakkerij De Molen (Gent)'],
+    ['owner (Tom Maes)', 'owner (Tom Maes)'], ['Sofie Janssens and Tom Maes', 'Sofie Janssens and Tom Maes'], ['Maes, Tom', 'Maes, Tom']]) assert.equal(nameIn(x), n, x);
+  // a name that is itself a word for what a name is, given with what it is, gives none: which of the two is the name is
+  // not said
+  for (const x of ['Per: person', 'Person: Per', 'Per (person)', 'de verhuurder (persoon)', 'Persoon: de huurder']) assert.equal(nameIn(x), null, x);
 });
 
 test('an array cut off at the end gives its complete items, and says it is cut', async () => {

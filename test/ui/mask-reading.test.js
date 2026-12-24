@@ -720,6 +720,25 @@ const HELD_ITEMS = {
   N5: ['Ask Sofie Janssens and the rest of them. Tom Maes leads it.', '["Sofie Janssens", "and the rest of them"]'],
   N6: ['Schrijf naar Sofie Janssens, Tom Maes en de anderen over de huur.', '["Sofie Janssens", "de anderen"]'],
   N7: ['Écris à Sofie Janssens, Tom Maes et les autres.', '["Sofie Janssens", "les autres"]'],
+  // a name with such words after it, which the message writes as well, or a short form or a number of others
+  'a name and the others': ['Write to Sofie Janssens, Tom Maes and the others about the lease. Els Peeters signs it.', '["Sofie Janssens", "Tom Maes and the others"]'],
+  'a name en de anderen': ['Schrijf naar Sofie Janssens, Tom Maes en de anderen over de huur. Els Peeters tekent.', '["Sofie Janssens", "Tom Maes en de anderen"]'],
+  'a name et les autres': ['Écris à Sofie Janssens, Tom Maes et les autres. Els Peeters signe.', '["Sofie Janssens", "Tom Maes et les autres"]'],
+  'a name, among others': ['Sofie Janssens and Tom Maes, among others, sign the lease. Els Peeters too.', '["Sofie Janssens", "Tom Maes, among others"]'],
+  'o.a.': ['Schrijf naar o.a. Sofie Janssens en Tom Maes. Els Peeters tekent.', '["Sofie Janssens", "o.a."]'],
+  'e.a.': ['Sofie Janssens e.a. tekenen het huurcontract. Tom Maes betaalt.', '["Sofie Janssens", "e.a."]'],
+  'u.a.': ['Schreib an Sofie Janssens u.a. wegen der Miete. Tom Maes zahlt.', '["Sofie Janssens", "u.a."]'],
+  'two others': ['Write to Sofie Janssens and two others: Tom Maes and Els Peeters.', '["Sofie Janssens", "two others"]'],
+  '2 others': ['Write to Sofie Janssens and 2 others: Tom Maes and Els Peeters.', '["Sofie Janssens", "2 others"]'],
+  // an item that holds more than one name, or a name and what it is before it, which the message writes as well: the
+  // names in it that the message also writes on their own would go out
+  'two names in one item': ['Sofie Janssens and Tom Maes sign the lease. Later Sofie Janssens pays.', '["Sofie Janssens and Tom Maes"]'],
+  'two names in one item, with a comma': ['Sofie Janssens, Tom Maes: both sign. Later Tom Maes pays.', '["Sofie Janssens, Tom Maes"]'],
+  'a name in brackets after what it is': ['The owner (Tom Maes) and Sofie Janssens sign. Tom Maes pays the rent.', '["owner (Tom Maes)", "Sofie Janssens"]'],
+  'a name in brackets after another': ['Sofie Janssens (Tom Maes) signs. Tom Maes pays.', '["Sofie Janssens (Tom Maes)"]'],
+  // an item that says there are none next to one that names someone: the answer says two things at once
+  'none next to a name': [THREE, '["Sofie Janssens", "None"]'], 'none before a name, in bullets': [THREE, '- None\n- Sofie Janssens'],
+  'a line of dashes after a name, in bullets': [THREE, '- Sofie Janssens\n- ---'],
   // a name the message does not write so: misspelt, initials, surname first, in markup, made up
   S5: [THREE, '["Sophie Janssens", "Tom Maas", "Els Peters"]'], W2: [THREE, '["S. Janssens", "T. Maes", "E. Peeters"]'], W3: [THREE, '["Janssens Sofie", "Maes Tom", "Peeters Els"]'],
   P5: [THREE, '["Janssens, Sofie", "Maes, Tom", "Peeters, Els"]'], S11: [THREE, '["<b>Sofie Janssens</b>", "<b>Tom Maes</b>", "<b>Els Peeters</b>"]'],
@@ -913,6 +932,13 @@ test('a complete list with what each name is in Dutch, French or German is read 
     German: ['say: Schreib an Sofie Janssens und Bakkerij De Molen wegen der Miete.', '["Person: Sofie Janssens", "Firma: Bakkerij De Molen"]', 'say: Was macht eine Person in einer Firma?'],
     'German, after a dash': ['say: Schreib an Sofie Janssens und Bakkerij De Molen wegen der Miete.', '- Sofie Janssens - Mieter\n- Bakkerij De Molen - Vermieter',
       'say: Was schuldet ein Mieter dem Vermieter?'],
+    // what it is with the article of its language, as 'the tenant' in English
+    'Dutch, with an article after a dash': ['say: Schrijf naar Sofie Janssens en Bakkerij De Molen over de huur.', '- Sofie Janssens - de huurder\n- Bakkerij De Molen - de verhuurder',
+      'say: Wat doet de huurder voor de verhuurder?'],
+    'French, with an article in brackets': ['say: Écris à Sofie Janssens et Bakkerij De Molen au sujet du loyer.', '["Sofie Janssens (la locataire)", "Bakkerij De Molen (l\'entreprise)"]',
+      "say: Que doit la locataire à l'entreprise?"],
+    'German, with an article after a comma': ['say: Schreib an Sofie Janssens und Bakkerij De Molen wegen der Miete.', '["Sofie Janssens, eine Person", "Bakkerij De Molen, die Firma"]',
+      'say: Ist die Firma eine Person?'],
   };
   for (const [id, [q, said, next]] of Object.entries(SAID)) {
     await fresh();
@@ -924,6 +950,124 @@ test('a complete list with what each name is in Dutch, French or German is read 
     const y = await turn(next);
     assert.equal(y.chat[0].said, next, id + ': what it is is not hidden in a later message');
   }
+});
+
+/* ================= what the check of the closing round found ================= */
+
+// A name the local model gives as the text writes it with what it is ('Sofie Janssens (tenant)', 'Naam: Sofie
+// Janssens'): the name is hidden, also where the text writes it on its own, with one placeholder for both, and what it
+// is stays a word.
+test('a name the local model gives as the text writes it, with what it is, is hidden also where the text writes it alone', async () => {
+  const LATER = 'say: What do a tenant, a landlord and a CEO do? Wat doen een huurder en een verhuurder? Naam en adres graag.';
+  const SAID = {
+    'in brackets': ['say: This lease is between Sofie Janssens (tenant) and Tom Maes (landlord). Sofie Janssens pays the rent.', '["Sofie Janssens (tenant)", "Tom Maes (landlord)"]',
+      /^say: This lease is between (⟦NAME-\d⟧) \(tenant\) and ⟦NAME-\d⟧ \(landlord\)\. \1 pays the rent\.$/, ['Sofie Janssens', 'Tom Maes']],
+    'a label and brackets': ['say: Person: José García (CEO)\nNotes: Jose Garcia will call.', '["Person: José García (CEO)"]',
+      /^say: Person: ⟦NAME-\d⟧ \(CEO\)\nNotes: ⟦NAME-\d⟧ will call\.$/, ['José García', 'Jose Garcia']],
+    'a label in Dutch': ['say: Naam: Sofie Janssens\nAdres: Kerkstraat 12\nBeste Sofie Janssens, uw sleutels liggen klaar.', '["Naam: Sofie Janssens", "Adres: Kerkstraat 12"]',
+      /^say: Naam: (⟦NAME-\d⟧)\nAdres: ⟦NAME-\d⟧\nBeste \1, uw sleutels liggen klaar\.$/, ['Sofie Janssens', 'Kerkstraat 12']],
+    'after a comma, with an article': ['say: Vraag het aan Tom Maes, de verhuurder. Tom Maes weet ervan.', '["Tom Maes, de verhuurder"]',
+      /^say: Vraag het aan (⟦NAME-\d⟧), de verhuurder\. \1 weet ervan\.$/, ['Tom Maes']],
+  };
+  for (const [id, [q, said, out, kept]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes(q.slice(5, 25)) ? said : '[]' });
+    const x = await turn(q, /./);
+    assert.deepEqual([x.asked.length, x.chat.length], [1, 1], id);
+    assert.match(x.chat[0].said, out, id);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Tom|Maes|Garc|Kerkstraat/), [], id);
+    assert.deepEqual(await words(), kept, id + ': the names are kept, not what they are');
+    const y = await turn(LATER);
+    assert.equal(y.chat[0].said, LATER, id + ': what it is is not hidden in a later message');
+  }
+});
+
+// A word for what a name is, with the article of its language ('de verhuurder'), or a role word the text writes in small
+// letters ('the landlord'), that the local model gives as the name: it is no name of the text, so nothing of it is
+// hidden, and the list is no list of all the names. The real name would go out: the message is held. So is a list that
+// gives such a word next to a name, or a name the text also writes as a word ('Per' in 'per month'): the mask cannot hide
+// the word in one place only, and does not hide it in every message of the chat.
+test('a word for what a name is, which the text writes as a word, given as a name holds the message: nothing goes out', async () => {
+  const SAID = {
+    'Dutch, with its kind': ['Vraag de verhuurder om de sleutels. Tom Maes weet ervan.', '["de verhuurder (persoon)"]'],
+    'Dutch, after a label': ['De huurder betaalt op tijd. Sofie Janssens is de huurder.', '["Persoon: de huurder"]'],
+    'German, with its kind': ['Die Firma schickt die Rechnung. Bakkerij De Molen ist die Firma.', '["Die Firma (Firma)"]'],
+    'Dutch, in bullets with its kind': ['Bel de klant morgen. Tom Maes is de klant.', '- de klant - persoon'],
+    'English, in bullets with its kind': ['Ask the landlord for the keys. Tom Maes knows.', '- the landlord - person'],
+    'English, alone': ['Ask the landlord for the keys. Tom Maes knows.', '["the landlord"]'],
+    'next to a name': ['Ask the landlord, Tom Maes, about the keys.', '["landlord", "Tom Maes"]'],
+    'a name the text also writes as a word': ['Per Olsen called. Per pays 500 euro per month.', '["Per Olsen", "Per"]'],
+  };
+  for (const [id, [q, said]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes(q.slice(0, 20)) ? said : '[]' });
+    const x = await turn('say: ' + q, /./);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], id);
+    assert.deepEqual(outside(), [], id);
+  }
+});
+
+// A first name or a shop that is also one of the small words of a note that there are more ('An', 'Else', 'Al', 'PLUS'):
+// where the text writes it as a name, with a capital wherever it stands and not only at the start of a sentence, it is a
+// name, and a list that gives it is read at once.
+test('a first name that is also a small word, which the text writes as a name, is read at once and hidden', async () => {
+  const SAID = {
+    An: ['say: An Peeters huurt het appartement. Vraag An naar de sleutels.', '["An Peeters", "An"]', /^say: ⟦NAME-\d⟧ huurt het appartement\. Vraag ⟦NAME-\d⟧ naar de sleutels\.$/],
+    Else: ['say: Else Vermeulen called. Tell Else the keys are ready.', '["Else Vermeulen", "Else"]', /^say: ⟦NAME-\d⟧ called\. Tell ⟦NAME-\d⟧ the keys are ready\.$/],
+    Al: ['say: Al Rossi called. Ask Al about the script.', '["Al Rossi", "Al"]', /^say: ⟦NAME-\d⟧ called\. Ask ⟦NAME-\d⟧ about the script\.$/],
+    PLUS: ['say: Koop de taart bij PLUS voor Sofie Janssens.', '["PLUS", "Sofie Janssens"]', /^say: Koop de taart bij ⟦NAME-\d⟧ voor ⟦NAME-\d⟧\.$/],
+  };
+  for (const [id, [q, said, out]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes(q.slice(5, 20)) ? said : '[]' });
+    const x = await turn(q, /./);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Masked 2 private values | 2 new', 1, 1], id);
+    assert.match(x.chat[0].said, out, id);
+  }
+});
+
+// The first answer is cut, as it says there are more names; the second gives fewer names than the first, or none. It
+// says the opposite of the first, which found names that stand in the text: it is no list of all the names either, and
+// the names neither answer gave would go out. The message, or the file, is held. A second answer with all the names of
+// the first and more is read.
+test('an answer the second time that leaves out a name the first one gave holds the message, also for a file', async () => {
+  const OTHERS = 'Write to Sofie Janssens, Tom Maes and the others about the lease. Els Peeters signs it.';
+  const SAID = {
+    'a note, then none': [THREE, '["Sofie Janssens", "and possibly others"]', '[]', ['Sofie Janssens']],
+    'the others, then fewer': [OTHERS, '["Sofie Janssens", "Tom Maes", "the others"]', '["Sofie Janssens"]', ['Sofie Janssens', 'Tom Maes']],
+    'a note, then None': [THREE, '["Sofie Janssens", "Tom Maes", "among others"]', 'None', ['Sofie Janssens', 'Tom Maes']],
+  };
+  const twice = (first, second, re) => r => kind(r) !== 'names' ? null : { text: !re.test(r.said) ? '[]' : sysOf(r).includes(AGAIN) ? second : first };
+  for (const [id, [q, first, second, kept]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(twice(first, second, /Sofie/));
+    const x = await turn('say: ' + q, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], id);
+    assert.deepEqual(outside(), [], id);
+    const w = await words();
+    assert.deepEqual(kept.filter(n => !w.includes(n)), [], id + ': the names of the first answer are kept');
+  }
+  // all the names of the first answer and more: read. Its note that there are more ('the others') is no name the second
+  // answer has to give.
+  await fresh();
+  app.model.script(twice('["Sofie Janssens", "Tom Maes", "and possibly others"]', '["Sofie Janssens", "Tom Maes", "Els Peeters"]', /Sofie/));
+  const read = await turn('say: ' + THREE, /Sofie/);
+  assert.deepEqual([read.step, read.asked.length, read.chat.length], ['Masked 3 private values | 3 new', 2, 1]);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Tom|Maes|Els|Peeters/), []);
+  await fresh();
+  app.model.script(twice('["Sofie Janssens", "Tom Maes", "the others"]', '["Sofie Janssens", "Tom Maes", "Els Peeters"]', /Sofie/));
+  const others = await turn('say: ' + OTHERS, /Sofie/);
+  assert.deepEqual([others.asked.length, others.chat.length], [2, 1]);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Tom|Maes|Els|Peeters/), []);
+  // a file
+  await fresh();
+  app.model.script(twice('["Sofie Janssens", "Tom Maes", "and possibly others"]', '["Sofie Janssens"]', /Witness/));
+  await attach('lease.txt', 'text/plain', Buffer.from('Tenant: Sofie Janssens.\nLandlord: Tom Maes.\nWitness: Els Peeters.\n'));
+  const file = await turn('say: Summarise the lease.', /Witness/);
+  assert.deepEqual([file.step, file.asked.length, file.chat.length], [HELD, 2, 0]);
+  assert.deepEqual(outside(), []);
+  assert.deepEqual(await ui.sl(() => { const b = window.__sl.current().messages[0].content.find(x => x.fileName); return [b.namesRead || null, b.namesUpTo || 0]; }), [null, 0],
+    'the file is not marked as read');
 });
 
 test('a message held because the local model gave no usable answer says to choose Retry or another local model', async () => {
