@@ -7,9 +7,9 @@ const readConfig = require('../../lib/config');
 
 const MB = 1024 * 1024, DAY = 86400e3;
 
-test('with only DEV_EMAIL set, everything else has its default', () => {
+test('with only DEV_EMAIL set, everything else has its default (a body: 40 MB at most, SYNC-DESIGN 3.3)', () => {
   assert.deepEqual(readConfig({ DEV_EMAIL: 'Dev@Example.com' }), {
-    port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 100 * 1024 * 1024,
+    port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 40 * 1024 * 1024,
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
     siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, scheduler: true,
     files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY },
@@ -77,7 +77,7 @@ test('without DEV_EMAIL, the Cloudflare team and the application tag are both ne
 
 test('a variable that is set but empty counts as not set', () => {
   const c = readConfig({ DEV_EMAIL: 'dev@example.com', PORT: '', DATA_DIR: '', MAX_BODY_MB: '', BASE_OPENAI: '', NO_SCHEDULER: '', RUNNER_URL: '' });
-  assert.equal(c.port, 8787); assert.equal(c.dataDir, '/data'); assert.equal(c.maxBody, 100 * 1024 * 1024); assert.equal(c.bases.openai, 'https://api.openai.com/v1');
+  assert.equal(c.port, 8787); assert.equal(c.dataDir, '/data'); assert.equal(c.maxBody, 40 * 1024 * 1024); assert.equal(c.bases.openai, 'https://api.openai.com/v1');
   assert.equal(c.scheduler, true); assert.equal(c.runnerUrl, '');
 });
 

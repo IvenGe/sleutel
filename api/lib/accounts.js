@@ -2,8 +2,9 @@
 // Where the records of a user are: one folder per e-mail address (named after a hash of the address, so that no
 // address shows in a path), with an index of the chats in it. And how an account is changed (change): one step that
 // reads the index, lets a function decide, and writes what it decided durably and in the order a crash can be
-// repaired from (SYNC-DESIGN 3.1, 3.2): the record files, the moves to the trash, the proposals of old pages, and
-// the index last. The first request of each account in a process repairs what a crash left (repairPlan).
+// repaired from (SYNC-DESIGN 3.1, 3.2): the trash entries removed for good, the record files, the moves to the trash,
+// the proposals of old pages, and the index last. The first request of each account in a process repairs what a crash
+// left (repairPlan).
 // Not here: what is kept in the folder and when (the routes and sync-rules.js decide that).
 const path = require('path');
 const crypto = require('crypto');
@@ -19,15 +20,18 @@ const refuse = what => { throw new TypeError(what); };
 
 // change(dir, fn) → what fn gives. It reads the index of the account in folder dir ({chats: {}, deleted: {}} when
 // there is none), calls fn(idx, io), and then makes what fn asked for, each step written durably, in this order: the
-// record files (io.write, io.renumber), the moves to the trash (io.moveToTrash), the proposals written
-// (io.writeProposal) and taken away (io.removeProposal), and last the index, when fn changed it. fn is synchronous: Node runs one step at a
+// trash entries taken away for good (io.dropTrash: turning the lock on removes the plain ones, SYNC-DESIGN 3.3, and a
+// crash after them leaves none beside a lock already written), the record files (io.write, io.renumber), the moves to
+// the trash (io.moveToTrash), the proposals written (io.writeProposal) and taken away (io.removeProposal), and last the
+// index, when fn changed it. fn is synchronous: Node runs one step at a
 // time, so no other request of the account comes between its read and its writes; a fn that awaits would let one
 // in, and is refused before anything is written (one API process per data folder: SYNC-DESIGN 3.1, 11.2). A change of
 // an account inside a change of the same account is refused as well: the outer one would write back an index it read
 // before the inner one wrote. When fn throws, nothing is written. io (usable only while fn runs):
 //   dir, chatFile(id), blob(name)    where the records of the account are
-//   readFile(file, d), readHead(file), revOf(file), names(sub)    what is on disk now (files.readJson,
-//                                    files.readHead, files.revOf, the names in a folder of the account)
+//   readFile(file, d), readHead(file), revOf(file), readText(file), names(sub)    what is on disk now
+//                                    (files.readJson, files.readHead, files.revOf, files.readText, the names in a folder
+//                                    of the account)
 //   write(file, record)              a record file of the account (a chat, the settings, the projects)
 //   renumber({id, rev})              chats/<id>.json takes revision rev and keeps its data as it is: its head as
 //                                    sync-rules' renumbered makes it (the repair's renumbers have this shape)
@@ -36,6 +40,8 @@ const refuse = what => { throw new TypeError(what); };
 //                                    file only goes (repairPlan's moves and applyDelete's trash have this shape)
 //   writeProposal(item)              legacy/<item.pid>.json (built by sync-rules' proposal())
 //   removeProposal(pid)              legacy/<pid>.json goes (a proposal a newer page merged)
+//   dropTrash(name)                  trash/<name>.json goes for good (a plain entry when the lock is turned on); one
+//                                    that is not there is fine
 // failed(dir): told when a step was written and a later one failed, so the folder may hold what only a repair puts
 // right.
 function createChange({ files, failed = () => {} }) {
@@ -52,7 +58,7 @@ function createChange({ files, failed = () => {} }) {
     const idxFile = path.join(dir, 'index.json'), read = files.readJson(idxFile, null), idx = isObject(read) ? read : {};
     if (!isObject(idx.chats)) idx.chats = {};
     if (!isObject(idx.deleted)) idx.deleted = {};
-    const before = JSON.stringify(idx), records = [], renumbers = [], moves = [], proposals = [], removals = [];
+    const before = JSON.stringify(idx), drops = [], records = [], renumbers = [], moves = [], proposals = [], removals = [];
     let open = true;
     const inside = f => { if (!open) refuse('io of a change is used after its change is over'); return f; };
     const record = f => {
@@ -63,7 +69,7 @@ function createChange({ files, failed = () => {} }) {
     const pidOf = pid => (safeName(pid) ? pid : refuse('a proposal is named by its pid, which stays in legacy/: not ' + pid));
     const io = {
       dir, chatFile: id => path.join(dir, 'chats', id + '.json'), blob: name => path.join(dir, name + '.json'),
-      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), revOf: f => files.revOf(f), names: sub => files.names(path.join(dir, sub)),
+      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), revOf: f => files.revOf(f), readText: f => files.readText(f), names: sub => files.names(path.join(dir, sub)),
       write: (f, value) => { records.push([record(inside(f)), value]); },
       renumber: item => {
         inside(item);
@@ -77,6 +83,7 @@ function createChange({ files, failed = () => {} }) {
       },
       writeProposal: item => { inside(item); proposals.push([pidOf(isObject(item) ? item.pid : undefined), item]); },
       removeProposal: pid => { inside(pid); removals.push(pidOf(pid)); },
+      dropTrash: name => { inside(name); drops.push(safeName(name) ? name : refuse('a trash entry is named <id>@<rev>, a name that stays in trash/: not ' + name)); },
     };
     let answer;
     try { answer = fn(idx, io); } finally { open = false; }
@@ -86,6 +93,7 @@ function createChange({ files, failed = () => {} }) {
     }
     const after = JSON.stringify(idx);
     try {
+      for (const name of drops) files.removeDurable(path.join(dir, 'trash', name + '.json'));
       for (const [f, value] of records) files.writeJsonDurable(f, value);
       for (const { id, rev } of renumbers) files.rewriteHead(io.chatFile(id), head => renumbered(head, rev));
       for (const move of moves) {

@@ -59,8 +59,11 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // encryption on take the commands out of the sandbox log. Every change goes through the account's change. Today's page
 // (unlabelled) is served as SYNC_OLD says, its uploads kept aside as proposals up to PROPOSALS_MAX_MB per account, and a
 // chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started,
-// and comes in pages of PAGE_MB (config.sync.page).
-const storage = createStorage({ files, now, boot: started, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
+// and comes in pages of PAGE_MB (config.sync.page). GET /me tells the page the largest body (MAX_BODY_MB) and chat. A
+// trash entry removed for good (the plain ones, when the lock is turned on) no longer keeps the files of its chat:
+// they are settled as after a delete (chat-files.js: what is due goes, the rest at its time).
+const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
+  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });

@@ -29,7 +29,10 @@ module.exports = function readConfig(env) {
     allowed: (env.ALLOWED_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     devEmail: (env.DEV_EMAIL || '').toLowerCase(),               // local testing only
     runnerUrl: (env.RUNNER_URL || '').replace(/\/+$/, ''), runnerToken: env.RUNNER_TOKEN || '',
-    maxBody: parseInt(env.MAX_BODY_MB || '100', 10) * 1024 * 1024,
+    // The most a request's body may hold (lib/http.js reads no more, and answers 413 once it ended): 40 MB, also for
+    // the route to Claude and the knowledge files. A chat is at most MAX_CHAT_MB (sync below), so a batch of chats is
+    // cut at this size (SYNC-DESIGN 3.3 Limits).
+    maxBody: parseInt(env.MAX_BODY_MB || '40', 10) * 1024 * 1024,
     // Where the model services are that scheduled tasks can use. One line here adds a service.
     bases: { anthropic: env.BASE_ANTHROPIC || 'https://api.anthropic.com/v1', openai: env.BASE_OPENAI || 'https://api.openai.com/v1', deepseek: env.BASE_DEEPSEEK || 'https://api.deepseek.com' },
     // Keys of the site itself: a scheduled task uses one when the user saved no key for that service.

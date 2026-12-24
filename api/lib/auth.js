@@ -1,7 +1,8 @@
 'use strict';
 // Who is calling. Signing in is done by Cloudflare Access, in front of the server: every request it lets through
 // carries a token signed with one of the team's keys, and that token is checked here. DEV_EMAIL (for testing on
-// your own computer only) skips the check. Also the route GET /me.
+// your own computer only) skips the check. It brings no route: GET /me, which tells the page who signed in, is
+// answered by the part of sync (storage.js), as it tells the account's lock, the limits and the trash besides.
 const crypto = require('crypto');
 
 // team: the address of the Cloudflare Access team; auds: the application tags a token may be for;
@@ -71,5 +72,5 @@ module.exports = function createAuth({ team, auds, allowed, devEmail, fetch, now
   // is signed in (scheduled tasks). What Cloudflare would say does not show here.
   const mayEnter = email => (devEmail ? email === devEmail : onList(email));
 
-  return { whoIs, mayEnter, routes: [['GET', '/me', ({ email, reply }) => reply(200, { email })]] };
+  return { whoIs, mayEnter, routes: [] };
 };

@@ -30,7 +30,7 @@ const FAR = 4102444800;      // 1 January 2100, as the end of a token for the AP
 // The settings a test does not give are blank, whatever the shell that runs the tests has. No scheduler: a test
 // that wants it switches it on. UTC, because the public page of a shared chat prints a date.
 const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '',
-  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '' };
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '', PAGE_MB: '' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits until fn gives something. It is asked again every few milliseconds, so nothing waits longer than it has to.
@@ -239,20 +239,26 @@ const raw = (app, line) => new Promise((resolve, reject) => {
 // and the id of a tab in the query (SYNC-DESIGN 3.3), a tab of its own for every request, so that no answer of the
 // server takes a test's own read for an echo of its write ("same"). Like that page, the person keeps the revision of
 // each chat they put, deleted or pulled last, and a batch names it as the base of a chat it puts or deletes again
-// (3.3: a put or a delete on another base is a conflict); a base the test gives goes first. p.old asks them as today's
-// page does, unlabelled, with no base: since SYNC step 1 its uploads become proposals and its pulls get nothing new (3.5).
+// (3.3: a put or a delete on another base is a conflict); a base the test gives goes first. It keeps the revision of its
+// settings and of its projects the same way, from what it saved and pulled last, and a save names it as its base (0 for
+// the first). A change of the lock is no guess: a test that turns encryption on or off names it (lock: 'on' | 'off').
+// p.old asks them as today's page does, unlabelled, with no base: since SYNC step 1 its uploads become proposals and
+// its pulls get nothing new (3.5).
 let people = 0, tabs = 0;
-const SYNCED = /^\/(sync|batch|settings|projects)(\?|$)/;
+const SYNCED = /^\/(sync|batch|settings|projects)(\?|$)/, DOCS = /^\/(settings|projects)(\?|$)/;
 const labelled = route => SYNCED.test(route) ? `${route}${route.includes('?') ? '&' : '?'}pv=1&tab=tab-${++tabs}` : route;
 function who(app = main, email = app.dev ? app.email : `person-${++people}@example.com`) {
-  const token = app.dev ? undefined : sign({ email }, { far: app.far }), owner = ownerOf(email), held = new Map();
+  const token = app.dev ? undefined : sign({ email }, { far: app.far }), owner = ownerOf(email), held = new Map(), docs = new Map();
   const hear = (id, rev) => { if (typeof id === 'string' && Number.isFinite(rev)) held.set(id, rev); };
   const heard = json => {
     if (!json || typeof json !== 'object') return;
     for (const [id, rev] of Object.entries(json.revs || {})) hear(id, rev);
     for (const c of Array.isArray(json.chats) ? json.chats : []) hear(c.id, c.rev);
     for (const d of Array.isArray(json.deleted) ? json.deleted : []) if (Array.isArray(d)) hear(d[0], d[1]);
+    for (const name of ['settings', 'projects']) if (json[name] && Number.isFinite(json[name].rev)) docs.set(name, json[name].rev);
   };
+  // a save of the settings or the projects on the revision this person last had of them
+  const docBased = (route, body) => (body && typeof body === 'object' && !Array.isArray(body) && !('base' in body) ? { ...body, base: docs.get(DOCS.exec(route)[1]) ?? 0 } : body);
   const based = body => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
     const base = {};
@@ -261,8 +267,9 @@ function who(app = main, email = app.dev ? app.email : `person-${++people}@examp
   };
   const asks = (label, page) => {
     const ask = async (method, route, body, more) => {
-      const r = await call(app, method, '/api' + label(route), page && /^\/batch(\?|$)/.test(route) ? based(body) : body, { token, ...more });
+      const r = await call(app, method, '/api' + label(route), page && /^\/batch(\?|$)/.test(route) ? based(body) : page && method === 'PUT' && DOCS.test(route) ? docBased(route, body) : body, { token, ...more });
       if (page && r.status === 200 && /^\/(batch|sync)(\?|$)/.test(route)) heard(r.json);
+      if (page && r.status === 200 && method === 'PUT' && DOCS.test(route) && r.json && Number.isFinite(r.json.rev)) docs.set(DOCS.exec(route)[1], r.json.rev);
       return r;
     };
     return { get: (route, more) => ask('GET', route, undefined, more), put: (route, body, more) => ask('PUT', route, body, more),
@@ -307,6 +314,10 @@ after(close);
 
 /* ---------------- signing in ---------------- */
 const me = (app, token) => call(app, 'GET', '/api/me', undefined, { token });
+// Who an answer of /me says is signed in. What /me tells the page of sync besides (since SYNC step 1: which sync, the
+// limits, the lock, the plain trash) is pinned in 'an address the API does not know gets a 404' and in sync-v1.
+const signedIn = async answer => ({ email: (await ok(answer)).email });
+const MB = 1024 * 1024;
 async function refused(token, detail) {
   const r = await me(access, token);
   assert.equal(r.status, 401, r.text); assert.deepEqual(r.json, { error: 'Not signed in through Cloudflare Access', detail });
@@ -320,13 +331,13 @@ const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], 
   ['GET', '/files'], ['PUT', FILE], ['PUT', FILE + '/0'], ['POST', FILE + '/done'], ['GET', FILE], ['DELETE', FILE], ['DELETE', '/files/chat-0001'], ['GET', '/nothing'], ['POST', '/nothing']];
 
 test('with DEV_EMAIL set, every request is that person, token or not', async () => {
-  assert.deepEqual(await ok(me(dev)), { email: 'dev@example.com' });      // set as Dev@Example.com: addresses are kept in lower case
-  assert.deepEqual(await ok(me(dev, 'not.a.token')), { email: 'dev@example.com' });
+  assert.deepEqual(await signedIn(me(dev)), { email: 'dev@example.com' });      // set as Dev@Example.com: addresses are kept in lower case
+  assert.deepEqual(await signedIn(me(dev, 'not.a.token')), { email: 'dev@example.com' });
 });
 
 test('a token of Cloudflare Access signs its e-mail address in', async () => {
   const r = await me(access, sign({ email: 'Ann@Example.com' }));
-  assert.equal(r.status, 200, r.text); assert.deepEqual(r.json, { email: 'ann@example.com' });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.email, 'ann@example.com');
   assert.equal(r.type, 'application/json; charset=utf-8'); assert.equal(r.headers['cache-control'], 'no-store'); assert.equal(r.headers['x-content-type-options'], 'nosniff');
   assert.ok(cf.asked > 0, 'the keys come from <team>/cdn-cgi/access/certs');
   const asked = cf.asked;
@@ -362,10 +373,10 @@ test('a token of another Cloudflare team is refused', async () => {
 });
 
 test('with ALLOWED_EMAILS set, only the people on that list get in', async () => {
-  assert.deepEqual(await ok(me(access, sign({ email: 'BOB@EXAMPLE.COM' }))), { email: 'bob@example.com' });
+  assert.deepEqual(await signedIn(me(access, sign({ email: 'BOB@EXAMPLE.COM' }))), { email: 'bob@example.com' });
   await refused(sign({ email: 'carol@example.com' }), 'not allowed');
   await refused(sign({ email: undefined }), 'no e-mail in token');
-  assert.deepEqual(await ok(me(main, sign({ email: 'carol@example.com' }))), { email: 'carol@example.com' });      // without a list, Cloudflare decides alone
+  assert.deepEqual(await signedIn(me(main, sign({ email: 'carol@example.com' }))), { email: 'carol@example.com' });      // without a list, Cloudflare decides alone
 });
 
 test('without a token, or with something that is not a token, nobody gets in', async () => {
@@ -400,7 +411,7 @@ test('a new signing key of Cloudflare is taken without a restart, within a minut
     const calls = cf.calls;
     await unknown(fresh); assert.equal(cf.calls, calls, 'the keys were fetched a moment ago: not again within the minute');
     set('2026-05-01T09:01:00Z');
-    assert.deepEqual(await ok(me(app, fresh)), { email }); assert.equal(cf.calls, calls + 1);
+    assert.deepEqual(await signedIn(me(app, fresh)), { email }); assert.equal(cf.calls, calls + 1);
     assert.equal((await me(app, before)).status, 200);      // the key from before still counts
   } finally { await app.stop(); cf.published = [...cf.keys]; }
 });
@@ -412,11 +423,11 @@ test('when the keys of Cloudflare cannot be fetched again, the ones the server h
     assert.equal((await me(app, token)).status, 200);
     cf.down = true; set('2026-05-02T10:01:00Z');      // an hour later the keys are due again, and Cloudflare does not answer
     const calls = cf.calls;
-    for (let i = 0; i < 3; i++) assert.deepEqual(await ok(me(app, token)), { email });      // nobody is signed out for that
+    for (let i = 0; i < 3; i++) assert.deepEqual(await signedIn(me(app, token)), { email });      // nobody is signed out for that
     assert.equal(cf.calls, calls + 1, 'one try, not one for every request');
-    set('2026-05-02T10:02:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.calls, calls + 2, 'a minute later it tries again');
+    set('2026-05-02T10:02:00Z'); assert.deepEqual(await signedIn(me(app, token)), { email }); assert.equal(cf.calls, calls + 2, 'a minute later it tries again');
     cf.down = false; const given = cf.asked;
-    set('2026-05-02T10:03:00Z'); assert.deepEqual(await ok(me(app, token)), { email }); assert.equal(cf.asked, given + 1, 'and once Cloudflare answers, the keys are new again');
+    set('2026-05-02T10:03:00Z'); assert.deepEqual(await signedIn(me(app, token)), { email }); assert.equal(cf.asked, given + 1, 'and once Cloudflare answers, the keys are new again');
     assert.match(app.log.join(''), /the keys of Cloudflare Access could not be fetched, the ones from before stay in use: certs 500/);
   } finally { cf.down = false; await app.stop(); }
 });
@@ -450,7 +461,7 @@ test('while the keys of Cloudflare cannot be fetched nobody gets in; once they c
     const r = await me(app, token);
     assert.equal(r.status, 401, r.text); assert.equal(r.json.error, 'Not signed in through Cloudflare Access');
     cf.down = false;
-    assert.deepEqual(await ok(me(app, token)), { email: 'ann@example.com' });
+    assert.deepEqual(await signedIn(me(app, token)), { email: 'ann@example.com' });
     await app.stop();
   } finally { cf.down = false; }
 });
@@ -526,7 +537,9 @@ test('an address the API does not know gets a 404', async () => {
     const r = await call(main, method, route, method === 'GET' ? undefined : {}, { token: p.token });
     assert.equal(r.status, 404, method + ' ' + route); assert.deepEqual(r.json, { error: 'Not found' });
   }
-  assert.deepEqual(await ok(call(main, 'GET', '/me', undefined, { token: p.token })), { email: p.email });      // the routes also answer without /api in front
+  // the routes also answer without /api in front; /me says who signed in, and since SYNC step 1 which sync, the largest
+  // chat and body (MAX_CHAT_MB 32, MAX_BODY_MB 40), the lock and how many trash entries are plain (SYNC-DESIGN 3.3)
+  assert.deepEqual(await ok(call(main, 'GET', '/me', undefined, { token: p.token })), { email: p.email, sync: 1, maxChat: 32 * MB, maxBody: 40 * MB, lock: '', trash: { plain: 0 } });
 });
 
 test('a request line that is no address at all gets a 400 from anyone, and the server stays up', async () => {
@@ -747,7 +760,7 @@ test('revisions only go up, whatever is written, and are the time of the change'
   const p = who(), revs = [], kb = [], t0 = Date.now();
   for (let i = 0; i < 4; i++) {
     revs.push((await ok(p.put('/settings', { data: { i } }))).rev, (await ok(p.post('/batch', { put: [chat('chat-rev-' + i)] }))).revs['chat-rev-' + i]); kb.push((await ok(p.put('/kb/doc-rev-' + i, { data: 'x' }))).rev);
-    revs.push((await ok(p.put('/projects', { data: [] }))).rev, (await ok(p.post('/batch', { del: ['chat-rev-' + i] }))).revs['chat-rev-' + i]);
+    revs.push((await ok(p.put('/projects', { data: [{ id: 'proj-' + i }] }))).rev, (await ok(p.post('/batch', { del: ['chat-rev-' + i] }))).revs['chat-rev-' + i]);      // other projects each time: since SYNC step 1 a save of what is stored already writes nothing (applyDoc), and keeps its revision
   }
   for (const list of [revs, kb]) {
     assert.deepEqual(list, [...list].sort((a, b) => a - b)); assert.equal(new Set(list).size, list.length);
@@ -1269,7 +1282,7 @@ test('a model service that answers with something that is no answer ends the tas
 
 test('with encryption on, the server cannot run a task: it says so and asks no model', async () => {
   const p = who(), prompt = 'say: Sealed. ' + p.email;
-  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } })); await save(p, [task('task-lock', { prompt })]);
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' }, lock: 'on' })); await save(p, [task('task-lock', { prompt })]);
   assert.deepEqual(await ok(p.post('/tasks/task-lock/run')), { started: false, paused: 'encryption is on' });
   const t = await taskOf(p, 'task-lock');
   assert.deepEqual([t.lastResult, t.lastRun, t.chatId], ['paused: encryption is on', undefined, undefined]);
@@ -1522,13 +1535,13 @@ test('while encryption is on the scheduler runs no task and writes nothing reada
   try {
     const p = who(app), prompt = 'say: Not while sealed. ' + p.email;
     await save(p, [task('tick-sealed', { time: '12:00', prompt })]);
-    await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' } }));
+    await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA', check: 'v1:abc' }, sealed: 'v1:everything-else' }, lock: 'on' }));
     s.set('2026-03-27T11:00:05Z');                                                         // noon in Brussels
     const t = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult && x; }, 'the scheduler to come by');
     assert.deepEqual([t.lastResult, t.lastRun, iso(t.nextRun), t.chatId], ['paused: encryption is on', undefined, '2026-03-27T11:00:00Z', undefined]);
     await rounds();
     assert.equal(sentTo(prompt).length, 0); assert.deepEqual((await p.sync()).chats, []); assert.equal(fs.existsSync(path.join(p.dir, 'chats')), false);
-    await ok(p.put('/settings', { data: { theme: 'dark' } }));                              // encryption is switched off again
+    await ok(p.put('/settings', { data: { theme: 'dark' }, lock: 'off' }));                              // encryption is switched off again
     const done = await until(async () => { const x = await taskOf(p, 'tick-sealed'); return x.lastResult === 'ok' && x; }, 'the task to pick up');
     await rounds();
     assert.deepEqual([sentTo(prompt).length, iso(done.nextRun), done.chatId], [1, '2026-03-28T11:00:00Z', 'tasktick-sealed']);
@@ -1817,7 +1830,7 @@ test('the log of the sandbox keeps what was run and how it ended, the newest fir
 
 test('with encryption on, the log keeps that something ran but not what', async () => {
   const p = who(); runner.answer = null;
-  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } } }));
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } }, lock: 'on' }));
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
   assert.equal(got.text, false); assert.deepEqual(got.entries.map(({ t, ...e }) => e), [{ what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', exit: 0, ms: 5 }]);
@@ -1826,7 +1839,7 @@ test('with encryption on, the log keeps that something ran but not what', async 
 test('half a minute after encryption is switched on, the log no longer keeps commands', async () => {
   const p = who(timed), now = setClock('2026-04-02T08:00:00Z'); runner.answer = null;
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' }));
-  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } } }));
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } }, lock: 'on' }));
   setClock(now + 30000);
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
@@ -1836,7 +1849,7 @@ test('half a minute after encryption is switched on, the log no longer keeps com
 test('the log stops keeping commands at the moment encryption is switched on', async () => {
   const p = who(); runner.answer = null;
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' }));
-  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } } }));
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' } }, lock: 'on' }));
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'cat secret.txt' }));
   const got = await ok(p.get('/sandbox/audit'));
   assert.equal(got.entries[0].cmd, undefined); assert.equal(got.text, false);
@@ -1847,12 +1860,12 @@ test('when encryption is switched on, the commands the log kept before are taken
   const p = who(), file = path.join(p.dir, 'sandbox-log.jsonl'); runner.answer = null;
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo before' })); await ok(sandbox(p, 'stop', { box: 'box-1' }));
   assert.match(fs.readFileSync(file, 'utf8'), /echo before/);
-  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' } }));
+  await ok(p.put('/settings', { data: { lock: { salt: 'c2FsdA' }, sealed: 'v1:everything-else' }, lock: 'on' }));
   assert.ok(!fs.readFileSync(file, 'utf8').includes('echo before'), 'the command is still readable on the disk of the server');
   const got = await ok(p.get('/sandbox/audit'));
   assert.deepEqual(got.entries.map(({ t, ...e }) => e), [{ what: 'stop', box: 'box-1' }, { what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', exit: 0, ms: 5 }]); assert.equal(got.text, false);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(p.dir).filter(f => f.startsWith('sandbox-log')), ['sandbox-log.jsonl']);
-  await ok(p.put('/settings', { data: { theme: 'dark' } }));      // encryption is switched off again: from here on commands are kept again
+  await ok(p.put('/settings', { data: { theme: 'dark' }, lock: 'off' }));      // encryption is switched off again: from here on commands are kept again
   await ok(sandbox(p, 'run', { session: 'chat-0001', command: 'echo after' }));
   assert.deepEqual((await ok(p.get('/sandbox/audit'))).entries.map(e => e.cmd), ['echo after', undefined, undefined]);
 });
@@ -1921,7 +1934,7 @@ test('what one person stores cannot be reached by another', async () => {
 
 test('the data folder of an installation that has been in use is read as it is', async () => {
   const p = who(old), s = await p.sync();
-  assert.deepEqual(await ok(p.get('/me')), { email: OLD.email });
+  assert.deepEqual(await ok(p.get('/me')), { email: OLD.email, sync: 1, maxChat: 32 * MB, maxBody: 40 * MB, lock: '', trash: { plain: 0 } });
   assert.deepEqual(s.chats, [rec('chat-old-1', 1700000000001, OLD.chat)]); assert.deepEqual(s.deleted, [['chat-old-gone', 1700000000003]]);      // a chat whose file is lost is passed over
   assert.deepEqual(s.settings, doc(1700000000002, OLD.settings)); assert.deepEqual(s.projects, doc(1700000000004, OLD.projects));
   assert.deepEqual(await ok(p.get('/kb')), { docs: [{ id: 'doc-old-1', rev: 1700000000006, size: JSON.stringify(OLD.doc).length }] });

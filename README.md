@@ -106,9 +106,9 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | Route | Purpose |
 |---|---|
 | `GET /api/health` | Health check |
-| `GET /api/me` | Signed-in e-mail |
-| `GET /api/sync`, `POST /api/batch` | Fetch and upload chats |
-| `PUT /api/settings`, `PUT /api/projects` | Store settings / projects |
+| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`) |
+| `GET /api/sync`, `POST /api/batch` | Fetch and upload chats: in pages of `PAGE_MB`, each upload and delete on the revision it was made on (see [Sync](#sync-of-chats-settings-and-projects)) |
+| `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
 | `GET /api/kb` | Knowledge base (project files) |
 | `POST /api/anthropic/v1/messages`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
@@ -129,14 +129,50 @@ readable on the server, so the app still lists the tasks then, to be paused or d
 server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
-`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
-`DEV_EMAIL` (local testing only: skips auth).
+`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `DATA_DIR`,
+`DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
+- `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
+  being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
+  an upload of chats, the knowledge files and the road to Claude. nginx's `client_max_body_size` must not be smaller.
+
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
 `SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
 
 Run one API process per data folder. `install.sh` does this; never start a second `node api/server.js` or container
 on the same `DATA_DIR`: a save reads a person's list of chats and writes it back in one step, and a second process
 in between would lose what the other one wrote.
+
+Put a backup of the data folder back only while the API is stopped. When it starts again, every pull says that it
+started anew (`boot`), and each page then compares what it holds with the server's list and sends again what the
+server lost; a backup put back under a running API is noticed only when a page starts.
+
+### Sync of chats, settings and projects
+
+Every change of a person's records is one step of their account, made once the whole request is in, and written to
+disk durably: the records first, the index last. Each record carries the revision of the account it was written at,
+who wrote it and the revisions before it. A page uploads a chat, a delete, its settings or its projects on the
+revision it had of them; when another device wrote in between, the server changes nothing and says so (a conflict),
+and the page merges. A deleted chat goes to the trash (`trash/` of the account) and its tombstone stays. The first
+request of an account after a start puts right what a crash left. A pull comes in pages and tells a tab its own
+writes without their content.
+
+A tab still open with the page from before this version sends no label, and changes nothing on the server: its pulls
+get "nothing new", and what it uploads (chats, deletes, settings, projects) is kept aside as proposals in `legacy/`,
+answered as done, which a page of this version merges. Under encryption it gets 401 ("Your session ended") for
+anything that would turn the lock off or change it, or send something readable, and keeps its work. Once encryption
+is turned on, off or changed from a page of this version, every request of such a tab gets 401: it asks to be
+reloaded. Such a change waits while such a tab was about in the last 10 minutes (the page asks whether to go on) and
+while proposals with content wait to be merged; turning encryption on also removes the deleted chats in the trash
+that are not encrypted (the page names how many first).
+
+- `MAX_CHAT_MB`: the largest chat, default 32. The page keeps a larger one on its device; one from an older page is
+  skipped, and the log says so.
+- `PAGE_MB`: what one answer of a pull holds at most, default 16; a chat larger than that comes alone. A first sync
+  of a large account comes in pages, so the API holds about one page at a time.
+- `PROPOSALS_MAX_MB`: what the proposals of older pages may hold per account, default 256. An upload that would pass
+  it gets 507: that page says Offline, keeps its work and tries again.
+- `SYNC_OLD`: `auto` (the default: older pages are served as above) or `closed` (every request of an older page gets
+  401, in every account). Any other value stops the start.
 
 ### Files on the server
 

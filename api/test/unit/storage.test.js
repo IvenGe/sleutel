@@ -55,7 +55,7 @@ test('PUT /settings and /projects keep the record whole, as a head under the nex
   assert.deepEqual(Object.keys(files.disk.get(ANN + '/settings.json')), ['rev', 'by', 'wid', 'k', 'hist', 'shas', 'at', 'data']);
   r = await send(storage, 'PUT', '/projects', { account: account(), body: { data: [] } });
   assert.deepEqual(r.body, { rev: 1001 }); assert.deepEqual(files.disk.get(ANN + '/projects.json'), head(1001, []));
-  r = await send(storage, 'PUT', '/settings', { account: account(), body: { data: null } });      // null is something, too
+  r = await send(storage, 'PUT', '/settings', { account: account(), body: { base: 1000, data: null } });      // null is something, too; on the base it was made on
   assert.deepEqual(files.disk.get(ANN + '/settings.json'), head(1002, null, { hist: [[1000, '']], shas: [R.sha(null), R.sha({ theme: 'dark' })] }));
   assert.deepEqual(files.disk.get(INDEX), { chats: {}, deleted: {}, rev: 1002 }, 'the counter of the account is in its index');
 });
@@ -63,10 +63,11 @@ test('PUT /settings and /projects keep the record whole, as a head under the nex
 test('PUT /settings tells of every save of the settings, once they are written; PUT /projects does not', async () => {
   const told = [], clock = fakeClock(1000), files = fakeFiles();
   const storage = createStorage({ files, now: clock.now, settingsSaved: (a, data) => told.push([a.dir, data, files.disk.get(ANN + '/settings.json').rev]) });
-  await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' }, sealed: 'v1:rest' } } });
-  await send(storage, 'PUT', '/projects', { account: fakeAccount(files), body: { data: [] } });
-  await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: null } });
+  await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' }, sealed: 'v1:rest' }, lock: 'on' } });
+  await send(storage, 'PUT', '/projects', { account: fakeAccount(files), body: { data: { enc: 'v1:p' } } });      // sealed: under the lock
+  await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { base: 1000, data: null, lock: 'off' } });
   await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { other: 1 } });      // refused: nothing was saved
+  await send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { base: 1000, data: {} } });      // refused: an old base
   assert.deepEqual(told, [[ANN, { lock: { salt: 'x' }, sealed: 'v1:rest' }, 1000], [ANN, null, 1002]]);
 });
 
@@ -79,6 +80,160 @@ test('PUT without data is refused and changes nothing', async () => {
 test('only settings and projects can be put this way', async () => {
   const { storage, account } = setup();
   for (const path of ['/index', '/meta', '/tasks', '/settings/', '/settingsx']) assert.equal((await call(storage, 'PUT', path, { account: account(), body: { data: 1 } })).found, false, path);
+});
+
+/* ---- labelled settings and projects (3.3): the base, the lock word, the lock guard (lockGuardP1, applyDoc) ---- */
+// The settings of an account that turns the lock F on, as the page of Release 1 sends them: the lock and the vault,
+// no secret readable. A labelled save names its base (the revision it last had, 0 for the first) and, for a change
+// of the lock, its word.
+const LOCKED = { lock: LOCK, vault: 'v1:keys' };
+const save = (storage, account, name, body, query) => send(storage, 'PUT', '/' + name, { account, body, query });
+// What a trash entry of the account holds: {at, by, rec}, rec a record head (3.1).
+const trashOf = (rev, data, k = '') => ({ at: 1, by: 'p1:tab-0', rec: head(rev, data, { k, by: 'p1:tab-0' }) });
+
+test('PUT /settings and /projects, labelled: a save names its base, the revision it last had (none or 0: the first); another base is 409 conflict with the revision, and nothing is written; data equal to what is stored writes nothing (3.3 applyDoc)', async () => {
+  const { files, storage, account } = setup();
+  for (const [name, at] of [['settings', 1000], ['projects', 1002]]) {
+    const first = await save(storage, account(), name, { data: { n: 1 } });      // no base: the first save
+    assert.deepEqual([first.status, first.body], [200, { rev: at }], name);
+    files.log.length = 0;
+    for (const base of [0, at - 1, at + 1, String(at), null]) {
+      const r = await save(storage, account(), name, { base, data: { n: 2 } });
+      assert.deepEqual([r.status, r.body], [409, { error: 'conflict', rev: at }], `${name} on ${JSON.stringify(base)}`);
+    }
+    assert.deepEqual((await save(storage, account(), name, { data: { n: 2 } })).body, { error: 'conflict', rev: at }, 'no base, with one stored: a conflict');
+    assert.deepEqual(files.log, [], 'nothing written');
+    const next = await save(storage, account(), name, { base: at, data: { n: 2 } });
+    assert.deepEqual([next.status, next.body], [200, { rev: at + 1 }]);
+    assert.deepEqual(files.disk.get(`${ANN}/${name}.json`), head(at + 1, { n: 2 }, { hist: [[at, '']], shas: [R.sha({ n: 2 }), R.sha({ n: 1 })] }));
+    files.log.length = 0;
+    assert.deepEqual((await save(storage, account(), name, { base: at + 1, data: { n: 2 } })).body, { rev: at + 1 }, 'the same data again');
+    assert.deepEqual(files.log, [], 'writes nothing');
+  }
+  assert.equal(files.disk.get(INDEX).rev, 1003);
+});
+
+test('PUT /settings, labelled: the lock changes only with the word that names the change (on, off, change), else 409 lock with the account\'s lock; the stored lock stays; the guard comes before the base (3.3 lockGuardP1)', async () => {
+  const { files, storage, account } = setup();
+  const G = { lock: { salt: 'G', check: 'v1:ok' }, vault: 'v1:keys-under-g' };
+  await save(storage, account(), 'settings', { data: { theme: 'dark' } });      // 1000
+  for (const [data, word] of [[LOCKED, undefined], [LOCKED, ''], [LOCKED, 'off'], [LOCKED, 'change'], [LOCKED, 'ON'], [{ theme: 'dark' }, 'on']]) {
+    const r = await save(storage, account(), 'settings', { base: 1000, data, lock: word });
+    assert.deepEqual([r.status, r.body], [409, { error: 'lock', lock: '' }], JSON.stringify([data, word]));
+  }
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 999, data: LOCKED })).body, { error: 'lock', lock: '' }, 'a lock change without its word, on an old base: the lock first');
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 999, data: LOCKED, lock: 'on' })).body, { error: 'conflict', rev: 1000 }, 'with its word, the base');
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1000, data: LOCKED, lock: 'on' })).body, { rev: 1001 });
+  assert.deepEqual(files.disk.get(ANN + '/settings.json').data, LOCKED);
+  for (const [data, word] of [[{ theme: 'light' }, undefined], [{ theme: 'light' }, 'change'], [G, undefined], [G, 'on'], [G, 'off'], [LOCKED, 'change']]) {
+    const r = await save(storage, account(), 'settings', { base: 1001, data, lock: word });
+    assert.deepEqual([r.status, r.body], [409, { error: 'lock', lock: 'F' }], JSON.stringify([data, word]));
+  }
+  assert.deepEqual(files.disk.get(ANN + '/settings.json').data, LOCKED, 'the stored lock stays unless the request names its change');
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1001, data: { ...LOCKED, theme: 'light' } })).body, { rev: 1002 }, 'the same lock needs no word');
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1002, data: G, lock: 'change' })).body, { rev: 1003 });
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1003, data: { theme: 'light', keys: { openai: 'sk-plain' } }, lock: 'off' })).body, { rev: 1004 }, 'turned off, the secrets go readable');
+  assert.deepEqual(files.disk.get(ANN + '/settings.json').data, { theme: 'light', keys: { openai: 'sk-plain' } });
+});
+
+test('PUT /settings, labelled: a lock change waits while an old page was about in the last 10 minutes (409 old-pages, unless force: true), and while proposals with content wait (409 proposals, force or not); a delete proposal does not count (3.3 lockGuardP1)', async () => {
+  const { files, storage, account, clock } = setup();
+  await call(storage, 'GET', '/sync', { account: account() });      // today's page is about, at 1000
+  clock.set(1000 + 600000 - 1);
+  for (const force of [undefined, false, 'yes', 1]) {
+    const r = await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on', force });
+    assert.deepEqual([r.status, r.body], [409, { error: 'old-pages', oldSeen: 1000 }], JSON.stringify(force));
+  }
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 0, data: { theme: 'dark' } })).body, { rev: 600999 }, 'a save that changes no lock does not wait');
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }], del: ['chat-2'] } });      // an old page again, with a chat and a delete
+  const [pid] = pidsIn(files);
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 600999, data: LOCKED, lock: 'on' })).body, { error: 'old-pages', oldSeen: 600999 });
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 600999, data: LOCKED, lock: 'on', force: true })).body, { error: 'proposals', n: 1 }, 'force does not pass the proposals: the delete is not counted');
+  clock.set(600999 + 600000);
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 600999, data: LOCKED, lock: 'on' })).body, { error: 'proposals', n: 1 }, '10 minutes later the old page no longer counts as about');
+  await send(storage, 'POST', '/batch', { account: account(), body: { done: [pid] } });      // the page merged it
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 600999, data: LOCKED, lock: 'on' })).body, { rev: 1200999 });
+});
+
+test('PUT /settings, labelled: a lock set after the write with a secret readable in the settings is 409 lock, also without a lock change; turned off, the secrets may be readable (3.3)', async () => {
+  const { files, storage, account } = setup();
+  for (const secret of [{ keys: { openai: 'sk-plain' } }, { localKey: 'k' }, { connectors: [{ url: 'u' }] }, { memory: { items: [{ text: 'Lives in Ghent' }] } }]) {
+    const r = await save(storage, account(), 'settings', { base: 0, data: { ...LOCKED, ...secret }, lock: 'on' });
+    assert.deepEqual([r.status, r.body], [409, { error: 'lock', lock: '' }], JSON.stringify(secret));
+  }
+  assert.equal(files.disk.size, 0, 'nothing written, no lock');
+  await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on' });      // 1000
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1000, data: { ...LOCKED, keys: { openai: 'sk-plain' } } })).body, { error: 'lock', lock: 'F' });
+  assert.deepEqual(files.disk.get(ANN + '/settings.json').data, LOCKED);
+});
+
+test('PUT /settings, labelled: an accepted lock change closes the old pages of the account for good, and turning it on removes the plain trash entries in the same change, before the settings are written; changing it or turning it off removes none (3.3, 6.4)', async () => {
+  const told = [], gone = [], { files, storage, account } = setup({ settingsSaved: (a, data) => told.push(data), trashGone: (a, id) => gone.push([a.dir, id]) });
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Readable' }] } });      // 1000
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1'], base: { 'chat-1': 1000 } } });      // 1001: in the trash, plain
+  files.disk.set(trashAt('chat-8@800'), { at: 1, by: 'p0:', rec: { rev: 800, data: { id: 'chat-8', title: 'Readable, of the version before' } } });
+  files.disk.set(trashAt('chat-9@900'), trashOf(900, { id: 'chat-9', enc: 'v1:sealed' }, 'G'));      // sealed under a lock from before: not plain
+  files.disk.set(trashAt('chat-7@700'), { note: 'no trash entry' });
+  files.log.length = 0;
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on' })).body, { rev: 1002 });
+  assert.deepEqual(files.log, [['remove', trashAt('chat-1@1000')], ['remove', trashAt('chat-8@800')], ['write', ANN + '/settings.json'], ['write', INDEX]], 'the plain entries first: a crash after them leaves no plain entry beside a lock');
+  assert.deepEqual([...files.disk.keys()].filter(f => f.includes('/trash/')).sort(), [trashAt('chat-7@700'), trashAt('chat-9@900')]);
+  assert.equal(files.disk.get(INDEX).p0, 'closed'); assert.deepEqual(files.disk.get(INDEX).deleted, { 'chat-1': 1001 }, 'the tombstone stays');
+  assert.deepEqual(gone, [[ANN, 'chat-1'], [ANN, 'chat-8']], 'told once written, for the files of those chats');
+  assert.deepEqual(told, [LOCKED]);
+  assert.equal((await call(storage, 'GET', '/sync', { account: account() })).status, 401, 'an old page now gets 401');
+  files.disk.set(trashAt('chat-6@600'), trashOf(600, { id: 'chat-6', title: 'Readable, left by hand' }));
+  files.log.length = 0;
+  // the 401 above was a request of an old page as well, a moment ago: these go on with force
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1002, data: { lock: { salt: 'G', check: 'v1:ok' }, vault: 'v1:g' }, lock: 'change', force: true })).body, { rev: 1003 });
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1003, data: { theme: 'light' }, lock: 'off', force: true })).body, { rev: 1004 });
+  assert.deepEqual(files.log.filter(([what]) => what === 'remove'), [], 'changing the lock or turning it off removes no trash entry');
+  assert.equal(gone.length, 2);
+});
+
+test('PUT /settings, labelled: a refused save tells nothing and closes nothing, nor does a lock change the disk refused (3.3)', async () => {
+  const told = [], { files, storage, account } = setup({ settingsSaved: (a, data) => told.push(data) });
+  await save(storage, account(), 'settings', { base: 0, data: { theme: 'dark' } });      // 1000
+  await save(storage, account(), 'settings', { base: 0, data: { theme: 'light' } });     // conflict
+  await save(storage, account(), 'settings', { base: 1000, data: LOCKED });              // no word
+  assert.deepEqual(told, [{ theme: 'dark' }]); assert.equal(files.disk.get(INDEX).p0, undefined);
+  const write = files.writeJsonDurable;
+  files.writeJsonDurable = (f, v) => { if (f === INDEX) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return write(f, v); };
+  await assert.rejects(save(storage, account(), 'settings', { base: 1000, data: LOCKED, lock: 'on' }), /ENOSPC/);
+  assert.deepEqual(told, [{ theme: 'dark' }]);
+});
+
+test('PUT /projects, labelled: under a lock the projects come sealed under it ({enc}, with k absent or the lock\'s, nothing else), else 409 lock with the account\'s lock (3.2 applyDoc)', async () => {
+  const { files, storage, account } = setup();
+  await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on' });      // 1000
+  for (const data of [[], [{ id: 'proj-1' }], { enc: 'v1:p', k: 'G' }, { enc: 'v1:p', k: 'F', name: 'Garden' }, { enc: '' }, { k: 'F' }, null]) {
+    const r = await save(storage, account(), 'projects', { base: 0, data });
+    assert.deepEqual([r.status, r.body], [409, { error: 'lock', lock: 'F' }], JSON.stringify(data));
+  }
+  assert.equal(files.disk.has(ANN + '/projects.json'), false);
+  assert.deepEqual((await save(storage, account(), 'projects', { base: 0, data: { enc: 'v1:p', k: 'F' } })).body, { rev: 1001 });
+  assert.deepEqual((await save(storage, account(), 'projects', { base: 1001, data: { enc: 'v1:q' } })).body, { rev: 1002 });
+  assert.equal(files.disk.get(ANN + '/projects.json').k, 'F');
+});
+
+test('GET /me says who the caller is, which sync the server speaks (1), its limits in bytes, the account\'s lock, and how many of the trash entries are plain; it reads no body and notes no old page (3.3)', async () => {
+  const { files, storage, account } = setup({ sync: { maxChat: 100 }, maxBody: 200 });
+  const me = async () => { const r = await call(storage, 'GET', '/me', { account: account(), email: 'ann@example.com' }); assert.equal(r.bodyReads, 0); return r.body; };
+  assert.deepEqual(await me(), { email: 'ann@example.com', sync: 1, maxChat: 100, maxBody: 200, lock: '', trash: { plain: 0 } });
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });      // 1000, 1001
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1'], base: { 'chat-1': 1000 } } });
+  files.disk.set(trashAt('chat-9@900'), trashOf(900, { id: 'chat-9', enc: 'v1:sealed' }, 'G'));
+  files.disk.set(trashAt('chat-8@800'), { at: 1, by: 'p0:', rec: { rev: 800, data: { id: 'chat-8' } } });      // a record of the version before: plain
+  assert.deepEqual((await me()).trash, { plain: 2 });
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'], base: { 'chat-2': 1001 } } });
+  assert.deepEqual((await me()).trash, { plain: 3 }, 'one more, counted as it comes');
+  files.disk.delete(trashAt('chat-8@800'));
+  assert.deepEqual((await me()).trash, { plain: 2 }, 'and one less once it is gone');
+  await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on' });
+  assert.deepEqual(await me(), { email: 'ann@example.com', sync: 1, maxChat: 100, maxBody: 200, lock: 'F', trash: { plain: 0 } });
+  assert.equal((await pull(storage, account())).oldSeen, 0, 'GET /me is no request of an old page');
+  const other = setup();
+  assert.deepEqual((await call(other.storage, 'GET', '/me', { account: other.account(), email: 'bob@example.com' })).body, { email: 'bob@example.com', sync: 1, maxChat: null, maxBody: null, lock: '', trash: { plain: 0 } }, 'no limits given: none');
 });
 
 test('POST /batch saves chats as heads under the revisions of the account, each on its base, and moves a chat deleted on its base to the trash, with a tombstone (3.3)', async () => {
@@ -132,7 +287,7 @@ test('POST /batch refuses a chat that does not fit the lock or is over the large
   const exact = { id: 'chat-exact', t: '' }; exact.t = 'é'.repeat((100 - JSON.stringify(exact).length) / 2);      // exactly the limit, in bytes: it fits
   let r = await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-big', t: 'é'.repeat(50) }, exact, { id: 'chat-sealed', enc: 'v1:a' }] } });
   assert.deepEqual(r.body, { revs: { 'chat-exact': 1000 }, conflicts: [], refused: [{ id: 'chat-big', why: 'too-big' }, { id: 'chat-sealed', why: 'lock' }], now: 1000 }, 'sealed without a lock: under a lock the account does not have');
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });      // 1001
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' }, lock: 'on' } });      // 1001
   r = await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-plain', title: 'Readable' }, { id: 'chat-other', enc: 'v1:a', k: 'G' }, { id: 'chat-shows', enc: 'v1:a', title: 'Shown' }, { id: 'chat-1', updatedAt: 1, enc: 'v1:a' }, { id: 'chat-2', enc: 'v1:b', k: 'F' }] } });
   assert.deepEqual(r.body.refused, [{ id: 'chat-plain', why: 'lock' }, { id: 'chat-other', why: 'lock' }, { id: 'chat-shows', why: 'lock' }]);
   assert.deepEqual(r.body.revs, { 'chat-1': 1002, 'chat-2': 1003 });
@@ -143,7 +298,7 @@ test('POST /batch refuses a chat that does not fit the lock or is over the large
 test('POST /batch: under a lock a chat whose record is not sealed under it is not deleted: refused lock, and it stays (S-B7)', async () => {
   const told = [], { files, storage, account } = setup({ chatDeleted: (a, id) => told.push(id) });
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-plain', title: 'Readable' }] } });      // 1000, before the lock
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });      // 1001
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' }, lock: 'on' } });      // 1001
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-sealed', enc: 'v1:a', k: 'F' }] } });      // 1002
   const r = await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-plain', 'chat-sealed'], base: { 'chat-plain': 1000, 'chat-sealed': 1002 } } });
   assert.deepEqual(r.body, { revs: { 'chat-sealed': 1003 }, conflicts: [], refused: [{ id: 'chat-plain', why: 'lock' }], now: 1003 });
@@ -195,7 +350,7 @@ test('PUT /settings does not tell of a save the disk refused', async () => {
   const told = [], clock = fakeClock(1000), files = fakeFiles();
   const storage = createStorage({ files, now: clock.now, settingsSaved: (a, data) => told.push(data) });
   files.writeJsonDurable = () => { throw Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }); };
-  await assert.rejects(send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' } } } }), /EROFS/);
+  await assert.rejects(send(storage, 'PUT', '/settings', { account: fakeAccount(files), body: { data: { lock: { salt: 'x' } }, lock: 'on' } }), /EROFS/);
   assert.deepEqual(told, []);
 });
 
@@ -232,7 +387,7 @@ test('a labelled request needs the id of its tab: without one, or with one that 
 
 test('a sealed chat or projects without k are kept with the lock they came under (3.1 kOf)', async () => {
   const { files, storage, account } = setup();
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: { salt: 'F', check: 'v1:ok' }, vault: 'v1:keys' } } });
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: { salt: 'F', check: 'v1:ok' }, vault: 'v1:keys' }, lock: 'on' } });
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', updatedAt: 5, enc: 'v1:sealed' }, { id: 'chat-2', enc: 'v1:sealed', k: 'F' }] } });
   await send(storage, 'PUT', '/projects', { account: account(), body: { data: { enc: 'v1:sealed' } } });
   assert.deepEqual(['chat-1', 'chat-2'].map(id => files.disk.get(chatAt(id)).k), ['F', 'F']);
@@ -396,7 +551,7 @@ test('GET /sync, labelled: boot is when the API process started, as server.js ha
   const { files, storage, account } = setup({ boot: 1764000000123, sync: { maxChat: 32 * 1048576 } });
   const s = await pull(storage, account());
   assert.deepEqual([s.boot, s.lock, s.maxChat], [1764000000123, '', 32 * 1048576]);
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' }, lock: 'on' } });
   assert.equal((await pull(storage, account())).lock, 'F');
   assert.equal((await pull(createStorage({ files, now: () => 2000, boot: 1764000009999 }), account())).boot, 1764000009999, 'another process, another boot');
 });
@@ -647,7 +802,7 @@ test('an unlabelled upload that brings nothing new is not kept: a version the re
 
 test('under a lock, an unlabelled batch with a readable chat, or one sealed under another lock, gets 401 whole and keeps nothing; chats sealed without k become proposals with k the lock (3.3 envelopeOk)', async () => {
   const { files, storage, account } = setup();
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });
+  files.disk.set(ANN + '/settings.json', { rev: 900, data: { lock: LOCK, vault: 'v1:keys' } });      // locked before Release 1: its old pages are open
   const before = records(files), old = put => call(storage, 'POST', '/batch', { account: account(), body: { put, del: ['chat-x'] } });
   for (const [what, put, error] of [['a readable chat', [{ id: 'chat-1', updatedAt: 1, enc: 'v1:a' }, { id: 'chat-2', title: 'Readable' }], 'plain'],
     ['a chat sealed under another lock', [{ id: 'chat-1', enc: 'v1:a', k: 'G' }], 'lock'], ['a sealed chat that shows more', [{ id: 'chat-1', enc: 'v1:a', title: 'Shown' }], 'lock']]) {
@@ -668,7 +823,8 @@ test('unlabelled settings: 401 when they would turn the lock on, off or to anoth
   let r = await old({ theme: 'dark', lock: LOCK });
   assert.equal(r.status, 401); assert.deepEqual(r.body, { error: 'lock' }, 'today\'s page that turns encryption on');
   const locked = { theme: 'dark', lock: LOCK, vault: 'v1:keys', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };
-  const rev = (await send(storage, 'PUT', '/settings', { account: account(), body: { data: locked } })).body.rev;
+  files.disk.set(ANN + '/settings.json', { rev: 900, data: locked });      // locked before Release 1 (a lock change of Release 1 closes the old pages: 401 to them all)
+  const rev = 900;
   const before = records(files);
   for (const [what, data, error] of [['without the lock', { theme: 'light' }, 'lock'], ['under another lock', { ...locked, lock: { salt: 'G', check: 'v1:ok' } }, 'lock'],
     ['a key readable', { ...locked, keys: { openai: 'sk-pretend' } }, 'plain'], ['the local key readable', { ...locked, localKey: 'pretend' }, 'plain'], ['a memory readable', { ...locked, memory: { on: true, items: [{ text: 'Lives in Ghent' }] } }, 'plain']]) {
@@ -678,7 +834,7 @@ test('unlabelled settings: 401 when they would turn the lock on, off or to anoth
   assert.deepEqual((await old({ ...locked, theme: 'light' })).body, { rev });
   assert.equal(records(files), before);
   assert.deepEqual(proposals(files).map(p => [p.kind, p.id, p.k, p.data.theme]), [['settings', 'settings', '', 'dark'], ['settings', 'settings', 'F', 'light']]);
-  assert.deepEqual(told, [locked], 'only the labelled save was told');
+  assert.deepEqual(told, [], 'none of it was told');
 });
 
 test('unlabelled projects: without a lock any data becomes a proposal; under one only { enc } with k absent or the lock\'s, else 401; answered with the revision the server holds (3.3)', async () => {
@@ -687,7 +843,7 @@ test('unlabelled projects: without a lock any data becomes a proposal; under one
   assert.deepEqual((await old([])).body, { rev: 0 });
   const rev = (await send(storage, 'PUT', '/projects', { account: account(), body: { data: [{ id: 'proj-1' }] } })).body.rev;
   assert.deepEqual((await old([{ id: 'proj-2' }])).body, { rev });
-  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { lock: LOCK, vault: 'v1:keys' } } });
+  files.disk.set(ANN + '/settings.json', { rev: 900, data: { lock: LOCK, vault: 'v1:keys' } });      // locked before Release 1: its old pages are open
   for (const data of [[{ id: 'proj-3' }], { enc: 'v1:p', k: 'G' }, { enc: 'v1:p', extra: 1 }, { enc: '' }, 'v1:p']) {
     const r = await old(data);
     assert.equal(r.status, 401, JSON.stringify(data)); assert.deepEqual(r.body, { error: 'plain' });
@@ -779,13 +935,13 @@ test('oldSeen: an unlabelled request is noted in memory, and the note reaches in
   clock.set(4000); await send(again, 'PUT', '/projects', { account: account(), body: { data: [] } });
   assert.equal(files.disk.get(INDEX).oldSeen, 2500);
   clock.set(4500); await call(again, 'POST', '/batch', { account: account(), body: { del: ['chat-1'] } });      // an upload is seen as well
-  clock.set(4600); await send(again, 'PUT', '/projects', { account: account(), body: { data: [0] } });
+  clock.set(4600); await send(again, 'PUT', '/projects', { account: account(), body: { base: 4000, data: [0] } });
   assert.equal(files.disk.get(INDEX).oldSeen, 4500);
   clock.set(4700); await call(again, 'PUT', '/settings', { account: account(), body: { data: { theme: 'light' } } });
-  clock.set(4800); await send(again, 'PUT', '/projects', { account: account(), body: { data: [2] } });
+  clock.set(4800); await send(again, 'PUT', '/projects', { account: account(), body: { base: 4600, data: [2] } });
   assert.equal(files.disk.get(INDEX).oldSeen, 4700);
   files.disk.set(INDEX, { ...files.disk.get(INDEX), oldSeen: 9000 });
-  clock.set(5000); await call(again, 'GET', '/sync', { account: account() }); await send(again, 'PUT', '/projects', { account: account(), body: { data: [1] } });
+  clock.set(5000); await call(again, 'GET', '/sync', { account: account() }); await send(again, 'PUT', '/projects', { account: account(), body: { base: 4800, data: [1] } });
   assert.equal(files.disk.get(INDEX).oldSeen, 9000, 'an older note does not replace a newer one');
 });
 

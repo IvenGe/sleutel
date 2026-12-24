@@ -1,6 +1,7 @@
 'use strict';
 // Keeping the devices of one user the same: every device sends what changed and asks for what changed elsewhere
-// since the revision number it saw last. Here: the routes for that (/sync, /settings, /projects, /batch).
+// since the revision number it saw last. Here: the routes for that (/sync, /settings, /projects, /batch), and /me, which
+// tells a page who signed in and what it needs to know of the account besides (the lock, the limits, the trash).
 // Chats are kept one record each; the settings and the list of projects are each kept whole. Every record is a head
 // (SYNC-DESIGN 3.1: who wrote it, when, the revisions before it, the shas of its versions, the data last), and every
 // change of an account is one step of the account's change (accounts.change), made after the whole body was read: it reads
@@ -27,13 +28,18 @@
 //   oldSeen, the lock and maxChat. It comes in pages of PAGE_MB (pageOf: more says another follows, now is the
 //   cursor), built from the files' text: only the records of the page are read, and their data is copied into the
 //   answer as the text it is, never parsed (first-sync-oom).
-//   Its settings and projects are saved as today's routes save them for now (the base and the lock word of 3.3 come
-//   in the step after); a pull already sends them with their heads.
+//   Its settings and projects are saved on their base too (applyDoc: another base is 409 conflict), sealed under the
+//   lock when there is one (409 lock). The settings carry the account's lock, which changes only with the word that
+//   names the change (lockGuardP1: on, off or change), not while an old page was about in the last 10 minutes (unless
+//   the person said to go on: force) nor while proposals with content wait; an accepted change closes the account's old
+//   pages for good (idx.p0), and turning the lock on removes the trash entries that are not sealed (6.4).
 // Not here: where a user's records are and how a change is written (accounts.js), the rules of a record and of a
 // proposal (sync-rules.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { nextRev, labelOf, writerTag, headOf, lockOf, envelopeOk, secretsPlain, lockGuardP0, oldRoute, proposal, addProposal, applyPut, applyDelete, pageOf } = require('./sync-rules');
+const { labelOf, writerTag, lockOf, envelopeOk, secretsPlain, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, applyPut, applyDelete, applyDoc, pageOf } = require('./sync-rules');
+// The head of a record, read from its text without parsing its data (files.js): here for the record a trash entry holds.
+const { headOfText } = require('./files');
 
 const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
 const TAB = /^[A-Za-z0-9_-]{1,64}$/;      // the id of a tab of the page of Release 1 (the design names no rule: decision c)
@@ -49,6 +55,16 @@ const mb = bytes => (bytes / 1048576).toFixed(1) + ' MB';
 // Sealed projects as today's page sends them under a lock: {enc}, with no other key but k, and k absent or the lock's
 // (3.3 PUT /api/projects; applyDoc holds the labelled half of the same rule).
 const sealedProjects = (data, fp) => isObject(data) && !!data.enc && Object.keys(data).every(key => key === 'enc' || key === 'k') && (data.k === undefined || data.k === fp);
+// The trash (3.1): trash/<id>@<rev>.json, {at, by, rec}, rec the record file as it was when it was deleted. An entry is
+// plain when that record is not sealed: its k is '' (3.1: the k of its head, or kOf(data, '') for a record of the
+// version before). The k is read from the entry's text without parsing the record's data: the text of rec (its last
+// key, as accounts.js writes it) is cut out and read as a record's head. Null for a file that is no trash entry.
+const TRASH = /^(.+)@(\d+)\.json$/;
+function trashK(text) {
+  const at = typeof text === 'string' ? text.indexOf('"rec":') : -1, end = at < 0 ? -1 : text.lastIndexOf('}');
+  const head = end > at ? headOfText(text.slice(at + 6, end)) : null;
+  return head && typeof head.k === 'string' ? head.k : null;
+}
 // A labelled pull is answered with the text it is built as (3.3: the data of each record copied out of its file, never
 // parsed and stringified again), with the headers of every JSON answer of the API (http.js send). Its text is kept as
 // pieces, in order: short texts, and the data of each record as the text its file holds. They are written one after
@@ -77,15 +93,18 @@ function bufferOf(pieces) {
 }
 
 // now(): the clock. boot: when this API process started (a pull tells it: a page that sees it change runs its start
-// check, as after a restore from a backup). log(...): where a skipped upload is written down. sync: the limits and the
+// check, as after a restore from a backup). maxBody: the most a request's body may hold, in bytes (MAX_BODY_MB, as
+// app.js reads bodies; /me tells it). log(...): where a skipped upload is written down. sync: the limits and the
 // state of old pages, as config.js reads them: {old: 'auto' | 'closed' (SYNC_OLD), maxChat: the largest chat in bytes
 // (MAX_CHAT_MB), maxProposals: what an account's proposals may hold in bytes (PROPOSALS_MAX_MB), page: what one answer
 // of a pull holds in bytes (PAGE_MB)}; a limit not given is none.
 // chatDeleted(account, id): told of every chat a user deleted, once its delete is written, for what else has to go with
 // it (its public links, its files on the server). settingsSaved(account, data): told of every save of the settings, once
 // it is written, for what follows from them elsewhere (with encryption switched on, the sandbox log keeps no commands).
-// Neither is told of an old page's upload: a proposal changes no record.
-module.exports = function createStorage({ files, now, boot = 0, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {} }) {
+// Neither is told of an old page's upload: a proposal changes no record. trashGone(account, id): told of every trash
+// entry of a chat that was removed for good (a plain one, when the lock was turned on), once that is written, for the
+// files on the server that its trash kept.
+module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {} }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
@@ -97,6 +116,8 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
   const waiting = new Map(), pending = new Map();      // pending: what waits after a change, until it is written
 
   const markSeen = a => { const t = now(); if (!(seen.get(a.dir) >= t)) seen.set(a.dir, t); };
+  // When an unlabelled request last came: the later of the note in memory and the index's.
+  const oldSeenOf = (a, idx) => Math.max(seen.get(a.dir) || 0, isObject(idx) && Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
   // The request's label and who it is (3.2 writerTag): 'p1:' + its tab for a labelled request, else the old page of
   // this browser and address. tab: null for a labelled request without a usable tab id, which is refused.
   function whoSent(route, query, b, { ua, addr }) {
@@ -258,6 +279,54 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
     }
     return { status: 200, body: { revs, conflicts, refused, now: Number.isFinite(idx.rev) ? idx.rev : 0 }, gone };
   }
+  // The trash entries of the account that are plain (trashK), by their names without .json, in the order of the names.
+  const plainIn = io => io.names('trash').filter(n => TRASH.test(n)).sort().filter(n => trashK(io.readText(path.join(io.dir, 'trash', n))) === '').map(n => n.slice(0, -5));
+  // A labelled save of the settings or the projects (3.3), in the change of the account: {base, data} and, for the
+  // settings, the lock word (lock: 'on' | 'off' | 'change') and force. In this order:
+  //   the settings: their lock, against the account's (lockGuardP1): a change needs the word that names it, and waits
+  //     while an old page was about in the last 10 minutes (unless force is true) or proposals with content wait
+  //     → 409 {error: 'lock', lock: fp} | {error: 'old-pages', oldSeen} | {error: 'proposals', n}
+  //   base (none counts as 0, the first save) is not the revision stored → 409 {error: 'conflict', rev}
+  //   with a lock after the write, settings with a secret readable, or projects that are not sealed under the account's
+  //     lock → 409 {error: 'lock', lock: fp}
+  //   data equal to what is stored → {rev}: nothing is written
+  //   else the head is written under the next revision → {rev}
+  // An accepted lock change closes the account's old pages for good (idx.p0), and turning the lock on removes the plain
+  // trash entries in the same change (the page warned about them first: /me trash.plain, 6.4). Gives the answer and
+  // the names of the trash entries it removed.
+  function p1Doc(a, idx, io, name, b, by) {
+    const t = now(), fp = lockIn(io), file = io.blob(name);
+    let change = false;
+    if (name === 'settings') {
+      const g = lockGuardP1(fp, lockOf(b.data).fp, { word: b.lock, force: b.force, oldSeen: oldSeenOf(a, idx), now: t, proposals: contentProposals(waitingIn(a, io).list) });
+      if (g.status) return g;
+      change = g.change;
+    }
+    const r = applyDoc(io.readHead(file), b.base ?? 0, b.data, { kind: name, idx, now: t, by, wid: '', fp });
+    if (r.conflict) return { status: 409, body: { error: 'conflict', rev: r.conflict.rev } };
+    if (r.refused) return { status: 409, body: { error: 'lock', lock: fp } };
+    if (r.head) io.write(file, r.head);
+    const dropped = change && b.lock === 'on' ? plainIn(io) : [];
+    if (change) idx.p0 = 'closed';
+    for (const n of dropped) io.dropTrash(n);
+    return { status: 200, body: { rev: r.rev }, dropped };
+  }
+  // The trash entries of each account that are known here, with their sizes and lock (folder → name → {size, k}): an
+  // entry never changes once it is written, so /me reads only the ones that came since it last counted.
+  const trashKs = new Map();
+  // How many trash entries of the account are plain (/me trash.plain), read from the folder as it is now.
+  function plainCount(a) {
+    const dir = path.join(a.dir, 'trash'), known = trashKs.get(a.dir) || new Map(), there = new Map();
+    for (const name of files.names(dir)) {
+      if (!TRASH.test(name)) continue;
+      const f = path.join(dir, name), size = files.size(f), was = known.get(name);
+      there.set(name, was && was.size === size ? was : { size, k: trashK(files.readText(f)) });
+    }
+    trashKs.set(a.dir, there);
+    let n = 0;
+    for (const e of there.values()) if (e.k === '') n++;
+    return n;
+  }
   // One proposal that waits, as a labelled pull with legacy=1 sends it, in pieces: {pid, kind, id, by, at, k, data}, its
   // data the text of its file (a del has none). Null for a file that cannot be read: it is passed over.
   function legacyItem(a, pid) {
@@ -338,7 +407,7 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
     const list = query.get('list') === '1' ? [JSON.stringify({ chats: live, deleted: tombs, settings: docs.settings ? docs.settings.rev : 0, projects: docs.projects ? docs.projects.rev : 0 })] : undefined;
     // the cursor: an answer to ids= or to list=1 is no page of what changed, so its now stays at since
     const now = named || listOnly ? since : page.more ? page.cursor : top;
-    const oldSeen = Math.max(seen.get(a.dir) || 0, Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
+    const oldSeen = oldSeenOf(a, idx);
     const json = v => [JSON.stringify(v)];
     return objectOf([['now', json(now)], ['more', json(page.more)], ['left', named ? json(entries.slice(page.take.length).map(e => e.id)) : undefined],
       ['boot', json(boot)], ['legacy', legacy], ['oldSeen', json(oldSeen)], ['chats', listOf(chatItems)], ['deleted', listOf(tombItems)],
@@ -354,6 +423,15 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
   const p0Refused = idx => { const how = oldRoute(idx, 'p0', syncOld); return how.status ? how : null; };
 
   const routes = [
+    // Who signed in, which sync this server speaks (1: Release 1; 2 comes with version 2, 3.7), the largest chat and the
+    // largest body in bytes (null: none), the account's lock (its fingerprint, '' without one) and how many of its trash
+    // entries are plain, which turning the lock on removes (6.4). Any page asks it, today's too: it is no request of an
+    // old page (oldSeen), and changes nothing.
+    ['GET', '/me', ({ email, account: a, reply }) => {
+      const s = files.readJson(a.blob('settings'), null);
+      return reply(200, { email, sync: 1, maxChat: Number.isFinite(maxChat) ? maxChat : null, maxBody: Number.isFinite(maxBody) && maxBody > 0 ? maxBody : null,
+        lock: lockOf(isObject(s) ? s.data : null).fp, trash: { plain: plainCount(a) } });
+    }],
     ['GET', '/sync', ({ account: a, query, reply, res }) => {
       const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label, by } = whoSent('/sync', query, null, {});
       if (label === 'p0') {
@@ -377,13 +455,13 @@ module.exports = function createStorage({ files, now, boot = 0, log = () => {}, 
       if (label === 'p0') markSeen(a);
       const out = settle(a, () => step(a, (idx, io) => {
         if (label === 'p0') return p0Refused(idx) || oldDoc(a, idx, io, name, b.data, by);
-        const no = p1Refused(idx);
-        if (no) return no;
-        const t = now(), file = io.blob(name), rev = nextRev(idx, t);
-        io.write(file, headOf(io.readHead(file), b.data, { rev, by, wid: '', now: t, fp: name === 'settings' ? lockOf(b.data).fp : lockIn(io) }));
-        return { status: 200, body: { rev } };
+        return p1Refused(idx) || p1Doc(a, idx, io, name, b, by);
       }));
-      if (label === 'p1' && out.status === 200 && name === 'settings') settingsSaved(a, b.data);
+      // told once the change is written: an accepted save of the settings, and the trash entries it removed
+      if (label === 'p1' && out.status === 200) {
+        if (name === 'settings') settingsSaved(a, b.data);
+        for (const n of out.dropped) trashGone(a, TRASH.exec(n + '.json')[1]);
+      }
       return reply(out.status, out.body);
     }],
     // Chats that changed (put) and chats that were thrown away (del), in one request, puts first, each on its base, and

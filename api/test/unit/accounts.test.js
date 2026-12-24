@@ -318,6 +318,26 @@ test('a move to the trash keeps the record as it was with when and who; with dro
   assert.equal(files.disk.has(ANN + '/trash/chat-3@7.json'), false);
 });
 
+test('io.dropTrash takes a trash entry away for good, before anything else the change writes (turning the lock on removes the plain ones: a crash after them leaves none beside a lock already written); io.readText reads a file as it is', () => {
+  const { accounts, files } = setup(), entry = { at: 2, by: 'p1:tab-a', rec: headAt(5, chatData('chat-1')) };
+  files.disk.set(ANN + '/index.json', { chats: { 'chat-2': 6 }, deleted: { 'chat-1': 7 } });
+  files.disk.set(ANN + '/chats/chat-2.json', headAt(6, chatData('chat-2')));
+  files.disk.set(ANN + '/trash/chat-1@5.json', entry);
+  accounts.open('ann@example.com'); files.log.length = 0;
+  accounts.change(ANN, (idx, io) => {
+    assert.equal(io.readText(ANN + '/trash/chat-1@5.json'), JSON.stringify(entry)); assert.equal(io.readText(ANN + '/trash/none.json'), null);
+    io.write(io.blob('settings'), headAt(T0 + 1, { lock: { salt: 'F' } }));
+    io.moveToTrash({ name: 'chat-2@6', id: 'chat-2', at: T0, by: 'p1:tab-b' });
+    io.dropTrash('chat-1@5'); io.dropTrash('chat-9@9');      // one that is not there: nothing to take away
+    for (const name of ['../x@1', 'a/b@1', '', '.hidden@1', 7, undefined]) assert.throws(() => io.dropTrash(name), TypeError, String(name));
+    idx.p0 = 'closed';
+  });
+  assert.deepEqual(files.log, [['remove', ANN + '/trash/chat-1@5.json'], ['write', ANN + '/settings.json'], ['write', ANN + '/trash/chat-2@6.json'], ['remove', ANN + '/chats/chat-2.json'], ['write', ANN + '/index.json']]);
+  assert.deepEqual([...files.disk.keys()].filter(f => f.includes('/trash/')), [ANN + '/trash/chat-2@6.json']);
+  assert.throws(() => accounts.change(ANN, (idx, io) => { io.dropTrash('chat-2@6'); throw new Error('no'); }), /no/);
+  assert.ok(files.disk.has(ANN + '/trash/chat-2@6.json'), 'a change that throws drops nothing');
+});
+
 test('change on a real disk: the trash entry holds the record file text for text, and what change wrote is read back', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-change-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const clock = fakeClock(T0), files = createFiles({ now: clock.now, pid: 4242 }), accounts = createAccounts({ dir: root, files, now: clock.now });

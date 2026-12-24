@@ -56,6 +56,12 @@
 // Step 1, the part for the pull in pages (PAGE_MB, built from the files' text), 24 December 2026: the pages of 16 MB
 // and the memory of a first sync switch on, and ids= and legacy=1 in pages under PAGE_MB=1 are a new test. 67 tests,
 // 60 pass, 7 todo, 0 fail, and node exits 0; on the code before this part, the 3 fail.
+// Step 1, the last part (the settings and projects of the page of Release 1 on their base, the lock word, GET /api/me,
+// MAX_BODY_MB 40), 24 December 2026: /api/me, the base of settings and projects, the lock word with old pages and
+// force, the lock waiting for proposals and the 413 at 40 MB switch on, 'today: GET /api/me names the address' is
+// removed, and three tests are new (turning the lock on removes the plain trash entries, a lock set with a secret
+// readable gets 409 lock, projects under a lock come sealed under it). 69 tests, 67 pass, 2 todo (the rollback of a
+// Release 1 folder, the next part's), 0 fail, and node exits 0; on the code before this part, the 8 fail.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -300,12 +306,7 @@ test('Release 1: an unlabelled upload that brings nothing new is dropped: a vers
   assert.deepEqual(disk(api).legacy[0].data, v4);
 });
 
-test('today: GET /api/me names the address', async t => {
-  const api = await apiFor(t);
-  assert.deepEqual(await ok(call(api, 'GET', '/api/me')), { email: EMAIL });
-});
-
-test('Release 1: GET /api/me also says which sync, the limits, the lock and the plain trash (3.3)', { todo: STEP1 + ': today it names the address only' }, async t => {
+test('Release 1: GET /api/me also says which sync, the limits, the lock and the plain trash (3.3)', async t => {
   const api = await apiFor(t);
   assert.deepEqual(await ok(call(api, 'GET', '/api/me')), { email: EMAIL, sync: 1, maxChat: 32 * MB, maxBody: 40 * MB, lock: '', trash: { plain: 0 } });
   const tab = p1(api), r = await p1put(tab, chat('chat-1'));
@@ -476,7 +477,7 @@ test('Release 1: data equal to the stored data writes nothing and keeps its revi
   assert.equal(fs.statSync(file).mtimeMs, mtime);
 });
 
-test('Release 1: settings and projects take a base too; an old one gets 409 conflict with the revision (3.3)', { todo: STEP1 }, async t => {
+test('Release 1: settings and projects take a base too; an old one gets 409 conflict with the revision (3.3)', async t => {
   const api = await apiFor(t), laptop = p1(api, 'tab-laptop'), phone = p1(api, 'tab-phone');
   const a = await ok(laptop.settings({ base: 0, data: { theme: 'light' } }));
   const b = await ok(phone.settings({ base: a.rev, data: { theme: 'dark' } }));
@@ -553,7 +554,7 @@ test('Release 1: boot is the start of the API process; it changes with a restart
 });
 
 /* ---- the lock, with the page of Release 1 ---- */
-test('Release 1: a labelled lock change needs its word; with an old page about it needs force; then old pages get 401 everywhere (3.3 lockGuardP1)', { todo: STEP1 + ': today any settings upload changes the lock' }, async t => {
+test('Release 1: a labelled lock change needs its word; with an old page about it needs force; then old pages get 401 everywhere (3.3 lockGuardP1)', async t => {
   const api = await apiFor(t), tab = p1(api), { lock, key, fp } = await lockFor('correct horse battery');
   const s0 = (await ok(tab.settings({ base: 0, data: { theme: 'dark' } }))).rev;
   const vault = await P0.seal({ keys: {} }, key), locked = { theme: 'dark', lock, vault, keys: {} };
@@ -579,11 +580,57 @@ test('Release 1: a labelled lock change needs its word; with an old page about i
   assert.equal(disk(api).chats['chat-sealed'].k, fp);
 });
 
-test('Release 1: a lock change waits while proposals with content wait; the page merges them first (3.3)', { todo: STEP1 }, async t => {
+test('Release 1: a lock change waits while proposals with content wait; the page merges them first (3.3)', async t => {
   const api = await apiFor(t, { env: {} }), tab = p1(api), { lock, key } = await lockFor('correct horse battery');
   await ok(p0(api).batch({ put: [chat('chat-old-page')] }));
   const r = await tab.settings({ base: 0, data: { theme: 'dark', lock, vault: await P0.seal({ keys: {} }, key), keys: {} }, lock: 'on', force: true });
   assert.equal(r.status, 409); assert.deepEqual(r.json, { error: 'proposals', n: 1 });
+});
+
+test('Release 1: turning the lock on removes the plain trash entries, which GET /api/me counts first; an entry sealed under a lock stays, and so do the tombstones (3.3, 6.4, S-B7)', async t => {
+  const before = await lockFor('a passphrase from before'), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  folder.release1(dir, { deleted: { 'chat-plain': 1764000000200, 'chat-sealed': 1764000000210 }, trash: [
+    { id: 'chat-plain', rev: 1764000000100, data: chat('chat-plain') },
+    { id: 'chat-sealed', rev: 1764000000110, rec: { rev: 1764000000110, k: before.fp, data: { id: 'chat-sealed', updatedAt: 1, enc: await P0.seal(chat('chat-sealed'), before.key) } } }] });
+  const api = await apiFor(t, { dir }), tab = p1(api), { lock, key, fp } = await lockFor(PASS);
+  const r = await p1put(tab, chat('chat-1'));
+  await ok(tab.batch({ del: ['chat-1'], base: { 'chat-1': r } }));      // one more, deleted readable on this server
+  assert.deepEqual((await ok(call(api, 'GET', '/api/me'))).trash, { plain: 2 }, 'what the page warns about before it turns the lock on');
+  const on = await ok(tab.settings({ base: 0, data: { theme: 'dark', lock, vault: await P0.seal({ keys: {} }, key), keys: {} }, lock: 'on' }));
+  assert.ok(on.rev > r);
+  assert.deepEqual(disk(api).trash, ['chat-sealed@1764000000110.json'], 'the readable ones are gone, the sealed one stays');
+  assert.deepEqual(await ok(call(api, 'GET', '/api/me')), { email: EMAIL, sync: 1, maxChat: 32 * MB, maxBody: 40 * MB, lock: fp, trash: { plain: 0 } });
+  assert.deepEqual(Object.keys(disk(api).index.deleted).sort(), ['chat-1', 'chat-plain', 'chat-sealed'], 'a deleted chat stays deleted');
+  assert.equal(disk(api).index.p0, 'closed');
+});
+
+test('Release 1: a lock set with a secret readable in the settings gets 409 lock and changes nothing: no lock, the plain trash stays, old pages are still served (3.3)', async t => {
+  const api = await apiFor(t), tab = p1(api), { lock, key } = await lockFor(PASS);
+  const r = await p1put(tab, chat('chat-1'));
+  await ok(tab.batch({ del: ['chat-1'], base: { 'chat-1': r } }));
+  const s0 = (await ok(tab.settings({ base: 0, data: { theme: 'dark', keys: { openai: 'sk-pretend' } } }))).rev, before = records(api);
+  const vault = await P0.seal({ keys: {} }, key);
+  for (const secret of [{ keys: { openai: 'sk-pretend' } }, { localKey: 'sk-local' }, { connectors: [{ url: 'https://mcp.example' }] }, { memory: { on: true, items: [{ text: 'Lives in Ghent' }] } }]) {
+    const x = await tab.settings({ base: s0, data: { theme: 'dark', lock, vault, ...secret }, lock: 'on' });
+    assert.equal(x.status, 409, JSON.stringify(secret)); assert.deepEqual(x.json, { error: 'lock', lock: '' });
+  }
+  assert.deepEqual(records(api), before); assert.equal(disk(api).trash.length, 1); assert.notEqual(disk(api).index.p0, 'closed');
+  assert.equal((await ok(call(api, 'GET', '/api/me'))).lock, '');
+  assert.equal((await p0(api).pull(0)).status, 200, 'an old page is still served');
+});
+
+test('Release 1: under a lock the projects of the page of Release 1 come sealed under it: plain, sealed under another lock or showing more get 409 lock; sealed under it they are kept with its k (3.2 applyDoc)', async t => {
+  const locked = await lockFor(PASS), { dir } = await lockedFolder(locked, []), api = await apiFor(t, { dir }), tab = p1(api), other = await lockFor('another passphrase');
+  const enc = await P0.seal([{ id: 'proj-1', name: 'Garden' }], locked.key);
+  for (const [what, data] of [['plain', [{ id: 'proj-1', name: 'Garden' }]], ['another lock', { enc: await P0.seal([], other.key), k: other.fp }], ['more than enc and k', { enc, k: locked.fp, name: 'Garden' }]]) {
+    const r = await tab.projects({ base: 0, data });
+    assert.equal(r.status, 409, what); assert.deepEqual(r.json, { error: 'lock', lock: locked.fp }, what);
+  }
+  assert.equal(disk(api).projects, null);
+  const p = await ok(tab.projects({ base: 0, data: { enc, k: locked.fp } }));
+  assert.equal(disk(api).projects.k, locked.fp);
+  await ok(tab.projects({ base: p.rev, data: { enc: await P0.seal([], locked.key) } }));      // sealed by a page that names no k: under the account's lock
+  assert.equal(disk(api).projects.k, locked.fp);
 });
 
 test('Release 1: proposals are merged by the page and removed only when a later batch names them done (3.5, 5.12)', async t => {
@@ -764,11 +811,14 @@ test('Release 1: an old page\'s upload after a task\'s run is a proposal; the re
 // step 1 (Linux, Node 22): a 60 MB upload grew the API by 361 MB and was taken in; a first sync of 60 MB grew it by
 // 240 MB and came as one answer. With the pull in pages (24 December 2026, Node 22.23): the first sync of the 80 MB
 // account below grows the API by 49 MB in 10 pages (one chat of 8 MB a page), 80 MB in 400 chats of 200 KB by 72 MB
-// in 5 pages of 16 MB; the code before grew by 346 MB for the 80 MB below.
+// in 5 pages of 16 MB; the code before grew by 346 MB for the 80 MB below. With MAX_BODY_MB 40 (24 December 2026): a
+// body of 41 MB is refused with 413 and grows the API by 43 MB, one of 60 MB by 62 MB, of 100 or 200 MB by 67 MB (the
+// body is read to its end and not kept); under the limit of before (100 MB) the 41 MB one was taken in and grew it by
+// 248 MB.
 const BOUND_REFUSED = 96 * MB, BOUND_FIRST_SYNC = 128 * MB;
 const MEASURE = process.platform === 'linux' ? false : 'the memory of a process is read from /proc';
 
-test('Release 1: a body over 40 MB gets 413, and the API holds no more of it than the limit while it comes in (big-chat-upload-oom)', { skip: MEASURE, todo: STEP1 + ': today the limit is 100 MB and the whole body is parsed' }, async t => {
+test('Release 1: a body over 40 MB gets 413, and the API holds no more of it than the limit while it comes in (big-chat-upload-oom)', { skip: MEASURE }, async t => {
   const api = await apiFor(t);
   assert.ok(canMeasure(api.pid));
   const body = JSON.stringify({ pv: 1, tab: 'tab-1', put: [chat('chat-big', ['x'.repeat(41 * MB)])], base: {} });
