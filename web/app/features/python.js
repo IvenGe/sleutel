@@ -106,6 +106,11 @@ const doneOf = x => { const o = x && typeof x === 'object' ? x : {};
   return { shown: isText(o.shown) ? o.shown : '', imgs: Array.isArray(o.imgs) ? o.imgs.filter(b => isText(b) && BASE64.test(b)) : [],
     files: Array.isArray(o.files) ? o.files.filter(f => f && isText(f.name) && f.name && f.bytes instanceof Uint8Array).map(f => ({ name: f.name, bytes: f.bytes })) : [] }; };
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
+// What a box shows of a run's output, the last 20,000 characters, is all that is held of it, while it runs and in the
+// message, and the charts of a run are kept up to 2 MB of base64 in all: a block that prints 50 MB or makes a chart
+// of 30 MB would be saved with the chat, and a chat that large can no longer be written to this browser's storage,
+// nor can any chat after it.
+const RUN_KEEP = 20000, IMG_KEEP = 2e6, tail = s => s.length > RUN_KEEP ? s.slice(-RUN_KEEP) : s;
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
 // The blocks of Python of a reply, read as ui/markdown.js reads them, with its parser and as its fallback splits the
 // text at the fences (whichever drew the reply); pythonBlock below takes the same languages.
@@ -234,10 +239,10 @@ function paintRun(chat, m, key, code) {
   box.textContent = ''; box.hidden = !live && !r; if (box.hidden) return;
   if (live) {
     const st = el('div', 'run-status'); st.innerHTML = '<span class="live-dot"></span>'; const t = el('span'); t.textContent = live.status; st.append(t, pbtn('Stop', () => live.stop && live.stop(), 'btn')); box.appendChild(st);
-    if (live.out || live.err) { const p = el('pre'); p.textContent = (live.out + live.err).slice(-20000); box.appendChild(p); }
+    if (live.out || live.err) { const p = el('pre'); p.textContent = (live.out + live.err).slice(-RUN_KEEP); box.appendChild(p); }
     return;
   }
-  if (r.out && r.out.trim()) { const p = el('pre', 'run-text'); p.textContent = r.out.slice(-20000); box.appendChild(p); }
+  if (r.out && r.out.trim()) { const p = el('pre', 'run-text'); p.textContent = r.out.slice(-RUN_KEEP); box.appendChild(p); }
   if (r.err) { const p = el('pre', 'run-err'); p.textContent = r.err.slice(-6000); box.appendChild(p); }
   (r.imgs || []).forEach(src => { const img = el('img'); img.src = src; img.alt = 'Chart made by the code'; box.appendChild(img); });
   const row = el('div', 'run-row'), meta = el('span', 'run-meta');
@@ -299,7 +304,7 @@ async function runPython(chat, m, key, code) {
         if (t === 'done') { end(doneOf(x)); pyNext(); }
         else if (t === 'error') { end({ error: isText(x) ? x : 'Python stopped working.' }); pyNext(); }
         else if (!isText(x)) return;
-        else if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else return;
+        else if (t === 'status') live.status = x; else if (t === 'out') live.out = tail(live.out + x); else if (t === 'err') live.err = tail(live.err + x); else return;
         repaint();
       } });
       // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.
@@ -314,8 +319,13 @@ async function runPython(chat, m, key, code) {
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
   const errText = [live.err.trim(), res.error ? String(res.error).replace(/^PythonError:\s*/, '').trim() : ''].filter(Boolean).join('\n');
-  const r = { out: live.out + (res.shown ? res.shown + '\n' : ''), err: res.error ? errText.slice(-6000) : '', imgs: (res.imgs || []).slice(0, 6).map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now() };
-  if (!res.error && live.err.trim()) r.out += live.err;   // warnings
+  // The first 6 charts, as far as they fit in IMG_KEEP; the output says how many of them did not.
+  const charts = (res.imgs || []).slice(0, 6), imgs = []; let room = IMG_KEEP;
+  for (const b of charts) if (b.length <= room) { imgs.push(b); room -= b.length; }
+  const left = charts.length - imgs.length;
+  const out = live.out + (res.shown ? res.shown + '\n' : '') + (!res.error && live.err.trim() ? live.err : '')   // warnings
+    + (left ? `${left === 1 ? '1 chart is' : left + ' charts are'} not shown, as the charts of a run are kept up to ${IMG_KEEP / 1e6} MB in all.\n` : '');
+  const r = { out: tail(out), err: res.error ? errText.slice(-6000) : '', imgs: imgs.map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now() };
   RUNS.delete(id); PAINTS.delete(id);
   // Into the chat and the message as they are kept now: a result written into a copy that a pull replaced would be
   // lost. Of a chat that is gone the result is only shown.

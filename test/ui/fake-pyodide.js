@@ -11,6 +11,8 @@
 //   #probe fetch <url>   prints 'fetched <url>' or 'failed <url>'
 //   #probe file <name>   prints the size of /data/<name>, or 'missing'
 //   #png                 makes one small chart picture, as a matplotlib figure is
+//   #bigpng <n>          makes one chart picture of n characters of base64 (not a picture a browser can show)
+//   #big <n>             prints n times the letter x, in one print
 //   #file <name> <text>  writes <text> to /out/<name>, a file the run gives back
 //   #sleep <ms>          waits that long
 //   #error <text>        stops with that error
@@ -27,7 +29,7 @@ function script(delay) {
 self.loadPyodide = async () => {
   await new Promise(r => setTimeout(r, ${Number(delay) || 0}));
   const files = new Map(), enc = new TextEncoder(), wait = ms => new Promise(r => setTimeout(r, ms));
-  let out = () => {}, figures = 0;
+  let out = () => {}, figures = [];
   const FS = {
     mkdirTree() {},
     readdir(dir) { const at = dir.replace(/\\/$/, '') + '/'; return ['.', '..', ...[...files.keys()].filter(k => k.startsWith(at) && !k.slice(at.length).includes('/')).map(k => k.slice(at.length))]; },
@@ -49,7 +51,7 @@ self.loadPyodide = async () => {
     async loadPackagesFromImports() {},
     async runPythonAsync(code) {
       // The worker asks for the pictures of the figures as a list of base64 strings.
-      if (/_p\\.get_fignums\\(\\)/.test(code)) { const list = Array.from({ length: figures }, () => ${JSON.stringify(PNG)}); figures = 0; return { toJs: () => list, destroy() {} }; }
+      if (/_p\\.get_fignums\\(\\)/.test(code)) { const list = figures; figures = []; return { toJs: () => list, destroy() {} }; }
       for (const line of code.split('\\n')) {
         let m;
         if ((m = /^\\s*print\\((["'])(.*)\\1\\)\\s*$/.exec(line))) out(m[2]);
@@ -57,7 +59,9 @@ self.loadPyodide = async () => {
         else if (line === '#probe storage') out(await storage());
         else if ((m = /^#probe fetch (\\S+)$/.exec(line))) { try { await fetch(m[1], { mode: 'no-cors', credentials: 'include' }); out('fetched ' + m[1]); } catch { out('failed ' + m[1]); } }
         else if ((m = /^#probe file (.+)$/.exec(line))) { const f = files.get('/data/' + m[1]); out('file ' + m[1] + ' ' + (f ? f.length : 'missing')); }
-        else if (line === '#png') figures++;
+        else if (line === '#png') figures.push(${JSON.stringify(PNG)});
+        else if ((m = /^#bigpng (\\d+)$/.exec(line))) figures.push('A'.repeat(Number(m[1])));
+        else if ((m = /^#big (\\d+)$/.exec(line))) out('x'.repeat(Number(m[1])));
         else if ((m = /^#file (\\S+) (.*)$/.exec(line))) files.set('/out/' + m[1], enc.encode(m[2]));
         else if ((m = /^#sleep (\\d+)$/.exec(line))) await wait(Number(m[1]));
         else if ((m = /^#error (.*)$/.exec(line))) throw new Error(m[1]);

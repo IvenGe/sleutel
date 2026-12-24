@@ -144,6 +144,26 @@ test('what a run gives back is used only as text, pictures in base64 and files w
   assert.deepEqual([kept.out, kept.imgs.length, kept.files], ['', 1, [{ name: 'kept.txt', size: 4, b64: 'a2VwdA==' }]]);
 });
 
+test('a run keeps what its box shows: the last 20,000 characters of its output and charts up to 2 MB, so the chat is still saved', async () => {
+  // 6 million characters do not fit in this browser's storage, and a chart of 3 MB would take half of it.
+  const id = await put(ui, 'import matplotlib\nprint("start")\n#big 6000000\nprint("end")\n#png\n#bigpng 3000000\n#png');
+  await run(0);
+  const r = await result(0, ui, 60000), note = '1 chart is not shown, as the charts of a run are kept up to 2 MB in all.\n';
+  assert.equal(r.out.length, 20000, 'the box shows the last 20,000 characters');
+  assert.ok(r.out.endsWith('xxx\nend\n' + note), r.out.slice(-200));
+  assert.deepEqual(r.imgs.map(i => i.width), [8, 8], 'the two small charts');
+  const [kept] = Object.values(await inChat(id));
+  assert.deepEqual([kept.out, kept.imgs.length], [r.out, 2], 'the message keeps what the box shows');
+  // In this browser's storage, and so is a chat made after it.
+  const later = await put(ui, 'print("later")');
+  const stored = await page.evaluate(([id, later]) => {
+    const key = Object.keys(localStorage).find(k => k.endsWith('.chats.v1')), chats = JSON.parse(localStorage.getItem(key) || '[]');
+    const c = chats.find(c => c.id === id), [run] = Object.values((c && c.messages[1].runs) || {});
+    return { out: run ? run.out.length : 0, imgs: run ? run.imgs.length : 0, later: chats.some(c => c.id === later) };
+  }, [id, later]);
+  assert.deepEqual(stored, { out: 20000, imgs: 2, later: true });
+});
+
 test('Stop ends the run and the next Run starts a new frame, as the 3-minute limit does', async () => {
   await put(ui, '#sleep 60000\nprint("late")', 'print("again")', '#sleep 60000\nprint("later")');
   await run(0); await status(0, 'Running…');
