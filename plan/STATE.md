@@ -1131,3 +1131,10 @@ Thu Dec  3 16:34:14 UTC 2026
   $S/ux/build/security-render-2/part-a/. Earlier list has 8 entries (part 2a run shape for the import check).
   Script $S/wf-pkg-security-render-2-b.js, run wf_d10e7653-e7c (task wl07hmz16). MASK-AFTER part 1
   (wf_603043a1-ab6) is in its repair round.
+- 2026-12-24 ~05:00 UTC: MASK-AFTER PART 1 workflow done (wf_603043a1-ab6): pkg-mask-after-1 = 1fc8dfa giveup (guard
+  tests; already closed by 1788506), 7862442 answers, ffe2c0c own-texts, repairs 99a74c8 + 3855cf9 (12 confirmed by
+  leaks+state lenses). Recheck: 6 shoulds open (ENDS_QUOTE lists without commas, head form beats two-line address,
+  REFUSAL/MORE hold complete answers, ASKED echo too wide, WORD masks English/Monday, writtenAs per-name regex slow) with
+  trial cures in $S/ux/build/mask-after-1/recheck-1/try-fix.diff; plus leaks4-1 (sandbox) = part 2. Second repair round
+  launched: run wf_2dc27e87-5f9 (task wde8n4ngu), repair -> recheck -> (repair+recheck if needed); report
+  $S/ux/build/mask-after-1/fix-2/REPORT.md. Part 2b (wf_d10e7653-e7c) runs beside it.
