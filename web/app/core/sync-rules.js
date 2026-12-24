@@ -671,6 +671,281 @@ export function chooseModel({ stored, lists, locked, loaded, ready, picked } = {
   return p === undefined ? keep : { provider: p, model: listOf(p)[0] || '', auto: true, save: false };
 }
 
+/* ---- Release 1: the pull of the page on today's routes (P1, SYNC-DESIGN 4.1, 5.12) ---- */
+
+// The notes (meta, sync.v1) these read and give back: today's {since, sig, set, proj} and P1's {pv, rev, del, setRev,
+// projRev, boot, stale, legacyDone}. sig[id] is today's signature of the copy last synced, signature(lockTag, chat)
+// (legacyHash of the lock's salt and the chat's JSON); rev[id] the server's revision of the chat as last seen, the base
+// of its next upload; del[id] the revision a chat had when the person deleted it here, the only source of deletes (H1).
+// A chat id is data: the notes are read with own properties only and written as plain properties (put), so that an id
+// such as __proto__ is a chat like any other. The lock tag comes in ctx.lockTag ('' without one, as the probes call).
+const tagOf = ctx => (isObj(ctx) && typeof ctx.lockTag === 'string' ? ctx.lockTag : '');
+const mapOf = o => (isObj(o) ? { ...o } : {});
+const at = (o, k) => (isObj(o) && own(o, k) ? o[k] : undefined);
+const revAt = (o, k) => { const v = at(o, k); return Number.isFinite(v) ? v : undefined; };
+// [[id, rev]] as a Map; what is not such a pair is passed over.
+const pairsOf = list => new Map((Array.isArray(list) ? list : []).filter(p => Array.isArray(p) && typeof p[0] === 'string' && Number.isFinite(p[1])).map(p => [p[0], p[1]]));
+const idsOf = ids => (typeof ids === 'string' ? [ids] : ids == null ? [] : [...ids]).filter(id => typeof id === 'string');
+const chatsIn = local => (Array.isArray(local) ? local : isObj(local) && Array.isArray(local.chats) ? local.chats : []).filter(c => isObj(c) && typeof c.id === 'string' && c.id);
+
+// The start check (5.12), with the content-free list of GET /api/sync?pv=1&list=1 ({chats: [[id, rev]], deleted:
+// [[id, rev]], settings, projects}, that answer's boot added as list.boot). It runs before the first round when the notes
+// are today's (no pv), when they are marked stale (H2), and when an answer brings another boot (the API restarted, as
+// after a restore from a backup). For each chat here the first row that holds:
+//   the list's revision (live or deleted) is below rev[id], or the chat is on neither list while this device had synced
+//     it (rev[id] or sig[id] set: today's notes know no revisions): the server went back or lost it. It counts as
+//     changed here (sig[id] goes), on the list's revision, or 0, and goes up in this round.
+//   on neither list and never synced: new here, nothing to fetch; it goes up on 0.
+//   the copy is what was last synced (its signature is sig[id]): live on the list at most since, rev[id] is the list's
+//     revision; above since it has no base yet (rev[id] as it was) and the pull brings the newer copy. Deleted on the
+//     list at most since: fetched, so that the tombstone of the ids= answer goes through p1Tombstone (the pull would
+//     not bring it again).
+//   the signature differs or is missing (changed here, shortened, or an older copy that a store stopped saving):
+//     fetched (fetchIds), and the copy that comes is merged without a base (p1Incoming, forced).
+// A private chat never meets the server, and a chat deleted here (del[id]) keeps its delete: neither is looked at.
+// Then each live chat of the list that is not here, not deleted here, at most since (a store that lost it): fetched.
+// Absence never means deleted (H1). The settings and the projects below setRev or projRev: the server went back, they
+// count as changed here (set or proj ''), on the list's revision. Always: pv 1, the boot, stale removed; since stays (H7).
+// Gives {meta, fetchIds}: new notes (the sig, rev and del maps are new objects) and the ids to fetch by ids=.
+export function p1Start(meta, local, list, ctx) {
+  const m = isObj(meta) ? meta : {}, l = isObj(list) ? list : {}, tag = tagOf(ctx);
+  const out = { ...m, sig: mapOf(m.sig), rev: mapOf(m.rev), del: mapOf(m.del) };
+  const since = Number.isFinite(m.since) ? m.since : 0, live = pairsOf(l.chats), gone = pairsOf(l.deleted);
+  const wanted = new Set(), here = new Set();
+  for (const c of chatsIn(local)) {
+    const id = c.id;
+    here.add(id);
+    if (c.private || own(out.del, id)) continue;
+    const L = live.has(id) ? live.get(id) : gone.get(id), mine = revAt(out.rev, id), synced = at(out.sig, id);
+    if (L !== undefined ? mine !== undefined && L < mine : mine !== undefined || synced !== undefined) {
+      delete out.sig[id]; put(out.rev, id, L ?? 0); continue;
+    }
+    if (L === undefined) continue;
+    if (signature(tag, c) !== synced) { wanted.add(id); continue; }
+    if (L <= since) { if (live.has(id)) put(out.rev, id, L); else wanted.add(id); }
+  }
+  for (const [id, L] of live) if (!here.has(id) && !own(out.del, id) && L <= since) wanted.add(id);
+  for (const [name, set, rev] of [['settings', 'set', 'setRev'], ['projects', 'proj', 'projRev']]) {
+    const L = Number.isFinite(l[name]) ? l[name] : 0;
+    if (Number.isFinite(out[rev]) && L < out[rev]) { out[set] = ''; out[rev] = L; }
+  }
+  out.pv = 1;
+  if (l.boot !== undefined) out.boot = l.boot;
+  delete out.stale;
+  return { meta: out, fetchIds: [...wanted] };
+}
+
+// A record of a pull page or of an ids= answer ({id, rev, hist, data}, or {id, rev, same: 1}), and local the copy here
+// (undefined when there is none). ctx: {busy (true, or a function of the id), forced (p1Start asked for it), lockTag,
+// sig: meta.sig[id], rev: meta.rev[id], del: meta.del[id], now, dev}. The first row that holds (5.12):
+//   1 busy (a reply is being written in it, 5.7)     skip: the cursor must not pass it (p1Cursor)
+//   2 same (this tab's own write)                    own: rev[id] = rec.rev, nothing else (no echo). When the chat was
+//                                                    deleted here after that write, the delete is of it: del gives the
+//                                                    revision for del[id]
+//     deleted here (ctx.del), any other record       deleted: nothing taken; the push's delete decides (a delete in its
+//                                                    conflicts brings the chat back with changed-after-delete)
+//     no readable chat of this id in rec.data        unreadable: nothing taken (status row 14)
+//   3 no copy here                                   take
+//   4 the copy here and rec.data sign the same       same: sig[id] and rev[id] set; nothing replaced (sync-echo-redraw)
+//   5 not forced, not shortened, unchanged here       take
+//     (sig is the copy's), and the server's copy
+//     grew from rev[id] (descends, 0 when unknown)
+//   6 otherwise                                      merge: mergeChat without a base (a shortened copy given back its
+//                                                    attachments first, unslim); rev[id] = rec.rev. changed: the result
+//                                                    holds something the server's copy lacks, so it stays changed here
+//                                                    and goes up on rec.rev; otherwise it is the server's copy, and sig
+//                                                    is its signature. kept: versions or asides were made (the toast
+//                                                    "Two versions of ... were kept").
+// take and same give sig, the signature to note. A taken chat is as it travels (wire: no local marks, no pending).
+export function p1Incoming(local, rec, ctx) {
+  const c = isObj(ctx) ? ctx : {}, r = isObj(rec) ? rec : {}, id = r.id, tag = tagOf(c);
+  if (typeof c.busy === 'function' ? c.busy(id) : c.busy) return { action: 'skip' };
+  const del = Number.isFinite(c.del) ? c.del : undefined;
+  if (r.same) return del === undefined ? { action: 'own' } : { action: 'own', del: r.rev };
+  if (del !== undefined) return { action: 'deleted' };
+  if (!isChat(r.data) || r.data.id !== id) return { action: 'unreadable' };
+  if (!isObj(local)) { const chat = wire(r.data); return { action: 'take', chat, sig: signature(tag, chat) }; }
+  const here = signature(tag, local);
+  if (here === signature(tag, r.data)) return { action: 'same', sig: here };
+  if (!c.forced && !local._slim && c.sig === here && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {
+    const chat = wire(r.data);
+    return { action: 'take', chat, sig: signature(tag, chat) };
+  }
+  const out = mergeChat(UNKNOWN, local._slim ? unslim(local, r.data) : local, r.data, { now: c.now, dev: c.dev });
+  const changed = out.kind !== 'theirs' && out.kind !== 'same', kept = out.asides.length > 0 || out.notes.some(n => n.code === 'forked');
+  const res = { action: 'merge', chat: out.chat, kind: out.kind, changed, kept, asides: out.asides, notes: out.notes };
+  if (!changed) res.sig = signature(tag, out.chat);
+  return res;
+}
+
+// The cursor after a pull page (5.12): its now, or just below the lowest revision of a chat that was skipped (row 1), so
+// that the chat comes again with the next pull (task-result-lost-while-chat-answers, editor-edits-lost-after-sync).
+// skipped: revisions, [id, rev] pairs or records. The start rule "since = 0 when a chat is shortened" is gone
+// (full-download-every-start): a shortened chat gets its attachments by ids= when it is opened or changed.
+export function p1Cursor(page, skipped) {
+  const now = isObj(page) ? page.now : page;
+  let low = Infinity;
+  for (const s of Array.isArray(skipped) ? skipped : []) {
+    const rev = Number.isFinite(s) ? s : Array.isArray(s) ? s[1] : isObj(s) ? s.rev : undefined;
+    if (Number.isFinite(rev) && rev - 1 < low) low = rev - 1;
+  }
+  if (low === Infinity) return now;
+  return Number.isFinite(now) ? Math.min(now, low) : low;
+}
+
+// A tombstone [id, rev] of a pull page or of an ids= answer, and local the copy here (undefined when there is none)
+// (5.12). ctx.lockTag for the signature. The first row that holds:
+//   deleted here too (del[id])         both: the delete is done on both sides; del[id] goes, and the copy here if any
+//   no copy here                       none
+//   a copy unchanged here              remove: the copy goes (sig[id] is its signature)
+//   a copy changed here                keep: rev[id] = rev, so that the push brings it back on the tombstone's revision;
+//                                      the notice kept-deleted-elsewhere
+export function p1Tombstone(local, pair, meta, ctx) {
+  const [id, rev] = Array.isArray(pair) ? pair : isObj(pair) ? [pair.id, pair.rev] : [];
+  const m = isObj(meta) ? meta : {};
+  if (isObj(m.del) && own(m.del, id)) return { action: 'both' };
+  if (!isObj(local)) return { action: 'none' };
+  if (signature(tagOf(ctx), local) === at(m.sig, id)) return { action: 'remove' };
+  return { action: 'keep', rev, notice: { code: 'kept-deleted-elsewhere', id } };
+}
+
+// Delete chat and "Delete all chats" (5.12): for each id that has a revision on the server, del[id] = rev[id], written
+// in the same notes as the chat list without it; its sig and rev stay until the server answers the delete. A chat that
+// never reached the server (no revision, or 0: the server lost it) is only removed, and its notes go with it. ids: one
+// id, or a list or set of them. Gives new notes.
+export function p1Delete(meta, ids) {
+  const m = isObj(meta) ? meta : {}, out = { ...m, sig: mapOf(m.sig), rev: mapOf(m.rev), del: mapOf(m.del) };
+  for (const id of idsOf(ids)) {
+    const rev = revAt(out.rev, id);
+    if (rev !== undefined && rev > 0) put(out.del, id, rev);
+    else if (!own(out.del, id)) { delete out.sig[id]; delete out.rev[id]; }
+  }
+  return out;
+}
+
+// The settings with the device keys of here (SETTINGS_SCHEMA's device rows, all at the top): an old page's model
+// lists, sidebar or automatic model never come with its proposal. merge3 keeps mine's, and in a proposal mine is the
+// old page.
+function devicesOf(v, here) {
+  if (!isObj(v)) return v;
+  let out = null;
+  for (const k of new Set([...Object.keys(v), ...(isObj(here) ? Object.keys(here) : [])])) {
+    if (SETTINGS_SCHEMA(k) !== 'device') continue;
+    out = out || { ...v };
+    if (isObj(here) && own(here, k)) put(out, k, here[k]); else delete out[k];
+  }
+  return out || v;
+}
+// The proposals of old pages (5.4's planLegacy with P1's notes, 5.12), as a labelled pull with legacy=1 sends them:
+// items [{pid, kind: 'chat' | 'del' | 'settings' | 'projects', id, by, at, k, data}], each data opened by the caller
+// where it could be. local: {chats, settings, projects}, the settings as they sync (the notes' set is their
+// signature), the projects as the list (proj); an array is the chats alone. ctx: {lockTag, now, dev, busy, fetchIds:
+// the ids the round fetches already}. Taken per record, oldest first (by pid), each merged into the result of the one
+// before. For a chat, the first row that holds:
+//   sealed under another lock (k neither '' nor lockTag), or no readable chat of that id in data: waits, and so does
+//     what comes after it for that chat (waiting: status row 14)
+//   the copy here is shortened (_slim): fetched first (fetchIds), the items wait for the next run; so they do while
+//     its id is on the round's fetch list or the chat is busy
+//   a copy here: mergeChat(UNKNOWN, proposal, the chat here): the values here stand, the old page's become versions and
+//     asides
+//   deleted here (del[id]): the old page changed it after it was deleted, so the change wins: it comes back, del[id]
+//     goes (undelete), notice changed-after-delete
+//   nothing here: the old page's chat, new, on revision 0
+// The settings and the projects: merge3(UNKNOWN, proposal, the value here) (the lock and the vault are never taken
+// from it, nor are the device keys). A del is never applied: one notice per old page (by) lists the chats here it
+// deleted, and its pids go done only after the person answered (Delete them here too / Keep them); a del of a chat
+// that is not here asks nothing and is done.
+// Gives {changed, fetchIds, notices, done, carried, waiting}:
+//   changed   one entry per record whose result differs from what is here, to put in its place and count as changed
+//             here: {kind: 'chat', id, chat, base, kept, undelete?} (base: rev[id], else del[id], else 0) or
+//             {kind: 'settings' | 'projects', value, kept, asides}. asides: those the merge made. The settings hold
+//             them in value.asides as well; the projects, a plain list, hold none, so the caller keeps them (with their
+//             paths, projects#<id>.<field>).
+//   carried   [{pid, kind, id?}]: the proposals whose result goes up with this round's push. Once the server accepts
+//             that upload (a revision for the chat, or for the settings or the projects), their pids go into
+//             legacyDone. A proposal with nothing new for a copy changed here is carried too: the push of that copy
+//             holds it.
+//   done      the pids to send with the next batch: meta.legacyDone (results the server accepted) and the proposals whose
+//             content the server holds already (nothing new for a copy synced here). Never a pid whose result goes up
+//             in that same batch.
+//   notices   {code: 'changed-after-delete', id} and {code: 'old-page-deleted', by, ids, pids}
+export function p1Legacy(items, local, meta, ctx) {
+  const c = isObj(ctx) ? ctx : {}, tag = tagOf(c), m = isObj(meta) ? meta : {}, l = isObj(local) && !Array.isArray(local) ? local : {};
+  const chats = new Map();
+  for (const x of chatsIn(local)) if (!chats.has(x.id)) chats.set(x.id, x);
+  const accepted = [...new Set(Array.isArray(m.legacyDone) ? m.legacyDone.filter(p => typeof p === 'string') : [])];
+  const done = [...accepted], carried = [], changed = [], notices = [], fetchIds = [], waiting = [], dels = [];
+  const fetching = new Set(idsOf(c.fetchIds)), busy = id => (typeof c.busy === 'function' ? !!c.busy(id) : false);
+  const list = (Array.isArray(items) ? items : []).filter(x => isObj(x) && typeof x.pid === 'string' && x.pid && !accepted.includes(x.pid));
+  list.sort((x, y) => (x.pid < y.pid ? -1 : x.pid > y.pid ? 1 : 0));
+  const records = new Map();
+  for (const it of list) {
+    if (it.kind === 'del') { if (typeof it.id === 'string') dels.push(it); continue; }
+    const key = it.kind === 'chat' ? (typeof it.id === 'string' ? 'c:' + it.id : null) : it.kind === 'settings' || it.kind === 'projects' ? it.kind : null;
+    if (!key) continue;
+    if (!records.has(key)) records.set(key, []);
+    records.get(key).push(it);
+  }
+  const by = it => (typeof it.by === 'string' ? it.by : typeof c.dev === 'string' ? c.dev : '');
+  const settle = (took, kind, id, clean, entry) => {
+    const pids = took.map(pid => (id === undefined ? { pid, kind } : { pid, kind, id }));
+    if (entry) { changed.push(entry); carried.push(...pids); } else if (clean) done.push(...took); else carried.push(...pids);
+  };
+  for (const [key, group] of records) {
+    if (key.startsWith('c:')) {
+      const id = key.slice(2), here = chats.get(id), del = revAt(m.del, id);
+      if (here && here._slim) { fetchIds.push(id); continue; }
+      if (fetching.has(id) || busy(id)) continue;
+      let cur = here ? wire(here) : undefined, kept = false;
+      const took = [];
+      for (const it of group) {
+        const k = typeof it.k === 'string' ? it.k : '';
+        if ((k !== '' && k !== tag) || !isChat(it.data) || it.data.id !== id) { waiting.push(...group.slice(group.indexOf(it)).map(x => x.pid)); break; }
+        took.push(it.pid);
+        if (cur === undefined) { cur = wire(it.data); continue; }
+        const r = mergeChat(UNKNOWN, it.data, cur, { now: c.now, dev: by(it) });
+        cur = r.chat; kept = kept || r.asides.length > 0 || r.notes.some(n => n.code === 'forked');
+      }
+      if (!took.length) continue;
+      const same = here !== undefined && canon(cur) === canon(wire(here));
+      const base = revAt(m.rev, id) ?? del ?? 0;
+      settle(took, 'chat', id, here !== undefined && signature(tag, here) === at(m.sig, id),
+        same ? null : { kind: 'chat', id, chat: cur, base, kept, ...(del !== undefined ? { undelete: true } : {}) });
+      if (!same) chats.set(id, cur);
+      if (!same && del !== undefined) notices.push({ code: 'changed-after-delete', id });
+      continue;
+    }
+    const kind = key, here = l[kind];
+    if (here === undefined) continue;
+    let cur = here;
+    const took = [], made = [];
+    for (const it of group) {
+      const d = it.data;
+      if (!(kind === 'settings' ? isObj(d) && !own(d, 'enc') : Array.isArray(d))) { waiting.push(...group.slice(group.indexOf(it)).map(x => x.pid)); break; }
+      const r = merge3(UNKNOWN, d, cur, kind, '', { now: c.now, dev: by(it) });
+      cur = kind === 'settings' ? devicesOf(r.value, here) : r.value;
+      made.push(...r.asides);
+      took.push(it.pid);
+    }
+    if (!took.length) continue;
+    // The settings hold their asides (S.asides); the projects, as a plain list, cannot: theirs come in the entry, and
+    // count as something to keep.
+    const same = canon(cur) === canon(here) && (kind === 'settings' || !made.length);
+    settle(took, kind, undefined, signature(tag, here) === (kind === 'settings' ? m.set : m.proj), same ? null : { kind, value: cur, kept: made.length > 0, asides: made });
+  }
+  const ask = new Map();
+  for (const it of dels) {
+    if (!chats.has(it.id)) { done.push(it.pid); continue; }
+    const who = typeof it.by === 'string' ? it.by : '';
+    if (!ask.has(who)) ask.set(who, { ids: [], pids: [] });
+    const g = ask.get(who);
+    if (!g.ids.includes(it.id)) g.ids.push(it.id);
+    g.pids.push(it.pid);
+  }
+  for (const [who, g] of ask) notices.push({ code: 'old-page-deleted', by: who, ids: g.ids, pids: g.pids });
+  return { changed, fetchIds, notices, done, carried, waiting };
+}
+
 /* ---- The settings ---- */
 
 // What to do with the settings the server sent. dirty: the settings were changed here since the last sync.
