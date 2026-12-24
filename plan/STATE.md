@@ -1109,3 +1109,10 @@ Thu Dec  3 16:34:14 UTC 2026
   Full check: lint 0e/4w, arch 10, unit 353 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1121 pass /
   0 fail / 1 skip / 1 todo (first full run with no failure since the lock tests went flaky). Scan clean.
   Part 2a (wf_5f921ac9-54e) building python-frame.
+- 2026-12-24 ~02:00 UTC: solid 33b4fde = 7bd8755 + contrast fix (look.test.js todo 'labels of the selected chat reach
+  4.5:1' now a test: --muted-sel #5a564f on light --sel, #4b4740 with more contrast; failed before 4.34; look 27/27,
+  sidebar 83/83). Goes to main with part 2a's full check.
+- MASK-AFTER PART 1 launched: worktree $S/pkg/mask-after-1 (branch pkg-mask-after-1 off 33b4fde), steps giveup,
+  answers, own-texts; lenses leaks + state; 1 repair round + recheck (7 agents). Script $S/wf-pkg-mask-after-1-a.js.
+  Run wf_603043a1-ab6 (task wxkuhe2s6). Runs beside part 2a (wf_5f921ac9-54e). Part 2 later: sandbox-command,
+  sandbox-files, step-texts (lens sandbox); part 3: linear, panel, as-sent (lens panel-texts-speed).
