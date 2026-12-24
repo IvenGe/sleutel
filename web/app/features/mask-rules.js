@@ -322,13 +322,22 @@ export function alsoSurnames(found, text) {
 // whole words), and, with lead, it stands at least once not at the start of a sentence or a line, where any word has
 // one. 'Per' in 'Per Olsen called. Per pays.' is a name; in a text that also says 'per month', or 'the landlord', 'the
 // others', it is a word.
+const hitsOf = (t, y) => { const words = String(y).trim().split(/\s+/).filter(Boolean);
+  return words.length ? [...t.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${words.map(esc).join('\\s+')}(?![\\p{L}\\p{N}])`, 'giu'))] : []; };
 export function asName(text, y, lead) {
-  const t = String(text), words = String(y).trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return false;
-  const hits = [...t.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${words.map(esc).join('\\s+')}(?![\\p{L}\\p{N}])`, 'giu'))];
+  const t = String(text), hits = hitsOf(t, y);
   return hits.length > 0 && hits.every(m => m[0].split(/\s+/).every(w => /^\p{Lu}/u.test(w)))
     && (!lead || hits.some(m => !STARTS.test(t.slice(Math.max(0, m.index - 200), m.index))));
 }
+// whether the text writes y right after an article ('the Landlord', 'de Huurder', 'der Mieter'): there it
+// is a word with a capital (a defined term), not a name.
+const ARTICLE = /(?:^|[^\p{L}\p{N}])(?:an?|the|our|my|their|his|her|de|het|een|le|la|les|une?|des|du|der|die|das|den|dem|ein|eine[mnrs]?)\s+["'“‘]?$|(?:^|[^\p{L}\p{N}])l['’]\s*$/iu;
+export const afterArticle = (text, y) => { const t = String(text); return hitsOf(t, y).some(m => ARTICLE.test(t.slice(Math.max(0, m.index - 30), m.index))); };
+// whether the text writes y at least once next to a word in small letters on the same line ('Vraag An
+// naar', 'bij PLUS voor'): in a text in capitals ('THE OTHERS'), or a heading in title case ('And Others'), it is not.
+export const lowNear = (text, y) => { const t = String(text), low = w => !!w && /^[("'“‘]*\p{Ll}/u.test(w);
+  return hitsOf(t, y).some(m => { const b = /(\S+)[ \t]+$/u.exec(t.slice(Math.max(0, m.index - 60), m.index)), a = /^[ \t,]+(\S+)/u.exec(t.slice(m.index + m[0].length, m.index + m[0].length + 60));
+    return low(b && b[1]) || low(a && a[1]); }); };
 
 // The name in an item that gives it with what it is, in the fixed shapes that are read (features/mask.js namesFrom):
 // without what it is in brackets at its end ('Sofie Janssens (tenant)'), without a label in front ('Naam: Sofie

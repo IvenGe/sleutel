@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
-import { alsoSurnames, asName, isFiller, isKind, listIn, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -238,9 +238,9 @@ function heldError(key) {
 // mask does not know (readAll).
 const tooSlow = new WeakSet(), missed = new WeakSet();
 export const readAll = signal => !!signal && !missed.has(signal);
-// Whether a list of names leaves out one that an earlier answer about the same text gave in an item that was read
-// (namesFrom: sure).
-const lacks = (got, first) => first.some(n => !got.some(g => flat(g) === flat(n)));
+// Whether a list of names leaves out one that an earlier answer about the same text gave (namesFrom: sure, the names of
+// its items that were read and the name parts of those that were not), or is empty where that answer had items.
+const lacks = (got, first) => (first.said > 0 && !got.length) || first.some(n => !got.some(g => flat(g) === flat(n)));
 const keepNames = (chat, found) => { if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; };
 // The names of an answer about a part. Those that stand in your own texts in it go with each text (th.found, kept with
 // it once it is read, and at once in the chat's ownNames); the others, also a name that stands in no bit as a whole,
@@ -484,7 +484,7 @@ async function namesFrom(text, signal, allowed, again) {
   const t = got.text, full = !!(got.usage && got.usage.out >= room);
   const list = listIn(t), src = allowed || text, where = flat(src);
   // a name of any length: a long one (an association, an address) that stands in the text is hidden whole
-  const memo = new Map(), namesOf = x => { if (!memo.has(x)) memo.set(x, namesAs(x, src, where)); return memo.get(x); };
+  const others = list ? list.names : [], memo = new Map(), namesOf = x => { if (!memo.has(x)) memo.set(x, namesAs(x, src, where, others)); return memo.get(x); };
   const names = xs => { const found = [...new Set(xs.flatMap(namesOf))].filter(x => x.trim().length > 1); return [...found, ...alsoSurnames(found, src)]; };
   // One of the few answers that there are none counts as read; any other answer with no list is no usable answer.
   if (!list) return !saysNone(t) ? 'useless' : full ? Object.assign([], { cut: true, sure: [] }) : [];
@@ -495,11 +495,12 @@ async function namesFrom(text, signal, allowed, again) {
   // landlord'), and of which a name is hidden. Any other item makes it cut: a note that it goes on ('among others', 'et
   // al.', 'Note: there may be more names'), also one the text writes as well ('Write to Sofie, Tom and the others'), as
   // its words only say there are more (features/mask-rules.js isFiller) and the text does not write it as a name
-  // (asName: 'An', 'Else' are names), or as they end it ('Tom Maes and the others', 'Tom Maes, among others'), a name the
+  // (asName and lowNear: 'An', 'Else' are names where a word in small letters stands next to them; in a text in capitals
+  // or a heading in title case 'THE OTHERS', 'And Others' are not), or as they end it ('Tom Maes and the others', 'Tom Maes, among others'), a name the
   // answer was cut off in ('Els Pe'), one the text does not write so ('Sophie Janssens', 'S. Janssens', 'Janssens,
   // Sofie'), one it does not write at all, or a name that is a word for what a name is, given with what it is ('Per:
   // person'), of which namesAs hides nothing.
-  const noName = y => isFiller(y) && !asName(src, y, true);
+  const noName = y => isFiller(y) && !(!/\s/.test(y.trim()) && asName(src, y, true) && lowNear(src, y));
   const inText = y => {
     y = y.trim().replace(/^[*_`"'“”‘’]+|[*_`"'“”‘’]+$/g, ''); const parts = y.split(TAIL);
     return y.length > 1 && !noName(y) && !(parts.length > 1 && noName(parts[parts.length - 1]))
@@ -524,11 +525,14 @@ async function namesFrom(text, signal, allowed, again) {
   const shows = p => [...new Set([p, ...writtenAs(src, p)].map(flat))]
     .some(v => [...where.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${esc(v)}(?=s?(?![\\p{L}]))`, 'gu'))].some(m => !covered(m.index, v.length)));
   const alone = x => { const parts = String(x).split(PARTS); return parts.length > 1
-    && parts.map(nameIn).filter(p => p && p.length > 1 && p !== String(x).trim() && !isKind(p) && !noName(p)).some(shows); };
+    && parts.filter((p, k) => !parts.slice(0, k).some(q => /\p{N}/u.test(q))).map(nameIn).filter(p => p && p.length > 1 && p !== String(x).trim() && !isKind(p) && !noName(p)).some(shows); };
+  const partsOf = x => String(x).split(PARTS).map(nameIn).filter(p => p && p.length > 1 && !isKind(p) && !noName(p));
   const read = x => itemRead(x) && namesOf(x).length > 0 && !alone(x);
-  // A list that is cut gives the names it holds, and (sure) the names of its items that are read, which the answer the
-  // second time must not leave out (readForNames).
-  const cut = () => Object.assign(found, { cut: true, sure: names(list.names.filter(x => x.trim().length > 1 && read(x))) });
+  // A list that is cut gives the names it holds, and (sure) the names of its items that are read and the name parts of
+  // those that are not ('Sofie Janssens and Tom Maes'), which the answer the second time must not leave out; and how
+  // many items it had (said), so that an empty answer the second time is no answer (readForNames). An address is not
+  // split after its house number: of 'Kerkstraat 12, Gent' the town is part of the address (alone).
+  const cut = () => Object.assign(found, { cut: true, sure: Object.assign(names(list.names.filter(x => x.trim().length > 1).flatMap(x => read(x) ? [x] : partsOf(x))), { said: list.names.length }) });
   if (list.cut || full) return cut();
   // A loose list (not an array of strings) of which nothing stands in the text is a list of something else.
   if (list.loose && list.names.length && !found.length) return 'useless';
@@ -558,17 +562,27 @@ const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=
 // (features/mask-rules.js isKind) is never a name, also when it is longer than the name: of 'Jan: tenant' 'Jan', of
 // 'Organisation: VZW De Hoop' 'VZW De Hoop'. The whole item is a name also when it is such a word, where the text
 // writes it as a name (features/mask-rules.js asName): the first name Per, the name Loc, a bar called The Place; not 'the
-// landlord', and not 'Per' in a text that also says 'per month'. A form that stands in the text as it is, with what it
+// landlord', and not 'Per' in a text that also says 'per month'. Such a word is a name only where another item of the
+// list holds it ('Per' next to 'Per Olsen'), or the text writes it with a capital away from the start of a sentence or a
+// line and never right after an article: the defined terms of a lease ('the "Landlord"') and labels at the start of a
+// line ('Landlord: Tom Maes') are words. A form that stands in the text as it is, with what it
 // is ('Sofie Janssens (tenant)', 'Naam: Sofie Janssens', 'Tom Maes, de verhuurder'), gives the name in it (nameIn), also
 // where the text writes the name on its own, and never what it is; none when that name is a word for what a name is as
-// well. The shorter forms are looked for each in the last one taken: of 'Person: Jose Garcia (CEO)', for a text that
+// well. When what it is that nameIn takes off is itself written as a name ('Olsen, Per' for a text that says 'Per
+// pays'), the whole form is hidden as well. The shorter forms are looked for each in the last one taken: of 'Person: Jose Garcia (CEO)', for a text that
 // writes 'Person: José García (CEO)' and 'Jose Garcia', both, down to the plain name where it stands as it is.
-const namesAs = (x, src, where) => {
+const namesAs = (x, src, where, others = []) => {
   const whole = String(x).trim();
-  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1 && (!isKind(f) || (f.trim() === whole && asName(src, whole))))
+  const inOther = others.some(o => String(o).trim() !== whole && new RegExp(`(?<![\\p{L}\\p{N}])${esc(whole)}(?![\\p{L}\\p{N}])`, 'iu').test(String(o)));
+  const kindName = asName(src, whole) && (inOther || (asName(src, whole, true) && !afterArticle(src, whole)));
+  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1 && (!isKind(f) || (f.trim() === whole && kindName)))
     .sort((a, b) => b.length - a.length);
   for (const [k, f] of forms.entries()) {
-    if (standsIn(where, f)) { const p = nameIn(f); return p === null ? [] : [p]; }
+    if (standsIn(where, f)) {
+      const p = nameIn(f); if (p === null) return [];
+      const off = p === f.trim() ? [] : f.replace(p, ' ').split(/[\s,:;()\-–—]+/).filter(Boolean);
+      return off.some(w => /^\p{Lu}\p{Ll}+$/u.test(w) && isKind(w) && asName(src, w, true)) ? [f, p] : [p];
+    }
     const w = writtenAs(src, f);
     if (!w.length) continue;
     const out = [...w]; let last = f;

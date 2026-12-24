@@ -1080,4 +1080,45 @@ test('a message held because the local model gave no usable answer says to choos
   assert.deepEqual(await answer().locator('button').evaluateAll(bs => bs.map(b => b.textContent.trim()).filter(t => /local model|Retry/.test(t))), ['Check the local model', 'Retry']);
 });
 
+// Answers the closing recheck found to let a name out: a second empty answer after a list that was cut for an item
+// with two names or a note, a role word the text writes with a capital (the defined terms of a lease), a note in a text
+// in capitals or a heading in title case. Each holds the message. And answers that must stay read: a list written
+// surname first with a first name that is also a word for what a name is ('Olsen, Per'), an address with its city in a
+// letter that starts with the place and the date, and the answers that were read before.
+const LEASE_TERMS = 'This lease is between Tom Maes (the "Landlord") and Sofie Janssens (the "Tenant"). The Tenant pays the Landlord on the first of each month.';
+const RECHECK = [
+  // [id, message, first answer, answer when asked again (null: the same), private values, held]
+  ['D1 two names in one item, then []', 'Sofie Janssens and Tom Maes sign the lease. Later Sofie Janssens pays.', '["Sofie Janssens and Tom Maes"]', '[]', /Sofie|Janssens|Tom Maes/, true],
+  ['D3 a name and the others, then []', 'Write to Tom Maes and the others about the lease. Els Peeters signs it.', '["Tom Maes and the others"]', '[]', /Tom|Maes|Els|Peeters/, true],
+  ['D4 a note only, then []', THREE, '["and possibly others"]', '[]', /Sofie|Janssens|Tom|Maes|Els|Peeters/, true],
+  ['D6 two names with a comma, then None', 'Sofie Janssens, Tom Maes: both sign. Later Tom Maes pays.', '["Sofie Janssens, Tom Maes"]', 'None', /Sofie|Janssens|Tom|Maes/, true],
+  ['A7 lease, the defined terms with what they are', LEASE_TERMS, '- Landlord - person\n- Tenant - person', null, /Tom|Maes|Sofie|Janssens/, true],
+  ['A1 lease, the defined terms', LEASE_TERMS, '["Landlord", "Tenant"]', null, /Tom|Maes|Sofie|Janssens/, true],
+  ['B1 a text in capitals with THE OTHERS', 'PLEASE SEND THE LEASE TO SOFIE JANSSENS AND THE OTHERS. TOM MAES SIGNS IT.', '["SOFIE JANSSENS", "THE OTHERS"]', null, /SOFIE|JANSSENS|TOM|MAES/, true],
+  ['B3 a heading in title case with Others', 'Re: Lease For Sofie Janssens And Others\n\nHi, Tom Maes signs it on Monday.', '["Sofie Janssens", "Others"]', null, /Sofie|Janssens|Tom|Maes/, true],
+  ['C1 surname first, Per', 'Tenants: Olsen, Per and Janssens, Sofie. Olsen, Per pays the rent.', '["Olsen, Per", "Janssens, Sofie"]', null, /Olsen|\bPer\b|Sofie|Janssens/, false],
+  ['C2 surname first, Loc', 'Contact: Nguyen, Loc (tenant). Nguyen, Loc pays on time.', '["Nguyen, Loc"]', null, /Nguyen|\bLoc\b/, false],
+  ['E4 a letter with the place and date, an address with its city', 'Gent, 24 december 2026\n\nBeste Sofie Janssens,\nUw nieuwe adres is Kerkstraat 12, Gent.', '["Sofie Janssens", "Kerkstraat 12, Gent"]', null, /Sofie|Janssens|Kerkstraat/, false],
+  ['two names in one item, then apart', 'Sofie Janssens and Tom Maes sign the lease. Later Sofie Janssens pays.', '["Sofie Janssens and Tom Maes"]', '["Sofie Janssens", "Tom Maes"]', /Sofie|Janssens|Tom Maes/, false],
+  ['the others, then all', 'Write to Sofie Janssens, Tom Maes and the others about the lease. Els Peeters signs it.', '["Sofie Janssens", "Tom Maes", "the others"]', '["Sofie Janssens", "Tom Maes", "Els Peeters"]', /Sofie|Janssens|Tom|Maes|Els|Peeters/, false],
+  ['Per', 'Per Olsen called. Per wants the keys back.', '["Per Olsen", "Per"]', null, /\bPer\b/, false],
+  ['The Place', 'We meet at The Place, the bar of Tom Maes.', '["The Place", "Tom Maes"]', null, /The Place|Tom Maes/, false],
+  ['An', 'An Peeters huurt het appartement. Vraag An naar de sleutels.', '["An Peeters", "An"]', null, /\bAn\b|Peeters/, false],
+  ['PLUS', 'Koop de taart bij PLUS voor Sofie Janssens.', '["PLUS", "Sofie Janssens"]', null, /PLUS|Sofie|Janssens/, false],
+  ['a name with what it is', 'This lease is between Sofie Janssens (tenant) and Tom Maes (landlord). Sofie Janssens pays the rent.', '["Sofie Janssens (tenant)", "Tom Maes (landlord)"]', null, /Sofie|Janssens|Tom Maes/, false],
+];
+test('the answers the closing recheck found to let a name out hold the message, and the lists next to them are read and masked', async () => {
+  const wrong = [];
+  for (const [id, q, first, second, re, held] of RECHECK) {
+    await fresh();
+    const probe = /\S+/.exec(q)[0];
+    app.model.script(r => kind(r) !== 'names' ? null : { text: !r.said.includes(probe) ? '[]' : second && sysOf(r).includes(AGAIN) ? second : first });
+    const x = await turn('say: ' + q, new RegExp(probe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const out = leaks(away(), re);
+    const ok = held ? x.step === HELD && x.chat.length === 0 && !outside().length : /^Masked /.test(x.step) && x.chat.length === 1 && !out.length;
+    if (!ok) wrong.push(`${id}: ${JSON.stringify([x.step, x.asked.length, x.chat.length, out])}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
