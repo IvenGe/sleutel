@@ -14,9 +14,23 @@ const { kOf } = require('./sync-rules');
 // are as durable as that file system makes them. Any other failure of an fsync fails the write.
 const NO_FOLDER_SYNC = new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM', 'EBADF']);
 
+// A file that is not there, or is no file (a folder where a record would be, a path through a file): what reads it as
+// one of the synced records gives "not there". Any other failure of a read (EMFILE, EIO, ENOMEM, EACCES) is the disk
+// refusing for now, and throws: a record read as missing for one moment would be written over, unlisted or deleted.
+const GONE = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
+const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
+
 module.exports = function createFiles({ now, pid }) {
   // d: what to give when the file is not there or cannot be read as JSON.
   const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+  // The JSON in file f; undefined only when it is not there. A read the disk refuses throws, and so does a text that is
+  // no JSON (a SyntaxError): the index of an account is read so (accounts.js), and an empty index is never taken for
+  // one that could not be read.
+  function readJsonIfThere(f) {
+    let text;
+    try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return undefined; throw e; }
+    return JSON.parse(text);
+  }
   function writeJson(f, v) {
     fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
     const tmp = `${f}.${pid}.${now()}.tmp`;
@@ -26,6 +40,9 @@ module.exports = function createFiles({ now, pid }) {
   const exists = f => fs.existsSync(f);
   const remove = f => { try { fs.unlinkSync(f); } catch {} };                         // a file that is not there is fine
   const names = dir => { try { return fs.readdirSync(dir); } catch { return []; } };  // a folder that is not there holds nothing
+  // The names in a folder of an account's records (chats/, trash/, legacy/): none when it is not there, and a listing
+  // the disk refuses throws, so that a folder is never taken for empty for one moment (the repair would unlist every chat).
+  const namesStrict = dir => { try { return fs.readdirSync(dir); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return []; throw e; } };
   const modified = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };   // when a file or folder last changed; 0 when it is not there
 
   // ---- durable: what is written is on the disk before the call returns ----
@@ -62,8 +79,8 @@ module.exports = function createFiles({ now, pid }) {
     syncFolder(dir);
   }
   const writeJsonDurable = (f, v) => writeTextDurable(f, JSON.stringify(v));
-  // The text of a file; null when it is not there or cannot be read.
-  const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+  // The text of a file; null when it is not there or is no file. A read the disk refuses throws.
+  const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { if (GONE.has(e.code)) return null; throw e; } };
   // Takes file f away and puts that on the disk; a file that is not there is fine.
   function removeDurable(f) {
     try { fs.unlinkSync(f); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
@@ -79,7 +96,34 @@ module.exports = function createFiles({ now, pid }) {
   // The bytes of a file; 0 when it is not there.
   const size = f => { try { return fs.statSync(f).size; } catch { return 0; } };
   // The head of the record in file f, with its data as text (see headOfText); null when it is not there or is no record.
+  // A read the disk refuses throws (readText).
   const readHead = f => headOfText(readText(f));
+  // The first n bytes of file f as text, and whether that is all of it; null when f is not there or is no file. A read
+  // the disk refuses throws.
+  function readStart(f, n) {
+    let fd;
+    try {
+      fd = fs.openSync(f, 'r');
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return null;
+      const buf = Buffer.alloc(Math.min(st.size, n)), got = readAt(fd, buf, 0);
+      return { text: buf.subarray(0, got).toString('utf8'), whole: got >= st.size };
+    } catch (e) { if (GONE.has(e.code)) return null; throw e; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
+  }
+  // The head of a record of Release 1 in file f (one whose head holds its shas and k) from its first 64 KB, without its
+  // data (headStartOfText): what a put or a delete on it needs, so a chat of 30 MB is not read whole to be written
+  // again. Null when those bytes do not tell (a record of the version before, a head longer than that): then readHead.
+  const readHeadStart = f => { const s = readStart(f, REV_BYTES); return s ? headStartOfText(s.text) : null; };
+  // The head of a proposal in file f (legacy/<pid>.json: {pid, kind, id, by, at, k, sha, size, data}, data last) from its
+  // first 16 KB, without its data: what the list of the proposals that wait keeps of it. A del, which has no data, is
+  // small and read whole. Null when f is not there or holds no object.
+  function readProposalHead(f) {
+    const s = readStart(f, TRASH_HEAD);
+    if (!s) return null;
+    const top = keysUpTo(s.text, 0, 'data');
+    if (top) return top.head;
+    try { const v = JSON.parse(s.whole ? s.text : readText(f)); return isObject(v) ? v : null; } catch (e) { if (e instanceof SyntaxError) return null; throw e; }
+  }
   // Writes the record in file f again, durably, with the head fn(head) gives for the head it holds (every key but
   // data, as stored: nothing filled in), and its data as the text it is, data last; the data is never parsed. False,
   // and nothing written, when f is not there or holds no record.
@@ -114,22 +158,16 @@ module.exports = function createFiles({ now, pid }) {
   // read from its first 16 KB; whole only when those do not tell (a head longer than that, keys in another order). A
   // trash entry is the record file of a deleted chat as it was, so it can be tens of MB: the clean-up and the list of
   // the trash read every entry this way. Null when f is not there or is no trash entry.
+  // A read the disk refuses throws (readStart).
   function readTrashHead(f) {
-    let fd, text, whole;
-    try {
-      fd = fs.openSync(f, 'r');
-      const st = fs.fstatSync(fd);
-      if (!st.isFile()) return null;
-      const start = Buffer.alloc(Math.min(st.size, TRASH_HEAD));
-      text = start.subarray(0, readAt(fd, start, 0)).toString('utf8');
-      whole = st.size <= TRASH_HEAD;
-    } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* it was read */ } }
-    return trashHeadOfText(text, whole) || (whole ? null : trashHeadOfText(readText(f)));
+    const s = readStart(f, TRASH_HEAD);
+    if (!s) return null;
+    return trashHeadOfText(s.text, s.whole) || (s.whole ? null : trashHeadOfText(readText(f)));
   }
   // The trash entry in file f, read whole (trashOfText): its record's data as the text it is. Null as readTrashHead.
   const readTrash = f => trashOfText(readText(f));
 
-  return { readJson, writeJson, exists, remove, names, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, rewriteHead, revOf, readTrashHead, readTrash };
+  return { readJson, readJsonIfThere, writeJson, exists, remove, names, namesStrict, modified, writeJsonDurable, writeTextDurable, readText, removeDurable, rename, size, readHead, readHeadStart, readProposalHead, rewriteHead, revOf, readTrashHead, readTrash };
 };
 
 // ---- the head of a record, read from its text ----
@@ -329,11 +367,17 @@ function keysUpTo(t, i, stop) {
 }
 // The head of a trash entry from the text its file starts with: its first bytes, or (whole) all of it, which is then
 // read whole when its first keys do not tell (at after rec, a head longer than the bytes read). Null for what is no
-// trash entry, or when the bytes do not tell and are not the whole file.
+// trash entry, or when the bytes do not tell and are not the whole file. The k of the record is the k its head holds,
+// else the k the entry holds beside at and by (accounts.js writes it when it moves a record to the trash, so a record
+// of the version before needs no whole read either), else null.
 function trashHeadOfText(t, whole = true) {
   if (typeof t !== 'string') return null;
   const top = keysUpTo(t, 0, 'rec'), rec = top && Object.prototype.hasOwnProperty.call(top.head, 'at') ? keysUpTo(t, top.at, 'data') : null;
-  if (rec) { delete rec.head.text; return { at: momentOf(top.head.at), by: textOrNone(top.head.by), rec: filledHead(rec.head, typeof rec.head.k === 'string' ? rec.head.k : null) }; }
+  if (rec) {
+    delete rec.head.text;
+    const k = typeof rec.head.k === 'string' ? rec.head.k : typeof top.head.k === 'string' ? top.head.k : null;
+    return { at: momentOf(top.head.at), by: textOrNone(top.head.by), rec: filledHead(rec.head, k) };
+  }
   const entry = whole ? trashOfText(t) : null;
   if (!entry) return null;
   const head = { ...entry.rec };
@@ -356,7 +400,29 @@ function trashOfText(t) {
   catch { return null; }
 }
 
+// The head of a record from the text its file starts with (its first bytes), without its data: the keys before data,
+// filled in as headOfText fills them. Only for a record whose head holds its shas and its k (one Release 1 wrote): a
+// record of the version before has its k in its data, and a put compares with its data, so it is read whole. Null
+// when the text does not show that much.
+function headStartOfText(t) {
+  const top = typeof t === 'string' ? keysUpTo(t, 0, 'data') : null;
+  if (!top || !Array.isArray(top.head.shas) || typeof top.head.k !== 'string') return null;
+  delete top.head.text;      // text is where the data goes
+  return filledHead(top.head, top.head.k);
+}
+// The k of the record whose whole text this is (3.1): the k its head holds, read from its first keys, else kOf(data, '')
+// from the keys of its data (headOfText). Null for what is no record.
+function kOfRecordText(t) {
+  const top = typeof t === 'string' ? keysUpTo(t, 0, 'data') : null;
+  if (top && typeof top.head.k === 'string') return top.head.k;
+  const head = headOfText(t);
+  return head ? head.k : null;
+}
+
 module.exports.headOfText = headOfText;
+module.exports.headStartOfText = headStartOfText;
+module.exports.kOfRecordText = kOfRecordText;
+module.exports.keysUpTo = keysUpTo;
 module.exports.trashHeadOfText = trashHeadOfText;
 module.exports.trashOfText = trashOfText;
 module.exports.revOfText = revOfText;

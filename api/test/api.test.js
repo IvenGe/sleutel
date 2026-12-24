@@ -1976,7 +1976,7 @@ test('everything of a person is kept in a folder of their own, in files that onl
     assert.match(h.by, /^p1:tab-\d+$/, f); assert.equal(h.shas.length, 1, f); assert.ok(h.at >= t0 && h.at <= Date.now(), f);
   }
   const trashed = file(gone);
-  assert.deepEqual(Object.keys(trashed), ['at', 'by', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p1:tab-\d+$/);
+  assert.deepEqual(Object.keys(trashed), ['at', 'by', 'k', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p1:tab-\d+$/);
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
   assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at }] });
   assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant

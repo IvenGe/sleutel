@@ -62,7 +62,7 @@ module.exports = function createTrash({ files, accountAt, dirs = () => [], now, 
   // withK: also the k of an entry whose record's head holds none (a record of the version before), read whole once.
   function entriesOf(dir, withK) {
     const known = heads.get(dir) || new Map(), there = new Map(), out = [];
-    for (const name of files.names(trashOf(dir))) {
+    for (const name of files.namesStrict(trashOf(dir))) {      // a listing the disk refuses throws: no trash is shown empty for one moment
       const m = NAME.exec(name);
       if (!m) continue;      // not an entry of the trash: a temporary file, or what no route writes
       const f = path.join(trashOf(dir), name), size = files.size(f);

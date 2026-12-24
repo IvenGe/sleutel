@@ -6,7 +6,7 @@
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const { createRouter } = require('../../lib/http');
-const { headOfText, revOfText, trashHeadOfText, trashOfText } = require('../../lib/files');
+const { headOfText, headStartOfText, keysUpTo, revOfText, trashHeadOfText, trashOfText } = require('../../lib/files');
 const { createChange } = require('../../lib/accounts');
 
 // clock.now() gives the time; clock.tick(ms) moves it on; clock.set(ms) puts it somewhere else.
@@ -19,7 +19,8 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 // times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 // log: the durable steps in the order they were made: ['write', file], ['remove', file], ['rename', from, to].
 // A record's head and its revision, and a trash entry and its head, are read by the code of lib/files.js (headOfText,
-// revOfText, trashHeadOfText, trashOfText), from its JSON text.
+// headStartOfText, revOfText, trashHeadOfText, trashOfText), from its JSON text. The strict reads (readJsonIfThere,
+// namesStrict) are the lenient ones here: a test that wants the disk to refuse one sets its own.
 function fakeFiles(disk = new Map()) {
   const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map(), log = [];
   const text = f => (disk.has(f) && disk.get(f) !== undefined ? JSON.stringify(disk.get(f)) : null);
@@ -27,14 +28,18 @@ function fakeFiles(disk = new Map()) {
     disk, times, log,
     modified: f => times.get(f) || 0,
     readJson: (f, d) => (disk.has(f) ? copy(disk.get(f)) : d),
+    readJsonIfThere: f => (disk.has(f) ? copy(disk.get(f)) : undefined),
     writeJson: (f, v) => { disk.set(f, copy(v)); },
     exists: f => disk.has(f),
     remove: f => { disk.delete(f); },
     names: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
+    namesStrict: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
     writeJsonDurable: (f, v) => { log.push(['write', f]); disk.set(f, copy(v)); },
     writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
     readText: text,
     readHead: f => headOfText(text(f)),
+    readHeadStart: f => headStartOfText(text(f)),
+    readProposalHead: f => { const t = text(f); if (t === null) return null; const top = keysUpTo(t, 0, 'data'); if (top) return top.head; const v = disk.get(f); return v && typeof v === 'object' && !Array.isArray(v) ? copy(v) : null; },
     revOf: f => revOfText(text(f)),
     readTrashHead: f => trashHeadOfText(text(f)),
     readTrash: f => trashOfText(text(f)),

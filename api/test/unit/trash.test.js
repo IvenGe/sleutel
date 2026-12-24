@@ -30,7 +30,7 @@ function setup({ dirs = [ANN], days = 60, maxBytes = Infinity, page = Infinity, 
 // Every file a part touched while fn ran (read, sized, listed, written or removed), by wrapping the fake files.
 async function touched(files, fn) {
   const seen = [], kept = {};
-  for (const m of ['readJson', 'readText', 'readHead', 'readTrashHead', 'readTrash', 'size', 'names', 'exists', 'writeJsonDurable', 'writeTextDurable', 'removeDurable', 'rename']) {
+  for (const m of ['readJson', 'readText', 'readHead', 'readTrashHead', 'readTrash', 'size', 'names', 'namesStrict', 'exists', 'writeJsonDurable', 'writeTextDurable', 'removeDurable', 'rename']) {
     kept[m] = files[m];
     files[m] = (f, ...a) => { seen.push([m, f]); return kept[m](f, ...a); };
   }
@@ -79,10 +79,18 @@ test('GET /v2/trash: a record of the version before ({rev, size, data}) has its 
   assert.deepEqual(first.filter(([m]) => m === 'readTrashHead').map(([, f]) => f).sort(), [`${ANN}/trash/chat-1@10.json`, `${ANN}/trash/chat-2@20.json`]);
   assert.deepEqual(first.filter(([m]) => m === 'readTrash').map(([, f]) => f), [`${ANN}/trash/chat-1@10.json`], 'only the one whose head does not hold its k is read whole');
   const again = await touched(s.files, async () => assert.equal(answerOf(await call(s.trash, 'GET', '/v2/trash', { account })).body.items.length, 2));
-  assert.deepEqual([...new Set(again.map(([m]) => m))].sort(), ['names', 'size']);
+  assert.deepEqual([...new Set(again.map(([m]) => m))].sort(), ['namesStrict', 'size'], 'the listing a disk refuses throws (namesStrict): no trash is shown empty');
   s.put(ANN, 'chat-2', 20, { at: 5, by: 'p1:tab-9', record: rec('chat-2', 20, { data: chatData('chat-2', 'longer, so the entry has another size') }) });
   const changed = await touched(s.files, async () => assert.deepEqual(answerOf(await call(s.trash, 'GET', '/v2/trash', { account })).body.items.map(i => [i.tid, i.by]), [['chat-1@10', 'p1:tab-1'], ['chat-2@20', 'p1:tab-9']]));
   assert.deepEqual(changed.filter(([m]) => m === 'readTrashHead').map(([, f]) => f), [`${ANN}/trash/chat-2@20.json`], 'an entry of another size is read again');
+});
+
+test('GET /v2/trash: an entry that holds the k of its record beside who and when (as accounts.js writes it) is never read whole, also for a record of the version before (limits)', async () => {
+  const s = setup();
+  s.files.disk.set(`${ANN}/trash/chat-1@10.json`, { at: 5, by: 'p1:tab-1', k: 'salt-old', rec: { rev: 10, size: 50, data: { id: 'chat-1', updatedAt: 1, enc: 'c2VhbGVk', k: 'salt-old' } } });
+  s.files.disk.set(`${ANN}/trash/chat-2@20.json`, { at: 6, by: 'p1:tab-1', k: '', rec: { rev: 20, data: chatData('chat-2') } });
+  const seen = await touched(s.files, async () => assert.deepEqual(answerOf(await call(s.trash, 'GET', '/v2/trash', { account: s.account() })).body.items.map(i => [i.tid, i.k]), [['chat-2@20', ''], ['chat-1@10', 'salt-old']]));
+  assert.deepEqual(seen.filter(([m]) => m === 'readTrash' || m === 'readText'), [], 'read from their first 16 KB only');
 });
 
 /* ---- POST /v2/trash/fetch ---- */

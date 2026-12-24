@@ -54,17 +54,22 @@ const limit = n => (typeof n === 'number' && n > 0 ? n : Infinity);
 const mb = bytes => (bytes / 1048576).toFixed(1) + ' MB';
 // Sealed projects as today's page sends them under a lock: {enc}, with no other key but k, and k absent or the lock's
 // (3.3 PUT /api/projects; applyDoc holds the labelled half of the same rule).
+// The data of the settings from their head (files.readHead: a read the disk refuses throws); null when there are none.
+const settingsData = head => { if (!head) return null; try { return JSON.parse(head.text); } catch { return null; } };
 const sealedProjects = (data, fp) => isObject(data) && !!data.enc && Object.keys(data).every(key => key === 'enc' || key === 'k') && (data.k === undefined || data.k === fp);
-// The trash (3.1): trash/<id>@<rev>.json, {at, by, rec}, rec the record file as it was when it was deleted. An entry is
-// plain when that record is not sealed: its k is '' (3.1: the k of its head, or kOf(data, '') for a record of the
-// version before). The k is read from the entry's text without parsing the record's data: the text of rec (its last
-// key, as accounts.js writes it) is cut out and read as a record's head. Null for a file that is no trash entry.
+// The trash (3.1): trash/<id>@<rev>.json, {at, by, k, rec}, rec the record file as it was when it was deleted. An entry
+// is plain when that record is not sealed: its k is '' (3.1: the k of its head, or kOf(data, '') for a record of the
+// version before). The k is read from the first 16 KB of the entry (readTrashHead: the k of the record's head, or the
+// one accounts.js wrote beside who and when), never from the whole entry: a trash of 1 GB is weighed in a few MB. Only
+// an entry that holds neither (none the server writes) is read whole, one at a time: the text of rec (its last key) is
+// cut out and read as a record's head. Null for a file that is no trash entry.
 const TRASH = /^(.+)@(\d+)\.json$/;
 function trashK(text) {
   const at = typeof text === 'string' ? text.indexOf('"rec":') : -1, end = at < 0 ? -1 : text.lastIndexOf('}');
   const head = end > at ? headOfText(text.slice(at + 6, end)) : null;
   return head && typeof head.k === 'string' ? head.k : null;
 }
+const kOfEntry = (read, f) => { const h = read.readTrashHead(f); return h && typeof h.rec.k === 'string' ? h.rec.k : trashK(read.readText(f)); };
 // A labelled pull is answered with the text it is built as (3.3: the data of each record copied out of its file, never
 // parsed and stringified again), with the headers of every JSON answer of the API (http.js send). Its text is kept as
 // pieces, in order: short texts, and the data of each record as the text its file holds. They are written one after
@@ -141,18 +146,21 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     });
   }
   // The lock of the account as its settings hold it (its fingerprint, '' without one): what a sealed record without k
-  // was sealed under (kOf), and what an old page's upload must fit. Read in the change, from the disk.
-  const lockIn = io => { const s = io.readFile(io.blob('settings'), null); return lockOf(isObject(s) ? s.data : null).fp; };
+  // was sealed under (kOf), and what an old page's upload must fit. Read in the change, from the disk; a read the disk
+  // refuses throws (settingsData), so a lock is never taken for none for one moment.
+  const lockIn = io => lockOf(settingsData(io.readHead(io.blob('settings')))).fp;
 
   /* ---- old pages: proposals (3.5) ---- */
-  // The proposals that wait in the account, as this process knows them, or as legacy/ holds them (read once). Gives a
-  // copy to weigh a request's uploads against, and the counter of the pids.
+  // The proposals that wait in the account, as this process knows them, or as legacy/ holds them (read once, each from
+  // its first bytes: io.readProposalHead, so 256 MB of proposals are not read whole to weigh them). Gives a copy to
+  // weigh a request's uploads against, and the counter of the pids. A listing or a read the disk refuses throws, so no
+  // list is kept that misses what waits.
   function waitingIn(a, io) {
     let w = waiting.get(a.dir);
     if (!w) {
       w = { list: [], at: -1, n: -1 };
       for (const name of io.names('legacy').filter(n => n.endsWith('.json')).sort()) {
-        const pid = name.slice(0, -5), f = path.join(io.dir, 'legacy', name), p = io.readHead(f) || io.readFile(f, null);
+        const pid = name.slice(0, -5), f = path.join(io.dir, 'legacy', name), p = io.readProposalHead(f);
         if (!isObject(p) || typeof p.kind !== 'string') continue;      // not a proposal: it weighs nothing
         w.list.push({ pid, kind: p.kind, id: p.id, sha: p.sha, size: Number(p.size) || 0 });
         const m = PID.exec(pid);
@@ -229,7 +237,8 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
   // The index is written as JSON, which is the same either way.
   const bare = o => Object.assign(Object.create(null), isObject(o) ? o : {});
   // A put on a tombstone's revision brings a deleted chat back (the person kept it on purpose): its head goes on from
-  // the version in the trash, the newest trash/<id>@<rev>.json, so its history says where it came from.
+  // the version in the trash, the newest trash/<id>@<rev>.json, so its history says where it came from. Only the head
+  // of that entry is read (its first 16 KB: io.readTrashHead), never its data: a restore of 30 MB holds the chat once.
   function trashedHead(io, id) {
     let best = null, rev = -1;
     for (const name of io.names('trash')) {
@@ -237,8 +246,8 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
       if (m && m[1] === id && +m[2] > rev) { rev = +m[2]; best = name; }
     }
     if (!best) return null;
-    const entry = io.readFile(path.join(io.dir, 'trash', best), null);
-    return isObject(entry) && isObject(entry.rec) ? entry.rec : null;
+    const entry = io.readTrashHead(path.join(io.dir, 'trash', best));
+    return entry ? entry.rec : null;
   }
   // A labelled batch, in the change of the account: each put through applyPut on its base (base[id], 0 when it names
   // none: a new chat), each delete through applyDelete on its base, then the proposals named done are taken away. A
@@ -280,7 +289,7 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     return { status: 200, body: { revs, conflicts, refused, now: Number.isFinite(idx.rev) ? idx.rev : 0 }, gone };
   }
   // The trash entries of the account that are plain (trashK), by their names without .json, in the order of the names.
-  const plainIn = io => io.names('trash').filter(n => TRASH.test(n)).sort().filter(n => trashK(io.readText(path.join(io.dir, 'trash', n))) === '').map(n => n.slice(0, -5));
+  const plainIn = io => io.names('trash').filter(n => TRASH.test(n)).sort().filter(n => kOfEntry(io, path.join(io.dir, 'trash', n)) === '').map(n => n.slice(0, -5));
   // A labelled save of the settings or the projects (3.3), in the change of the account: {base, data} and, for the
   // settings, the lock word (lock: 'on' | 'off' | 'change') and force. In this order:
   //   the settings: their lock, against the account's (lockGuardP1): a change needs the word that names it, and waits
@@ -317,10 +326,10 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
   // How many trash entries of the account are plain (/me trash.plain), read from the folder as it is now.
   function plainCount(a) {
     const dir = path.join(a.dir, 'trash'), known = trashKs.get(a.dir) || new Map(), there = new Map();
-    for (const name of files.names(dir)) {
+    for (const name of files.namesStrict(dir)) {
       if (!TRASH.test(name)) continue;
       const f = path.join(dir, name), size = files.size(f), was = known.get(name);
-      there.set(name, was && was.size === size ? was : { size, k: trashK(files.readText(f)) });
+      there.set(name, was && was.size === size ? was : { size, k: kOfEntry(files, f) });
     }
     trashKs.set(a.dir, there);
     let n = 0;
@@ -415,7 +424,7 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
       ['maxChat', json(Number.isFinite(maxChat) ? maxChat : null)]]);
   }
   // What a pull reads of the folder of an account outside a change, as io has it in one.
-  const reader = a => ({ dir: a.dir, names: sub => files.names(path.join(a.dir, sub)), readHead: f => files.readHead(f), readFile: (f, d) => files.readJson(f, d) });
+  const reader = a => ({ dir: a.dir, names: sub => files.namesStrict(path.join(a.dir, sub)), readProposalHead: f => files.readProposalHead(f) });
   // A labelled request is refused by its account's state only once it is on version 2 (idx.v2: 409 sync2), which
   // nothing in Release 1 sets; under SYNC_OLD=closed it is served (the main session's decision 1).
   const p1Refused = idx => { const how = oldRoute(idx, 'p1', syncOld); return how.status ? how : null; };
@@ -428,9 +437,9 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     // entries are plain, which turning the lock on removes (6.4). Any page asks it, today's too: it is no request of an
     // old page (oldSeen), and changes nothing.
     ['GET', '/me', ({ email, account: a, reply }) => {
-      const s = files.readJson(a.blob('settings'), null);
+      const s = settingsData(files.readHead(a.blob('settings')));
       return reply(200, { email, sync: 1, maxChat: Number.isFinite(maxChat) ? maxChat : null, maxBody: Number.isFinite(maxBody) && maxBody > 0 ? maxBody : null,
-        lock: lockOf(isObject(s) ? s.data : null).fp, trash: { plain: plainCount(a) } });
+        lock: lockOf(s).fp, trash: { plain: plainCount(a) } });
     }],
     ['GET', '/sync', ({ account: a, query, reply, res }) => {
       const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label, by } = whoSent('/sync', query, null, {});

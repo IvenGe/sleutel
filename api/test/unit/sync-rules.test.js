@@ -670,6 +670,29 @@ test('repairPlan: an index that matches the files needs nothing: the same index,
   assert.deepEqual(idx, before);
 });
 
+test('repairPlan: a chat named __proto__ (or constructor) is an id like any other: listed at its file\'s revision it stays, listed again it takes its revision in the index, and its file not there it is lost, never a change of the index\'s prototype', () => {
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined, ids = o => Object.keys(o).sort();
+  const files = { chats: Object.defineProperty({}, '__proto__', { value: T - 5, enumerable: true, writable: true, configurable: true }) };
+  const listed = R.repairPlan(index({ rev: T - 5, chats: JSON.parse(`{"__proto__":${T - 5},"constructor":${T - 6}}`) }), { chats: { ...files.chats, constructor: T - 6 } }, [], T);
+  assert.deepEqual(ids(listed.idx.chats), ['__proto__', 'constructor']); assert.equal(own(listed.idx.chats, '__proto__'), T - 5);
+  assert.deepEqual(listed.log, []); assert.equal(Object.getPrototypeOf(listed.idx.chats), Object.prototype, 'an ordinary object, every id an own property');
+  const relisted = R.repairPlan(index({ rev: T - 5 }), files, [], T);
+  assert.deepEqual(ids(relisted.idx.chats), ['__proto__']); assert.equal(own(relisted.idx.chats, '__proto__'), T + 1);
+  assert.deepEqual(relisted.renumbers, [{ id: '__proto__', from: T - 5, rev: T + 1 }]);
+  assert.equal(JSON.stringify(relisted.idx.chats), `{"__proto__":${T + 1}}`, 'written as JSON with it');
+  const lost = R.repairPlan(index({ rev: T - 5, chats: JSON.parse(`{"__proto__":${T - 5}}`) }), onDisk({}), [`__proto__@${T - 5}`], T);
+  assert.deepEqual(ids(lost.idx.chats), []); assert.equal(own(lost.idx.deleted, '__proto__'), T + 1, 'its delete finished from the trash');
+});
+
+test('repairPlan with lost (an index not there, or damaged and put aside): a chat the trash holds that has no file and no listing gets a tombstone at the next revision; one with a file, a listing or a tombstone is left as the rest of the plan says', () => {
+  const trash = [`chat-gone@${T - 50}.json`, `chat-gone@${T - 40}`, `chat-back@${T - 30}`, `chat-listed@${T - 20}`, 'not-an-entry', `chat-dead@${T - 9}`];
+  const r = R.repairPlan(index({ rev: 0, chats: { 'chat-listed': T - 20 }, deleted: { 'chat-dead': T - 8 } }), onDisk({ 'chat-back': T - 25, 'chat-listed': T - 20 }), trash, T, { lost: true });
+  assert.deepEqual(r.idx.deleted, { 'chat-dead': T - 8, 'chat-gone': T + 2 });
+  assert.deepEqual(Object.keys(r.idx.chats).sort(), ['chat-back', 'chat-listed']);
+  assert.match(r.log.join('\n'), new RegExp(`deleted chat-gone at ${T + 2}, the index was lost: its file is in the trash as chat-gone@${T - 40}`));
+  assert.deepEqual(R.repairPlan(index(), onDisk({}), trash, T).idx.deleted, {}, 'without lost the trash makes no tombstone');
+});
+
 test('repairPlan row 1: a chat file whose id the index does not list is listed, at the next revision above the floor, and its record takes that revision', () => {
   const r = R.repairPlan(index({ rev: T - 10, chats: { 'chat-a': T - 10 } }), onDisk({ 'chat-a': T - 10, 'chat-b': T - 7 }), [], T);
   assert.deepEqual(r.idx.chats, { 'chat-a': T - 10, 'chat-b': T + 1 }); assert.deepEqual(r.idx.deleted, {});

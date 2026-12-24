@@ -331,15 +331,20 @@ const finite = x => typeof x === 'number' && Number.isFinite(x);
 // file was written holds a cursor above the file's revision, and would never get it. Its record takes that revision
 // too (renumbers: [{id, from: the file's rev, rev}], written with renumbered), so the index and the record agree and
 // the next start finds nothing to do.
+// With lost (the index was not there, or was damaged and put aside: its tombstones are gone), the trash stands in for
+// them: a chat that has an entry trash/<id>@<rev>.json, no file and no listing gets a tombstone at the next revision
+// (log 'deleted <id> …, the index was lost'), so a device that still holds it does not bring it back.
 // The floor first: idx.rev = max(idx.rev, every revision the index or the files name, settings, projects, now), so a
 // tombstone the repair writes comes after all of them. moves: [{name, id, rev, at: now, by: 'repair', drop?}], the
 // shape of applyDelete's trash: the file chats/<id>.json goes to trash/<name>.json as {at, by, rec}. log: one line
-// per repair.
-function repairPlan(idx, files, trash, now) {
-  const src = idx || {}, chats = { ...(src.chats || {}) }, deleted = { ...(src.deleted || {}) };
+// per repair. The lists are kept as maps without a prototype while it works, and handed back with every id an own
+// property: a chat named __proto__ or constructor is only what they hold.
+function repairPlan(idx, files, trash, now, { lost = false } = {}) {
+  const bare = o => Object.assign(Object.create(null), isObject(o) ? o : {});
+  const src = idx || {}, chats = bare(src.chats), deleted = bare(src.deleted);
   const out = { ...src, chats, deleted }, moves = [], renumbers = [], log = [];
   const relist = (id, from) => { const rev = nextRev(out, now); chats[id] = rev; renumbers.push({ id, from, rev }); return rev; };
-  const disk = (files && files.chats) || {};
+  const disk = bare(files && files.chats);
   const inTrash = new Set([...(trash || [])].map(name => String(name).replace(/\.json$/, '')));
   let floor = 0;
   for (const rev of [src.rev, ...Object.values(chats), ...Object.values(deleted), ...Object.values(disk), files && files.settings, files && files.projects, now]) if (finite(rev) && rev > floor) floor = rev;
@@ -365,7 +370,23 @@ function repairPlan(idx, files, trash, now) {
       else log.push('lost ' + id);
     }
   }
+  if (lost) {
+    const newest = new Map();      // id → the name of its newest entry (the version a restore takes)
+    for (const name of inTrash) { const m = /^(.+)@(\d+)$/.exec(name); if (m && !(newest.has(m[1]) && +/@(\d+)$/.exec(newest.get(m[1]))[1] > +m[2])) newest.set(m[1], name); }
+    for (const [id, name] of [...newest].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
+      if (Object.prototype.hasOwnProperty.call(disk, id) || own(chats, id) !== undefined || own(deleted, id) !== undefined) continue;
+      deleted[id] = nextRev(out, now);
+      log.push(`deleted ${id} at ${deleted[id]}, the index was lost: its file is in the trash as ${name}`);
+    }
+  }
+  out.chats = plain(chats); out.deleted = plain(deleted);
   return { idx: out, moves, renumbers, log };
+}
+// A map without a prototype as an ordinary object, every key an own property (also __proto__: defined, never set).
+function plain(o) {
+  const out = {};
+  for (const k of Object.keys(o)) Object.defineProperty(out, k, { value: o[k], writable: true, enumerable: true, configurable: true });
+  return out;
 }
 
 // The head of a record that keeps its data and takes revision rev (the repair's renumbers): what the head held stays

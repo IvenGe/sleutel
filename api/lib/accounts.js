@@ -10,6 +10,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { isId } = require('./ids');
 const { repairPlan, renumbered } = require('./sync-rules');
+// The lock of a record from its text (its head's k, or that of its data for a record of the version before).
+const { kOfRecordText } = require('./files');
 
 const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
 // The temporary file of a write, as files.js names it: <name>.<pid>.<ms>.tmp.
@@ -18,8 +20,20 @@ const LEFTOVER = /\.(\d+)\.(\d+)\.tmp$/;
 const safeName = s => typeof s === 'string' && s.length <= 200 && /^[A-Za-z0-9_-][A-Za-z0-9_@.-]*$/.test(s) && !s.includes('..');
 const refuse = what => { throw new TypeError(what); };
 
+// The index of the account in folder dir: {chats: {}, deleted: {}} only when there is none. One that cannot be read
+// for now (EMFILE, EIO) throws the disk's failure, and one that is no index (no JSON, or JSON of another kind) a
+// SyntaxError: a change that took either for an empty index would write it back, and every tombstone, every listing
+// and the account's counter would be gone for good (the repair puts a damaged one aside: repair).
+function readIndex(files, dir) {
+  const f = path.join(dir, 'index.json'), read = files.readJsonIfThere(f);
+  if (read === undefined) return {};
+  if (!isObject(read)) throw new SyntaxError(f + ' holds no index');
+  return read;
+}
+
 // change(dir, fn) → what fn gives. It reads the index of the account in folder dir ({chats: {}, deleted: {}} when
-// there is none), calls fn(idx, io), and then makes what fn asked for, each step written durably, in this order: the
+// there is none; one that cannot be read fails the change before fn runs: readIndex), calls fn(idx, io), and then
+// makes what fn asked for, each step written durably, in this order: the
 // trash entries taken away for good (io.dropTrash: turning the lock on removes the plain ones, SYNC-DESIGN 3.3, and a
 // crash after them leaves none beside a lock already written), the record files (io.write, io.renumber), the moves to
 // the trash (io.moveToTrash), the proposals written (io.writeProposal) and taken away (io.removeProposal), and last the
@@ -29,14 +43,21 @@ const refuse = what => { throw new TypeError(what); };
 // an account inside a change of the same account is refused as well: the outer one would write back an index it read
 // before the inner one wrote. When fn throws, nothing is written. io (usable only while fn runs):
 //   dir, chatFile(id), blob(name)    where the records of the account are
-//   readFile(file, d), readHead(file), revOf(file), readText(file), names(sub)    what is on disk now
-//                                    (files.readJson, files.readHead, files.revOf, files.readText, the names in a folder
-//                                    of the account)
+//   readFile(file, d), readHead(file), readHeadStart(file), readTrashHead(file), readProposalHead(file), revOf(file),
+//   readText(file), names(sub)       what is on disk now (files.readJson, files.readHead, the head of a record of
+//                                    Release 1 from its first bytes, of a trash entry and of a proposal likewise,
+//                                    files.revOf, files.readText, the names in a folder of the account). A read or a
+//                                    listing the disk refuses throws, so fn never takes a record or a folder for gone
+//                                    for one moment (files.namesStrict)
 //   write(file, record)              a record file of the account (a chat, the settings, the projects)
+//   writeText(file, text)            the same, the record given as the JSON text it is (a chat of 30 MB is not turned
+//                                    into text again: storage.js)
 //   renumber({id, rev})              chats/<id>.json takes revision rev and keeps its data as it is: its head as
 //                                    sync-rules' renumbered makes it (the repair's renumbers have this shape)
-//   moveToTrash({name, id, at, by, drop})   chats/<id>.json goes to trash/<name>.json as {at, by, rec}, rec the record
-//                                    file text for text; with drop the trash has that entry already, and the record
+//   moveToTrash({name, id, at, by, drop})   chats/<id>.json goes to trash/<name>.json as {at, by, k, rec}, rec the
+//                                    record file text for text and k its lock (files.kOfRecordText), so that a list of
+//                                    the trash and the plain entries are read from its first bytes, also for a record of
+//                                    the version before; with drop the trash has that entry already, and the record
 //                                    file only goes (repairPlan's moves and applyDelete's trash have this shape)
 //   writeProposal(item)              legacy/<item.pid>.json (built by sync-rules' proposal())
 //   removeProposal(pid)              legacy/<pid>.json goes (a proposal a newer page merged)
@@ -55,7 +76,7 @@ function createChange({ files, failed = () => {} }) {
     try { return perform(dir, fn); } finally { busy.delete(key); }
   };
   function perform(dir, fn) {
-    const idxFile = path.join(dir, 'index.json'), read = files.readJson(idxFile, null), idx = isObject(read) ? read : {};
+    const idxFile = path.join(dir, 'index.json'), idx = readIndex(files, dir);
     if (!isObject(idx.chats)) idx.chats = {};
     if (!isObject(idx.deleted)) idx.deleted = {};
     const before = JSON.stringify(idx), drops = [], records = [], renumbers = [], moves = [], proposals = [], removals = [];
@@ -69,8 +90,10 @@ function createChange({ files, failed = () => {} }) {
     const pidOf = pid => (safeName(pid) ? pid : refuse('a proposal is named by its pid, which stays in legacy/: not ' + pid));
     const io = {
       dir, chatFile: id => path.join(dir, 'chats', id + '.json'), blob: name => path.join(dir, name + '.json'),
-      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), revOf: f => files.revOf(f), readText: f => files.readText(f), names: sub => files.names(path.join(dir, sub)),
-      write: (f, value) => { records.push([record(inside(f)), value]); },
+      readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), readHeadStart: f => files.readHeadStart(f), readTrashHead: f => files.readTrashHead(f),
+      readProposalHead: f => files.readProposalHead(f), revOf: f => files.revOf(f), readText: f => files.readText(f), names: sub => files.namesStrict(path.join(dir, sub)),
+      write: (f, value) => { records.push([record(inside(f)), value, false]); },
+      writeText: (f, text) => { if (typeof text !== 'string') refuse('io.writeText takes the text of a record'); records.push([record(inside(f)), text, true]); },
       renumber: item => {
         inside(item);
         if (!isObject(item) || !isId(item.id) || !Number.isFinite(item.rev)) refuse('a renumber is {id, rev}, with an id that stays in chats/ and a revision');
@@ -94,14 +117,15 @@ function createChange({ files, failed = () => {} }) {
     const after = JSON.stringify(idx);
     try {
       for (const name of drops) files.removeDurable(path.join(dir, 'trash', name + '.json'));
-      for (const [f, value] of records) files.writeJsonDurable(f, value);
+      for (const [f, value, text] of records) { if (text) files.writeTextDurable(f, value); else files.writeJsonDurable(f, value); }
       for (const { id, rev } of renumbers) files.rewriteHead(io.chatFile(id), head => renumbered(head, rev));
       for (const move of moves) {
         const from = io.chatFile(move.id);
         if (!move.drop) {
           const text = files.readText(from);
           if (text === null) continue;      // no file: nothing to move
-          files.writeTextDurable(path.join(dir, 'trash', move.name + '.json'), `{"at":${JSON.stringify(move.at ?? null)},"by":${JSON.stringify(move.by ?? '')},"rec":${text}}`);
+          const k = kOfRecordText(text), lock = typeof k === 'string' ? `"k":${JSON.stringify(k)},` : '';
+          files.writeTextDurable(path.join(dir, 'trash', move.name + '.json'), `{"at":${JSON.stringify(move.at ?? null)},"by":${JSON.stringify(move.by ?? '')},${lock}"rec":${text}}`);
         }
         files.removeDurable(from);
       }
@@ -133,13 +157,19 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   const tried = new Map();
 
   // The account in a folder: the index of its chats (as it is now), where its records are, and its change.
+  // idx is read when it is first asked for ({chats: {}, deleted: {}} when there is none); one that cannot be read
+  // throws there (readIndex), so a pull answers 500 instead of an empty account, and a task or the clean-up that only
+  // wants the account's change comes to its repair, which puts a damaged index aside.
   // reload() reads the index again, into idx: a route that waited (for its body) takes the index as it is then, not
   // as it was when the request came in, or saveIdx would write back over what another request of the account
   // changed in between. saveIdx writes idx as it is.
   function at(dir) {
-    const idxFile = path.join(dir, 'index.json'), read = () => files.readJson(idxFile, { chats: {}, deleted: {} });
+    const idxFile = path.join(dir, 'index.json'), read = () => { const idx = readIndex(files, dir); if (!isObject(idx.chats)) idx.chats = {}; if (!isObject(idx.deleted)) idx.deleted = {}; return idx; };
+    let idx;
     const a = {
-      dir, idx: read(),
+      dir,
+      get idx() { if (idx === undefined) idx = read(); return idx; },
+      set idx(v) { idx = v; },
       reload: () => (a.idx = read()),
       saveIdx: () => files.writeJson(idxFile, a.idx),
       chatFile: id => path.join(dir, 'chats', id + '.json'),
@@ -175,10 +205,26 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // A chat the index lists at the revision its file starts with, and has no delete of, is left as it is: of that file
   // only the first bytes and the last ones are read (revOf; a folder can hold GBs of chats). Every other one is read
   // whole (readHead), as what the plan does with it depends on all of it: one cut off is unreadable, and stays.
+  // An index that is no index (its JSON damaged: readIndex's SyntaxError) is put aside as index.json.broken-<ms>, and
+  // logged; the repair then builds the index again from the files, and the tombstones from the trash (repairPlan's
+  // lost: a chat the trash holds that has no file and is not listed stays deleted), as for a folder without an index.
+  // A read or a listing the disk refuses fails the repair (meet logs it and tries again after retryMs; a change does
+  // not go on): nothing is written from a folder read as empty for one moment.
   function repair(dir) {
     sweep(dir);
+    const idxFile = path.join(dir, 'index.json');
+    let read;
+    try { read = files.readJsonIfThere(idxFile); if (read !== undefined && !isObject(read)) throw new SyntaxError(idxFile + ' holds no index'); }
+    catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+      const aside = `${idxFile}.broken-${now()}`;
+      files.rename(idxFile, aside);
+      log('repair of', path.basename(dir) + ':', 'its index could not be read (' + e.message + '): put aside as', path.basename(aside) + ', built again from the files and the trash');
+      read = undefined;
+    }
+    const lost = read === undefined;
     const lines = step(dir, (idx, io) => {
-      const disk = { chats: {} }, own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+      const disk = { chats: Object.create(null) }, own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
       for (const name of io.names('chats')) {
         const id = name.endsWith('.json') ? name.slice(0, -5) : '';
         if (!isId(id)) continue;      // a temporary file left by a write that stopped, or what no route writes
@@ -191,7 +237,7 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
         const quick = io.revOf(io.blob(kind)), head = quick === null ? io.readHead(io.blob(kind)) : { rev: quick };
         if (head) disk[kind] = head.rev;
       }
-      const plan = repairPlan(idx, disk, io.names('trash'), now());
+      const plan = repairPlan(idx, disk, io.names('trash'), now(), { lost });
       for (const key of Object.keys(idx)) delete idx[key];
       Object.assign(idx, { rev: plan.idx.rev }, plan.idx);
       for (const item of plan.renumbers) io.renumber(item);
@@ -208,7 +254,7 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
   // folder itself, chats/, trash/ and legacy/. A leftover that cannot be removed is logged and stays.
   function sweep(dir) {
     for (const sub of ['', 'chats', 'trash', 'legacy']) {
-      for (const name of files.names(path.join(dir, sub))) {
+      for (const name of files.namesStrict(path.join(dir, sub))) {
         const m = LEFTOVER.exec(name);
         if (!m || (Number(m[1]) === pid && Number(m[2]) >= started)) continue;
         const rel = sub ? sub + '/' + name : name;

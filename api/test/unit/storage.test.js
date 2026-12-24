@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const createStorage = require('../../lib/storage');
 const R = require('../../lib/sync-rules');
-const { fakeClock, fakeFiles, fakeAccount, call } = require('./fakes');
+const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
 const { headOfText } = require('../../lib/files');
 
 const ANN = '/users/ann', INDEX = ANN + '/index.json', chatAt = id => `${ANN}/chats/${id}.json`, trashAt = name => `${ANN}/trash/${name}.json`;
@@ -236,6 +236,32 @@ test('GET /me says who the caller is, which sync the server speaks (1), its limi
   assert.deepEqual((await call(other.storage, 'GET', '/me', { account: other.account(), email: 'bob@example.com' })).body, { email: 'bob@example.com', sync: 1, maxChat: null, maxBody: null, lock: '', trash: { plain: 0 } }, 'no limits given: none');
 });
 
+// The files the storage read whole (readText, readJson, readHead) or by their first bytes while fn ran, by wrapping the fakes.
+async function readsOf(files, fn) {
+  const seen = [], kept = {};
+  for (const m of ['readText', 'readJson', 'readHead', 'readTrashHead', 'readHeadStart', 'readProposalHead']) { kept[m] = files[m]; files[m] = (f, ...a) => { seen.push([m, f]); return kept[m](f, ...a); }; }
+  try { await fn(); } finally { Object.assign(files, kept); }
+  return { whole: seen.filter(([m]) => ['readText', 'readJson', 'readHead'].includes(m)).map(([, f]) => f), seen };
+}
+
+test('the trash is weighed from the first bytes of its entries: /me (trash.plain) and turning the lock on read no entry whole that holds its k, also for a record of the version before; a restore reads only the head of its entry (limits)', async () => {
+  const { files, storage, account } = setup();
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Readable' }] } });      // 1000
+  files.disk.set(chatAt('chat-old'), { rev: 900, data: { id: 'chat-old', title: 'of the version before' } });
+  files.disk.set(INDEX, { ...files.disk.get(INDEX), chats: { ...files.disk.get(INDEX).chats, 'chat-old': 900 } });
+  await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1', 'chat-old'], base: { 'chat-1': 1000, 'chat-old': 900 } } });
+  assert.equal(files.disk.get(trashAt('chat-old@900')).k, '', 'the lock of a record of the version before, read once when it moved');
+  const trashFiles = f => f.includes('/trash/');
+  const me = await readsOf(files, async () => assert.deepEqual((await call(storage, 'GET', '/me', { account: account() })).body.trash, { plain: 2 }));
+  assert.deepEqual(me.whole.filter(trashFiles), [], '/me reads no entry whole');
+  const restore = await readsOf(files, async () => assert.deepEqual(Object.keys((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Back' }], base: { 'chat-1': 1001 } } })).body.revs), ['chat-1']));
+  assert.deepEqual(restore.whole.filter(trashFiles), [], 'a restore reads the head of its entry only');
+  assert.deepEqual(files.disk.get(chatAt('chat-1')).hist, [[1001, '']], 'and its history goes on from it');
+  const on = await readsOf(files, async () => assert.equal((await save(storage, account(), 'settings', { base: 0, data: LOCKED, lock: 'on' })).status, 200));
+  assert.deepEqual(on.whole.filter(trashFiles), [], 'turning the lock on reads no entry whole');
+  assert.deepEqual([...files.disk.keys()].filter(trashFiles), [], 'and removes the plain ones');
+});
+
 test('POST /batch saves chats as heads under the revisions of the account, each on its base, and moves a chat deleted on its base to the trash, with a tombstone (3.3)', async () => {
   const { files, storage, account } = setup();
   let r = await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'One' }, { id: 'chat-2', title: 'Two' }] } });
@@ -246,7 +272,7 @@ test('POST /batch saves chats as heads under the revisions of the account, each 
   r = await send(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1', 'never-seen'], base: { 'chat-1': 1000 } } });
   assert.deepEqual(r.body, took({ 'chat-1': 1002, 'never-seen': 0 }, 1002), 'what the server never had is gone already: done, with no tombstone');
   assert.equal(files.disk.has(chatAt('chat-1')), false);
-  assert.deepEqual(files.disk.get(trashAt('chat-1@1000')), { at: 1000, by: 'p1:tab-1', rec: one }, 'the record whole, named by the version that was deleted');
+  assert.deepEqual(files.disk.get(trashAt('chat-1@1000')), { at: 1000, by: 'p1:tab-1', k: '', rec: one }, 'the record whole, named by the version that was deleted, with its lock');
   assert.deepEqual([...files.disk.keys()].filter(f => f.includes('/trash/')), [trashAt('chat-1@1000')]);
   assert.deepEqual(files.disk.get(INDEX), { rev: 1002, chats: { 'chat-2': 1001 }, deleted: { 'chat-1': 1002 } });
   r = await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Back' }], base: { 'chat-1': 1002 } } });      // on the tombstone's revision: kept on purpose
@@ -682,6 +708,32 @@ test('GET /sync skips a chat that is in the index but whose record is gone, or w
   files.disk.delete(chatAt('chat-1'));
   files.disk.set(chatAt('chat-3'), 'not a record');
   assert.deepEqual((await pull(storage, account())).chats, [{ id: 'chat-2', rev: 1001, k: '', hist: [], data: { id: 'chat-2' } }]);
+});
+
+test('GET /sync, labelled: a listed record the disk refuses to read for one moment (EIO, EMFILE) fails the pull, before anything is sent, instead of being left out under a cursor past it; the next pull from the same since brings it', async () => {
+  const { files, storage, account, clock } = setup();
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }] } });      // 1000
+  const since = (await pull(storage, account())).now;
+  clock.set(2000);
+  const rev = (await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'edited' }], base: { 'chat-1': 1000 } } })).body.revs['chat-1'];
+  const readHead = files.readHead;
+  let once = true;
+  files.readHead = f => { if (once && f === chatAt('chat-1')) { once = false; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); } return readHead(f); };
+  const res = fakeRes();
+  await assert.rejects(call(storage, 'GET', '/sync', { account: account(), res, query: `since=${since}&pv=1&tab=tab-2` }), /EIO/, 'the listener answers 500, and the page tries again from the same cursor');
+  assert.equal(res.headersSent, false, 'nothing was sent');
+  const again = await pull(storage, account(), `since=${since}`);
+  assert.deepEqual(again.chats.map(c => [c.id, c.rev, c.data.title]), [['chat-1', rev, 'edited']]); assert.equal(again.now, rev);
+});
+
+test('GET /sync, labelled: legacy/ the disk refuses to list for one moment fails the pull, and the proposals that wait are read once it can be listed (no empty list is kept)', async () => {
+  const { files, storage, account } = setup();
+  await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-old', title: 'from today\'s page' }] } });
+  const fresh = createStorage({ files, now: () => 2000 }), namesStrict = files.namesStrict;      // a restart: what waits is read from legacy/
+  let once = true;
+  files.namesStrict = dir => { if (once && dir === ANN + '/legacy') { once = false; throw Object.assign(new Error('EMFILE: too many open files, scandir'), { code: 'EMFILE' }); } return namesStrict(dir); };
+  await assert.rejects(call(fresh, 'GET', '/sync', { account: account(), query: 'pv=1&tab=tab-2' }), /EMFILE/);
+  assert.equal((await pull(fresh, account())).legacy, 1, 'the proposal that waits is counted');
 });
 
 test('a tombstone is kept for good: every pull after more writes still has it, and so has the index (3.1)', async () => {

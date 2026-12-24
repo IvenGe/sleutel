@@ -919,10 +919,60 @@ test('Release 1: a delete moves the record to the trash, and the tombstone is ke
   const r = await p1put(tab, chat('chat-1'));
   const d = (await ok(tab.batch({ del: ['chat-1'], base: { 'chat-1': r } }))).revs['chat-1'];
   const t1 = JSON.parse(fs.readFileSync(path.join(api.user, 'trash', `chat-1@${r}.json`), 'utf8'));
-  assert.deepEqual(Object.keys(t1), ['at', 'by', 'rec']); assert.equal(t1.by, 'p1:tab-1'); assert.equal(t1.rec.rev, r); assert.deepEqual(t1.rec.data, chat('chat-1'));
+  assert.deepEqual(Object.keys(t1), ['at', 'by', 'k', 'rec']); assert.equal(t1.k, ''); assert.equal(t1.by, 'p1:tab-1'); assert.equal(t1.rec.rev, r); assert.deepEqual(t1.rec.data, chat('chat-1'));
   for (let i = 0; i < 3; i++) await p1put(tab, chat('chat-x' + i));
   await api.restart();
   assert.deepEqual((await ok(tab.pull(0))).deleted, [['chat-1', d]]);
+});
+
+test('Release 1: an index the disk cannot read for one moment fails the request (500) and changes nothing; once it reads again the upload is taken, every tombstone is still there, and a pull from the cursor before brings it (data-loss)', async t => {
+  const api = await apiFor(t), tab = p1(api), idxFile = path.join(api.user, 'index.json');
+  await p1put(tab, chat('chat-one')); await p1put(tab, chat('chat-two'));
+  const three = await p1put(tab, chat('chat-three'));
+  const d = (await ok(tab.batch({ del: ['chat-three'], base: { 'chat-three': three } }))).revs['chat-three'];
+  const cursor = (await ok(p1(api, 'tab-2').pull(0))).now, before = fs.readFileSync(idxFile, 'utf8');
+  fs.renameSync(idxFile, idxFile + '.keep'); fs.mkdirSync(idxFile);      // the disk refuses the read (EISDIR stands in for EMFILE or EIO)
+  const refused = await tab.batch({ put: [chat('chat-four')], base: {} });
+  assert.equal(refused.status, 500, refused.text);
+  assert.equal((await p1(api, 'tab-2').pull(cursor)).status, 500, 'a pull is no empty account either');
+  fs.rmdirSync(idxFile); fs.renameSync(idxFile + '.keep', idxFile);
+  assert.equal(fs.readFileSync(idxFile, 'utf8'), before, 'nothing was written');
+  assert.equal(fs.existsSync(path.join(api.user, 'chats', 'chat-four.json')), false);
+  const four = await p1put(tab, chat('chat-four'));
+  assert.ok(four > cursor, 'above every cursor handed out');
+  const later = await ok(p1(api, 'tab-2').pull(cursor));
+  assert.deepEqual(later.chats.map(c => c.id), ['chat-four']);
+  assert.deepEqual((await ok(p1(api, 'tab-3').pull(0, '&list=1'))).list.deleted, [['chat-three', d]], 'the tombstone stays');
+});
+
+test('Release 1: a damaged index.json is put aside at the first request after a start, and the index is built again: the chats from their files, the deletes from the trash (a device that holds a deleted chat gets a conflict on its tombstone)', async t => {
+  const api = await apiFor(t), tab = p1(api), idxFile = path.join(api.user, 'index.json');
+  const one = await p1put(tab, chat('chat-one'));
+  const gone = await p1put(tab, chat('chat-gone'));
+  await ok(tab.batch({ del: ['chat-gone'], base: { 'chat-gone': gone } }));
+  await api.stop();
+  fs.writeFileSync(idxFile, fs.readFileSync(idxFile, 'utf8').slice(0, 20));      // cut off: a disk that broke it
+  await api.start();
+  const list = (await ok(p1(api, 'tab-2').pull(0, '&list=1'))).list;
+  assert.deepEqual(list.chats.map(([id]) => id), ['chat-one']);
+  assert.deepEqual(list.deleted.map(([id]) => id), ['chat-gone']);
+  assert.equal(fs.readdirSync(api.user).filter(n => n.startsWith('index.json.broken-')).length, 1, 'the damaged index is kept aside');
+  assert.match(api.log.join(''), /its index could not be read/);
+  const back = await ok(tab.batch({ put: [chat('chat-gone', ['from a device that never heard of the delete'])], base: { 'chat-gone': gone } }));
+  assert.deepEqual(back.conflicts.map(c => [c.id, c.gone]), [['chat-gone', true]], 'not brought back');
+  assert.ok(list.chats[0][1] > one, 'listed again above every cursor');
+});
+
+test('Release 1: chats named __proto__, constructor or toString stay listed through every restart: the repair at the first request keeps them, and a pull brings them (data-loss)', async t => {
+  const api = await apiFor(t), tab = p1(api), ids = ['__proto__', 'constructor', 'toString', 'chat-plain'];
+  for (const id of ids) await p1put(tab, chat(id));
+  for (let i = 0; i < 2; i++) {
+    await api.restart();
+    const list = (await ok(p1(api, 'tab-2').pull(0, '&list=1'))).list;
+    assert.deepEqual(list.chats.map(([id]) => id).sort(), [...ids].sort(), 'after restart ' + (i + 1));
+    assert.deepEqual((await ok(p1(api, 'tab-3').pull(0))).chats.map(c => c.id).sort(), [...ids].sort());
+  }
+  assert.doesNotMatch(api.log.join(''), /lost __proto__/);
 });
 
 test('a chat file the index lacked (POST /batch\'s race) is listed at the first request after a start above every cursor today\'s pages hold: a device that synced before gets it, and the next start lists nothing again (relist)', async t => {
@@ -946,14 +996,14 @@ test('a chat file the index lacked (POST /batch\'s race) is listed at the first 
   assert.equal(api.log.join('').match(/listed chat-unlisted/g).length, 1);
 });
 
-test('a labelled delete moves the record whole to trash/<id>@<rev>.json as { at, by, rec }, byte for byte, and its tombstone is still in the pull after three more writes and a restart (3.1)', async t => {
+test('a labelled delete moves the record whole to trash/<id>@<rev>.json as { at, by, k, rec }, byte for byte, and its tombstone is still in the pull after three more writes and a restart (3.1)', async t => {
   const api = await apiFor(t), c = chat('chat-1', ['q', 'a']);
   const r = (await ok(stand(api).batch({ put: [c] }))).revs['chat-1'], file = path.join(api.user, 'chats', 'chat-1.json'), kept = fs.readFileSync(file, 'utf8');
   const d = (await ok(stand(api).batch({ del: ['chat-1'], base: { 'chat-1': r } }))).revs['chat-1'];
   assert.ok(d > r); assert.equal(fs.existsSync(file), false, 'the file of the chat left chats/');
   const text = fs.readFileSync(path.join(api.user, 'trash', `chat-1@${r}.json`), 'utf8'), entry = JSON.parse(text);
-  assert.deepEqual(Object.keys(entry), ['at', 'by', 'rec']); assert.equal(entry.by, 'p1:tab-today'); assert.ok(entry.at > 0);
-  assert.equal(text, `{"at":${entry.at},"by":${JSON.stringify(entry.by)},"rec":${kept}}`, 'the record whole, byte for byte');
+  assert.deepEqual(Object.keys(entry), ['at', 'by', 'k', 'rec']); assert.equal(entry.by, 'p1:tab-today'); assert.ok(entry.at > 0);
+  assert.equal(text, `{"at":${entry.at},"by":${JSON.stringify(entry.by)},"k":"","rec":${kept}}`, 'the record whole, byte for byte, its lock beside it (read from the first 16 KB)');
   for (let i = 0; i < 3; i++) await ok(stand(api).batch({ put: [chat('chat-x' + i)] }));
   await api.restart();
   assert.deepEqual((await ok(stand(api).pull(0))).deleted, [['chat-1', d]]); assert.deepEqual(disk(api).index.deleted, { 'chat-1': d });
@@ -1043,7 +1093,7 @@ const CRASH_ROWS = [
     check: ({ list, d, user, was }) => {
       assert.equal(list.live['chat-x'], undefined); assert.equal(list.dead['chat-x'], 250); assert.equal(d.chats['chat-x'], undefined);
       const entry = fs.readFileSync(path.join(user, 'trash', 'chat-x@150.json'), 'utf8');
-      assert.match(entry, /^\{"at":\d+,"by":"repair","rec":/); assert.ok(entry.endsWith(',"rec":' + was.text + '}'), 'the record whole, byte for byte');
+      assert.match(entry, /^\{"at":\d+,"by":"repair","k":"","rec":/); assert.ok(entry.endsWith(',"rec":' + was.text + '}'), 'the record whole, byte for byte');
     }, tombs: ['chat-x'] }],
   ['a file not newer than its tombstone whose trash entry is there already: the file goes, and the entry (who deleted it, when) stays as it was', {
     build: dir => folder.release1(dir, { deleted: { 'chat-x': 250 }, trash: [{ id: 'chat-x', rev: 150, at: NOW - 3600e3, by: 'p1:tab-phone', data: chat('chat-x') }], files: { 'chats/chat-x.json': JSON.stringify(folder.head({ rev: 150, data: chat('chat-x') })) } }),
