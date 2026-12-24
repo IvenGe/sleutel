@@ -1196,3 +1196,12 @@ Thu Dec  3 16:34:14 UTC 2026
   Known and left: an answer that just leaves a name out cannot be seen; '- None\n- Sofie Janssens' style bullets.
   Next: MASK-AFTER part 2 (sandbox-command, sandbox-files, step-texts; lens sandbox): generator
   $S/mask-after-2-plan/make.py <base> <counts> -> $S/wf-pkg-mask-after-2.js; worktree $S/pkg/mask-after-2 off ddbf28d.
+- 2026-12-24 ~12:30 UTC: SYNC SERVER PART C DONE (wf_131d4a5b-50a): pkg-sync-server = ... 8a04812 (repair 1), 449eb4a
+  (tasks strict read, settingsOf strict), 14f4e53 (several big bodies at once) + main session 3fc7d39 (shares.js strict
+  list read, list read before the copy is written, dropChat logs and owes, shares.retry() every 30 s in server.js; 4 new
+  unit tests, 3 failed before). NO_INSTALL check: lint 0e/4w, arch 10, unit 383, api 914 (3 skip), runner 445. Pushed
+  as claude/wip-sync-server-C (3fc7d39). NOT on main: ships with the SYNC PAGE part.
+  LINES FOR THE MERGE (install.sh, outside the package): docker run of sleutel-api (~646, today '--memory 384m'): give
+  '--memory 512m' and '-e NODE_OPTIONS=--max-old-space-size=384' (update test/install expectations that pin that line).
+  Left (notDone): spend.js add() starts a new ledger on a refused read (task costs lost); tasks.js tasksOf at PUT /tasks
+  loses only bookkeeping on a refused read.
