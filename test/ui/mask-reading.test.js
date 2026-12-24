@@ -1299,4 +1299,37 @@ test("a command's step under the mask without a local model does not repeat the 
   assert.ok((await steps()).filter(s => s.includes('no local model looks for names')).length <= 1, 'said once, by the step about the mask');
 });
 
+// A chat that gathered thousands of private values (a long chat, files full of names) is masked whole on every send.
+// Before, each text of the request was gone over once for each known value and each word, and a send held the page up
+// for many seconds. Here: 500 messages, a map of 3000 values (2000 names and 1000 e-mail addresses) and the 2000 names
+// as words the chat hides, and in the messages a new address now and then.
+test('a chat with thousands of known values is masked without freezing the page', async () => {
+  await fresh({ local: false });
+  const r = await ui.sl(async () => {
+    const { maskMessages } = await import('/app/features/mask.js');
+    const first = ['Sofie', 'Jan', 'Tom', 'Els', 'Anne', 'Pieter', 'Lies', 'Koen', 'Bart', 'Ilse', 'Marc', 'Lotte', 'Wout', 'Nina', 'Hanne', 'Ruben', 'Fien', 'Lars', 'Mira', 'Jonas'];
+    const start = ['Jan', 'Pee', 'Mae', 'Ja', 'Mer', 'Wil', 'Cla', 'Goo', 'Wou', 'Du', 'Her', 'Lam', 'Mar', 'Ver', 'Smet', 'Van', 'Bos', 'Dek', 'Hen', 'Lie'];
+    const end = ['ssens', 'ters', 'cobs', 'tens', 'lems', 'mans', 'bert', 'meulen', 'bois', 'hout'];
+    const names = first.flatMap(f => start.flatMap(s => end.map(e => `${f} ${s}${e}`))).slice(0, 2000);
+    const mail = n => n.toLowerCase().replace(' ', '.') + '@voorbeeld.be';
+    const maskMap = {};
+    names.forEach((n, i) => { maskMap[`⟦NAME-${i + 1}⟧`] = n; });
+    names.slice(0, 1000).forEach((n, i) => { maskMap[`⟦EMAIL-${i + 1}⟧`] = mail(n); });
+    const chat = { id: 'many-values', messages: [], maskMap, maskWords: names.slice() };
+    const msgs = Array.from({ length: 500 }, (_, i) => {
+      const a = names[(i * 7) % 2000], b = names[(i * 13 + 5) % 2000], m = mail(names[(i * 11) % 1000]);
+      return { role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `On day ${i} ${a} wrote to ${b.toUpperCase()} about the lease of the house behind the station. `
+        + `The answer went to ${m}${i % 10 ? '' : ` and to new${i}@elders.be`}, with the file offerte-${m}.pdf attached. The meeting of ${i % 28 + 1} March stays as it was planned.` }] };
+    });
+    const t0 = performance.now(), out = maskMessages(chat, 'anthropic', msgs), ms = performance.now() - t0;
+    const text = out.map(x => x.content[0].text), caps = names.map(n => n.toUpperCase());
+    return { ms, first: text[0], left: text.filter(t => t.includes('@') || names.some((n, i) => t.includes(n) || t.includes(caps[i]))).length, size: Object.keys(maskMap).length };
+  });
+  assert.equal(r.first, 'On day 0 ⟦NAME-1⟧ wrote to ⟦NAME-6⟧ about the lease of the house behind the station. '
+    + 'The answer went to ⟦EMAIL-1⟧ and to ⟦EMAIL-1001⟧, with the file offerte-⟦EMAIL-1⟧.pdf attached. The meeting of 1 March stays as it was planned.');
+  assert.equal(r.left, 0, 'every name and address is masked');
+  assert.equal(r.size, 3050, 'the 50 new addresses were added to the map');
+  assert.ok(r.ms < 2000, `masking took ${Math.round(r.ms)} ms`);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

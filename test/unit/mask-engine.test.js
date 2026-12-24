@@ -1,0 +1,98 @@
+'use strict';
+// How the privacy mask replaces the private values of a text (web/app/features/mask-rules.js masker and maskWith):
+// the placeholders a chat's map gives them, the words it hides however they are written, and that a chat with many
+// known values is masked in a time that grows with its length, not with its length times its values.
+//   node --test test/unit/mask-engine.test.js
+const test = require('node:test'), assert = require('node:assert/strict');
+const path = require('path'), { pathToFileURL } = require('url');
+
+const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'features', 'mask-rules.js')));
+
+test('the same value keeps its placeholder, a new one gets the next number of its kind, also when the map has a gap', async () => {
+  const { masker, maskWith } = await load();
+  const st = masker(), map = {};
+  assert.equal(maskWith(st, map, [], 'Mail jan@x.be and els@x.be, then jan@x.be again.'), 'Mail ⟦EMAIL-1⟧ and ⟦EMAIL-2⟧, then ⟦EMAIL-1⟧ again.');
+  assert.deepEqual(map, { '⟦EMAIL-1⟧': 'jan@x.be', '⟦EMAIL-2⟧': 'els@x.be' });
+  // a later text: a known value keeps its placeholder, also written in capitals, and a new one gets the next number
+  assert.equal(maskWith(st, map, [], 'JAN@X.BE wrote to tom@x.be, call 0475 12 34 56.'), '⟦EMAIL-1⟧ wrote to ⟦EMAIL-3⟧, call ⟦PHONE-1⟧.');
+  assert.deepEqual(Object.keys(map), ['⟦EMAIL-1⟧', '⟦EMAIL-2⟧', '⟦EMAIL-3⟧', '⟦PHONE-1⟧']);
+  // a known value glued to other text, as a file name or code writes it, is replaced too
+  assert.equal(maskWith(st, map, [], 'see report-jan@x.be.txt'), 'see report-⟦EMAIL-1⟧.txt');
+  // Two devices merged their maps, and one entry did not come along (an export leaves out what the chat does not
+  // name): there is a gap. Counting the entries of a kind would give ⟦EMAIL-3⟧ again, which stands for piet@x.be.
+  const merged = { '⟦EMAIL-1⟧': 'jan@x.be', '⟦EMAIL-3⟧': 'piet@x.be', '⟦PHONE-2⟧': '0475 12 34 56' };
+  assert.equal(maskWith(st, merged, [], 'To piet@x.be, ann@x.be, 0475 12 34 56 and 0476 98 76 54.'), 'To ⟦EMAIL-3⟧, ⟦EMAIL-4⟧, ⟦PHONE-2⟧ and ⟦PHONE-3⟧.');
+  assert.equal(merged['⟦EMAIL-4⟧'], 'ann@x.be');
+  assert.equal(merged['⟦EMAIL-3⟧'], 'piet@x.be', 'no placeholder stands for two values');
+  // An entry put into the same map by other code (a pull that merges into it) counts from the next time the page
+  // runs: its value keeps that placeholder, and the next new one comes after it.
+  await null;
+  merged['⟦EMAIL-9⟧'] = 'eva@x.be';
+  assert.equal(maskWith(st, merged, [], 'Ask eva@x.be and bob@x.be.'), 'Ask ⟦EMAIL-9⟧ and ⟦EMAIL-10⟧.');
+  // a placeholder already in a text is left whole, also by a known value that could stand in it
+  const caps = { '⟦NAME-1⟧': 'AME', '⟦NAME-2⟧': 'ING' };
+  assert.equal(maskWith(masker(), caps, [], 'Hi AME, keep ⟦NAME-1⟧ and _NAME-2_ as they are; a WARNING stays, ING goes.'),
+    'Hi ⟦NAME-1⟧, keep ⟦NAME-1⟧ and _NAME-2_ as they are; a WARNING stays, ⟦NAME-2⟧ goes.');
+  // a value in the keep set is left as it is
+  const kept = {};
+  assert.equal(maskWith(masker(), kept, ['Sofie'], 'Sofie mailed jan@x.be.', new Set(['sofie', 'jan@x.be'])), 'Sofie mailed jan@x.be.');
+  assert.deepEqual(kept, {});
+});
+
+test('words are found with any space in them and with an s or digits glued on, longest first', async () => {
+  const { masker, maskWith } = await load();
+  const st = masker(), map = {};
+  const words = ['Sofie', 'Sofie Janssens', ' Numonix ', 'Project Falcon', 'x'];
+  assert.equal(maskWith(st, map, words, 'Sofie\u00a0Janssens met SOFIE and the numonix team on project\nfalcon; Sofies bike, file Sofie2024.'),
+    '⟦NAME-1⟧ met ⟦NAME-4⟧ and the ⟦NAME-3⟧ team on ⟦NAME-2⟧; ⟦NAME-4⟧s bike, file ⟦NAME-4⟧2024.');
+  // the placeholders go to the words longest first, each as it was given (a word of one letter is none)
+  assert.deepEqual(map, { '⟦NAME-1⟧': 'Sofie Janssens', '⟦NAME-2⟧': 'Project Falcon', '⟦NAME-3⟧': 'Numonix', '⟦NAME-4⟧': 'Sofie' });
+  // inside another word, or with a letter after the s, a word is no word (in a chat that does not know its value yet:
+  // a known value is also hidden after other text, as in OfferteJanssens)
+  const none = {};
+  assert.equal(maskWith(masker(), none, words, 'TomSofie, Sofiesbike and Numonixes stay.'), 'TomSofie, Sofiesbike and Numonixes stay.');
+  assert.deepEqual(none, {});
+  assert.equal(maskWith(st, map, words, 'TomSofie, Sofiesbike and Numonixes.'), 'Tom⟦NAME-4⟧, Sofiesbike and Numonixes.');
+  // a word added later is found from then on, with the next number
+  assert.equal(maskWith(st, map, [...words, 'Tom Maes'], 'Tom\nMaes and Sofie.'), '⟦NAME-5⟧ and ⟦NAME-4⟧.');
+  // a word that is gone is no longer looked for, but its value stays known in this chat and keeps its placeholder
+  assert.equal(maskWith(st, map, ['Sofie'], 'tom maes and Tom Maes.'), 'tom maes and ⟦NAME-5⟧.');
+});
+
+// The map of a chat with 300 known values, half of them names and half e-mail addresses, and texts of a few sentences
+// that each hold some of them, some once more in another case or glued to other text.
+function chat(n) {
+  const first = ['Sofie', 'Jan', 'Tom', 'Els', 'Anne', 'Pieter', 'Lies', 'Koen', 'Bart', 'Ilse', 'Marc', 'Lotte', 'Wout', 'Nina', 'Hanne'];
+  const last = ['Janssens', 'Peeters', 'Maes', 'Jacobs', 'Mertens', 'Willems', 'Claes', 'Goossens', 'Wouters', 'Dubois'];
+  const names = first.flatMap(f => last.map(l => `${f} ${l}`)), mails = names.map(x => x.toLowerCase().replace(' ', '.') + '@voorbeeld.be');
+  const map = {}; names.forEach((x, i) => { map[`⟦NAME-${i + 1}⟧`] = x; map[`⟦EMAIL-${i + 1}⟧`] = mails[i]; });
+  const texts = Array.from({ length: n }, (_, i) => {
+    const a = names[(i * 7) % 150], b = names[(i * 13 + 5) % 150], m = mails[(i * 11) % 150];
+    return `On day ${i} ${a} wrote to ${b} about the lease of the house in the street behind the station. `
+      + `The answer went to ${m}, with a copy for ${b.toUpperCase()} and the file offerte-${m}.pdf of ${2000 + i} attached. `
+      + `Nobody else was told, and the meeting of ${i % 28 + 1} March stays as it was planned.`;
+  });
+  return { map, words: names, texts };
+}
+const timed = (maskWith, masker, n) => {
+  let best = Infinity, out;
+  for (let k = 0; k < 3; k++) {
+    const { map, words, texts } = chat(n), st = masker(), t0 = process.hrtime.bigint();
+    out = texts.map(t => maskWith(st, map, words.slice(), t));
+    best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  return { ms: best, out };
+};
+
+test('masking 200 messages with 300 known values takes time linear in their length', async () => {
+  const { masker, maskWith } = await load();
+  const { ms: two, out } = timed(maskWith, masker, 200), { ms: four } = timed(maskWith, masker, 400);
+  // all of it is masked: no name and no address is left, also in capitals or glued to a file name
+  const { map } = chat(200), reals = Object.values(map);
+  assert.deepEqual(out.filter(t => reals.some(v => t.includes(v) || t.includes(v.toUpperCase()))), []);
+  assert.equal(out[0], 'On day 0 ⟦NAME-1⟧ wrote to ⟦NAME-6⟧ about the lease of the house in the street behind the station. '
+    + 'The answer went to ⟦EMAIL-1⟧, with a copy for ⟦NAME-6⟧ and the file offerte-⟦EMAIL-1⟧.pdf of 2000 attached. '
+    + 'Nobody else was told, and the meeting of 1 March stays as it was planned.');
+  assert.ok(two < 1500, `200 messages took ${two.toFixed(0)} ms`);
+  assert.ok(four < 3 * Math.max(two, 20), `400 messages took ${four.toFixed(0)} ms, 200 took ${two.toFixed(0)} ms`);
+});

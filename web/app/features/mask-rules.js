@@ -1,5 +1,6 @@
 // What the privacy mask asks the local model and reads in its answer (its list of names, in every shape it gives one),
-// and where a name stands in a text however the text writes it. No imports and no page: test/unit/mask-names.test.js runs it.
+// where a name stands in a text however the text writes it, and how a text is masked (what is found without a model,
+// and the placeholders). No imports and no page: test/unit/mask-names, mask-phone and mask-engine.test.js run it.
 
 // The answer without the thinking a model may do first: what it thinks is no answer, also when it was cut off there.
 // Only a block at the very start is thinking: one anywhere else is words around the list.
@@ -353,4 +354,208 @@ export function nameIn(x) {
     return cut && isKind(y) ? null : y;
   };
   return strip(String(x), false);
+}
+
+/* ---- what is found without a model ---- */
+// A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
+const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
+// A long number: digits in groups split by a space, dot, dash or slash (on one line: a number per line is a list), maybe
+// with a + and a first group in brackets in front. It stands after anything but a letter or a digit ("tel:0475…"), and
+// not inside another number (978-3-16-…, the 5 of 0,5). A date is passed over whole, so that a number right after it is
+// still found.
+const GAP = String.raw`[\p{Zs}./-]`;
+const NUM = String.raw`(?:\+\d{1,3}${GAP}?)?(?:\(?0?\d{1,4}\)?${GAP}?)\d{2,4}(?:${GAP}?\d{2,4}){1,5}`;
+const LONG = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<!\p{N}[.,/-])(?:(${DATE})(?!\p{N})|${NUM}(?![\p{L}\p{N}]))`, 'gu');
+// What a long number is. A phone number has at least 8 digits and starts with + or 0 (+32 475…, 0032 475…, 0475…,
+// (02) …), or has the form of the United States (555-123-4567, 1-800-555-1234). Any other number of 9 digits or more is
+// hidden as well: a card, account or national number (4111 1111 1111 1111, 123-45-6789, 85.07.30-033.28). A date, a
+// decimal (3.14159265), an amount in thousands (12.500.000) and a time in seconds or milliseconds (1733241600) are none.
+function numberKind(m, date) {
+  const n = m.replace(/\D/g, '').length;
+  if (date || /^(?:0|[1-9]\d*)\.\d+$/.test(m)) return '';
+  if (n >= 8 && (/^(?:\+|\(?0)/.test(m) || /^(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(m))) return 'PHONE';
+  return n >= 9 && !/^\d{1,3}(?:\.\d{3})+$/.test(m) && !/^1\d{9}(?:\d{3})?$/.test(m) ? 'NUMBER' : '';
+}
+// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. A line
+// with a function gets the kind of each match from it, and leaves a match for which it gives ''.
+const MASK_RE = [
+  ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
+  ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
+  ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
+  ['EMAIL', /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],                                 // tried at the start of a word only: a long token stays fast
+  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
+  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
+  ['PHONE', LONG, numberKind],                                                            // or NUMBER
+];
+// The text with each value found replaced by what put(kind, value) gives for it.
+export function valuesIn(text, put) {
+  for (const [kind, re, kindOf] of MASK_RE) text = text.replace(re, (m, ...g) => { const k = kindOf ? kindOf(m, ...g) : kind; return k ? put(k, m) : m; });
+  return text;
+}
+
+/* ---- masking a text (features/mask.js maskText) ---- */
+// Masking a text of a chat takes time in proportion to its length, also when the chat knows thousands of values: what
+// it needs of the chat's map and words is kept in a state of its own (masker()), made again only when they change,
+// never once for each value. The state is not saved or synced: features/mask.js keeps one per chat, in the page.
+//
+// maskWith(state, map, words, text, keep) masks text, in four parts:
+//   (1) its index of map (placeholder → real value, the chat's maskMap, which it fills): the lower-cased real value →
+//       placeholder, and per kind the highest number in use. A new placeholder is ⟦KIND-n⟧ with n the highest + 1, so
+//       never one that exists, also when two devices merged their maps with a gap.
+//   (2) the values the map knows, wherever they stand, in one pass;
+//   (3) what valuesIn finds;
+//   (4) the words (strings) it hides as names, in one pass, as one RegExp of all of them.
+// keep: lower-cased real values left as they are (features/mask.js fills it from the chat's maskKeep).
+export const masker = () => ({ map: null, size: -1, last: '', lastVal: undefined, sure: false, keepKey: '', back: new Map(), top: new Map(),
+  edges: new Map(), ends: new Map(), nodes: 0, exact: new Map(), wordsIn: null, wordRe: null, wordOf: new Map(), rank: new Map(), wordList: [] });
+const NO_KEEP = new Set();
+// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
+const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
+// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u;
+const OTHER = 0, LOW = 1, CAP = 2;
+// The letter at i, and the one that ends right before i, as whole code points.
+const cpAt = (t, i) => { const c = t.codePointAt(i); return c === undefined ? '' : String.fromCodePoint(c); };
+const cpBefore = (t, i) => { const lo = t.charCodeAt(i - 1); return i >= 2 && lo >= 0xdc00 && lo <= 0xdfff && t.charCodeAt(i - 2) >= 0xd800 && t.charCodeAt(i - 2) <= 0xdbff ? t.slice(i - 2, i) : t.charAt(i - 1); };
+// After a name, as (?=s?(?!\p{Ll})) says it: no small letter, or an s and then none.
+const nameEnds = (t, e) => t.charCodeAt(e) === 0x73 ? !LL.test(cpAt(t, e + 1)) : !LL.test(cpAt(t, e));
+
+// (1) The index, made again when the map holds other entries than when it was made: another object (a pull gives
+// one), or another number of entries or another newest one. The entries are counted once each time the page's code
+// runs, not for each text of a request: while it runs nothing but this engine adds to the map (the page does one thing
+// at a time), and a pull or a merge comes in a run of its own.
+function indexOf(st, map, keep) {
+  const keepKey = keep.size ? [...keep].join('\n') : '';
+  if (st.map === map && st.sure && st.keepKey === keepKey) return;
+  const keys = Object.keys(map), last = keys.length ? keys[keys.length - 1] : '';
+  if (!st.sure) { st.sure = true; queueMicrotask(() => { st.sure = false; }); }
+  if (st.map === map && st.size === keys.length && st.last === last && st.lastVal === map[last] && st.keepKey === keepKey) return;
+  if (st.keepKey !== keepKey) st.wordsIn = null;                       // a value kept or no longer kept changes the words too
+  Object.assign(st, { map, size: keys.length, last, lastVal: map[last], keepKey, back: new Map(), top: new Map(), edges: new Map(), ends: new Map(), nodes: 0, exact: new Map() });
+  for (const ph of keys) {
+    const real = map[ph], m = PH_KEY.exec(ph);
+    if (m && +m[2] > (st.top.get(m[1]) || 0)) st.top.set(m[1], +m[2]);
+    if (typeof real !== 'string' || !real) continue;
+    st.back.set(real.toLowerCase(), ph);                                // the last one with this value, as before
+    know(st, real, ph, keep);
+  }
+}
+// A value the map knows goes into a tree of its letters, which finds every known value in a text in one pass. Before,
+// the text was gone over once for each value, which made a long request with many known values slow. A placeholder
+// that stands for itself (an export keeps one whose value the chat does not name) has nothing to replace.
+function know(st, real, ph, keep) {
+  if (keep.has(real.toLowerCase()) || PH_WHOLE.test(real)) return;
+  if (!st.exact.has(real)) st.exact.set(real, ph);                     // the first one with this value, as before
+  let node = 0;
+  for (let i = 0; i < real.length; i++) { const k = node * 0x10000 + real.charCodeAt(i); let next = st.edges.get(k); if (next === undefined) st.edges.set(k, next = ++st.nodes); node = next; }
+  st.ends.set(node, WORDLIKE.test(real) ? HAS_LL.test(real) ? LOW : CAP : OTHER);
+}
+// (2) The known values, matched in their case exactly. A value made of letters (a name) is not replaced where a small
+// letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
+// gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
+// escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
+// follow (JanssensBV). The price: a name glued to a small word after it (Janssenslaan) stays. A name in capitals (ING,
+// KBC) is not replaced after a capital either (WARNING, logging.WARNING), unless a value replaced right before it ends
+// there. Any other value (an address, a number) is replaced wherever it stands. A placeholder the text already holds
+// stays whole (the sandbox's form when it is one of this chat), so that a name in capitals (AME) does not make
+// ⟦NAME-1⟧ into ⟦N⟦NAME-2⟧-1⟧. Where two known values overlap, the one that starts first wins, and of two that start at
+// the same place the longer; before, each value was replaced in turn, the longest first, wherever it started. A name
+// glued to a value replaced right after it ('Janssensjan@x.be') no longer has a small letter after it: the text is gone
+// over once more, as the value after it was replaced first before.
+function known(st, map, text, again = true) {
+  if (!st.ends.size) return text;
+  const n = text.length, edges = st.edges, ends = st.ends;
+  let out = '', from = 0, after = -1, glued = null, retry = false;
+  for (let i = 0; i < n;) {
+    const c = text.charCodeAt(i);
+    if (c === 0x27e6 || c === 0x5f) {
+      PH_AT.lastIndex = i; const m = PH_AT.exec(text);
+      if (m && (c === 0x27e6 || map[`⟦${m[0].slice(1, -1)}⟧`])) { i += m[0].length; continue; }
+    }
+    let node = edges.get(c), best = -1;
+    for (let j = i + 1; node !== undefined; j++) {
+      const kind = ends.get(node);
+      if (kind === OTHER) best = j;
+      else if (kind !== undefined && (kind === LOW || i === after || !LU.test(cpBefore(text, i)))) { if (nameEnds(text, j)) best = j; else (glued || (glued = new Set())).add(j); }
+      if (j >= n) break;
+      node = edges.get(node * 0x10000 + text.charCodeAt(j));
+    }
+    if (best < 0) { i++; continue; }
+    if (glued && glued.has(i)) retry = true;
+    out += text.slice(from, i) + st.exact.get(text.slice(i, best));
+    from = i = after = best;
+  }
+  out = from ? out + text.slice(from) : text;
+  return retry && again ? known(st, map, out, false) : out;
+}
+// (4) The words, in one RegExp: a tree of their letters (in small letters; any space between their parts is one, and
+// stands for any white space), which the browser goes through in one pass whatever their number. Each word is matched
+// as before: not after a letter or a digit, then an optional s and no letter, in any case; an s or digits glued to its
+// end (the Dutch possessive "Sofies", a file name "offerte_Janssens2024") stay after the placeholder.
+const small = c => { const l = c.toLowerCase(); return l.length === c.length ? l : c; };
+const keyOfWord = w => [...w.replace(/\s+/g, ' ')].map(small).join('');
+function wordsOf(st, words, keep) {
+  if (st.wordsIn === words || (st.wordsIn && st.wordsIn.length === words.length && st.wordsIn.every((w, i) => w === words[i]))) return;
+  st.wordsIn = words;
+  // yours, those found in the chat, those of your own texts: each once, the longest first, as features/mask.js gives them
+  const list = [...new Set(words.filter(w => typeof w === 'string').map(w => w.trim()).filter(w => w.length > 1))]
+    .sort((a, b) => b.length - a.length).filter(w => !keep.has(w.toLowerCase()));
+  st.wordList = list; st.rank = new Map(list.map((w, i) => [w, i])); st.wordOf = new Map();
+  const root = new Map();
+  for (const w of list) {
+    const key = keyOfWord(w);
+    if (st.wordOf.has(key)) continue;                                  // written otherwise only in case or space: the first one counts
+    st.wordOf.set(key, w);
+    let node = root;
+    for (const ch of key) { if (!node.has(ch)) node.set(ch, new Map()); node = node.get(ch); }
+    node.set('', null);
+  }
+  const src = node => {
+    const alts = []; let end = false;
+    for (const [ch, next] of node) if (ch === '') end = true; else alts.push((ch === ' ' ? '\\s+' : esc(ch)) + src(next));
+    if (!alts.length) return '';
+    const one = alts.length === 1 && !end ? alts[0] : `(?:${alts.join('|')})`;
+    return end ? `${one}?` : one;
+  };
+  // a placeholder comes first, so that a word that is also a kind (Name, Phone) does not break one the text holds
+  st.wordRe = root.size ? new RegExp(`(⟦[A-Z]+-\\d+⟧|_[A-Z]+-\\d+_)|(?<![\\p{L}\\p{N}])(?:${src(root)})(?=s?(?![\\p{L}]))`, 'giu') : null;
+}
+// The word a match is: the one written as it is, in small letters and with one space. A letter that only the browser's
+// rules of case take for another (ſ for s) is looked up word by word, and what is found anyway is hidden as it stands.
+const wordFor = (st, hit) => st.wordOf.get(keyOfWord(hit))
+  || st.wordList.find(w => new RegExp(`^${w.split(/\s+/).map(esc).join('\\s+')}$`, 'iu').test(hit)) || hit;
+function hidden(st, map, text, put) {
+  const re = st.wordRe; if (!re) return text;
+  const hits = []; re.lastIndex = 0;
+  for (let m; (m = re.exec(text));) {
+    if (m[1] === undefined) hits.push([m.index, m[0], wordFor(st, m[0])]);
+    else if (m[1][0] !== '⟦' && !map[`⟦${m[1].slice(1, -1)}⟧`]) re.lastIndex = m.index + 1;      // not one of this chat: read on inside it
+  }
+  if (!hits.length) return text;
+  // The words new to the map get their placeholders the longest first, as when each word was looked for in turn.
+  const rank = w => st.rank.has(w) ? st.rank.get(w) : Infinity;
+  [...new Set(hits.map(h => h[2]))].sort((a, b) => rank(a) - rank(b)).forEach(w => put('NAME', w));
+  let out = '', at = 0;
+  for (const [i, hit, w] of hits) { out += text.slice(at, i) + put('NAME', w); at = i + hit.length; }
+  return out + text.slice(at);
+}
+export function maskWith(st, map, words, text, keep = NO_KEEP) {
+  if (!text) return text;
+  indexOf(st, map, keep);
+  wordsOf(st, words, keep);
+  const put = (kind, real) => {
+    const low = real.toLowerCase();
+    if (keep.has(low)) return real;
+    let ph = st.back.get(low);
+    if (ph === undefined) {
+      let n = (st.top.get(kind) || 0) + 1;
+      while (map[`⟦${kind}-${n}⟧`] !== undefined) n++;
+      ph = `⟦${kind}-${n}⟧`; map[ph] = real;
+      // the index knows it at once
+      st.top.set(kind, n); st.back.set(low, ph); know(st, real, ph, keep);
+      st.size++; st.last = ph; st.lastVal = real;
+    }
+    return ph;
+  };
+  return hidden(st, map, valuesIn(known(st, map, text), put), put);
 }

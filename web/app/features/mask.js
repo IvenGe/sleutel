@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { checkedText, loadScript } from '../files/libs.js';
-import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, masker, maskWith, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -19,43 +19,6 @@ import { renderModes } from '../ui/modes.js';
 
 if (!S.mask || typeof S.mask !== 'object') S.mask = { on: false, words: [], detect: true };
 export const MASK_HINT = 'Privacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one.';
-/* ---- what is found without a model: these lines need no page (test/unit/mask-phone.test.js runs them on their own) ---- */
-// A date, day or month first (03.12.2026, 12/03/2026) or the year (2026-12-03).
-const DATE = String.raw`(?:(?:19|20)\d{2}[.\/-](?:0?[1-9]|1[0-2])[.\/-](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[.\/-](?:0?[1-9]|[12]\d|3[01])[.\/-](?:19|20)\d{2})`;
-// A long number: digits in groups split by a space, dot, dash or slash (on one line: a number per line is a list), maybe
-// with a + and a first group in brackets in front. It stands after anything but a letter or a digit ("tel:0475…"), and
-// not inside another number (978-3-16-…, the 5 of 0,5). A date is passed over whole, so that a number right after it is
-// still found.
-const GAP = String.raw`[\p{Zs}./-]`;
-const NUM = String.raw`(?:\+\d{1,3}${GAP}?)?(?:\(?0?\d{1,4}\)?${GAP}?)\d{2,4}(?:${GAP}?\d{2,4}){1,5}`;
-const LONG = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<!\p{N}[.,/-])(?:(${DATE})(?!\p{N})|${NUM}(?![\p{L}\p{N}]))`, 'gu');
-// What a long number is. A phone number has at least 8 digits and starts with + or 0 (+32 475…, 0032 475…, 0475…,
-// (02) …), or has the form of the United States (555-123-4567, 1-800-555-1234). Any other number of 9 digits or more is
-// hidden as well: a card, account or national number (4111 1111 1111 1111, 123-45-6789, 85.07.30-033.28). A date, a
-// decimal (3.14159265), an amount in thousands (12.500.000) and a time in seconds or milliseconds (1733241600) are none.
-function numberKind(m, date) {
-  const n = m.replace(/\D/g, '').length;
-  if (date || /^(?:0|[1-9]\d*)\.\d+$/.test(m)) return '';
-  if (n >= 8 && (/^(?:\+|\(?0)/.test(m) || /^(?:1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s./-])\d{3}[\s./-]\d{4}$/.test(m))) return 'PHONE';
-  return n >= 9 && !/^\d{1,3}(?:\.\d{3})+$/.test(m) && !/^1\d{9}(?:\d{3})?$/.test(m) ? 'NUMBER' : '';
-}
-// Each kind of value, in the order it is looked for: a value found is no longer there for the kinds after it. A line
-// with a function gets the kind of each match from it, and leaves a match for which it gives ''.
-const MASK_RE = [
-  ['VAT', /\b[A-Z]{2}\s?0?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b/g],                              // BE 0123.456.789 and similar VAT numbers
-  ['COMPANYNR', /\b0\d{3}\.\d{3}\.\d{3}\b/g],                                             // Belgian company number (KBO)
-  ['ORG', /\b(?:[A-Z][\p{L}\p{N}&'-]*\s+){1,4}(?:BV|NV|BVBA|CommV|VZW|VOF|SRL|SA|SPRL|GmbH|AG|Ltd|LLC|Inc|BV\.|N\.V\.|B\.V\.)(?![\p{L}\p{N}])/gu],
-  ['EMAIL', /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],                                 // tried at the start of a word only: a long token stays fast
-  ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g],
-  ['IP', /\b(?:\d{1,3}\.){3}\d{1,3}\b/g],
-  ['PHONE', LONG, numberKind],                                                            // or NUMBER
-];
-// The text with each value found replaced by what put(kind, value) gives for it.
-function valuesIn(text, put) {
-  for (const [kind, re, kindOf] of MASK_RE) text = text.replace(re, (m, ...g) => { const k = kindOf ? kindOf(m, ...g) : kind; return k ? put(k, m) : m; });
-  return text;
-}
-/* ---- (end of what is found without a model) ---- */
 const PH_RE = /⟦[A-Z]+-\d+⟧/g;
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let pdfWorker = null;
@@ -458,43 +421,15 @@ const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskW
 // hides. Under the same key a text is masked as it was before, so a copy masked then can be used again: the sandbox
 // keeps its files by it (sandbox/tool.js), which would otherwise mask every file again for every command.
 export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
-// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
-const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u;
-// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
-const PH_FORMS = /(⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_)/;
+// How a text of a chat is masked (features/mask-rules.js maskWith), with what it keeps of the chat's map and words to
+// do that fast: one for each chat, only in this page.
+const MASKERS = new WeakMap(), KEEP_NONE = new Set();
+const maskerOf = chat => { let m = MASKERS.get(chat); if (!m) MASKERS.set(chat, m = masker()); return m; };
+// The words a chat hides as names: yours, those the local model found in it, those of your own texts (hiddenWords).
+const wordsOf = chat => [...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)];
 export function maskText(chat, text) {
   if (!text) return text;
-  const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
-  // the number after the highest one in use: an entry left out of the map (an export, a merge) leaves a gap, and a
-  // count of the entries would give a new value the placeholder of another
-  const next = kind => { const re = new RegExp(`^⟦${kind}-(\\d+)⟧$`); return `⟦${kind}-${Math.max(0, ...Object.keys(map).map(k => +(re.exec(k) || [0, 0])[1])) + 1}⟧`; };
-  const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
-  let out = text;
-  const words = hiddenWords(chat);
-  // Already known values first, wherever they stand. A value made of letters (a name) is not replaced where a lowercase
-  // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
-  // gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
-  // escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
-  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. A name in capitals
-  // (AME, ONE) can be part of a placeholder the text already holds: it is replaced only outside those (the sandbox's form
-  // counted when it is one of this chat), so that ⟦NAME-1⟧ does not become ⟦N⟦NAME-2⟧-1⟧; a name with a lowercase letter
-  // cannot stand inside one. Any other value (an address, a number) is replaced wherever it stands, as it always was. A
-  // value the text does not hold is passed over first: a pattern made for each value of each text would make a long
-  // request slow.
-  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
-    if (!out.includes(real)) return;
-    if (!WORDLIKE.test(real)) { out = out.split(real).join(ph); return; }
-    // A name in capitals (ING, KBC) is not replaced after a capital either: inside a word in capitals (WARNING, STRING)
-    // it is no name, and a file the sandbox gets would no longer work (logging.WARNING).
-    const low = /\p{Ll}/u.test(real);
-    const re = new RegExp(`${low ? '' : '(?<!\\p{Lu})'}${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
-    out = low ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
-  });
-  out = valuesIn(out, put);
-  // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
-  // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
-  words.forEach(w => { out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.split(/\s+/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')}(?=s?(?![\\p{L}]))`, 'giu'), () => put('NAME', w)); });
-  return out;
+  return maskWith(maskerOf(chat), maskMap(chat), wordsOf(chat), text, KEEP_NONE);
 }
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
 export const maskOn = (chat, prov) => !!(S.mask.on && prov !== 'local' && chat);
