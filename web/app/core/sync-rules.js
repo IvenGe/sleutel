@@ -1,21 +1,170 @@
 // The rules of sync: which version of the settings, of the projects and of a chat wins when this device and the
-// server differ, what a delete on another device does here, and what is too big to send.
+// server differ, what a delete on another device does here, and what is too big to send. And the rules of Release 1
+// (SYNC-DESIGN 5.1): the signature of a value, a chat as it travels, the kind of each field of a chat, what a chat's
+// base keeps, how two lists of a set become one, whether the server's copy grew from this device's, the digest of the
+// live chats and which chats changed here.
 
 // Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
 // the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
 import { addressesIn, secretsFrom, secretsIn } from './secrets.js';
+import { mainOf } from './computers.js';
 
 /* ---- Has it changed here since the last sync? ---- */
 
 // A short signature of a text (FNV-1a, and the length). Sync remembers the signature of the settings, of the
 // projects and of every chat as they last went up or came down: another signature now means "changed here since".
-export const hash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; };
+// Release 1 reads the notes today's page wrote with it (sync.v1: sig, set, proj), so its outputs stay these for good
+// (test/unit/legacy-hash.test.js pins them). hash is the name today's callers in core/sync.js still use.
+export const legacyHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; };
+export const hash = legacyHash;
 // The tag goes into every signature, so a new passphrase or lock state re-sends everything.
 export const lockTag = settings => settings.lock ? settings.lock.salt : '';
 export const signature = (tag, value) => hash(tag + JSON.stringify(value));
 // The settings that sync: all but the state of the sidebar, which stays per device. Saved passwords only sync while
 // encryption is on (sealed, see core/wire.js): settings without a lock never carry them, whatever S holds.
 export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) delete rest.passwords; return rest; };
+
+/* ---- Release 1: signatures, the base of a chat and its fields (SYNC-DESIGN 5.1) ---- */
+
+// A value as one text: JSON with the keys of every object sorted (as texts) and what is undefined left out (in a list
+// it is null, as JSON writes it), so that two equal values give the same text whatever order their keys came in.
+// undefined itself has no text: canon(undefined) is undefined.
+export function canon(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (typeof v.toJSON === 'function') return canon(v.toJSON());
+  if (Array.isArray(v)) return '[' + v.map(x => canon(x) ?? 'null').join(',') + ']';
+  const parts = [];
+  for (const k of Object.keys(v).sort()) { const t = canon(v[k]); if (t !== undefined) parts.push(JSON.stringify(k) + ':' + t); }
+  return '{' + parts.join(',') + '}';
+}
+// cyrb53 (seed 0) of a text: 53 bits, the same function as the server's (api/lib/sync-rules.js).
+function cyrb53(str, seed = 0) {
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+// The signature of a value: cyrb53 over canon(v), in base 36. Only for comparing: two different values give the same
+// signature about once in 2^53. No value (undefined), no signature.
+export const sigOf = v => { const t = canon(v); return t === undefined ? undefined : cyrb53(t).toString(36); };
+
+// A chat as it travels: without its local marks (the top-level keys that start with _, such as _slim) and without
+// pending on its messages (a reply still being written here).
+const withoutPending = ({ pending: _pending, ...m }) => m;
+export function wire(chat) {
+  if (!chat || typeof chat !== 'object') return chat;
+  const out = {};
+  for (const k of Object.keys(chat)) if (!k.startsWith('_')) out[k] = chat[k];
+  if (Array.isArray(out.messages)) out.messages = out.messages.map(m => m && typeof m === 'object' && 'pending' in m ? withoutPending(m) : m);
+  return out;
+}
+
+// The kind of each field of a chat, which says how two copies of it become one (5.2): every key the app writes into a
+// chat (test/unit/sync-rules.test.js lists them, from the code, and fails on a key this table does not know). Those
+// marked * are not in 5.1's table; the kind is the one nearest their meaning, for the reason next to them.
+//   id        never differs                       messages  the message rules of 5.2
+//   text      theirs, mine to the asides           choice    theirs, mine to the asides
+//   derived   follows from other fields             set       mergeSet          map    merge3 per key
+//   max, min  the larger, the smaller              or        true when either is   asides  union by id
+//   local     never sent, never compared (keys that start with _)     unknown   any other key: as text
+const KINDS = new Map([
+  ['id', 'id'], ['messages', 'messages'],
+  ['title', 'text'], ['brief', 'text'],
+  // * The canvas (features/canvas.js: a document with its versions) and the work plan (features/plan.js: its steps,
+  //   which the person can edit, and how far it ran) are written by the person or the model, as a title is: theirs,
+  //   and mine kept aside, never lost.
+  ['canvas', 'text'], ['plan', 'text'],
+  ['pinned', 'choice'], ['archived', 'choice'], ['projectId', 'choice'], ['taskId', 'choice'], ['branchOf', 'choice'],
+  // * private (chat/send.js) is a switch the person sets when the chat starts. A chat that has it never leaves this
+  //   browser (syncable, core/local.js), so it never meets another copy; were it ever false on one side, a choice.
+  ['private', 'choice'],
+  // * envId is derived (MULTI-COMPUTER 2.5; 5.1 had it a choice): when the merged chat has computers switched on, it is
+  //   the main one of them (derivedEnvId below), with no aside; with none, a choice as before.
+  ['envId', 'derived'],
+  ['labels', 'set'], ['maskWords', 'set'],
+  // * computers (MULTI-COMPUTER 2.5): the computers switched on, the main one last; [] means none, a missing key is an
+  //   older page's chat. A set, in theirs' order and then what only mine added (mergeSet).
+  ['computers', 'set'],
+  // * namesSeen (features/mask.js): the marks of the texts the local model already read for names. Like maskWords, a
+  //   set: a text read on either device was read, and a mark one side took away (forgotten) goes.
+  ['namesSeen', 'set'],
+  ['maskMap', 'map'],
+  ['updatedAt', 'max'],
+  // * archivedAt (ui/chat-menu.js, features/archived.js): when the chat went into the archive, a time that goes with
+  //   archived. The later one, as updatedAt: a time is no value a person would want back from the asides.
+  ['archivedAt', 'max'],
+  ['createdAt', 'min'],
+  ['unread', 'or'], ['titled', 'or'],
+  ['asides', 'asides'],
+]);
+export const fieldKind = key => typeof key === 'string' && key.startsWith('_') ? 'local' : KINDS.get(key) || 'unknown';
+
+// envId as it follows from the computers of a merged chat (MULTI-COMPUTER 2.5): the main one, the last that is a
+// computer (mainOf of core/computers.js). With none switched on, or no list, nothing: envId is then a choice.
+export const derivedEnvId = computers => Array.isArray(computers) && computers.length ? mainOf({ computers }) ?? undefined : undefined;
+
+// What a chat's base keeps, to merge against later (5.1): sig, the signature of the chat as it travels, and f, every
+// field of it as its value when it is a set or a map (a copy, so that a change made in place later, as the mask adds to
+// maskMap where it is, does not move the base), and as its signature otherwise; the messages as one signature. No
+// second copy of a whole chat is ever kept.
+const keptWhole = key => { const kind = fieldKind(key); return kind === 'set' || kind === 'map'; };
+export function baseOf(chat) {
+  const w = wire(chat);
+  return { sig: sigOf(w), f: Object.fromEntries(Object.keys(w).filter(k => w[k] !== undefined).map(k => [k, keptWhole(k) ? JSON.parse(canon(w[k])) : sigOf(w[k])])) };
+}
+
+// Two lists of a set as one (5.2): the items of theirs in their order, then what only mine added, in mine's order.
+// With a base (b, a list) what one side removed from it goes; without one, the union. Items are compared by value.
+// [] is a value (nothing in the set); a side without the key (undefined, an older page's chat) adds nothing and
+// removes nothing, and when neither has it, it stays missing.
+export function mergeSet(b, m, t) {
+  const M = Array.isArray(m) ? m : null, T = Array.isArray(t) ? t : null;
+  if (!M || !T) { const one = T || M; return one ? [...one] : t; }
+  const inB = Array.isArray(b) ? new Set(b.map(canon)) : null, inM = new Set(M.map(canon)), inT = new Set(T.map(canon));
+  const out = [], taken = new Set(), add = (x, k) => { if (!taken.has(k)) { taken.add(k); out.push(x); } };
+  for (const x of T) { const k = canon(x); if (!inB || !inB.has(k) || inM.has(k)) add(x, k); }
+  for (const x of M) { const k = canon(x); if (!inT.has(k) && (!inB || !inB.has(k))) add(x, k); }
+  return out;
+}
+
+// Did the server's copy (rec: {rev, hist: [[rev, wid], ...]}) grow from the one this device has, revision r (5.4)?
+// Yes when r is 0 (this device never had one from the server), when it is the server's revision, when it is one the
+// record remembers, or when the record remembers as many as the server keeps (HIST) and r is older than all of them:
+// a record that old is taken as grown from it (a stated limit, 11.2). Else no: the server lost this device's version.
+// Always true or false: what to do then (restore) is the caller's.
+const HIST = 32;                // the [rev, wid] pairs a record of the server remembers (api/lib/sync-rules.js)
+export function descends(r, rec) {
+  if (r === 0) return true;
+  if (!Number.isFinite(r) || !rec || typeof rec !== 'object') return false;
+  if (r === rec.rev) return true;
+  const revs = (Array.isArray(rec.hist) ? rec.hist : []).map(p => Array.isArray(p) ? p[0] : undefined);
+  return revs.includes(r) || (revs.length >= HIST && revs.every(x => Number.isFinite(x) && r < x));
+}
+
+// The digest of a list of [id, rev] (3.2): cyrb53 over the lines id + ':' + rev, sorted by id (as < compares texts),
+// joined with '\n', in base 36. The server gives the same (test/fixtures/digest.json pins both).
+export function digestOf(pairs) {
+  const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return cyrb53(sorted.map(([id, rev]) => id + ':' + rev).join('\n')).toString(36);
+}
+
+// The chats changed since their signatures were taken (sigs: by id, an object or a Map, each sigOf(wire(chat))), each
+// with the signature it has now: [{ chat, sig }]. A chat changed in place is found, as its signature is made anew.
+// ids (one id, or a list or set of them): only those chats are looked at, so that a caller that knows which chat it
+// changed has that one alone hashed.
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+export function changedChats(chats, sigs, ids) {
+  const only = ids == null ? null : new Set(typeof ids === 'string' ? [ids] : ids);
+  const was = id => sigs instanceof Map ? sigs.get(id) : sigs && own(sigs, id) ? sigs[id] : undefined;
+  const out = [];
+  for (const chat of chats || []) {
+    if (!chat || typeof chat !== 'object' || (only && !only.has(chat.id))) continue;
+    const sig = sigOf(wire(chat));
+    if (sig !== was(chat.id)) out.push({ chat, sig });
+  }
+  return out;
+}
 
 /* ---- The settings ---- */
 

@@ -2,7 +2,7 @@
 // This module pulls and pushes; every other job of sync has a module of its own.
 
 // The calls to the server are in server.js, who is signed in is in account.js, the sealing of what goes over the
-// line in wire.js, the copy in this browser in local.js, and the rules that say which version wins in sync-merge.js.
+// line in wire.js, the copy in this browser in local.js, and the rules that say which version wins in sync-rules.js.
 import { emit } from './events.js';
 import { ACCT, LS_SYNC, read } from './storage.js';
 import { app } from './app.js';
@@ -14,7 +14,7 @@ import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
 import { carriedBack, deleteApplies, deletedHere, hasPasswords, isChat, keysOfBoth, localChatWins, lockTag, mergePasswords, mergesOnKeep, projectsAfterPull,
-  secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-merge.js';
+  secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, uploadBatches } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -65,7 +65,7 @@ function keepInStep() {
 }
 
 // The saved passwords of this device (those S holds at this moment) and of the server's vault (opened) become one, in
-// S, when either has any (sync-merge.js says how). Says whether the server's copy lacks something of the result
+// S, when either has any (sync-rules.js says how). Says whether the server's copy lacks something of the result
 // (sendBack) and whether this device gained something (gained).
 function mergeSaved(opened) {
   if (!hasPasswords(S) && !hasPasswords(opened)) return { sendBack: false, gained: false };

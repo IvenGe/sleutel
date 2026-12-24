@@ -5,7 +5,7 @@ import { app } from './app.js';
 import { S } from './settings.js';
 import { b64, seal, unseal } from './seal.js';
 import { secretsIn, withoutSecrets } from './secrets.js';
-import { syncedSettings } from './sync-merge.js';
+import { syncedSettings } from './sync-rules.js';
 
 // Any value, as it may be sent: sealed when encryption is on.
 export const wrap = async v => S.lock ? { enc: await seal(v, app.vaultKey) } : v;

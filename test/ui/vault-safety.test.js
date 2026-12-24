@@ -87,7 +87,7 @@ const inStep = u => until('a device in step with the server', async () => {
   await u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
   const rec = await serverRecord();
   return u.sl(async rev => {
-    const m = await import('/app/core/sync-merge.js'), S = window.__sl.S;
+    const m = await import('/app/core/sync-rules.js'), S = window.__sl.S;
     const k = Object.keys(localStorage).find(n => /\.sync\.v1$/.test(n)), meta = k ? JSON.parse(localStorage.getItem(k)) : {};
     return m.signature(m.lockTag(S), m.syncedSettings(S)) === meta.set && meta.since >= rev;
   }, rec ? rec.rev : 0);

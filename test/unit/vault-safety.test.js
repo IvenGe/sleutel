@@ -137,11 +137,11 @@ function namings(src) {
 }
 
 // The modules that may name the store, and the reason: secrets.js says which secrets there are, settings.js reads the
-// settings, local.js writes this browser's copy (and drops them without a lock), sync.js and sync-merge.js merge them,
+// settings, local.js writes this browser's copy (and drops them without a lock), sync.js and sync-rules.js merge them,
 // wire.js seals them, passwords.js is the one way every other module reads and changes them.
-const MAY_NAME = ['core/secrets.js', 'core/settings.js', 'core/local.js', 'core/sync.js', 'core/sync-merge.js', 'core/wire.js', 'core/passwords.js'];
+const MAY_NAME = ['core/secrets.js', 'core/settings.js', 'core/local.js', 'core/sync.js', 'core/sync-rules.js', 'core/wire.js', 'core/passwords.js'];
 
-test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/sync-merge.js, core/wire.js and core/passwords.js name the property passwords', () => {
+test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/sync-rules.js, core/wire.js and core/passwords.js name the property passwords', () => {
   const naming = {};
   for (const f of files) {
     let code;
@@ -154,7 +154,7 @@ test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/
   assert.deepEqual(others, [], 'modules that name the saved passwords themselves:\n' + others.map(f => `  ${f}  ${naming[f].join(' | ')}`).join('\n') +
     '\nRead and change them through core/passwords.js (listItems, putItem, dropItem, ...) instead.');
   // The store is found where it is made and used, so the search above searched.
-  for (const f of ['core/secrets.js', 'core/sync-merge.js', 'core/sync.js', 'core/wire.js', 'core/passwords.js']) assert.ok(naming[f], `${f} names them, but was not found to`);
+  for (const f of ['core/secrets.js', 'core/sync-rules.js', 'core/sync.js', 'core/wire.js', 'core/passwords.js']) assert.ok(naming[f], `${f} names them, but was not found to`);
 });
 
 test('the search for the property passwords finds every form of it, and not the word in texts, comments or other names', () => {
@@ -239,7 +239,7 @@ function device(script, preload = {}) {
     const { on } = await import(${url('core/events.js')});
     const { LS_VAULT } = await import(${url('core/vault.js')});
     const { emptySecrets, withoutSecrets } = await import(${url('core/secrets.js')});
-    const { syncedSettings } = await import(${url('core/sync-merge.js')});
+    const { syncedSettings } = await import(${url('core/sync-rules.js')});
     const { wireSettings } = await import(${url('core/wire.js')});
     const { saveSettings } = await import(${url('core/save.js')});
     const { SYNC } = await import(${url('core/sync.js')});

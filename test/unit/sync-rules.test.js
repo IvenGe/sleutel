@@ -1,6 +1,6 @@
 'use strict';
-// The rules of sync (web/app/core/sync-merge.js), checked without a browser.
-//   node --test test/unit/sync-merge.test.js
+// The rules of sync (web/app/core/sync-rules.js), checked without a browser.
+//   node --test test/unit/sync-rules.test.js
 // Sync is the part of the app that can lose data, so every rule is checked twice. Once with the cases a person
 // would name: newer wins, deleted on the other device, edited on both, never synced. And once against OLD below:
 // the code as it stood inside core/sync.js before the rules got a module of their own, copied word for word and
@@ -8,7 +8,7 @@
 const test = require('node:test'), assert = require('node:assert');
 const fs = require('fs'), os = require('os'), path = require('path'), { pathToFileURL } = require('url');
 
-const CORE = path.join(__dirname, '..', '..', 'web', 'app', 'core'), FILE = path.join(CORE, 'sync-merge.js');
+const CORE = path.join(__dirname, '..', '..', 'web', 'app', 'core'), FILE = path.join(CORE, 'sync-rules.js');
 const rules = () => import(pathToFileURL(FILE).href);          // Node loads the modules of the app as ES modules
 const is = assert.strictEqual, same = assert.deepStrictEqual;
 
@@ -120,10 +120,11 @@ const chat = (id, updatedAt, extra = {}) => ({ id, title: 'Chat ' + id, ...(upda
 
 /* ================= the module itself ================= */
 
-// The rules lean on secrets.js alone (which settings are secrets), and that module leans on nothing.
-const PLAIN = { 'sync-merge.js': ['./secrets.js'], 'secrets.js': [] };
+// The rules lean on secrets.js (which settings are secrets) and computers.js (the main computer of a chat, mainOf), and
+// those two lean on nothing.
+const PLAIN = { 'sync-rules.js': ['./secrets.js', './computers.js'], 'secrets.js': [], 'computers.js': [] };
 
-test('the rules import only secrets.js, and neither module names the page, the storage, the network or the clock', () => {
+test('the rules import only secrets.js and computers.js, and none of the three names the page, the storage, the network or the clock', () => {
   for (const [file, allowed] of Object.entries(PLAIN)) {
     let code = fs.readFileSync(path.join(CORE, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
     const imports = [...code.matchAll(/^import\s[^'"]*['"]([^'"]+)['"];?$/gm)].map(m => m[1]);
@@ -287,7 +288,7 @@ test('taking the settings: what a device has of the secrets, and the keys of bot
 });
 
 test('taking the settings: a secret that secrets.js names is taken from the vault, or kept, like the others', async () => {
-  // As when a secret is added: only secrets.js names it. sync-merge.js is loaded here next to a secrets.js that has one
+  // As when a secret is added: only secrets.js names it. sync-rules.js is loaded here next to a secrets.js that has one
   // secret more than the real one, and takes the server's settings as core/sync.js does. Had the rules named the
   // secrets themselves, the new one would be taken as the empty value the readable settings carry, and lost.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-secrets-'));
@@ -300,8 +301,9 @@ test('taking the settings: a secret that secrets.js names is taken from the vaul
       "export const emptySecrets = s => ({ ...real.emptySecrets(s), token: '' });",
       "export const secretsFrom = vault => ({ ...real.secretsFrom(vault), token: vault.token || '' });",
       'export const withoutSecrets = s => ({ ...s, ...emptySecrets(s) });', ''].join('\n'));
-    fs.copyFileSync(FILE, path.join(dir, 'sync-merge.js'));
-    const r = await import(pathToFileURL(path.join(dir, 'sync-merge.js')).href);
+    fs.copyFileSync(FILE, path.join(dir, 'sync-rules.js'));
+    fs.copyFileSync(path.join(CORE, 'computers.js'), path.join(dir, 'computers.js'));
+    const r = await import(pathToFileURL(path.join(dir, 'sync-rules.js')).href);
     const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, token: '' };   // what the server can read
     const take = (opened, mix) => {
       const S = { ...copy(sealed), token: 'token-here', keys: { openai: 'sk-here' }, lock: copy(LOCK_A), sideClosed: false };
@@ -936,4 +938,282 @@ test('going up: the same requests and the same "too big" calls in the same order
     OLD.batches(put, del, bySize, (p, d) => was.push(['send', ids(p), d]), c => was.push(['too big', c.id]));
     same(plan(r, put, del), was);
   }
+});
+
+/* ================= Release 1: signatures, the base of a chat and its fields (SYNC-DESIGN 5.1) ================= */
+
+// cyrb53 (seed 0), written out here once more as SYNC-DESIGN 5.1 and 3.2 define it, so that the signatures are checked
+// against the definition and not only against themselves.
+const cyrb53 = (str, seed = 0) => {
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0, ch; i < str.length; i++) { ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+};
+
+test('canon: key order does not matter', async () => {
+  const r = await rules();
+  is(r.canon(frozen({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: 'é' } })), '{"a":{"c":"é","d":[2,{"x":2,"y":1}]},"b":1}');
+  is(r.canon(frozen({ a: { c: 'é', d: [2, { x: 2, y: 1 }] }, b: 1 })), r.canon(frozen({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: 'é' } })));
+  assert.notStrictEqual(r.canon([1, 2]), r.canon([2, 1]), 'the order of a list is part of its value');
+  is(r.canon(frozen({ 10: 'a', 9: 'b', B: 'c', a: 'd' })), '{"10":"a","9":"b","B":"c","a":"d"}', 'keys sorted as texts, digits included');
+  for (const v of [null, true, 0, -1.5, '', 'x"y', [], {}, [null]]) is(r.canon(v), JSON.stringify(v), JSON.stringify(v));
+});
+
+test('canon: undefined is left out', async () => {
+  const r = await rules();
+  is(r.canon(frozen({ a: 1, b: undefined, c: { d: undefined } })), '{"a":1,"c":{}}');
+  is(r.canon(frozen({ a: 1, b: undefined })), r.canon(frozen({ a: 1 })));
+  is(r.canon(frozen([1, undefined])), '[1,null]', 'in a list it is null, as JSON writes it');
+  is(r.canon(undefined), undefined, 'undefined itself has no text');
+});
+
+test('sigOf: different values differ', async () => {
+  const r = await rules();
+  const values = [null, true, false, 0, 1, '1', '', 'a', [], {}, [1, 2], [2, 1], { a: 1 }, { a: 2 }, { a: '1' }, { b: 1 }, [{}], [[]], chat('aaaa1', 1), chat('aaaa1', 2)];
+  const sigs = values.map(v => r.sigOf(frozen(copy(v))));
+  is(new Set(sigs).size, values.length, 'every value its own signature');
+  for (const [i, v] of values.entries()) is(sigs[i], cyrb53(r.canon(v)).toString(36), 'cyrb53 over canon, in base 36: ' + JSON.stringify(v));
+  for (const sig of sigs) assert.match(sig, /^[0-9a-z]+$/);
+  is(r.sigOf(frozen({ b: 1, a: 2 })), r.sigOf(frozen({ a: 2, b: 1 })), 'the same value in another key order is the same value');
+  is(r.sigOf(undefined), undefined, 'no value, no signature');
+});
+
+test('legacyHash equals today\'s hash on five fixed strings', async () => {
+  const r = await rules();
+  // Made with today's hash (core/sync-merge.js at 9eab3ab, unchanged since ed2a796) before it became legacyHash.
+  const pinned = [
+    ['', 'ztntfp.0'],
+    ['sleutel', 'wsbzzh.7'],
+    ['Résumé ✓ 😀', '1885f60.11'],
+    ['c2FsdEE=' + JSON.stringify(chat('aaaa1', 1000)), 'n1vcxb.138'],
+    ['\u0000\uffff'.repeat(5000), 'kzkw6d.10000'],
+  ];
+  for (const [s, out] of pinned) is(r.legacyHash(s), out, JSON.stringify(s.slice(0, 30)));
+  is(r.hash, r.legacyHash, 'hash stays the same function for today\'s callers until they use legacyHash');
+});
+
+test('wire drops keys that start with _ and pending on messages', async () => {
+  const r = await rules();
+  const c = frozen({ id: 'aaaa1', title: 'T', _slim: true, _seen: 3, updatedAt: 5, labels: ['x'],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }, { role: 'assistant', content: [{ type: 'text', text: 'a' }], pending: true, _local: 1 }] });
+  const w = r.wire(c);
+  same(w, { id: 'aaaa1', title: 'T', updatedAt: 5, labels: ['x'],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }, { role: 'assistant', content: [{ type: 'text', text: 'a' }], _local: 1 }] },
+  'only the top-level keys with _ go, and pending of a message; what a message keeps is the message\'s');
+  is(c._slim, true, 'what it is given stays as it is'); is(c.messages[1].pending, true);
+  same(r.wire(frozen({ id: 'b', _slim: true })), { id: 'b' }, 'a chat without a list of messages');
+  same(r.wire(frozen(chat('aaaa2', 1))), chat('aaaa2', 1), 'a chat without local marks travels as it is');
+});
+
+// Every key the app writes into a chat, gathered from the code with
+//   git grep -n -E '\b(c|chat|ch|x|to|cur)\.[A-Za-z_]+ *= ' -- web/app
+// (and delete of the same, Object.assign and the new chats: chat/send.js, chat/versions.js branchOf, core/chat-file.js),
+// the server's (api/lib/tasks.js: a scheduled task's chat), MULTI-COMPUTER's (core/computers.js switched and pinOf
+// write computers and envId; its 2.5) and the design's own (asides, 5.2). Where it is written, for the reader.
+const CHAT_KEYS = {
+  id: 'chat/send.js (a new chat), chat/versions.js (a branch), api/lib/tasks.js',
+  messages: 'chat/send.js, chat/versions.js, core/stored.js',
+  title: 'chat/send.js (and nameChat), ui/sidebar.js (rename)',
+  brief: 'chat/router.js (what earlier messages said, in short)',
+  pinned: 'chat/send.js, ui/chat-menu.js, features/archived.js',
+  archived: 'ui/chat-menu.js, features/archived.js',
+  archivedAt: 'ui/chat-menu.js, features/archived.js',
+  projectId: 'chat/send.js, features/projects.js',
+  envId: 'sandbox/menu.js, sandbox/envs.js, sandbox/tool.js, core/computers.js',
+  computers: 'core/computers.js (switched, pinOf)',
+  taskId: 'api/lib/tasks.js (the chat of a scheduled task)',
+  branchOf: 'chat/versions.js',
+  labels: 'ui/search.js, core/chat-file.js',
+  maskWords: 'features/mask.js, core/chat-file.js',
+  maskMap: 'features/mask.js, core/chat-file.js',
+  namesSeen: 'features/mask.js',
+  updatedAt: 'chat/send.js, ui/versions.js, features/canvas.js, features/compare.js, features/memory.js, features/plan.js, api/lib/tasks.js',
+  createdAt: 'chat/send.js, chat/versions.js, api/lib/tasks.js',
+  unread: 'api/lib/tasks.js (set), ui/navigation.js (taken away)',
+  titled: 'chat/send.js, ui/sidebar.js',
+  asides: 'the design (SYNC-DESIGN 5.2)',
+  canvas: 'features/canvas.js',
+  plan: 'features/plan.js',
+  private: 'chat/send.js',
+  _slim: 'core/local.js (a copy shortened here)',
+};
+const KINDS = ['id', 'messages', 'text', 'choice', 'derived', 'set', 'map', 'max', 'min', 'or', 'asides', 'local'];
+
+test('fieldKind: every key the app writes into a chat has a kind', async () => {
+  const r = await rules();
+  for (const key of Object.keys(CHAT_KEYS)) assert.ok(KINDS.includes(r.fieldKind(key)), `${key} (${CHAT_KEYS[key]}) has no kind: it is ${r.fieldKind(key)}`);
+  // As 5.1's table and MULTI-COMPUTER 2.5 say.
+  const want = { id: 'id', messages: 'messages', title: 'text', brief: 'text', pinned: 'choice', archived: 'choice', projectId: 'choice', taskId: 'choice',
+    branchOf: 'choice', envId: 'derived', computers: 'set', labels: 'set', maskWords: 'set', maskMap: 'map', updatedAt: 'max', createdAt: 'min', unread: 'or',
+    titled: 'or', asides: 'asides', _slim: 'local' };
+  for (const [key, kind] of Object.entries(want)) is(r.fieldKind(key), kind, key);
+  is(r.fieldKind('_anything'), 'local', 'every key that starts with _');
+  // A key not in the table is unknown, so the first assertion above fails for it until it gets a kind.
+  for (const key of ['somethingNew', 'constructor', 'toString', 'hasOwnProperty', '']) is(r.fieldKind(key), 'unknown', JSON.stringify(key));
+});
+
+test('fieldKind: every key the code writes as chat.<key> is one of those keys', () => {
+  // So that a new field gets a decision when it is written (MULTI-COMPUTER, or any package after it): the page's
+  // modules and the server's scheduled tasks, every "chat.<key> =" and "delete chat.<key>". A key found here that is
+  // not in CHAT_KEYS needs a kind in core/sync-rules.js fieldKind and a line in CHAT_KEYS.
+  const files = [], walk = dir => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) walk(f); else if (f.endsWith('.js')) files.push(f); } };
+  walk(path.join(CORE, '..')); files.push(path.join(CORE, '..', '..', '..', 'api', 'lib', 'tasks.js'));
+  const found = new Map();
+  for (const f of files) {
+    const code = fs.readFileSync(f, 'utf8');
+    for (const m of code.matchAll(/\bchat\.([A-Za-z_$][\w$]*)\s*=(?!=)|\bdelete\s+chat\.([A-Za-z_$][\w$]*)/g)) {
+      const key = m[1] || m[2];
+      if (!found.has(key)) found.set(key, path.relative(path.join(CORE, '..', '..', '..'), f));
+    }
+  }
+  assert.ok(found.size >= 10, `the search found ${found.size} keys: it searched`);
+  const missing = [...found].filter(([key]) => !Object.hasOwn(CHAT_KEYS, key)).map(([key, f]) => `${key} (${f})`);
+  same(missing, [], 'keys written into a chat that fieldKind has no decision for');
+});
+
+test('baseOf keeps set and map values, signs the other fields and messages as one', async () => {
+  const r = await rules();
+  const c = frozen({ ...chat('aaaa1', 1000), pinned: true, labels: ['b', 'a'], maskWords: ['Els'], computers: ['', 'q'], namesSeen: ['m1'],
+    maskMap: { '[PERSON_1]': 'Els' }, envId: 'q', unread: undefined, _slim: true });
+  const b = r.baseOf(c);
+  is(b.sig, r.sigOf(r.wire(c)), 'the signature of the chat as it travels');
+  same(Object.keys(b.f).sort(), ['computers', 'envId', 'id', 'labels', 'maskMap', 'maskWords', 'messages', 'namesSeen', 'pinned', 'title', 'updatedAt']);
+  for (const k of ['labels', 'maskWords', 'computers', 'namesSeen', 'maskMap']) {
+    same(b.f[k], c[k], k + ' is kept as its value');
+    assert.notStrictEqual(b.f[k], c[k], k + ' is a copy: a change made in place later (the mask adds to maskMap where it is) does not move the base');
+  }
+  for (const k of ['id', 'title', 'pinned', 'updatedAt', 'envId']) is(b.f[k], r.sigOf(c[k]), k + ' as its signature');
+  is(b.f.messages, r.sigOf(c.messages), 'the messages as one signature');
+  assert.ok(!('_slim' in b.f) && !('unread' in b.f), 'no local marks and no key without a value');
+  same(r.baseOf(frozen({ ...c, title: 'Other' })).f.labels, ['b', 'a']);
+  assert.notStrictEqual(r.baseOf(frozen({ ...c, title: 'Other' })).f.title, b.f.title);
+});
+
+test('mergeSet: theirs\' order, then mine\'s additions', async () => {
+  const r = await rules();
+  same(r.mergeSet(frozen(['a']), frozen(['a', 'd', 'c']), frozen(['e', 'a', 'f'])), ['e', 'a', 'f', 'd', 'c']);
+  // MULTI-COMPUTER 2.5: Default switched off on theirs, Quiet on here; and no base.
+  same(r.mergeSet(frozen(['']), frozen(['', 'q']), frozen([])), ['q']);
+  same(r.mergeSet(undefined, frozen(['q']), frozen([''])), ['', 'q']);
+  same(r.mergeSet(frozen(['a']), frozen(['a', 'a', 'b']), frozen(['a', 'b', 'a'])), ['a', 'b'], 'an item once');
+  same(r.mergeSet(frozen([{ k: 1, j: 2 }]), frozen([{ j: 2, k: 1 }, { k: 3 }]), frozen([{ k: 1, j: 2 }])), [{ k: 1, j: 2 }, { k: 3 }], 'items compared by value');
+});
+
+test('mergeSet: what one side removed from the base goes', async () => {
+  const r = await rules();
+  same(r.mergeSet(frozen(['a', 'b', 'c']), frozen(['a', 'c']), frozen(['a', 'b', 'c', 'd'])), ['a', 'c', 'd'], 'removed here');
+  same(r.mergeSet(frozen(['a', 'b', 'c']), frozen(['a', 'b', 'c', 'd']), frozen(['c', 'a'])), ['c', 'a', 'd'], 'removed there');
+  same(r.mergeSet(frozen(['a', 'b']), frozen(['b']), frozen(['a'])), [], 'each removed one');
+});
+
+test('mergeSet: without a base, the union', async () => {
+  const r = await rules();
+  same(r.mergeSet(undefined, frozen(['a', 'c']), frozen(['b', 'a'])), ['b', 'a', 'c']);
+  same(r.mergeSet(null, frozen(['a']), frozen([])), ['a'], 'nothing is removed without a base');
+  same(r.mergeSet(Symbol('unknown'), frozen(['a']), frozen(['b'])), ['b', 'a'], 'a base that is no list is no base');
+});
+
+test('mergeSet: [] is a value, a missing key is not', async () => {
+  const r = await rules();
+  same(r.mergeSet(frozen(['a']), frozen([]), frozen(['a', 'b'])), ['b'], 'an empty list removed what it no longer has');
+  same(r.mergeSet(frozen(['']), undefined, frozen(['', 'q'])), ['', 'q'], 'a side without the key (an older page) removes nothing');
+  same(r.mergeSet(frozen(['']), frozen(['', 'q']), undefined), ['', 'q']);
+  is(r.mergeSet(frozen(['a']), undefined, undefined), undefined, 'neither side has it: it stays missing');
+  const t = frozen(['x']), out = r.mergeSet(undefined, undefined, t);
+  same(out, ['x']); assert.notStrictEqual(out, t, 'a list of its own, not the one it was given');
+});
+
+test('derivedEnvId: the main one of the merged computers, else nothing (envId is then a choice)', async () => {
+  const r = await rules();
+  is(r.derivedEnvId(frozen(['q'])), 'q');
+  is(r.derivedEnvId(frozen(['', 'q'])), 'q', 'the last one is the main one');
+  is(r.derivedEnvId(frozen(['q', 'q#2'])), 'q#2');
+  is(r.derivedEnvId(frozen([])), undefined, 'none switched on');
+  is(r.derivedEnvId(undefined), undefined, 'no list');
+  is(r.derivedEnvId(frozen([5, null])), undefined, 'nothing that is a computer');
+});
+
+const HIST32 = Array.from({ length: 32 }, (_, i) => [100 - i, 'w' + (100 - i)]);   // revs 100 down to 69
+test('descends: zero', async () => {
+  const r = await rules();
+  is(r.descends(0, frozen({ rev: 9, hist: [[5, 'w5']] })), true, 'a copy this device never had from the server');
+  is(r.descends(0, undefined), true);
+});
+test('descends: equal', async () => {
+  const r = await rules();
+  is(r.descends(9, frozen({ rev: 9, hist: [] })), true);
+  is(r.descends(9, frozen({ rev: 9 })), true, 'without hist');
+});
+test('descends: in hist', async () => {
+  const r = await rules();
+  is(r.descends(5, frozen({ rev: 9, hist: [[7, 'w7'], [5, 'w5'], [2, 'w2']] })), true);
+  is(r.descends(80, frozen({ rev: 101, hist: HIST32 })), true);
+});
+test('descends: hist full and older', async () => {
+  const r = await rules();
+  is(r.descends(12, frozen({ rev: 101, hist: HIST32 })), true, 'older than the 32 the server remembers: taken as grown from it');
+  is(r.descends(12, frozen({ rev: 101, hist: HIST32.slice(0, 31) })), false, 'with 31 the server remembers all of them: it is not there');
+});
+test('descends: not found is false, a boolean and nothing else', async () => {
+  const r = await rules();
+  for (const [rev, rec] of [[6, { rev: 9, hist: [[7, 'w7'], [5, 'w5']] }], [12, { rev: 9, hist: [] }], [12, { rev: 9 }], [70.5, { rev: 101, hist: HIST32 }], [5, null], [undefined, { rev: undefined }], ['9', { rev: 9 }]])
+    is(r.descends(rev, frozen(copy(rec) || rec)), false, JSON.stringify([rev, rec]));
+  is(r.descends(102, frozen({ rev: 101, hist: HIST32 })), false, 'newer than the server\'s copy: the server lost this device\'s version');
+});
+
+const DIGESTS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'digest.json'), 'utf8'));
+test('digestOf: empty', async () => {
+  const r = await rules();
+  is(r.digestOf(frozen([])), DIGESTS.cases.find(c => !c.pairs.length).digest);
+  is(r.digestOf(frozen([])), cyrb53('').toString(36));
+});
+test('digestOf: the order of the pairs does not matter', async () => {
+  const r = await rules(), pairs = [['c', 3], ['a', 1], ['b', 2]];
+  is(r.digestOf(frozen(copy(pairs))), r.digestOf(frozen([['a', 1], ['b', 2], ['c', 3]])));
+  is(r.digestOf(frozen(copy(pairs))), r.digestOf(frozen([['b', 2], ['c', 3], ['a', 1]])));
+  assert.notStrictEqual(r.digestOf(frozen([['a', 1], ['b', 2], ['c', 4]])), r.digestOf(frozen(copy(pairs))));
+});
+test('digestOf: equal to the server\'s, on the shared fixture and on any pairs', async () => {
+  const r = await rules(), server = require(path.join(__dirname, '..', '..', 'api', 'lib', 'sync-rules.js'));
+  for (const c of DIGESTS.cases) is(r.digestOf(frozen(copy(c.pairs))), c.digest, c.what);
+  const next = dice(5);
+  for (let i = 0; i < 200; i++) {
+    const pairs = Array.from({ length: pick(next, 12) }, () => [Array.from({ length: 1 + pick(next, 8) }, () => 'aZ09-_é'[pick(next, 7)]).join(''), pick(next, 3) ? pick(next, 1e6) : 1764000000000 + pick(next, 1e9)]);
+    is(r.digestOf(frozen(copy(pairs))), server.digestOf(pairs));
+  }
+});
+
+test('changedChats: an in-place edit is found', async () => {
+  const r = await rules(), chats = [chat('aaaa1', 1), chat('aaaa2', 2)];
+  const sigs = Object.fromEntries(chats.map(c => [c.id, r.sigOf(r.wire(c))]));
+  chats[1].messages[0].content[0].text = 'changed where it is';
+  const changed = r.changedChats(chats, frozen(sigs));
+  same(changed.map(x => x.chat.id), ['aaaa2']);
+  is(changed[0].chat, chats[1], 'the chat itself');
+  is(changed[0].sig, r.sigOf(r.wire(chats[1])), 'with the signature it has now');
+  same(r.changedChats(chats, new Map(Object.entries(sigs))).map(x => x.chat.id), ['aaaa2'], 'the signatures may be a Map');
+  chats[0]._slim = true; chats[0].messages[0].pending = true;
+  same(r.changedChats(chats, frozen(sigs)).map(x => x.chat.id), ['aaaa2'], 'local marks are no change');
+});
+test('changedChats: unchanged chats are not returned', async () => {
+  const r = await rules(), chats = frozen([chat('aaaa1', 1), chat('aaaa2', 2), chat('aaaa3', 3)]);
+  const sigs = Object.fromEntries(chats.map(c => [c.id, r.sigOf(r.wire(c))]));
+  same(r.changedChats(chats, frozen(sigs)), []);
+  same(r.changedChats(chats, frozen({ aaaa1: sigs.aaaa1, aaaa3: 'other' })).map(x => x.chat.id), ['aaaa2', 'aaaa3'], 'a chat without a signature, or with another, is changed');
+  same(r.changedChats(frozen([{ ...chat('constructor', 1) }]), frozen({})).map(x => x.chat.id), ['constructor'], 'an id is only an id');
+});
+test('changedChats: with ids only those chats are hashed', async () => {
+  const r = await rules(), read = [];
+  const watched = id => { const c = chat(id, 1); return Object.defineProperty({ id }, 'messages', { enumerable: true, get() { read.push(id); return c.messages; } }); };
+  const chats = [watched('aaaa1'), watched('aaaa2'), watched('aaaa3')];
+  same(r.changedChats(chats, {}, ['aaaa2']).map(x => x.chat.id), ['aaaa2']);
+  same([...new Set(read)], ['aaaa2'], 'the other chats were not read');
+  read.length = 0;
+  same(r.changedChats(chats, {}, 'aaaa3').map(x => x.chat.id), ['aaaa3'], 'one id alone');
+  same([...new Set(read)], ['aaaa3']);
+  read.length = 0;
+  same(r.changedChats(chats, {}, new Set()).map(x => x.chat.id), [], 'no ids: nothing to look at');
+  same(read, []);
 });
