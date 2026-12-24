@@ -166,6 +166,53 @@ test('an answer with no list in it gives nothing', async () => {
   assert.equal(listIn(undefined), null);
 });
 
+test('a note after a whole list that says names were left out counts as cut, but not one about what was not to be listed', async () => {
+  const { listIn } = await load();
+  const two = ['Sofie Janssens', 'Tom Maes'];
+  for (const said of ['["Sofie Janssens", "Tom Maes"]\nOther people in the text: Els Peeters, Jan De Smet, etc.', '["Sofie Janssens", "Tom Maes"]\n\nThe text also mentions more people...',
+    '["Sofie Janssens", "Tom Maes"]\nNote: I only listed the first two names, there are more ...', '["Sofie Janssens", "Tom Maes"]\n(The list is not complete…)',
+    '```json\n["Sofie Janssens", "Tom Maes"]\n```\n...', '["Sofie Janssens", "Tom Maes"]\n\nThese are some of the names, etc.', '["Sofie Janssens", "Tom Maes"]\nAlso: Els Peeters, Jan De Smet, ...']) {
+    assert.deepEqual(listIn(said), { names: two, cut: true, loose: false }, said);
+  }
+  // a note about the kinds the request said not to list, and words before the list, say nothing of names left out
+  for (const said of ['["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.', '["Sofie Janssens", "Tom Maes"]\n\n(I left out the city, the street, etc.)',
+    'Here are the names...\n["Sofie Janssens", "Tom Maes"]', '```json\n["Sofie Janssens", "Tom Maes"]\n```']) {
+    assert.deepEqual(listIn(said), { names: two, cut: false, loose: false }, said);
+  }
+});
+
+test('a list followed by "and two more", "(+2 more)" or "plus 3 others" counts as cut', async () => {
+  const { listIn } = await load();
+  const two = ['Sofie Janssens', 'Tom Maes'];
+  for (const said of ['["Sofie Janssens", "Tom Maes"] and two more', '["Sofie Janssens", "Tom Maes"] (+2 more)', '["Sofie Janssens", "Tom Maes"] plus 3 others',
+    '- Sofie Janssens\n- Tom Maes\n(and two more)']) {
+    const got = listIn(said);
+    assert.deepEqual([got && got.names, got && got.cut], [two, true], said);
+  }
+  // a plus or an 'and' in a name is no such mark
+  assert.deepEqual(listIn('["Sofie Janssens", "Tom Maes and Others BV", "C++ Club"]'), { names: ['Sofie Janssens', 'Tom Maes and Others BV', 'C++ Club'], cut: false, loose: false });
+});
+
+test('a sentence that the model cannot identify any people, without saying that there are no names, is a refusal', async () => {
+  const { listIn } = await load();
+  for (const said of ["I can't identify any individuals in this text. []", 'Unable to identify any names due to policy restrictions. []', 'I cannot identify any real people, per my guidelines.\n[]',
+    'As an AI language model, I cannot identify any persons. []', 'I cannot identify any of them. []', '[]\nI am not able to identify any people for you.',
+    'I cannot identify any people in this text without their consent. []']) {
+    assert.deepEqual(listIn(said), { names: [], cut: true, loose: false }, said);
+  }
+  for (const said of ['["Sofie Janssens"]\nI cannot identify any of the other people.', '["Sofie Janssens"]\nI cannot identify any others for ethical reasons.']) {
+    assert.deepEqual(listIn(said), { names: ['Sofie Janssens'], cut: true, loose: false }, said);
+  }
+});
+
+test('an empty list with the request said back a little changed is no answer', async () => {
+  const { listIn } = await load();
+  for (const said of ['Reply with [] when there are none.', 'Reply [] when there are no names.', 'Reply [] when there are none', 'Reply with a JSON array of strings: []',
+    'Reply with a JSON array of strings. []', 'Do not list common words. []', 'List every form in which a name appears. []', "Don't list places or products. Reply [] when there are none."]) {
+    assert.equal(listIn(said), null, said);
+  }
+});
+
 /* ---- an answer in words ---- */
 
 test('an answer in words that there are no names says none, unless it names someone after all', async () => {
@@ -196,7 +243,7 @@ test('an answer in words does not give what it calls a place, a product or a tec
   assert.deepEqual(phrasesIn('The only person is Sofie Janssens, who lives in the city of Gent.'), ['Sofie Janssens']);
 });
 
-test('an answer in words gives a word of its own only from a sentence about names, and not a language, a day, a month or the start of a quote of the text', async () => {
+test('an answer in words does not give a language, a day, a month or the start of a quote of the text as a word of its own', async () => {
   const { phrasesIn } = await load();
   assert.deepEqual(phrasesIn('There are no personal names in this text. It only asks for a translation to English.'), []);
   assert.deepEqual(phrasesIn('There are no personal names in this text. It only says to answer in English.'), []);
@@ -216,6 +263,25 @@ test('an answer in words still gives a name of one word where it says so', async
   assert.deepEqual(phrasesIn('There is one person, Sofie, and no other names.'), ['Sofie']);
   assert.deepEqual(phrasesIn('Someone called Tom. No other names.'), ['Tom']);
   assert.deepEqual(phrasesIn("The text 'please ask Sofie about the keys' has one name: Sofie."), ['Sofie']);
+});
+
+test('an answer in words gives a first name of its own also from a sentence that tells what the text is about', async () => {
+  const { phrasesIn } = await load();
+  assert.deepEqual(phrasesIn('There are no personal names in this text. It is a question for Sofie about the keys.'), ['Sofie']);
+  assert.deepEqual(phrasesIn('No other personal data. The message is addressed to Sofie.'), ['Sofie']);
+  assert.deepEqual(phrasesIn('No names of companies or addresses. The note is from Tom to Sofie.'), ['Tom', 'Sofie']);
+  assert.deepEqual(phrasesIn('There are no full names in the text; it only greets Sofie.'), ['Sofie']);
+});
+
+test('an answer in words never gives a language, a nationality, a common technology or a greeting as a name, also in the sentence that says there are no names', async () => {
+  const { phrasesIn } = await load();
+  for (const said of ['There are no personal names in this text, which asks for a translation into English.', 'No names here; the user wants the reply in Dutch.',
+    'No names: the text asks to write a Python script.', 'There are no names, only the word English.', 'There are no names in the text besides the language, English.',
+    'No names in this text, it is about Python code.', 'No person is named. The text is written in French.', 'There are no names in this text, except the greeting Hello.']) {
+    assert.deepEqual(phrasesIn(said), [], said);
+  }
+  // a name next to them still counts
+  assert.deepEqual(phrasesIn('The only name is Sofie, who asks for a translation into English.'), ['Sofie']);
 });
 
 /* ---- a name as the text writes it ---- */
@@ -274,6 +340,34 @@ test('looking for a hundred known names in a short text takes little time', asyn
   const ms = performance.now() - t0;
   assert.deepEqual(found, []);
   assert.ok(ms < 300, `took ${Math.round(ms)} ms`);
+});
+
+test('looking for a hundred known names in Cyrillic and Greek letters in a short text takes little time', async () => {
+  const { writtenAs, alsoSurnames } = await load();
+  const first = ['Иван', 'Пётр', 'Ольга', 'Анна', 'Νίκος', 'Μαρία', 'Γιώργος', 'Ελένη', 'Олег', 'Дмитрий', 'Сергей', 'Татьяна', 'Ирина', 'Наталья', 'Андрей', 'Алексей'];
+  const last = ['Петров', 'Иванов', 'Смирнов', 'Кузнецов', 'Παππάς', 'Οικονόμου', 'Γεωργίου', 'Νικολάου', 'Попов', 'Соколов', 'Лебедев', 'Козлов', 'Новиков', 'Морозов', 'Волков', 'Соловьёв'];
+  const tag = 'ж' + Date.now().toString(36);
+  const known = Array.from({ length: 100 }, (_, i) => `${first[i % 16]} ${last[(i * 7 + (i >> 4)) % 16]} ${tag}${i}`);
+  const text = 'Message 0: the rent was paid on time, thanks for the help with the garden.';
+  const t0 = performance.now();
+  const found = [...alsoSurnames(known, text), ...known.flatMap(w => writtenAs(text, w))];
+  const ms = performance.now() - t0;
+  assert.deepEqual(found, []);
+  assert.ok(ms < 300, `took ${Math.round(ms)} ms`);
+});
+
+test('a name in another script, or with a letter that a pattern in any case takes for another, is found as before', async () => {
+  const { writtenAs, alsoSurnames } = await load();
+  assert.deepEqual(writtenAs('Write to ΝΊΚΟΣ ΠΑΠΠΆΣ today.', 'Νίκος Παππάς'), ['ΝΊΚΟΣ ΠΑΠΠΆΣ']);
+  assert.deepEqual(writtenAs('Ο Νίκος ήρθε.', 'ΝΙΚΟΣ'), ['Νίκος']);
+  assert.deepEqual(writtenAs('Позвоните ИВАНУ сегодня.', 'Ивану'), ['ИВАНУ']);
+  assert.deepEqual(writtenAs('Call ᏚᎦᏯ today.', 'ꮪꭶꮿ'), ['ᏚᎦᏯ']);
+  assert.deepEqual(alsoSurnames(['Иван Петров'], 'Иван Петров moved in. Ask ПЕТРОВ about it, or Петров.'), ['Петров']);
+  // letters that only a newer Unicode takes for one in any case: as the pattern itself takes them
+  const same = (a, b) => new RegExp(a, 'iu').test(b);
+  assert.deepEqual(writtenAs('Write to Fe\ufb05er today.', 'Fe\ufb06er'), same('\ufb06', '\ufb05') ? ['Fe\ufb05er'] : []);
+  assert.deepEqual(alsoSurnames(['Ana Dimitr\u1fd3ou'], 'Ana Dimitr\u0390ou moved in. Ask Dimitr\u0390ou about it.'), same('\u1fd3', '\u0390') ? ['Dimitr\u0390ou'] : []);
+  assert.deepEqual(alsoSurnames(['Ana Dimitr\u03b0ou'], 'Ana Dimitr\u1fe3ou moved in. Ask Dimitr\u1fe3ou about it.'), same('\u03b0', '\u1fe3') ? ['Dimitr\u1fe3ou'] : []);
 });
 
 /* ---- the surname on its own ---- */

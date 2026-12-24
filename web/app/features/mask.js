@@ -499,10 +499,17 @@ const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=
 // A name as the text writes it: the longest form that stands in it as it is, or that the text writes otherwise, also
 // without the marks on its letters (features/mask-rules.js writtenAs). Of 'Sofie Janssens: person' the name, not the
 // word 'person'; of 'Kerkstraat 12, 9000 Gent' the whole address where the text writes it on two lines, not the part
-// before the comma that stands in it as it is.
+// before the comma that stands in it as it is. With a form the text writes otherwise also the longest shorter form that
+// stands in it as it is, which the text may write alone as well: of 'Jan De Smet (CEO)', for a text that ends in 'Jan
+// De Smet' and 'CEO' on two lines, also 'Jan De Smet' where it stands on its own; and 'Kerkstraat 12' where the street
+// stands without the town.
 const namesAs = (x, src, where) => {
   const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1).sort((a, b) => b.length - a.length);
-  for (const f of forms) { if (standsIn(where, f)) return [f]; const w = writtenAs(src, f); if (w.length) return w; }
+  for (const [k, f] of forms.entries()) {
+    if (standsIn(where, f)) return [f];
+    const w = writtenAs(src, f);
+    if (w.length) { const as = forms.slice(k + 1).find(g => standsIn(where, g)); return as ? [...w, as] : w; }
+  }
   return [];
 };
 // The words to always hide, in the editor. save gets the words as they are saved: the menu saves them at once, a row of
