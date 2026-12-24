@@ -17,7 +17,10 @@ function send(res, code, obj) {
 // whose piece takes them past the budget while another one goes on is paused, and goes on, oldest first, once there is
 // room: a body near the limit takes several times its size while it is parsed and handled, so two or three of them at
 // once would take more memory than the API has. A request alone, or the only one that is not paused, never waits.
-function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate } = {}) {
+// collect(): collects the garbage of the process, called when a body of at least collectFrom bytes is let go (a quarter
+// of the limit), before a paused one goes on: what that body left (its bytes, its text, what was parsed and written of
+// it) is then gone before the next one comes in, whatever the collector of garbage would have waited for by itself.
+function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, collect = null, collectFrom = Math.ceil(maxBytes / 4) } = {}) {
   let held = 0;
   const reading = new Set(), waiting = [];      // the bodies under way, and those paused, oldest first
   const goes = e => !e.paused && e.mine > 0;
@@ -33,7 +36,14 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate } 
   const reader = function readBody(req, res) {
     const e = { req, mine: 0, paused: false, done: false };
     reading.add(e);
-    const free = () => { if (e.done) return; e.done = true; reading.delete(e); held -= e.mine; e.mine = 0; room(); };
+    const free = () => {
+      if (e.done) return;
+      e.done = true; reading.delete(e); held -= e.mine;
+      const large = e.mine >= collectFrom;
+      e.mine = 0;
+      if (large && collect) try { collect(); } catch { /* nothing collected by hand: the collector does it in its own time */ }
+      room();
+    };
     if (res && typeof res.once === 'function') { res.once('finish', free); res.once('close', free); }
     const hold = n => {
       if (e.done) return;

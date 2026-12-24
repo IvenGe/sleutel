@@ -137,6 +137,10 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
   an upload of chats, the knowledge files and the road to Claude. nginx's `client_max_body_size` must not be smaller.
   The bodies of the requests read at the same moment share that much too: a large upload that comes while another
   one is read and handled waits for it (a body near the limit takes several times its size while it is handled).
+  What a body of a quarter of the limit or more left is collected as soon as it was handled, before the next one is
+  read: Node sizes its heap by the memory of the machine, not by what the container allows, and would otherwise
+  still hold it (three uploads near the limit at once ended the API in its container of 384 MB). A heap limit of
+  its own (`NODE_OPTIONS=--max-old-space-size=256` at 384 MB) and more memory for the container give more room.
 
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
 `SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).

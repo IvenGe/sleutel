@@ -77,11 +77,23 @@ const spend = createSpend({ files });   // what tasks cost: counted here, becaus
 const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent: spend.add });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 
+// The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
+// collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the
+// machine, not by what the container allows (Node 22 in a 384 MB container: a heap of 8 GB), so it would still hold
+// what one large body left when the next one comes, and three of them at once ended the API in such a container.
+// With node --expose-gc that is the collector; else V8's flag is set now and the collector taken from a new context;
+// where neither works, nothing is collected by hand (NODE_OPTIONS=--max-old-space-size helps from outside as well).
+const collect = (() => {
+  if (typeof global.gc === 'function') return global.gc;
+  try { require('v8').setFlagsFromString('--expose-gc'); const gc = require('vm').runInNewContext('gc'); return typeof gc === 'function' ? gc : null; } catch { return null; }
+})();
+if (!collect) log('the garbage of large bodies is left to the collector of garbage: this Node gives no way to call it (start it with --expose-gc)');
+
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
 for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
-const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage],
+const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody, { collect }), findRoute: router.find, publicPages: [shares.publicPage],
   takesBytes: router.takesBytes });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default

@@ -225,6 +225,29 @@ test('the body budget never stops everything: a request alone never waits, nor d
   assert.equal(own.held(), 2); turns.forEach(f => f()); assert.equal(own.held(), 0);
 });
 
+test('a large body (a quarter of the limit or more) has what it left collected once it is let go, before a paused one goes on; a small one does not, and a collector that fails changes nothing (limits)', async () => {
+  const seen = [], read = createBodyReader(40, { budget: 40, later: () => {}, collect: () => seen.push('collect') });
+  const [a, b] = [pausable(), pausable()], [ra, rb] = [fakeRes(), fakeRes()];
+  b.resume = () => { seen.push('b goes on'); b.paused = false; };
+  const pa = read(a, ra), pb = read(b, rb);
+  a.emit('data', Buffer.from('{"a":"' + 'x'.repeat(30) + '"}'));      // 38 of 40: a large body
+  b.emit('data', Buffer.from('{"b":'));                                // past the budget while a goes on
+  assert.equal(b.paused, true);
+  a.emit('end'); await pa;
+  assert.deepEqual(seen, [], 'nothing is collected while the body is still held');
+  ra.emit('finish');
+  assert.deepEqual(seen, ['collect', 'b goes on'], 'what the large body left is gone before the next one comes in');
+  b.emit('data', Buffer.from('1}')); b.emit('end'); await pb; rb.emit('finish');
+  assert.deepEqual(seen, ['collect', 'b goes on'], 'a small body (6 bytes) is not collected after');
+  ra.emit('close'); assert.equal(seen.length, 2, 'once per body');
+  const quiet = createBodyReader(40, { later: () => {}, collect: () => { throw new Error('no collector'); } }), q = pausable(), rq = fakeRes(), pq = quiet(q, rq);
+  q.emit('data', Buffer.from('{"q":"' + 'x'.repeat(20) + '"}')); q.emit('end');
+  assert.deepEqual(await pq, { q: 'x'.repeat(20) }); rq.emit('finish'); assert.equal(quiet.held(), 0);
+  const turns = [], own = createBodyReader(40, { later: f => turns.push(f), collect: () => seen.push('own') }), o = pausable(), po = own(o);
+  o.emit('data', Buffer.from('{"o":"' + 'x'.repeat(10) + '"}')); o.emit('end'); await po;      // 18 bytes: a quarter is 10
+  turns.forEach(f => f()); assert.equal(seen.at(-1), 'own', 'also without an answer to wait for: the turn after it was read');
+});
+
 test('a body of a known length is gathered into one buffer as it comes; one that brings more than it named still reads whole (limits)', async () => {
   const req = fakeReq(); req.headers = { 'content-length': '9' };
   const got = createBodyReader(1000)(req);

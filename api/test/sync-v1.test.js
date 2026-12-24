@@ -882,7 +882,10 @@ test('Release 1: a body over 40 MB gets 413, and the API holds no more of it tha
 // trash entry: the most it held over these five requests grew by 330 to 390 MB (the API died in a 384 MB container in
 // 5 of 6 runs of three puts); now the stored head is read from the first 64 KB of its file, the data is turned into
 // text once and written in parts as it is, a body of known length is gathered in one buffer, and a restore reads the
-// head of its trash entry only: 230 to 280 MB (in a 384 MB container at most 320 MB, every run).
+// head of its trash entry only: 230 to 280 MB (in a 384 MB container at most 320 MB, every run). That still left to the
+// collector of garbage when what one step left went, and under the load of the whole api run it went over the bound
+// once in four runs (274 to 306 MB three runs at a time); now what each step's body left is collected as soon as it
+// was handled (http.js createBodyReader: collect): 233 to 244 MB in twelve runs, three at a time.
 const BOUND_BIG_CHAT = 300 * MB;
 test('Release 1: a chat of 31.9 MB put new, changed, put equal, deleted and restored: the most the API holds over all of it grows by less than 300 MB (limits)', { skip: MEASURE }, async t => {
   const api = await apiFor(t), tab = p1(api), steps = [];
@@ -905,8 +908,8 @@ test('Release 1: a chat of 31.9 MB put new, changed, put equal, deleted and rest
 // so a second one waits while the first is read and handled, and the API holds what one of them takes, not two. Measured
 // 24 December 2026 (Node 22.23), batches of 39.9 MB (two chats of 19.9 MB each), on a fresh API: one alone grows it by
 // 190 to 225 MB (290 before the cuts of the put path); two at once grew it by 380 to 415 MB before (the API died in a
-// 384 MB container in 2 of 12 runs, three at once in every run), and now by 295 to 310 MB: one at a time, and what the
-// first left for the collector of garbage.
+// 384 MB container in 2 of 12 runs, three at once in every run), then by 295 to 310 MB: one at a time, and what the
+// first left for the collector of garbage; now that is collected before the second is read: 255 to 270 MB.
 const BOUND_TWO_BODIES = 345 * MB;
 test('Release 1: two labelled batches of 39.9 MB at once: the second waits while the first is read and handled, so the API grows by less than 345 MB; both are taken (limits)', { skip: MEASURE }, async t => {
   const api = await apiFor(t);
@@ -917,6 +920,24 @@ test('Release 1: two labelled batches of 39.9 MB at once: the second waits while
   t.diagnostic(`two at once grew the API by ${Math.round(two.grew / MB)} MB`);
   assert.deepEqual(Object.keys(disk(api).index.chats).sort(), ['chat-tab-b-0', 'chat-tab-b-1', 'chat-tab-c-0', 'chat-tab-c-1']);
   assert.ok(two.grew < BOUND_TWO_BODIES, `two at once grew the API by ${Math.round(two.grew / MB)} MB`);
+});
+
+// Three bodies near MAX_BODY_MB at once: one at a time (the budget above), and what each left is collected as soon as it
+// was handled (createBodyReader's collect, which server.js gives it), so the API holds about what one of them takes.
+// V8 sizes its heap by the memory of the machine, not by what a container allows (Node 22.23 in a 384 MB container: a
+// heap of 8 GB), so without that it still held the garbage of the first two when the third came. Measured 24 December
+// 2026 (Node 22.23), on a fresh API: before, three at once grew it by 465 to 479 MB (the API died in a 384 MB container
+// in every run); now by 264 to 293 MB in twelve runs, three at a time (in a 384 MB container 3 and 6 at once are taken).
+const BOUND_THREE_BODIES = 345 * MB;
+test('Release 1: three labelled batches of 39.9 MB at once: one at a time, and what each left is collected before the next is read, so the API grows by less than 345 MB, as two did before; all are taken (limits)', { skip: MEASURE }, async t => {
+  const api = await apiFor(t);
+  assert.ok(canMeasure(api.pid));
+  const batch = tab => JSON.stringify({ pv: 1, tab, put: [0, 1].map(i => chat(`chat-${tab}-${i}`, ['x'.repeat(19.9 * MB)])), base: {} });
+  const three = await peakDuring(api, () => Promise.all(['tab-b', 'tab-c', 'tab-d'].map(tab => call(api, 'POST', '/api/batch', batch(tab)))));
+  for (const r of three.result) assert.equal(r.status, 200, r.text);
+  t.diagnostic(`three at once grew the API by ${Math.round(three.grew / MB)} MB`);
+  assert.equal(Object.keys(disk(api).index.chats).length, 6);
+  assert.ok(three.grew < BOUND_THREE_BODIES, `three at once grew the API by ${Math.round(three.grew / MB)} MB`);
 });
 
 // The proposals that wait, as the first labelled pull of an account after a start reads them: each from its first
