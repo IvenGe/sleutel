@@ -1,5 +1,6 @@
 // Going from one chat to another, and painting the whole screen again after a change.
 import { $, isSmall } from '../core/dom.js';
+import { emit } from '../core/events.js';
 import { app } from '../core/app.js';
 import { current, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
@@ -15,6 +16,7 @@ export function nowOpen() { const chat = current(); return { chat, project: proj
 export function openChat(id) {
   closeMenu(); const oc = app.chats.find(x => x.id === id); if (oc && oc.unread) { delete oc.unread; saveChats(); }
   app.currentId = id; app.draftProject = null; app.pendingFiles = []; renderAll(); toBottom(); $('input').focus();
+  emit('chat-opened', id);                  // a chat this browser kept shortened comes whole from the server (core/sync.js)
 }
 export function newChat() {
   closeMenu(); app.currentId = null; app.draftProject = null; app.pendingFiles = []; app.privateNext = false;

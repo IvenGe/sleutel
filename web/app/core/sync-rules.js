@@ -1113,14 +1113,18 @@ const BATCH = 8e6;              // bytes of a batch, as the page before Release 
 const CUT = 95e6;               // today's limit for one chat (Cloudflare lets 100 MB through), when /api/me names no maxChat
 const ENVELOPE = 256;           // {"pv":1,"tab":"…","put":[…],"base":{…},"del":[…],"done":[…]} around what a batch carries
 const busyOf = busy => (typeof busy === 'function' ? id => !!busy(id) : busy instanceof Set ? id => busy.has(id) : Array.isArray(busy) ? id => busy.includes(id) : () => false);
-// A shortened copy (slimChat) that nobody changed since, of the chat as this device last synced it.
-const slimClean = (c, m) => isObj(c._slim) && typeof c._slim.of === 'string' && c._slim.of === at(m.sig, c.id) && c._slim.sig === sigOf(wire(c));
+// A shortened copy (slimChat) that nobody changed since, of the chat as this device last synced it. slimSig: how the
+// signature of the copy as it travels is had (p1Push: what the engine kept of it).
+const slimClean = (c, m, slimSig = () => sigOf(wire(c))) => isObj(c._slim) && typeof c._slim.of === 'string' && c._slim.of === at(m.sig, c.id) && c._slim.sig === slimSig();
 
 // What goes up in a round (5.12), and in which requests. chats: the chats here. meta: the notes. limits: {maxChat,
 // maxBody} of /api/me, in bytes (a missing maxBody leaves the batches at 8 MB; a missing maxChat keeps today's 95 MB).
 // busy: a function of the id, or a set of ids, of the chats whose reply is being written (5.7). ctx: {lockTag ('' when
 // missing, as the probes call it), now (for a hold), sizeOf (the bytes a chat takes as it goes up; by default as
-// above), settings (the settings as they sync, whose signature the notes keep in set), projects (the list, proj)}.
+// above), settings (the settings as they sync, whose signature the notes keep in set), projects (the list, proj), memo
+// (chat, what, make): what the engine kept of a chat, else make(): 'sig' its signature as the notes keep it, 'slim' the
+// signature of its shortened copy as it travels, 'bytes' its size as it goes up. The engine makes each once per change
+// of the chat (core/sync.js), so that a round with nothing changed signs no chat again (full-download-every-start)}.
 // Notes marked stale (meta.stale: the chat list could not be written, so the chats here may be older than the notes,
 // H2) send nothing at all, and give start: true: the engine runs p1Start, whose fetches are merged before anything goes
 // up. Otherwise, for each chat, the first row that holds:
@@ -1149,6 +1153,7 @@ export function p1Push(chats, meta, limits, busy, ctx) {
   const m = isObj(meta) ? meta : {}, l = isObj(limits) ? limits : {}, c = isObj(ctx) ? ctx : {}, tag = tagOf(c);
   if (m.stale) return { put: [], base: {}, del: [], held: {}, needIds: [], sigs: {}, steps: [], start: true };
   const busyHere = busyOf(busy), sizeOf = typeof c.sizeOf === 'function' ? c.sizeOf : x => wireBytes(x, tag);
+  const memo = typeof c.memo === 'function' ? c.memo : (x, what, make) => make();
   const maxChat = posNum(l.maxChat) ?? CUT, maxBody = posNum(l.maxBody), cap = maxBody ? Math.min(BATCH, maxBody) : BATCH;
   const room = maxBody ? maxBody - ENVELOPE : Infinity;
   const sent = [], base = {}, held = {}, needIds = [], sigs = {}, items = [];
@@ -1156,13 +1161,13 @@ export function p1Push(chats, meta, limits, busy, ctx) {
   for (const x of chatsIn(chats)) {
     const id = x.id;
     if ((isObj(m.del) && own(m.del, id)) || x.private || busyHere(id)) continue;
-    if (x._slim && revAt(m.rev, id) !== 0) { if (!slimClean(x, m)) needIds.push(id); continue; }
-    const s = signature(tag, x);
+    if (x._slim && revAt(m.rev, id) !== 0) { if (!slimClean(x, m, () => memo(x, 'slim', () => sigOf(wire(x))))) needIds.push(id); continue; }
+    const s = memo(x, 'sig', () => signature(tag, x));
     if (s === at(m.sig, id)) continue;
     const h = at(m.held, id);
     if (isObj(h) && h.why === 'too-big' && h.sig === s) { put(held, id, 'too-big'); continue; }
     if (isObj(h) && h.why === 'conflict' && !(c.now >= (Number.isFinite(h.until) ? h.until : -Infinity))) { put(held, id, 'conflict'); continue; }
-    const rev = revAt(m.rev, id) ?? 0, n = sizeOf(x), bytes = n + 1 + baseBytes(id, rev);
+    const rev = revAt(m.rev, id) ?? 0, n = memo(x, 'bytes', () => sizeOf(x)), bytes = n + 1 + baseBytes(id, rev);
     if (!(n <= maxChat) || !(bytes <= room)) { put(held, id, 'too-big'); continue; }
     sent.push(wire(x)); put(base, id, rev); put(sigs, id, s);
     items.push({ id, bytes });

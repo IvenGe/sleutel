@@ -150,7 +150,7 @@ prun() {
 }
 prun "p1Incoming row 5 takes the server's copy without asking whether it grew from this one" "if (!c.forced && !local._slim && c.sig === here && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {" "if (!c.forced && !local._slim && c.sig === here) {"
 prun "p1Tombstone removes a copy changed here" "if (signature(tagOf(ctx), local) === at(m.sig, id) || slimClean(local, m)) return { action: 'remove' };" "return { action: 'remove' };"
-prun "p1Push sends every chat without its base (0)" "const rev = revAt(m.rev, id) ?? 0, n = sizeOf(x)" "const rev = 0, n = sizeOf(x)"
+prun "p1Push sends every chat without its base (0)" "const rev = revAt(m.rev, id) ?? 0, n = memo(x, 'bytes', () => sizeOf(x))" "const rev = 0, n = memo(x, 'bytes', () => sizeOf(x))"
 prun "mergeChat keeps theirs' tail where the conversations fork, not both as versions" "else { messages = fork(M, T, p, !!ctx && ctx.shown === 'theirs'); notes.push({ code: 'forked', at: p }); }" "else { messages = T; notes.push({ code: 'forked', at: p }); }"
 prun "merge3 replaces a counter with theirs" "if (kind === 'counter') return hasBase ? Math.max(0, num(t) + (num(m) - num(b))) : Math.max(num(m), num(t));" "if (kind === 'counter') return t;"
 prun "p1Cursor passes a skipped chat" "  if (low === Infinity) return now;" "  return now;"

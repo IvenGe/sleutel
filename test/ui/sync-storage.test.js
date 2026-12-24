@@ -24,6 +24,19 @@
 //   a guard of that, and failed on this branch before the cure with "A and B are here" (B missing after the reload). On
 //   the branch before the cure the others failed too: the older copy went up over the newer one (stale-cache-deletes,
 //   pictures-fill-storage: 2 !== 4 messages on the server), and the chats made since were not here after the reload.
+// Seen failing against OLD (step E6, shortened copies and what a round costs; each test has a Sleutel of its own):
+//   'slim-copy-overwrites-edits: ...' failed with "the answer stays in the chat here, 2 !== 4": the first sync answer
+//   after the reload put the server's copy in the place of the shortened one, and the question and its answer were gone.
+//   'full-download-every-start: ...' failed with "the first start downloads only what is new, 41961925 bytes": today's
+//   start asks for every chat again (since=0) while one is shortened.
+//   'a shortened chat that is opened comes from the server whole: ...' failed with [2800000, false] for [0, true]: today's
+//   start had downloaded every chat whole already, the one that is never opened too.
+//   'a round with nothing changed ...' failed with "the answers of the pulls are small: 30430 bytes": the round after a
+//   change brings that change back (own-push-echo).
+//   On the branch before the cure the first two passed, as guards of E1, E1b and E5 (a shortened copy changed here is
+//   fetched and merged before it goes up; no start rule asks for everything); the third failed with "waited for the photo
+//   of the opened chat" (nothing fetched it), the fourth with "no chat was signed again: {"chat-calm-1":8, ...}" (each
+//   round and each paint of the status line signed every chat anew).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
@@ -340,5 +353,162 @@ test('a tab with unsent changes and a full store warns before closing', async ()
     await d.page.click('#input');
     await d.page.reload();
     assert.deepEqual(asked, ['beforeunload'], 'the browser asked before the reload');
+  });
+});
+
+/* ---- Shortened copies (SYNC-DESIGN 10.3 part 5; 5.12 p1Incoming row 6, p1Push needIds) and what a round costs ---- */
+
+// A chat with one photo of about n characters (base64), as another device of the account wrote it; the server's file
+// store cannot be reached in these tests (core/stored.js would move the photo there), so the photo stays in the chat.
+const photoChat = (id, title, n) => ({ id, title, pinned: false, createdAt: Date.now(), updatedAt: Date.now(), titled: true,
+  messages: [{ role: 'user', content: [{ type: 'image', fileName: id + '.jpg', source: { type: 'base64', media_type: 'image/jpeg', data: Buffer.alloc(Math.round(n * 0.75), 7).toString('base64') } },
+    { type: 'text', text: 'What is on this photo?' }] }, { role: 'assistant', content: text('A photo.'), provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+const noFileStore = d => d.page.route(/\/api\/files/, r => r.abort());
+// The bytes of the answers to /api/sync the page gets from now on (as they came over the line: a body larger than the
+// browser keeps for the test is counted too), and what it asked.
+function syncBytes(d) {
+  const got = [], urls = [];
+  const heard = r => { if (/\/api\/sync\b/.test(r.url())) { urls.push(r.url()); got.push(r.request().sizes().then(x => x.responseBodySize, () => 0)); } };
+  d.page.on('response', heard);
+  return { urls, async total() { return (await Promise.all(got)).reduce((a, b) => a + b, 0); }, reset() { got.length = 0; urls.length = 0; }, stop() { d.page.off('response', heard); } };
+}
+// The photo of a chat here: its length, or 0 when the copy here holds the line that says it was not kept.
+const photoHere = (d, id) => d.sl(id => { const c = window.__sl.app.chats.find(x => x.id === id), b = c && c.messages[0].content.find(x => x.type === 'image');
+  return { photo: b ? b.source.data.length : 0, slim: !!(c && c._slim), n: c ? c.messages.length : 0, text: c ? JSON.stringify(c.messages.slice(1)) : '' }; }, id);
+const MB = 1024 * 1024;
+
+test('slim-copy-overwrites-edits: photos over the slim limit; reload; type at once: the message stays', async () => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await noFileStore(d);
+    const ids = ['photos-one', 'photos-two'];
+    await seedOn(a, [photoChat(ids[0], 'Holiday photos', 2.8e6), photoChat(ids[1], 'More photos', 2.8e6)]);
+    await until('both chats here', async () => { await roundOf(d); return (await hereOn(d)).filter(c => ids.includes(c.id)).length === 2; });
+    assert.deepEqual((await storedOn(d)).filter(c => ids.includes(c.id)).map(c => c.slim), [true, true], 'the browser keeps both shortened');
+    await lastPull(d);
+    // The next visit, on a slow connection: each answer of the sync takes a few seconds, and the person writes at once.
+    const slow = r => sleep(4000).then(() => r.continue()).catch(() => {});
+    await d.page.route(/\/api\/sync\b/, slow);
+    try {
+      await d.page.reload();
+      await d.page.waitForFunction(id => window.__sl && window.__sl.app && (window.__sl.app.chats || []).some(c => c.id === id), ids[0]);
+      await d.sl(id => window.__sl.openChat(id), ids[0]);
+      await d.say('say: THIS ANSWER MUST SURVIVE'); await d.reply(/THIS ANSWER MUST SURVIVE/);
+      assert.equal((await photoHere(d, ids[0])).n, 4, 'the question and its answer are in the chat');
+      // The sync answers come in: the chat keeps what was written on it, gets its photo back, and goes up whole.
+      await until('the answer here and on the server, with the photo', async () => {
+        const here = await photoHere(d, ids[0]);
+        assert.equal(here.n, 4, 'the answer stays in the chat here');
+        const s = await probe.chatOnServer(a, ids[0]);
+        return here.photo > 2e6 && !here.slim && s && JSON.stringify(s.messages).includes('THIS ANSWER MUST SURVIVE');
+      }, 60000);
+    } finally { await d.page.unroute(/\/api\/sync\b/, slow); }
+    await settle(d);
+    const here = await photoHere(d, ids[0]);
+    assert.ok(here.n === 4 && here.text.includes('THIS ANSWER MUST SURVIVE'), 'still here after the rounds');
+    assert.match(await d.page.evaluate(() => document.getElementById('thread').innerText), /THIS ANSWER MUST SURVIVE/, 'the thread shows the answer');
+    const s = await probe.chatOnServer(a, ids[0]);
+    assert.deepEqual(s.messages.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+    assert.ok(s.messages[0].content.find(b => b.type === 'image').source.data.length > 2e6, 'the photo is whole on the server');
+    assert.deepEqual(await deletedOn(a), [], 'nothing is deleted on the server');
+  });
+});
+
+test('full-download-every-start: 20 chats with a 2 MB picture each; reload twice; count the bytes: only the chats it lacks', async t => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await noFileStore(d);
+    const ids = Array.from({ length: 20 }, (_, i) => 'photo-chat-' + String(i).padStart(2, '0'));
+    for (let i = 0; i < ids.length; i += 4) await seedOn(a, ids.slice(i, i + 4).map(id => photoChat(id, 'Photo ' + id, 2 * MB)));
+    await until('the 20 chats here', async () => { await roundOf(d); return (await d.sl(ids => window.__sl.app.chats.filter(c => ids.includes(c.id)).length, ids)) === 20; }, 120000);
+    const kept = (await storedOn(d)).filter(c => ids.includes(c.id));
+    assert.equal(kept.length, 20); assert.ok(kept.every(c => c.slim), 'the browser keeps every one shortened: they do not fit whole');
+    await lastPull(d);
+    const bytes = syncBytes(d);
+    for (const visit of ['first', 'second']) {
+      bytes.reset();
+      await d.reload(); await settle(d);
+      const got = await bytes.total();
+      t.diagnostic(`the ${visit} start downloaded ${got} bytes in ${bytes.urls.length} answers`);
+      assert.ok(got < 64 * 1024, `the ${visit} start downloads only what is new, ${got} bytes: ${bytes.urls.join(' ')}`);
+      assert.equal(await d.sl(ids => window.__sl.app.chats.filter(c => ids.includes(c.id)).length, ids), 20, 'all 20 are here');
+    }
+    // Another device adds one more chat with a picture: the next start downloads that one, and nothing else.
+    await seedOn(a, [photoChat('photo-chat-new', 'One more', 2 * MB)]);
+    bytes.reset();
+    await d.reload(); await settle(d);
+    const got = await bytes.total();
+    t.diagnostic(`with one chat of another device (${2 * MB} bytes of picture) the start downloaded ${got} bytes`);
+    assert.ok(got > 2 * MB && got < 2 * MB + 64 * 1024, `the start downloads the chat it lacks and nothing more: ${got} bytes`);
+    assert.ok((await photoHere(d, 'photo-chat-new')).photo >= 2 * MB, 'the new chat is here');
+    bytes.stop();
+  });
+});
+
+test('a shortened chat that is opened comes from the server whole: it is shown, kept when it fits, and only it comes down', async t => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await noFileStore(d);
+    const ids = ['opened-one', 'opened-two'];
+    await seedOn(a, [photoChat(ids[0], 'Opened one', 2.8e6), photoChat(ids[1], 'Opened two', 2.8e6)]);
+    await until('both chats here', async () => { await roundOf(d); return (await hereOn(d)).filter(c => ids.includes(c.id)).length === 2; });
+    await lastPull(d);
+    await d.reload(); await settle(d);
+    for (const id of ids) assert.deepEqual(await photoHere(d, id).then(h => [h.photo, h.slim]), [0, true], `${id}: the copy here is the shortened one`);
+    const bytes = syncBytes(d), ups = [];
+    d.page.on('request', r => { if (/\/api\/(batch|settings|projects)\b/.test(r.url())) ups.push(r.postData() || ''); });
+    await d.sl(id => window.__sl.openChat(id), ids[0]);
+    await until('the photo of the opened chat', async () => (await photoHere(d, ids[0])).photo > 2e6, 20000);
+    await d.page.waitForFunction(name => [...document.querySelectorAll('#thread img')].some(i => i.alt === name), ids[0] + '.jpg', { timeout: 10000 });
+    assert.doesNotMatch(await d.page.evaluate(() => document.getElementById('thread').innerText), /was not kept in storage/, 'the thread shows the photo, not the line');
+    await settle(d);
+    const got = await bytes.total();
+    t.diagnostic(`opening the chat (2.8 MB of photo) downloaded ${got} bytes in ${bytes.urls.length} answers: ${bytes.urls.map(u => u.replace(/^.*\/api/, '')).join(' ')}`);
+    assert.ok(got > 2.7e6 && got < 2.8e6 + 64 * 1024, `only the opened chat came down: ${got} bytes`);
+    assert.ok(bytes.urls.some(u => /[?&]ids=opened-one(&|$)/.test(u)), `it was fetched by its id: ${bytes.urls.join(' ')}`);
+    assert.deepEqual(await photoHere(d, ids[1]).then(h => [h.photo, h.slim]), [0, true], 'the other chat stays shortened here until it is opened');
+    // It fits now (the other one is the shortened copy): the browser keeps it whole.
+    const stored = await storedOn(d);
+    assert.deepEqual(stored.filter(c => ids.includes(c.id)).map(c => [c.id, c.slim]), [[ids[0], false], [ids[1], true]]);
+    assert.ok(stored.find(c => c.id === ids[0]).c.messages[0].content.find(b => b.type === 'image').source.data.length > 2e6, 'with its photo');
+    assert.ok(ups.every(b => !b.includes(ids[0])), 'nothing of it went up: the server has it as it is');
+    bytes.stop();
+  });
+});
+
+test('a round with nothing changed sends and receives no chat content, and signs no chat again', async t => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await addOn(d, chat('chat-calm-1', 'Calm one', words(30000)), chat('chat-calm-2', 'Calm two', words(30000)), chat('chat-calm-3', 'Calm three', 'A few words.'));
+    await until('the chats on the server', async () => { await roundOf(d); return onServerAll(a, ['chat-calm-1', 'chat-calm-2', 'chat-calm-3']); });
+    // A change that goes up: the round after it is the one with nothing changed.
+    await d.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'chat-calm-1'); c.title = 'Calm one, renamed'; sl.saveChats(); });
+    await until('the new title on the server', async () => { await roundOf(d); return ((await probe.chatOnServer(a, 'chat-calm-1')) || {}).title === 'Calm one, renamed'; });
+    await sleep(1000);
+    // Each chat counts how often it is written out whole (JSON.stringify of the chat itself: what a signature reads).
+    const signs = () => d.sl(() => Object.fromEntries(window.__sl.app.chats.map(c => [c.id, c.__signs || 0])));
+    await d.sl(() => { for (const c of window.__sl.app.chats) {
+      Object.defineProperty(c, 'toJSON', { configurable: true, value() { Object.defineProperty(this, '__signs', { configurable: true, value: (this.__signs || 0) + 1 }); return Object.fromEntries(Object.entries(this)); } });
+    } });
+    const bytes = syncBytes(d), ups = [];
+    d.page.on('request', r => { if (/\/api\/(batch|settings|projects)\b/.test(r.url())) ups.push(r.url() + ' ' + (r.postData() || '')); });
+    for (let i = 0; i < 2; i++) await roundOf(d);
+    await sleep(1500);                                   // the status line paints a moment after a round
+    const got = await bytes.total();
+    t.diagnostic(`two rounds with nothing changed: ${bytes.urls.length} answers of the pull, ${got} bytes in all, ${ups.length} uploads`);
+    assert.deepEqual(ups, [], 'nothing went up');
+    assert.ok(got < 4096, `the answers of the pulls are small: ${got} bytes`);
+    assert.ok(bytes.urls.length > 0, 'the rounds asked the server');
+    const counted = await signs();
+    assert.deepEqual(Object.values(counted).filter(n => n > 0), [], `no chat was signed again: ${JSON.stringify(counted)}`);
+    // One chat changed, and saveChats says which: the round after it signs that one, and no other.
+    await d.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'chat-calm-3'); c.title = 'Calm three, renamed'; sl.saveChats(['chat-calm-3']);
+      for (const x of sl.app.chats) Object.defineProperty(x, '__signs', { configurable: true, value: 0 }); });
+    await until('the third title on the server', async () => { await roundOf(d); return ((await probe.chatOnServer(a, 'chat-calm-3')) || {}).title === 'Calm three, renamed'; });
+    await sleep(1500);
+    const after = await signs();
+    assert.ok(after['chat-calm-3'] > 0, `the changed chat was signed: ${JSON.stringify(after)}`);
+    assert.deepEqual(Object.entries(after).filter(([id, n]) => id !== 'chat-calm-3' && n > 0), [], 'and no other');
+    bytes.stop();
   });
 });

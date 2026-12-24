@@ -704,6 +704,31 @@ test('p1Push row 4: a changed chat over maxChat is held too-big, measured in byt
   same(r.p1Push([{ ...ok, title: 'Shorter now' }], refused, limits, never).held, {});
 });
 
+// full-download-every-start: a round, and each paint of the status line, signed every chat anew. The engine keeps what
+// it made of each chat (core/sync.js, step E6) and hands it in as ctx.memo(chat, what, make): what it kept, else make().
+test('p1Push takes what the engine kept of a chat (ctx.memo): its signature, the signature of its shortened copy and its size', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'a']), b = chat('b', ['q', 'b']), full = chat('s', [msg('user', 'see', { content: [pic('p.png'), { type: 'text', text: 'see' }] }), 'a cat']);
+  const slim = r.slimChat(full), meta = notes(r, 10, [[a, 4], [b, 5], [full, 6]]), asked = [];
+  // b changed here; a and the shortened copy did not
+  const b2 = { ...b, title: 'Renamed' };
+  const made = (x, what, make) => { asked.push([x.id, what]); return make(); };
+  const plain = r.p1Push(frozen([a, b2, slim]), frozen(meta), limits, never);
+  const out = r.p1Push(frozen([a, b2, slim]), frozen(meta), limits, never, { memo: made });
+  same(out, plain, 'a memo that keeps nothing changes nothing');
+  same(asked, [['a', 'sig'], ['b', 'sig'], ['b', 'bytes'], ['s', 'slim']], 'each is asked for what the row needs, once');
+  // What the engine kept stands: a kept signature that is the one the notes hold is not sent (it was signed before the
+  // change, and the engine signs it again once a save says it changed); nothing of a chat is made again.
+  const kept = { a: { sig: meta.sig.a }, b: { sig: meta.sig.b }, s: { slim: slim._slim.sig } };
+  const none = r.p1Push(frozen([a, b2, slim]), frozen(meta), limits, never, { memo: (x, what, make) => (what in (kept[x.id] || {}) ? kept[x.id][what] : make()) });
+  same([none.put, none.needIds], [[], []]);
+  // a kept size counts as the size: over maxChat, held
+  const big = r.p1Push(frozen([b2]), frozen(meta), { maxChat: 1000 }, never, { memo: (x, what, make) => (what === 'bytes' ? 5000 : make()) });
+  same(big.held, { b: 'too-big' });
+  // a kept signature of the shortened copy that is not its mark: changed here, fetched first
+  same(r.p1Push(frozen([slim]), frozen(meta), limits, never, { memo: (x, what, make) => (what === 'slim' ? 'other' : make()) }).needIds, ['s']);
+});
+
 test('p1Push row 5: a chat whose signature differs goes up as it travels, on meta.rev[id], 0 when it has none', async () => {
   const r = await rules();
   const a = chat('a', ['q', 'a']), b = chat('b', ['q']), c = chat('c', ['q', 'c']);

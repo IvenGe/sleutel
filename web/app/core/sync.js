@@ -153,14 +153,48 @@ const busy = id => chatBusy(id);
 const holdsBack = id => streamingHere(id) || waiting.has(id);
 // The chats on the fetch list that can be taken now: a busy one stays on it until it is free.
 const fetchable = () => [...wanted].filter(id => !busy(id));
+// What each chat here signs as, kept from round to round (full-download-every-start: every round, and every paint of the
+// status line, signed every chat anew). Per chat object: its signature as the notes keep it, the signature of its
+// shortened copy as it travels and its size as it goes up (p1Push's ctx.memo), each made once. A chat that another copy
+// took the place of is another object, so it is signed anew; one changed in place is signed anew once saveChats says so
+// (chatsChanged: the ids it was given, or every chat when it was given none). The start check signs every chat anew, and
+// so does the push when the page is put away, so that a change no save told of goes up all the same.
+const signed = new WeakMap(), touched = new Set();
+let signedSince = 0;                         // what was kept before the last full pass is out of date
+function memo(c, what, make) {
+  const tag = lockTag(S);
+  let e = signed.get(c);
+  if (!e || e.since !== signedSince || e.tag !== tag || touched.has(c.id)) { e = { since: signedSince, tag }; signed.set(c, e); touched.delete(c.id); }
+  if (!own(e, what)) e[what] = make();
+  return e[what];
+}
+const sigNow = c => memo(c, 'sig', () => signature(lockTag(S), c));
+// The chats changed here in place (core/save.js saveChats): one id, a list or a set of them; anything else (none given)
+// means any chat may have changed.
+function chatsChanged(ids) {
+  const list = typeof ids === 'string' ? [ids] : Array.isArray(ids) || ids instanceof Set ? [...ids] : null;
+  if (list && list.every(id => typeof id === 'string')) list.forEach(id => touched.add(id));
+  else { signedSince++; touched.clear(); }
+}
 // A copy passed over for a busy chat: noted, with the base it can be merged on later (waiting, above).
 function wait(id, local) {
   if (waiting.has(id)) return;
-  const sig = at(meta.sig, id), unchanged = isObj(local) && !local._slim && typeof sig === 'string' && signature(lockTag(S), local) === sig;
+  const sig = at(meta.sig, id), unchanged = isObj(local) && !local._slim && typeof sig === 'string' && sigNow(local) === sig;
   waiting.set(id, { rev: Number.isFinite(at(meta.rev, id)) ? meta.rev[id] : 0, base: unchanged ? baseOf(local) : null });
 }
 // The last reason that kept a chat busy ended (core/app.js holdChat): a round takes in what waited for it, then sends it.
 listen('chat-idle', id => { if (waiting.has(id) || wanted.has(id)) schedule(0); });
+// A chat opened while its copy here is the shortened one (_slim: what this browser's storage could not keep was left out
+// of it: pictures, attached files, files of runs, long texts) is fetched by ids= at once and merged with the copy here
+// (p1Incoming row 6, unslim): what it lost comes back from the server and is shown, what was written on it here stays
+// (slim-copy-overwrites-edits), and this browser keeps it whole when it fits. One changed here is fetched the same way
+// before it goes up (p1Push needIds). The other shortened chats stay as they are until then: a start downloads only what
+// this device lacks (full-download-every-start).
+listen('chat-opened', id => {
+  const c = app.chats.find(x => x.id === id);
+  if (!c || !c._slim || c.private || !on || paused()) return;
+  wanted.add(id); schedule(0);
+});
 
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
@@ -182,7 +216,7 @@ async function init() {
 // back. Push when the page is put away.
 function keepInStep() {
   setInterval(() => { if (document.visibilityState === 'visible') pull(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else push(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else { chatsChanged(); push(); } });
   window.addEventListener('online', () => pull());
 }
 
@@ -507,6 +541,7 @@ async function startCheck() {
   }
   const r = p1Start(meta, app.chats, { ...b.list, boot: b.boot }, { lockTag: lockTag(S) });
   meta = notesOf(r.meta);
+  chatsChanged();                          // p1Start signed every chat: what was kept of them is made again
   for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
   if (!(await earlyDeletes(b.list))) return false;
   saveMeta();
@@ -688,7 +723,7 @@ function tell(n) {
 // for the copy here: the copy here is the older page's own last change (the page before, in this browser, noted it as
 // sent; the server had kept it aside), so the server lacks it, and the proposal is done only once the server has it.
 function sendAgain(x) {
-  if (x.kind === 'chat') { const c = app.chats.find(y => y.id === x.id); if (c && !c.private && signature(lockTag(S), c) === at(meta.sig, x.id)) delete meta.sig[x.id]; }
+  if (x.kind === 'chat') { const c = app.chats.find(y => y.id === x.id); if (c && !c.private && sigNow(c) === at(meta.sig, x.id)) delete meta.sig[x.id]; }
   else if (x.kind === 'settings') { if (setSig() === meta.set) meta.set = ''; }
   else if (x.kind === 'projects') { if (projSig() === meta.proj) meta.proj = ''; }
 }
@@ -861,7 +896,7 @@ async function pushChats() {
   // The notices of the answers (a delete met a newer copy: the chat comes back) are told once the chat is here again.
   const later = [], tellLater = () => later.splice(0).forEach(tell);
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now() });
+    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     if (p.needIds.length) { for (const id of p.needIds) wanted.add(id); if (!(await fetchAll())) return false; continue; }
     for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
@@ -998,7 +1033,7 @@ const LOCK_ASKS = { 'ask-on': 'ASK-ON', 'ask-changed': 'ASK-CHANGED', 'ask-both'
 // fetched first, or held), the deletes and the settings and projects changed here (not while locked: they hold no
 // secrets and no projects then). With p1Push's answer, for the status line.
 function unsentNow() {
-  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now() });
+  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now(), memo });
   const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : [])];
   return { p, chats: new Set([...Object.keys(p.sigs), ...p.needIds, ...Object.keys(p.held)]), deletes: p.del.length, docs: docs.length, docNames: docs };
 }
@@ -1042,6 +1077,8 @@ function labelled(method, path, body, signal) {
 // older pages (waiting: how many proposals wait on the server, oldSeen: when an older page was last seen there) and how
 // many of them wait for a lock this device does not have (held). status: what the status line is made of (statusOf).
 // storeBehind: the storage of this browser refused the last write of a part of its copy (core/save.js says so).
-export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
+// changed: chats were changed here in place (core/save.js saveChats: the ids, or none for any chat), so that only those
+// are signed anew.
+export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, changed: chatsChanged, on: () => on, state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status };

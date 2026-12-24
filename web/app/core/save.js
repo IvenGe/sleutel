@@ -10,7 +10,10 @@ const ONLY_HERE = 'Browser storage is full; your latest changes are only in this
 export const saveProjects = () => { writeProjectsLocal(); SYNC.schedule(); };
 // Says whether this browser kept the settings (false: its storage is full); a sync to the server is planned either way.
 export function saveSettings() { const kept = writeSettingsLocal(); SYNC.schedule(); return kept; }
-export function saveChats() {
+// ids: the chats that changed (one id or a list), when the caller knows them; sync then signs only those anew before it
+// sends what changed (core/sync.js). Without them any chat may have changed.
+export function saveChats(ids) {
+  SYNC.changed(ids);
   const kept = writeChatsLocal();
   // Storage is full and nothing syncs: what is not kept here is kept nowhere.
   if (kept === 'slim' && !SYNC.on()) emit('notice', 'Browser storage is full. Attached files were not saved with the chat.');
