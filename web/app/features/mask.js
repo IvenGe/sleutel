@@ -8,6 +8,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
+import { alsoSurnames, listIn, phrasesIn, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -219,6 +220,8 @@ function heldError(key) {
 const tooSlow = new WeakSet(), missed = new WeakSet();
 export const readAll = signal => !!signal && !missed.has(signal);
 const keepNames = (chat, found) => { if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; };
+// The names of an answer about a part that stand in each of your own texts in it, kept with the text once it is read.
+const foundIn = (part, got) => part.bits.forEach(b => { if (b.th.found) b.th.found.push(...got.filter(n => flat(b.text).includes(flat(n)))); });
 // What the step about the mask says first: how many values it masked.
 export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : 'Nothing private found to mask';
 // Has the local model read what goes to a service and was not read yet. msgs: messages; the newest message of the user
@@ -255,7 +258,10 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
     if (say) say(reading);
     const limit = limitSignal(signal, waitSecs() * 1000);
     for (let i = 0; i < parts.length; i++) {
-      const part = parts[i], got = await attempt(part.text, limit, signal);
+      const part = parts[i]; let got = await attempt(part.text, limit, signal);
+      // A list cut off at its end: the names it gives whole are kept, but the rest of the part is not read. It counts as
+      // no usable answer, so that the part is asked about again and nothing goes out until it is read.
+      if (got.cut) { keepNames(chat, got); foundIn(part, got); got = 'useless'; }
       if (typeof got === 'string') {
         if (part.bits.length > 1 && !STOPS.has(got) && !tally.alone.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
         if (part.bits.length === 1) tally.alone.add(got);
@@ -264,8 +270,8 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
         if (tells(tally, got)) break;
         continue;
       }
-      keepNames(chat, got); tally.read++;
-      part.bits.forEach(b => { if (b.th.found) b.th.found.push(...got.filter(n => flat(b.text).includes(flat(n)))); if (--b.th.left === 0) b.th.done(); });
+      keepNames(chat, got); tally.read++; foundIn(part, got);
+      part.bits.forEach(b => { if (--b.th.left === 0) b.th.done(); });
     }
   }
   if (files && !tally.gone && !(hold && tally.slow)) await readFiles(chat, signal, tally, say);
@@ -348,9 +354,11 @@ async function readFiles(chat, signal, tally, say) {
         const batch = Array.isArray(todo[i]), now = batch ? `your local model checks ${cands.length} possible names in ${name}` : `your local model reads ${name} for names`;
         if (say && now !== was) say(was = now);
         // a name in the answer about a batch counts where it really occurs in the file
-        const got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '');
+        let got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '');
         // A piece the local model gave no list of names for is asked for once more at once, as a message is
-        // (readForNames). One it still could not read stays unread, to be read once it works again.
+        // (readForNames). One it still could not read stays unread, to be read once it works again. A list cut off at its
+        // end is no list of all the names, but those it gives whole are kept.
+        if (got.cut) { keepNames(chat, got); got = 'useless'; }
         if (typeof got === 'string') {
           if (got === 'useless' && again !== i) { again = i; i--; continue; }
           if (tells(tally, got)) return;
@@ -385,9 +393,12 @@ export function maskMessages(chat, prov, msgs) {                                
   return walk(msgs);
 }
 // Asks the local model which names appear in text: the names it found (where they occur in allowed, or else in text,
-// however they are written, with whatever space in them), or why it could not say (a key of WHY): no model, the server
-// said no, an answer that is not a list of names. A text it could not say anything about stays unread. Its answer may
-// be as long as a list of all the names in a piece, and a model that thinks first gets room for that too.
+// however they are written, with whatever space in them, and the surname of a full name where it stands alone), or why
+// it could not say (a key of WHY): no model, the server said no, an answer with no list of names in it. Its list is read
+// in every shape it gives one (features/mask-rules.js listIn); one of other things than what stands in the text is no
+// answer. A list cut off at its end gives the names it holds whole, marked cut: the text is not read to its end. A text
+// it could not say anything about stays unread. Its answer may be as long as a list of all the names in a piece, and a
+// model that thinks first gets room for that too.
 const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.';
 async function namesFrom(text, signal, allowed) {
   const model = routerModel(); if (!model) return 'none';
@@ -402,43 +413,20 @@ async function namesFrom(text, signal, allowed) {
     if (![400, 413, 422].includes(e.status)) return 'error';
     try { t = (await once(Math.min(ROOM, 300 + Math.ceil(part.length / 4)))).text; } catch (e2) { if (e2.status) return 'error'; throw e2; }
   }
-  const list = listIn(t); if (!list) return saysNone(t) ? [] : 'useless';
-  const src = allowed || text, where = flat(src);
-  return [...new Set(list.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60);
+  const list = listIn(t), src = allowed || text, where = flat(src);
+  const names = xs => { const found = [...new Set(xs.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60); return [...found, ...alsoSurnames(found, src)]; };
+  // An answer in words that there are no names counts as read, with the names it gives in its sentences all the same.
+  if (!list) return saysNone(t) ? names(phrasesIn(t)) : 'useless';
+  const found = names(list.names);
+  if (list.cut) return Object.assign(found, { cut: true });
+  return list.loose && list.names.length && !found.length ? 'useless' : found;
 }
 // The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
 // is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both.
 const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel = y => y.replace(/^\s*[\p{L} ]{2,20}:\s+/u, ''); return [x, bare, unlabel(x), unlabel(bare)]; };
-// A name as the text writes it: the first form that stands in it, or else the places where the text writes it otherwise
-// (writtenAs).
+// A name as the text writes it: the first form that stands in it, or else the places where the text writes it otherwise,
+// also without the marks on its letters (features/mask-rules.js writtenAs).
 const namesAs = (x, src, where) => { const forms = formsOf(String(x)), as = forms.find(f => f.trim().length > 1 && where.includes(flat(f))); return as ? [as] : writtenAs(src, forms[3]); };
-// Where the text writes a name otherwise than the local model gave it: its letters and digits in the same order, with at
-// most three other characters between them (an underscore, a dash, a dot, a soft hyphen, a curly apostrophe, a hyphen
-// at the end of a line), as a whole word, in any case. Each is kept as the text writes it, so that the mask finds it there.
-function writtenAs(text, name) {
-  const chars = [...name].filter(c => /[\p{L}\p{N}]/u.test(c));
-  if (chars.length < 2) return [];
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])${chars.join('[^\\p{L}\\p{N}]{0,3}')}(?![\\p{L}\\p{N}])`, 'giu');
-  return [...new Set([...text.matchAll(re)].map(m => m[0]))];
-}
-// The names in an answer: those of every [...] in it that is a JSON array of strings, after any thinking (a model may
-// add a word of explanation with another list in it); null when there is none.
-// An answer in words that says there are no names, as small models give in place of []. Not one that refuses, and not
-// one with a list in it that could not be read (cut off, or a list of other things): those are no answer.
-function saysNone(answer) {
-  const s = String(answer || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ').trim();
-  if (s.length > 300 || /[[\]{}]/.test(s) || /\b(sorry|cannot|can't|unable|won't|refuse|not able)\b/i.test(s)) return false;
-  return /^\W*(none|nothing|no names?)\W*$/i.test(s)
-    || (/\b(no|none|not any|zero)\b/i.test(s) && /\b(names?|personal|persons?|people|organi[sz]ations?|compan(y|ies)|addresses|usernames)\b/i.test(s));
-}
-function listIn(answer) {
-  const said = String(answer || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ');
-  let all = null;
-  for (const m of said.match(/\[[\s\S]*?\]/g) || []) {
-    try { const a = JSON.parse(m); if (Array.isArray(a) && a.every(x => typeof x === 'string')) all = [...(all || []), ...a]; } catch { /* not this one */ }
-  }
-  return all;
-}
 // The words to always hide, in the editor. save gets the words as they are saved: the menu saves them at once, a row of
 // Settings as a change of Settings, with Undo.
 function editWords(save = words => { S.mask.words = words; saveSettings(); renderModes(); }) {

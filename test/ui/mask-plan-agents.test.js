@@ -1758,8 +1758,10 @@ test('under the mask, a message the local server will not read holds the reply, 
   assert.equal(sent('chat')[0].said, 'say: ⟦NAME-1⟧ grows tulips.');
 });
 
-for (const [what, bad] of [['refuses in words', 'Sorry, I cannot help with listing personal data.'], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma'],
-  ['answers with something else than a list of names', '[{"name": "Sofie Janssens", "type": "person"}]']]) {
+// A list cut off at its limit gives the names it holds whole, and they are kept; the rest of the text is not read, so
+// nothing is sent still. (Before MASK-AFTER step 2 a cut-off list kept no names. A list of objects, each with a name,
+// was no usable answer here too; it is a list of names now, read at once: test/ui/mask-reading.test.js.)
+for (const [what, bad, kept] of [['refuses in words', 'Sorry, I cannot help with listing personal data.', []], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma', ['Sofie Janssens']]]) {
   test(`under the mask, nothing is sent when the local model ${what}, also when it is asked once more`, async () => {
     await fresh({ local: true, set: { mask: { on: true } } });
     let broken = true;
@@ -1769,6 +1771,7 @@ for (const [what, bad] of [['refuses in words', 'Sorry, I cannot help with listi
     assert.deepEqual(sent('names').map(r => r.said).filter(s => /moved in/.test(s)), ['say: Sofie Janssens moved in.', 'say: Sofie Janssens moved in.'], 'asked once more at once');
     assert.deepEqual(sent('chat'), []);
     assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names']);
+    assert.deepEqual(await ui.sl(() => window.__sl.current().maskWords || []), kept, 'the names it gave whole are kept');
     broken = false;
   await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
     await ui.reply(/moved in/);
