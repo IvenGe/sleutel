@@ -38,7 +38,7 @@
 // proposal (sync-rules.js).
 const path = require('path');
 const { isId } = require('./ids');
-const { labelOf, writerTag, lockOf, envelopeOk, secretsPlain, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, applyPut, applyDelete, applyDoc, pageOf } = require('./sync-rules');
+const { labelOf, writerTag, lockOf, envelopeOk, secretsPlain, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, proposalWeight, contentProposals, applyPut, applyDelete, applyDoc, pageOf } = require('./sync-rules');
 // The head of a record, read from its text without parsing its data (files.js): here for the record a trash entry holds.
 const { headOfText } = require('./files');
 
@@ -77,6 +77,9 @@ const kOfEntry = (read, f) => { const h = read.readTrashHead(f); return h && typ
 // the other into the one buffer that is sent (bufferOf), so no text of the whole answer is ever made: a page of
 // records is held once as the files' texts and once as the answer's bytes.
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+// A record as it is written, as the texts of its file one after the other (never joined: io.writeText writes them in
+// order): the keys of its head, then its data as the text applyPut made of it, the last key (3.1).
+const recordText = (head, text) => { const { data, ...keys } = head; return [JSON.stringify(keys).slice(0, -1) + ',"data":', text, '}']; };
 // A record (or a proposal) as a pull sends it, in pieces: the fields of its head, then its data as the text the file holds.
 const withData = (fields, text) => [JSON.stringify(fields).slice(0, -1) + ',"data":', text, '}'];
 // The pieces of a JSON list of items, each item itself pieces.
@@ -276,14 +279,16 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     const t = now(), fp = lockIn(io), base = isObject(b.base) ? b.base : {}, wrote = new Map(), revs = {}, conflicts = [], refused = [], gone = [];
     idx.chats = bare(idx.chats); idx.deleted = bare(idx.deleted);
     const baseOf = id => (wrote.has(id) ? wrote.get(id).rev : revOf(base, id));
-    const headNow = id => (wrote.has(id) ? wrote.get(id) : io.readHead(io.chatFile(id)));
+    // the head of the stored chat, from the first bytes of its file when it is one of Release 1 (its shas tell whether
+    // a put brings anything new): a chat of 30 MB is not read whole to be written again
+    const headNow = id => { if (wrote.has(id)) return wrote.get(id); const f = io.chatFile(id); return io.readHeadStart(f) || io.readHead(f); };
     for (const c of puts) {
       const id = c.id, at = baseOf(id) ?? 0, live = idx.chats[id] !== undefined;
       const prev = live ? headNow(id) : at !== 0 && idx.deleted[id] === at ? trashedHead(io, id) : null;
       const r = applyPut(idx, id, at, c, { now: t, by, wid: '', fp, maxChat, prev });
       if (r.refused) refused.push({ id, why: r.refused });
       else if (r.conflict) conflicts.push(r.conflict);
-      else { if (r.head) { io.write(io.chatFile(id), r.head); wrote.set(id, r.head); } put(revs, id, r.rev); }
+      else { if (r.head) { io.writeText(io.chatFile(id), recordText(r.head, r.text)); wrote.set(id, r.head); } put(revs, id, r.rev); }
     }
     for (const id of dels) {
       const live = idx.chats[id] !== undefined;
@@ -374,7 +379,7 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     const rest = typeof after === 'string' && after ? w.list.filter(p => p.pid > after) : w.list, items = [];
     let used = 0, n = 0;
     for (const p of rest) {
-      const size = Number(p.size) || 0;
+      const size = proposalWeight(p);      // as addProposal weighs it: many small ones are not one page
       if (used + size > room && !(atLeastOne && n === 0)) break;
       n++; used += size;
       const item = legacyItem(a, p.pid);

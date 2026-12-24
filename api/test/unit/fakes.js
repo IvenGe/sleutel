@@ -35,7 +35,7 @@ function fakeFiles(disk = new Map()) {
     names: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
     namesStrict: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
     writeJsonDurable: (f, v) => { log.push(['write', f]); disk.set(f, copy(v)); },
-    writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
+    writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(Array.isArray(t) ? t.join('') : t)); },
     readText: text,
     readHead: f => headOfText(text(f)),
     readHeadStart: f => headStartOfText(text(f)),

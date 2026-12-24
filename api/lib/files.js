@@ -8,7 +8,7 @@
 // their first bytes and their last ones (revOf).
 const fs = require('fs');
 const path = require('path');
-const { kOf } = require('./sync-rules');
+const { kOf, utf8Parts } = require('./sync-rules');
 
 // A folder whose fsync the file system does not offer (some network and virtual file systems, Windows): its writes
 // are as durable as that file system makes them. Any other failure of an fsync fails the write.
@@ -61,13 +61,17 @@ module.exports = function createFiles({ now, pid }) {
     return dir;
   }
   // A text as the whole of file f: written to a temporary file, fsynced, renamed into place, and the folder fsynced.
-  // A failure leaves the file as it was, and no temporary file.
+  // A failure leaves the file as it was, and no temporary file. text may be a list of texts, written one after the
+  // other (a record as its head and its data, never joined); each goes out in parts of 1 MB (utf8Parts), so a chat of
+  // 30 MB is not held a second time as bytes.
   function writeTextDurable(f, text) {
-    const dir = folderFor(f), tmp = `${f}.${pid}.${now()}.tmp`, buf = Buffer.from(text, 'utf8');
+    const dir = folderFor(f), tmp = `${f}.${pid}.${now()}.tmp`;
     let fd;
     try {
       fd = fs.openSync(tmp, 'w', 0o600);
-      for (let at = 0; at < buf.length;) at += fs.writeSync(fd, buf, at, buf.length - at);
+      for (const piece of Array.isArray(text) ? text : [text]) {
+        for (const part of utf8Parts(piece)) { const buf = Buffer.from(part, 'utf8'); for (let at = 0; at < buf.length;) at += fs.writeSync(fd, buf, at, buf.length - at); }
+      }
       fs.fsyncSync(fd);
       fs.closeSync(fd); fd = undefined;
       fs.renameSync(tmp, f);
@@ -133,7 +137,7 @@ module.exports = function createFiles({ now, pid }) {
     const head = { ...fn(parts.head) };
     delete head.data;
     const keys = JSON.stringify(head);
-    writeTextDurable(f, (keys === '{}' ? '{' : keys.slice(0, -1) + ',') + '"data":' + text.slice(parts.data.start, parts.data.end) + '}');
+    writeTextDurable(f, [(keys === '{}' ? '{' : keys.slice(0, -1) + ',') + '"data":', text.slice(parts.data.start, parts.data.end), '}']);
     return true;
   }
 

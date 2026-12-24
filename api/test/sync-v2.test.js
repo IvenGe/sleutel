@@ -20,7 +20,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 const { pathToFileURL } = require('url');
-const { startApi, call, makeClock, ownerOf, EMAIL } = require('../../test/helpers/api-proc');
+const { startApi, call, makeClock, ownerOf, peakDuring, canMeasure, EMAIL } = require('../../test/helpers/api-proc');
 const folder = require('../../test/helpers/data-folder');
 
 const MB = 1024 * 1024, DAY = 86400e3, T = Date.parse('2030-01-01T00:00:00Z');
@@ -264,6 +264,34 @@ test('under a lock the list gives each entry\'s k: turning the lock on left no p
   assert.deepEqual(list.map(i => [i.tid, i.k, i.by]), [[`chat-sealed@${rev}`, fp, 'p1:tab-1'], ['chat-before@1764000000110', before.fp, 'p1:tab-0']]);
   assert.deepEqual((await ok(trash(api).fetch({ tids: [`chat-sealed@${rev}`] }))).items, [{ tid: `chat-sealed@${rev}`, id: 'chat-sealed', rev, k: fp, data: sealed }]);
   assert.deepEqual((await ok(call(api, 'GET', '/api/me'))).trash, { plain: 0 });
+});
+
+// A trash of 400 MB whose records are of the version before (chats not written again since the update, then deleted):
+// their heads hold no k, so the k of each entry was read from its whole record. Since accounts.js writes the k of the
+// record into the entry beside who and when, the list, /api/me and turning the lock on read each entry's first 16 KB.
+// Measured 24 December 2026 (Node 22.23), 20 entries of 20 MB, each on an API just started: before, the first list
+// grew the API by 269 MB, /api/me by 68 and turning the lock on by 349 (with 1 GB of trash the lock change died in a
+// 512 MB container, and every try again did too); now each grows it by 1 MB.
+const BOUND_TRASH = 64 * MB;
+test('a trash of 400 MB of records of the version before: the first list, the first /api/me and turning the lock on each grow the API by less than 64 MB, and read no entry whole (limits)', { skip: process.platform === 'linux' ? false : 'the memory of a process is read from /proc' }, async t => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'data-')), n = 20, ids = Array.from({ length: n }, (_, i) => `chat-old-${i}`);
+  folder.today(dir, { chats: ids.map((id, i) => ({ rev: 1764000000001 + i, data: chat(id, 'x'.repeat(20 * MB)) })) });
+  let api = await apiFor(t, { dir });
+  const tab = p1(api);
+  for (let i = 0; i < n; i += 5) await ok(tab.batch({ del: ids.slice(i, i + 5), base: Object.fromEntries(ids.slice(i, i + 5).map((id, j) => [id, 1764000000001 + i + j])) }));
+  assert.equal(fs.readdirSync(path.join(api.user, 'trash')).length, n);
+  const grew = {};
+  const fresh = async () => { await api.restart(); assert.ok(canMeasure(api.pid)); };
+  await fresh();
+  grew.list = (await peakDuring(api, async () => assert.equal((await ok(trash(api).list())).items.length, n))).grew;
+  await fresh();
+  grew.me = (await peakDuring(api, async () => assert.deepEqual((await ok(call(api, 'GET', '/api/me'))).trash, { plain: n }))).grew;
+  await fresh();
+  const { lock, key } = await lockFor(PASS), vault = await P0.seal({ keys: {} }, key);
+  grew.lockOn = (await peakDuring(api, () => ok(p1(api).settings({ base: 0, data: { theme: 'dark', lock, vault, keys: {} }, lock: 'on' })))).grew;
+  assert.deepEqual(fs.readdirSync(path.join(api.user, 'trash')), [], 'turning the lock on removed the plain entries');
+  t.diagnostic('MB grown: ' + JSON.stringify(Object.fromEntries(Object.entries(grew).map(([k, v]) => [k, Math.round(v / MB)]))));
+  for (const [what, v] of Object.entries(grew)) assert.ok(v < BOUND_TRASH, `${what}: the API grew by ${Math.round(v / MB)} MB`);
 });
 
 test('from the 30-second interval, not only at a start: an entry that falls due while the API runs goes, also with NO_SCHEDULER=1 (the clock here moved on 61 days)', async () => {

@@ -187,7 +187,7 @@ const putCtx = (o = {}) => ({ now: T, by: 'p1:tab-1', fp: '', maxChat: 32 * 1024
 test('applyPut: a new chat on base 0 is written with the next revision and a first head', () => {
   const idx = index({ rev: T - 5 }), data = chat('chat-1');
   const r = R.applyPut(idx, 'chat-1', 0, data, putCtx({ wid: 'dev-A.1' }));
-  assert.deepEqual(r, { rev: T, head: { rev: T, by: 'p1:tab-1', wid: 'dev-A.1', k: '', hist: [], shas: [sha(data)], at: T, data } });
+  assert.deepEqual(r, { rev: T, head: { rev: T, by: 'p1:tab-1', wid: 'dev-A.1', k: '', hist: [], shas: [sha(data)], at: T, data }, text: JSON.stringify(data) }, 'with the data\'s JSON text, made once: the file is written from it');
   assert.deepEqual(idx, index({ rev: T, chats: { 'chat-1': T } }), 'the index change: the counter and the chat');
 });
 
@@ -202,6 +202,19 @@ test('applyPut: a put on the current revision becomes the next version; hist get
   assert.deepEqual(idx.chats, { 'chat-1': T, 'chat-2': T - 50 }); assert.equal(idx.rev, T);
   const two = index({ rev: T }), a = R.applyPut(two, 'chat-a', 0, chat('chat-a'), putCtx()), b = R.applyPut(two, 'chat-b', 0, chat('chat-b'), putCtx());
   assert.deepEqual([a.rev, b.rev], [T + 1, T + 2], 'two puts of one batch in one millisecond: rising revisions');
+});
+
+test('applyPut: a stored head read from the first bytes of its file (no data: files.readHeadStart) tells by its shas whether a put brings anything new; the data is turned into text once (limits)', () => {
+  const v1 = chat('chat-1', 'one'), v2 = chat('chat-1', 'two'), { data, ...headOnly } = headOn(T - 100, v1, { wid: 'dev-A.4', shas: [sha(v1), 'aaaaaaaaaaaaaaaa'] });
+  const idx = index({ rev: T - 50, chats: { 'chat-1': T - 100 } }), before = copy(idx);
+  assert.deepEqual(R.applyPut(idx, 'chat-1', T - 100, copy(v1), putCtx({ prev: headOnly })), { rev: T - 100 }, 'equal data: nothing to write');
+  assert.deepEqual(idx, before);
+  const r = R.applyPut(idx, 'chat-1', T - 100, v2, putCtx({ prev: headOnly }));
+  assert.deepEqual([r.rev, r.head.hist, r.head.shas, r.text], [T, [[T - 100, 'dev-A.4']], [sha(v2), sha(v1), 'aaaaaaaaaaaaaaaa'], JSON.stringify(v2)]);
+  const calls = { n: 0 }, real = JSON.stringify;
+  JSON.stringify = (...a) => { if (a[0] === v2) calls.n++; return real(...a); };
+  try { R.applyPut(index({ rev: T, chats: { 'chat-1': T - 100 } }), 'chat-1', T - 100, v2, putCtx({ prev: headOnly })); } finally { JSON.stringify = real; }
+  assert.equal(calls.n, 1, 'the data is stringified once');
 });
 
 test('applyPut: a base that is not the current revision is a conflict, and nothing changes', () => {
@@ -608,8 +621,18 @@ test('addProposal: only a live chat\'s shas count; a head of today\'s format has
   assert.equal(R.addProposal(index({ chats: { 'chat-1': T - 10 } }), today, [], prop('chat', 'chat-1', v), MB), 'added', 'today\'s format: shas []');
 });
 
+test('addProposal: every proposal weighs at least PROPOSAL_MIN (4 KB): many small ones (a del, a short chat) stop at the limit too, bounding their files and the list of what waits (limits)', () => {
+  assert.equal(R.PROPOSAL_MIN, 4096);
+  assert.deepEqual([R.proposalWeight(delOf('chat-a')), R.proposalWeight(prop('chat', 'chat-a', chat('chat-a'))), R.proposalWeight({ size: 5000 }), R.proposalWeight({})], [4096, 4096, 5000, 4096]);
+  const list = [];
+  let n = 0;
+  while (R.addProposal(index(), null, list, delOf('chat-' + n), 10 * 4096) === 'added') n++;
+  assert.equal(n, 10, 'ten of them in 40 KB, however small');
+  assert.equal(R.addProposal(index(), null, list, prop('chat', 'chat-x', chat('chat-x')), 10 * 4096), 'full');
+});
+
 test('addProposal: past the limit is full (the route answers 507): nothing is added; known is decided before full', () => {
-  const a = prop('chat', 'chat-a', chat('chat-a', 'x'.repeat(100))), b = prop('chat', 'chat-b', chat('chat-b', 'y'.repeat(50)));
+  const a = prop('chat', 'chat-a', chat('chat-a', 'x'.repeat(5000))), b = prop('chat', 'chat-b', chat('chat-b', 'y'.repeat(4500)));
   const total = a.size + b.size;
   let list = [a];
   assert.equal(R.addProposal(index(), null, list, b, total), 'added', 'up to the limit itself');
@@ -619,8 +642,8 @@ test('addProposal: past the limit is full (the route answers 507): nothing is ad
   assert.equal(R.addProposal(index(), null, list, prop('chat', 'chat-a', a.data, { pid: 'pid-x' }), 0), 'known', 'the same proposal again is known, also at a full list');
   const v = chat('chat-1'), heads = headsOf({ chats: { 'chat-1': headOn(T - 10, v) } });
   assert.equal(R.addProposal(index({ chats: { 'chat-1': T - 10 } }), heads, list, prop('chat', 'chat-1', v), 0), 'known', 'a version the record had is known, also at a full list');
-  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size), 'added', 'a del adds no bytes: at the limit it still fits');
-  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size - 1), 'full', 'past the limit (it was lowered) even a del is full');
+  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size + R.PROPOSAL_MIN), 'added', 'a del weighs what a small proposal weighs (PROPOSAL_MIN): at the limit it still fits');
+  assert.equal(R.addProposal(index(), null, [a], delOf('chat-z'), a.size + R.PROPOSAL_MIN - 1), 'full', 'past it a del is full too');
 });
 
 test('addProposal: a later upload never replaces an earlier one: an older copy sent after a newer one is a proposal of its own', () => {

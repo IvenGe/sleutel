@@ -93,7 +93,7 @@ function createChange({ files, failed = () => {} }) {
       readFile: (f, d) => files.readJson(f, d), readHead: f => files.readHead(f), readHeadStart: f => files.readHeadStart(f), readTrashHead: f => files.readTrashHead(f),
       readProposalHead: f => files.readProposalHead(f), revOf: f => files.revOf(f), readText: f => files.readText(f), names: sub => files.namesStrict(path.join(dir, sub)),
       write: (f, value) => { records.push([record(inside(f)), value, false]); },
-      writeText: (f, text) => { if (typeof text !== 'string') refuse('io.writeText takes the text of a record'); records.push([record(inside(f)), text, true]); },
+      writeText: (f, text) => { if (!(typeof text === 'string' || (Array.isArray(text) && text.every(t => typeof t === 'string')))) refuse('io.writeText takes the text of a record, or its texts in order'); records.push([record(inside(f)), text, true]); },
       renumber: item => {
         inside(item);
         if (!isObject(item) || !isId(item.id) || !Number.isFinite(item.rev)) refuse('a renumber is {id, rev}, with an id that stays in chats/ and a revision');
@@ -125,7 +125,7 @@ function createChange({ files, failed = () => {} }) {
           const text = files.readText(from);
           if (text === null) continue;      // no file: nothing to move
           const k = kOfRecordText(text), lock = typeof k === 'string' ? `"k":${JSON.stringify(k)},` : '';
-          files.writeTextDurable(path.join(dir, 'trash', move.name + '.json'), `{"at":${JSON.stringify(move.at ?? null)},"by":${JSON.stringify(move.by ?? '')},${lock}"rec":${text}}`);
+          files.writeTextDurable(path.join(dir, 'trash', move.name + '.json'), [`{"at":${JSON.stringify(move.at ?? null)},"by":${JSON.stringify(move.by ?? '')},${lock}"rec":`, text, '}']);
         }
         files.removeDurable(from);
       }

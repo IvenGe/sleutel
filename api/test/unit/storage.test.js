@@ -298,6 +298,22 @@ test('POST /batch: a put or a delete on a base that is not the record\'s revisio
   assert.deepEqual((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-x' }], base: { 'chat-x': 5 } } })).body.conflicts, [{ id: 'chat-x', rev: 0, gone: false }], 'a base for a chat the server never had');
 });
 
+test('POST /batch: a put on a stored chat of Release 1 reads only the head of its file (its first bytes), not the whole chat, and writes the new record from the one text of its data, data last (limits)', async () => {
+  const { files, storage, account } = setup();
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'One' }] } });      // 1000
+  const reads = await readsOf(files, async () => {
+    assert.deepEqual((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'One' }], base: { 'chat-1': 1000 } } })).body.revs, { 'chat-1': 1000 }, 'equal: nothing written');
+    assert.deepEqual((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', title: 'Two' }], base: { 'chat-1': 1000 } } })).body.revs, { 'chat-1': 1001 });
+  });
+  assert.deepEqual(reads.whole.filter(f => f === chatAt('chat-1')), [], 'never read whole');
+  assert.ok(reads.seen.some(([m, f]) => m === 'readHeadStart' && f === chatAt('chat-1')));
+  assert.deepEqual(files.disk.get(chatAt('chat-1')), head(1001, { id: 'chat-1', title: 'Two' }, { hist: [[1000, '']], shas: [R.sha({ id: 'chat-1', title: 'Two' }), R.sha({ id: 'chat-1', title: 'One' })] }));
+  // a record of the version before has its k in its data and no shas: it is read whole, as before
+  files.disk.set(chatAt('chat-old'), { rev: 900, data: { id: 'chat-old' } }); files.disk.set(INDEX, { ...files.disk.get(INDEX), chats: { ...files.disk.get(INDEX).chats, 'chat-old': 900 } });
+  const old = await readsOf(files, async () => assert.deepEqual((await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-old' }], base: { 'chat-old': 900 } } })).body.revs, { 'chat-old': 900 }));
+  assert.deepEqual(old.whole.filter(f => f === chatAt('chat-old')), [chatAt('chat-old')]);
+});
+
 test('POST /batch: data equal to the stored data writes nothing and keeps its revision (3.2 applyPut)', async () => {
   const { files, storage, account, clock } = setup();
   const c = { id: 'chat-1', title: 'Same ✓' };
@@ -634,7 +650,8 @@ test('GET /sync, labelled: ids= comes in pages too, in rising revisions; the ids
 });
 
 test('GET /sync, labelled: legacy=1 comes in pages too, oldest first, in the room the records of the answer left (at least one when it holds none); left counts the proposals after them, and legacyAfter=<pid> brings those (3.3, 5.12)', async () => {
-  const { files, storage, account, clock } = setup({ sync: { page: PAGE } });
+  const LPAGE = 2 * 4096 + 100;      // a proposal weighs at least 4 KB (sync-rules proposalWeight), in a page as against the limit
+  const { files, storage, account, clock } = setup({ sync: { page: LPAGE } });
   clock.set(2000); await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1', pad: PAD }, { id: 'chat-2', pad: PAD }, { id: 'chat-3', pad: PAD }], del: ['chat-9'] } });
   const pids = pidsIn(files), by = P0(), item = (i, id) => ({ pid: pids[i], kind: 'chat', id, by, at: 2000, k: '', data: { id, pad: PAD } });
   assert.equal(pids.length, 4);
@@ -645,8 +662,8 @@ test('GET /sync, labelled: legacy=1 comes in pages too, oldest first, in the roo
   assert.deepEqual(next.legacy, { items: [item(2, 'chat-3'), { pid: pids[3], kind: 'del', id: 'chat-9', by, at: 2000, k: '' }], left: 0 });
   assert.deepEqual((await pull(storage, account(), 'legacy=1&legacyAfter=' + pids[3])).legacy, { items: [], left: 0 });
   assert.equal((await pull(storage, account())).legacy, 4, 'without legacy=1 the count of all that wait');
-  // a record of about 2.1 KB in the same answer leaves no room for one of them; an answer with no record holds one however big
-  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-r', pad: 'x'.repeat(2000) }] } });      // 2000
+  // a record of about 4.3 KB in the same answer leaves no room for one of them; an answer with no record holds one however big
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-r', pad: 'x'.repeat(4300) }] } });      // 2000
   const both = await pull(storage, account(), 'legacy=1');
   assert.deepEqual([both.chats.map(c => c.id), both.legacy], [['chat-r'], { items: [], left: 4 }]);
   const tiny = setup({ sync: { page: 100 } });
@@ -916,17 +933,19 @@ test('an unlabelled chat over the largest a chat may be is skipped and logged; t
 });
 
 test('the proposals of an account stop at their limit: what would pass it gets 507 and is not kept, what fits is kept, and a proposal that waits already is done (3.5)', async () => {
-  const { files, storage, account } = setup({ sync: { maxProposals: 300 } });
-  const c = n => ({ id: 'chat-' + n, t: 'x'.repeat(100) }), old = body => call(storage, 'POST', '/batch', { account: account(), body });
+  const LIMIT = 2 * 5022 + 4096 + 100;      // two chats of 5022 bytes and a delete (4096: the least a proposal weighs)
+  const { files, storage, account } = setup({ sync: { maxProposals: LIMIT } });
+  const c = n => ({ id: 'chat-' + n, t: 'x'.repeat(5000) }), old = body => call(storage, 'POST', '/batch', { account: account(), body });
+  assert.equal(Buffer.byteLength(JSON.stringify(c(1))), 5022);
   assert.equal((await old({ put: [c(1)] })).status, 200); assert.equal((await old({ put: [c(2)] })).status, 200);
   let r = await old({ put: [c(3)] });
   assert.equal(r.status, 507); assert.deepEqual(r.body, { error: 'full' });
   assert.deepEqual(proposals(files).map(p => p.id), ['chat-1', 'chat-2']);
   assert.equal((await old({ put: [c(1)] })).status, 200, 'known goes before full: it is done');
   r = await old({ put: [c(3)], del: ['chat-2'] });
-  assert.equal(r.status, 507); assert.deepEqual(proposals(files).map(p => [p.kind, p.id]), [['chat', 'chat-1'], ['chat', 'chat-2'], ['del', 'chat-2']], 'a delete holds nothing: it fits');
+  assert.equal(r.status, 507); assert.deepEqual(proposals(files).map(p => [p.kind, p.id]), [['chat', 'chat-1'], ['chat', 'chat-2'], ['del', 'chat-2']], 'a delete weighs 4 KB: it fits');
   assert.equal((await call(storage, 'PUT', '/settings', { account: account(), body: { data: { t: 'x'.repeat(100) } } })).status, 507);
-  const again = createStorage({ files, now: () => 1000, sync: { maxProposals: 300 } });      // a restart: what waits is read from legacy/
+  const again = createStorage({ files, now: () => 1000, sync: { maxProposals: LIMIT } });      // a restart: what waits is read from legacy/
   assert.equal((await call(again, 'POST', '/batch', { account: account(), body: { put: [c(3)] } })).status, 507);
   assert.equal((await call(again, 'POST', '/batch', { account: account(), body: { put: [c(2)] } })).status, 200);
   assert.equal(pidsIn(files).length, 3);
@@ -998,14 +1017,14 @@ test('oldSeen: an unlabelled request is noted in memory, and the note reaches in
 });
 
 test('an unlabelled batch tells oldDeleted of every delete it took, once its proposals are written: the record stays, only what the person was told goes with it (its public links); not on a 401, a 507 or a closed account', async () => {
-  const told = [], { files, storage, account } = setup({ oldDeleted: (a, id) => told.push([a.dir, id]), sync: { maxProposals: 600 } });
+  const told = [], { files, storage, account } = setup({ oldDeleted: (a, id) => told.push([a.dir, id]), sync: { maxProposals: 3 * 4096 } });
   await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });
   const before = records(files);
   assert.equal((await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1', 'never-seen'] } })).status, 200);
   assert.deepEqual(told, [[ANN, 'chat-1'], [ANN, 'never-seen']]); assert.equal(records(files), before, 'no record, index or trash changes');
   assert.deepEqual(proposals(files).map(p => [p.kind, p.id]), [['del', 'chat-1'], ['del', 'never-seen']]);
   told.length = 0;
-  const full = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-2', title: 'x'.repeat(700) }], del: ['chat-2'] } });
+  const full = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-2', title: 'x'.repeat(5000) }], del: ['chat-2'] } });
   assert.equal(full.status, 507); assert.deepEqual(told, [], 'a 507: the person hears nothing was taken');
   files.disk.set(INDEX, { ...files.disk.get(INDEX), p0: 'closed' });
   assert.equal((await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'] } })).status, 401);

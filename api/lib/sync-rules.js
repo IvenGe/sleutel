@@ -21,7 +21,18 @@ const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const hasEnc = data => isObject(data) && !!data.enc;
 const filled = x => Array.isArray(x) ? x.length > 0 : isObject(x) ? Object.keys(x).length > 0 : !!x;
 const textOf = data => JSON.stringify(data === undefined ? null : data);
-const shaOfText = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+// A long text in parts of about size characters, never between the two halves of a character written as a surrogate
+// pair, so that the UTF-8 of the parts one after the other is the UTF-8 of the whole: a chat of 30 MB is hashed and
+// written without its bytes in memory at once.
+function* utf8Parts(text, size = 1 << 20) {
+  for (let i = 0; i < text.length;) {
+    let j = Math.min(i + size, text.length);
+    if (j < text.length) { const c = text.charCodeAt(j - 1); if (c >= 0xd800 && c <= 0xdbff) j = j - 1 > i ? j - 1 : j + 1; }
+    yield text.slice(i, j);
+    i = j;
+  }
+}
+const shaOfText = text => { const h = crypto.createHash('sha256'); for (const part of utf8Parts(text)) h.update(part, 'utf8'); return h.digest('hex').slice(0, 16); };
 
 // The next revision of an account: one more than the last, and never below the clock. Today's pages hold clock
 // readings as their cursors, so a revision at least the clock stays above all of them; a clock that went back
@@ -60,12 +71,13 @@ const sha = data => shaOfText(textOf(data));
 
 // The head of a new version, with data the last key, so that the data can be copied out of the file text without
 // parsing it. prev is the head of the version before (or null for a first version); a head of today's format
-// ({rev, size, data}) counts with wid '', hist [] and shas []. ctx: {rev, by, wid, now, fp}.
+// ({rev, size, data}) counts with wid '', hist [] and shas []. ctx: {rev, by, wid, now, fp, text}; text: the data's
+// JSON text when the caller has it already (applyPut), so that a chat of 30 MB is not turned into text again.
 function headOf(prev, data, ctx) {
   return {
     rev: ctx.rev, by: ctx.by, wid: ctx.wid || '', k: kOf(data, ctx.fp),
     hist: prev ? [[prev.rev, prev.wid || ''], ...(prev.hist || [])].slice(0, HIST) : [],
-    shas: [sha(data), ...(prev ? prev.shas || [] : [])].slice(0, SHAS),
+    shas: [typeof ctx.text === 'string' ? shaOfText(ctx.text) : sha(data), ...(prev ? prev.shas || [] : [])].slice(0, SHAS),
     at: ctx.now, data,
   };
 }
@@ -95,16 +107,25 @@ function secretsPlain(d) {
 
 // The stored data's JSON text from a head: the text readHead slices out of the file, or the parsed data.
 const storedText = head => !head ? undefined : typeof head.text === 'string' ? head.text : head.data === undefined ? undefined : textOf(head.data);
+// Is the stored data the data whose JSON text this is? By its text when the head holds it or its data; a head read from
+// the first bytes of its file (files.readHeadStart: no data) by the sha of its version, shas[0].
+function sameData(head, text) {
+  const stored = storedText(head);
+  if (stored !== undefined) return stored === text;
+  return !!head && Array.isArray(head.shas) && typeof head.shas[0] === 'string' && head.shas[0] === shaOfText(text);
+}
 // The lock of a stored record: its head's k, or for a file of today's format kOf(data, '').
 const kOfHead = head => !head ? '' : typeof head.k === 'string' ? head.k : kOf(head.data, '');
 
 // A put of chat id on base. ctx: {now, by, wid, fp: the account's lock, maxChat: bytes, prev: the head stored now
-// (live, or the trashed one for a restore; may carry its data as text)}. In this order:
+// (live, or the trashed one for a restore; may carry its data as text, or only its head: then its shas tell)}. In
+// this order:
 //   data does not fit the lock (envelopeOk)            → {refused: 'lock'}
 //   its JSON text is over maxChat bytes                 → {refused: 'too-big'}
 //   base is not the current revision (live or tombstone) → {conflict: {id, rev: current, gone: is a tombstone}}
-//   live, and byte-equal to the stored data             → {rev: current}: nothing to write
-//   else → {rev, head}: write head as the chat's file; the index now has chats[id] = rev and no tombstone for id.
+//   live, and byte-equal to the stored data             → {rev: current}: nothing to write (sameData)
+//   else → {rev, head, text}: write head as the chat's file, its data as text (the data's JSON text, made once: the
+//          caller writes the file from it); the index now has chats[id] = rev and no tombstone for id.
 // Only the last outcome changes idx.
 function applyPut(idx, id, base, data, ctx) {
   const chats = idx.chats || {}, deleted = idx.deleted || {};
@@ -113,12 +134,12 @@ function applyPut(idx, id, base, data, ctx) {
   const text = textOf(data);
   if (Buffer.byteLength(text) > (ctx.maxChat ?? Infinity)) return { refused: 'too-big' };
   if (base !== cur) return { conflict: { id, rev: cur, gone: !live && cur !== 0 } };
-  if (live && storedText(ctx.prev) === text) return { rev: cur };
+  if (live && sameData(ctx.prev, text)) return { rev: cur };
   const prev = ctx.prev, rev = nextRev(idx, ctx.now);
-  const head = headOf(cur ? { rev: cur, wid: prev && prev.wid, hist: prev && prev.hist, shas: prev && prev.shas } : null, data, { ...ctx, rev, fp: ctx.fp || '' });
+  const head = headOf(cur ? { rev: cur, wid: prev && prev.wid, hist: prev && prev.hist, shas: prev && prev.shas } : null, data, { ...ctx, rev, fp: ctx.fp || '', text });
   idx.chats = chats; idx.deleted = deleted;
   chats[id] = rev; delete deleted[id];
-  return { rev, head };
+  return { rev, head, text };
 }
 
 // A delete of chat id on base. ctx: {now, by, fp, prev: the head stored now}. In this order:
@@ -276,6 +297,12 @@ function proposal({ pid, kind, id, by, at, fp = '', data }) {
   return { pid, kind, id: key, by, at, k: kind === 'settings' ? lockOf(data).fp : kOf(data, fpOf(fp)), sha: shaOfText(text), size: Buffer.byteLength(text), data };
 }
 
+// What a proposal weighs against PROPOSALS_MAX_MB: the bytes of its data, and at least PROPOSAL_MIN (4 KB, about what
+// its file takes on a disk and its entry in the list of what waits takes in memory), so that many small ones (a del,
+// a short chat) are bounded too: 256 MB of them is at most 65 536 proposals.
+const PROPOSAL_MIN = 4096;
+const proposalWeight = p => Math.max(PROPOSAL_MIN, Number(p && p.size) || 0);
+
 // What an old page's upload comes to, by the table of 3.5. item: built by proposal(). list: the account's waiting
 // proposals ({kind, id, sha, size}, oldest first); an added item is pushed onto it, so the next item of the same
 // request is weighed against it too. heads(kind, id): the head of the record (null when there is none); idx: the
@@ -283,7 +310,8 @@ function proposal({ pid, kind, id, by, at, fp = '', data }) {
 //   the same kind, id and sha as a waiting proposal                               → 'known': nothing written
 //   a chat, settings or projects whose sha is in the record's shas (3.1; a head of
 //     today's format has none)                                                    → 'known': a version it had
-//   the waiting proposals and this one would pass maxBytes                        → 'full': the route answers 507
+//   the waiting proposals and this one would pass maxBytes (each weighed by
+//     proposalWeight)                                                             → 'full': the route answers 507
 //   else                                                                          → 'added'
 // A proposal is never replaced: a later upload of the same record with other content is one more. A del is keyed by
 // its id (its sha) and never meets the record's shas. Every answer to the old page is "done", except 507.
@@ -294,8 +322,8 @@ function addProposal(idx, heads, list, item, maxBytes) {
     const head = heads(item.kind, item.id);
     if (head && Array.isArray(head.shas) && head.shas.includes(item.sha)) return 'known';
   }
-  let total = item.size;
-  for (const p of list) total += Number(p.size) || 0;
+  let total = proposalWeight(item);
+  for (const p of list) total += proposalWeight(p);
   if (total > (maxBytes ?? Infinity)) return 'full';
   list.push(item);
   return 'added';
@@ -425,6 +453,6 @@ function trashDue(entries, now, days, maxBytes) {
 }
 
 module.exports = {
-  HIST, SHAS, OLD_PAGES_MS, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc,
-  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, contentProposals, repairPlan, renumbered, trashDue,
+  HIST, SHAS, OLD_PAGES_MS, utf8Parts, nextRev, labelOf, writerTag, kOf, sha, headOf, lockOf, envelopeOk, secretsPlain, applyPut, applyDelete, applyDoc,
+  digestOf, pageOf, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, proposalWeight, PROPOSAL_MIN, contentProposals, repairPlan, renumbered, trashDue,
 };

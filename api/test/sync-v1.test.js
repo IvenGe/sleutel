@@ -79,6 +79,13 @@
 // and pulls) and the update from solid (its API and its page: chats, a task's answer, deletes, a lock) are new. 92
 // tests, 92 pass, 0 todo, 0 fail, and node exits 0. On the code of 1961376 the 13 fail (no labelled pull, no bases);
 // each passes on this code, and fails when a rule it covers is broken in a copy (the probes of the step).
+// The round of the four lenses (data-loss, today's page, limits and memory, upgrade and rollback), 24 December 2026:
+// an index or a record the disk refuses for one moment, a damaged index, chats named __proto__, an old page's delete
+// of a shared chat, the note of an old page across a stop, an account shut to old pages, the way back with the clock
+// behind and a tab left open on the version before, and the memory of a chat near MAX_CHAT_MB, two bodies near
+// MAX_BODY_MB at once and 128 MB of proposals are new tests (16 with both refs of the way back), and the rollback and
+// upgrade tests run against 1961376 too. 108 tests, 108 pass, 0 todo, 0 fail, and node exits 0; on the code before
+// the round each new test fails (the way back's on the model before it).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -866,6 +873,66 @@ test('Release 1: a body over 40 MB gets 413, and the API holds no more of it tha
   assert.ok(m.grew < BOUND_REFUSED, `the API grew by ${Math.round(m.grew / MB)} MB`);
   assert.deepEqual(disk(api).chats, {});
   assert.equal((await call(api, 'GET', '/api/me')).status, 200, 'and it is still there');
+});
+
+// A chat near MAX_CHAT_MB saved from the page of Release 1, changed, saved equal, deleted and restored. The API never
+// gives memory back to the system, so what counts in a container is the most it held over the whole of it: that stays
+// under BOUND_BIG_CHAT above what it held before. Before (24 December 2026, Node 22.23), the put path read the stored
+// record whole, made the data's text twice and the record's text and bytes again, and a restore parsed its whole
+// trash entry: the most it held over these five requests grew by 330 to 390 MB (the API died in a 384 MB container in
+// 5 of 6 runs of three puts); now the stored head is read from the first 64 KB of its file, the data is turned into
+// text once and written in parts as it is, a body of known length is gathered in one buffer, and a restore reads the
+// head of its trash entry only: 230 to 280 MB (in a 384 MB container at most 320 MB, every run).
+const BOUND_BIG_CHAT = 300 * MB;
+test('Release 1: a chat of 31.9 MB put new, changed, put equal, deleted and restored: the most the API holds over all of it grows by less than 300 MB (limits)', { skip: MEASURE }, async t => {
+  const api = await apiFor(t), tab = p1(api), steps = [];
+  assert.ok(canMeasure(api.pid));
+  const big = (text, n) => chat('chat-big', [text + 'x'.repeat(31.9 * MB - 300 - n)]);
+  const step = async (what, body) => { const r = await call(api, 'POST', '/api/batch', { pv: 1, tab: tab.tab, ...body }); assert.equal(r.status, 200, r.text); steps.push(what); return r.json; };
+  const m = await peakDuring(api, async () => {
+    const r1 = (await step('new', { put: [big('one', 0)], base: {} })).revs['chat-big'];
+    const r2 = (await step('changed', { put: [big('two', 1)], base: { 'chat-big': r1 } })).revs['chat-big'];
+    assert.equal((await step('equal', { put: [big('two', 1)], base: { 'chat-big': r2 } })).revs['chat-big'], r2, 'nothing new: nothing written');
+    const d = (await step('deleted', { del: ['chat-big'], base: { 'chat-big': r2 } })).revs['chat-big'];
+    const r3 = (await step('restored', { put: [big('two', 1)], base: { 'chat-big': d } })).revs['chat-big'];
+    assert.ok(r3 > d); assert.deepEqual(disk(api).chats['chat-big'].hist[0], [d, '']);
+  });
+  t.diagnostic(`the most the API held grew by ${Math.round(m.grew / MB)} MB over ${steps.join(', ')}`);
+  assert.ok(m.grew < BOUND_BIG_CHAT, `the API grew by ${Math.round(m.grew / MB)} MB`);
+});
+
+// Bodies near MAX_BODY_MB at once: the bodies of all requests share one budget (http.js createBodyReader, MAX_BODY_MB),
+// so a second one waits while the first is read and handled, and the API holds what one of them takes, not two. Measured
+// 24 December 2026 (Node 22.23), batches of 39.9 MB (two chats of 19.9 MB each), on a fresh API: one alone grows it by
+// 190 to 225 MB (290 before the cuts of the put path); two at once grew it by 380 to 415 MB before (the API died in a
+// 384 MB container in 2 of 12 runs, three at once in every run), and now by 295 to 310 MB: one at a time, and what the
+// first left for the collector of garbage.
+const BOUND_TWO_BODIES = 345 * MB;
+test('Release 1: two labelled batches of 39.9 MB at once: the second waits while the first is read and handled, so the API grows by less than 345 MB; both are taken (limits)', { skip: MEASURE }, async t => {
+  const api = await apiFor(t);
+  assert.ok(canMeasure(api.pid));
+  const batch = tab => JSON.stringify({ pv: 1, tab, put: [0, 1].map(i => chat(`chat-${tab}-${i}`, ['x'.repeat(19.9 * MB)])), base: {} });
+  const two = await peakDuring(api, () => Promise.all([call(api, 'POST', '/api/batch', batch('tab-b')), call(api, 'POST', '/api/batch', batch('tab-c'))]));
+  for (const r of two.result) assert.equal(r.status, 200, r.text);
+  t.diagnostic(`two at once grew the API by ${Math.round(two.grew / MB)} MB`);
+  assert.deepEqual(Object.keys(disk(api).index.chats).sort(), ['chat-tab-b-0', 'chat-tab-b-1', 'chat-tab-c-0', 'chat-tab-c-1']);
+  assert.ok(two.grew < BOUND_TWO_BODIES, `two at once grew the API by ${Math.round(two.grew / MB)} MB`);
+});
+
+// The proposals that wait, as the first labelled pull of an account after a start reads them: each from its first
+// 16 KB (files.readProposalHead), never whole. Measured 24 December 2026 (Node 22.23), 8 proposals of 16 MB: before,
+// that pull read every one whole and grew the API by 130 MB (eight times a page); now by less than 1 MB.
+const BOUND_PROPOSALS = 64 * MB;
+test('Release 1: the first labelled pull after a start, with 128 MB of proposals of an old page waiting, weighs them from their first bytes: the API grows by less than 64 MB (limits)', { skip: MEASURE }, async t => {
+  const api = await apiFor(t);
+  for (let i = 0; i < 8; i++) await ok(p0(api).batch({ put: [chat('chat-old-' + i, ['x'.repeat(16 * MB)])] }));
+  assert.equal(disk(api).legacy.length, 8);
+  await api.restart();
+  assert.ok(canMeasure(api.pid));
+  const m = await peakDuring(api, () => p1(api).pull(0));
+  assert.equal(m.result.status, 200); assert.equal(m.result.json.legacy, 8, 'every proposal is counted');
+  t.diagnostic(`the first pull grew the API by ${Math.round(m.grew / MB)} MB`);
+  assert.ok(m.grew < BOUND_PROPOSALS, `the API grew by ${Math.round(m.grew / MB)} MB`);
 });
 
 test('Release 1: a chat over 32 MB is refused: a labelled batch says too-big and takes the rest; an unlabelled one skips it and logs it', async t => {

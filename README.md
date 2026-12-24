@@ -135,6 +135,8 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 - `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
   an upload of chats, the knowledge files and the road to Claude. nginx's `client_max_body_size` must not be smaller.
+  The bodies of the requests read at the same moment share that much too: a large upload that comes while another
+  one is read and handled waits for it (a body near the limit takes several times its size while it is handled).
 
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
 `SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
