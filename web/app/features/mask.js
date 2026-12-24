@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { app } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { $, el } from '../core/dom.js';
+import { PROVIDERS } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -12,7 +13,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { checkedText, loadScript } from '../files/libs.js';
-import { afterArticle, alsoSurnames, asName, hiddenRows, isFiller, isKind, listIn, lowNear, masker, maskWith, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { afterArticle, alsoSurnames, asName, hiddenRows, isFiller, isKind, listIn, lowNear, masker, maskWith, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, sentView, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { toast } from '../ui/toast.js';
@@ -344,8 +345,8 @@ export function forgetSeen(texts) {
 on('own-text-gone', t => { if (forgetSeen([].concat(t))) saveSettings(); });
 // Locked (ui/settings.js empties the key fields then): what is remembered and the names found in it are sealed and
 // leave the settings (core/secrets.js), and the names of your own texts leave the chats here as well. The first
-// reading after unlocking gives them back from the settings.
-on('keys-emptied', () => ownNames.clear());
+// reading after unlocking gives them back from the settings. What the chats last sent under the mask goes as well.
+on('keys-emptied', () => { ownNames.clear(); sentAs = new WeakMap(); sentBy.clear(); });
 // Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
 // stands for all that was left.
 function tells(tally, why) {
@@ -450,9 +451,41 @@ export function maskText(chat, text) {
 export const unmaskText = (chat, text) => { const map = chat && chat.maskMap; return map && text ? text.replace(PH_RE, ph => map[ph] || ph) : text; };
 export const maskOn = (chat, prov) => !!(S.mask.on && prov !== 'local' && chat);
 export function maskMessages(chat, prov, msgs) {                                   // walk any request shape and mask every text field
+  // the instructions noted for this request go with it or with none: a note never waits for a later request
+  const system = chat ? noted.get(chat) : undefined; if (chat) noted.delete(chat);
   if (!maskOn(chat, prov)) return msgs;
   const walk = v => typeof v === 'string' ? maskText(chat, v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'data' || k === 'image_url' || k === 'file_data' || k === 'source' ? x : walk(x)])) : v;
-  return walk(msgs);
+  const out = walk(msgs);
+  keepSent(chat, prov, out, system);
+  return out;
+}
+/* ---- what the chat sent under the mask ---- */
+// The last request each chat sent under the mask, as the cloud model got it (a reply, an agent's turn, a canvas change,
+// a work plan: every request goes through maskMessages once), for the panel's What the model received: { at, to,
+// before, messages, system } (features/mask-rules.js sentView). Only in this page, by chat: never saved, never synced,
+// and gone after a reload or a lock. system: the instructions that went with it, as its caller noted them (noteSent);
+// an entry without them says that they are not shown.
+let sentAs = new WeakMap();
+const noted = new WeakMap();
+// The masked instructions of the chat's next request: its caller notes them right before the request is masked, in the
+// same run of the page's code, so that they cannot go with another request of the chat that is masked meanwhile (the
+// agents of a round are asked at the same time).
+export const noteSent = (chat, system) => { if (chat) noted.set(chat, String(system == null ? '' : system)); };
+// A pull that brings another device's newer copy of a chat puts a new object in the list (core/sync.js takeChat): the
+// last request goes over to it, or the panel would say that nothing was sent. By chat id, the chat object that holds it,
+// weakly, so that a chat that goes takes its entry along.
+const sentBy = new Map();
+on('data-changed', () => sentBy.forEach((ref, id) => {
+  const was = ref.deref(), now = app.chats.find(c => c.id === id);
+  if (!was || !now || !sentAs.has(was)) sentBy.delete(id);
+  else if (now !== was) { if (!sentAs.has(now)) sentAs.set(now, sentAs.get(was)); sentBy.set(id, new WeakRef(now)); }
+}));
+function keepSent(chat, prov, msgs, system) {
+  sentAs.set(chat, { at: Date.now(), to: (PROVIDERS[prov] || {}).name || String(prov), ...sentView(msgs), ...(system !== undefined ? { system } : {}) });
+  if (chat.id) sentBy.set(chat.id, new WeakRef(chat));
+  // the panel of this chat shows it at once when it is open (an agent's turn while the reply is under way)
+  const d = document.getElementById('maskSent');
+  if (d && d.dataset.chat === chat.id && $('panel').open) fillSent(d, chat);
 }
 // Asks the local model which names appear in text: the names it found (where they occur in allowed, or else in text,
 // however they are written, with whatever space in them, and the surname of a full name where it stands alone), or why
@@ -620,11 +653,13 @@ export function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat
 /* ---- the panel of what a chat hides ---- */
 // Hidden in this chat: each placeholder of the chat's map with the real value it stands for, which only this device
 // shows (as text, never as markup), and ways to send a value as it is (maskKeep) or to hide more words in this chat
-// (its maskWords), from the next message on. Each change saves the chat and draws the panel again, with the focus on
-// the row it was on. It works on the chat as the list has it now: a pull can put a new copy there while it is open.
+// (its maskWords), from the next message on; under them What the model received. Each change saves the chat and draws
+// the panel again, with the focus on the row it was on and the fold as it was. It works on the chat as the list has it
+// now: a pull can put a new copy there while it is open.
 const chatNow = chat => app.chats.find(c => c.id === chat.id) || chat;
 export function openMaskPanel(chat, focus = '') {
-  const c = chatNow(chat);
+  const c = chatNow(chat), was = document.getElementById('maskSent');
+  const unfolded = !!(was && was.open && was.dataset.chat === c.id && $('panel').open);
   openPanel('Hidden in this chat', b => {
     const intro = el('p', 'pn-note');
     intro.textContent = 'The real values stay on this device. Cloud models see the placeholders. Changes apply from the next message on.';
@@ -635,11 +670,43 @@ export function openMaskPanel(chat, focus = '') {
     const rows = hiddenRows(c.maskMap, keepOf(c));
     if (rows.length) { const list = el('div', 'mask-rows'); rows.forEach((r, i) => list.appendChild(hiddenRow(c, r, i))); b.appendChild(list); }
     else { const none = el('p', 'pn-note'); none.textContent = 'Nothing is hidden in this chat yet.'; b.appendChild(none); }
+    b.appendChild(sentFold(c, unfolded));
     const foot = el('div', 'pn-foot'), also = pbtn('Also hide…', () => alsoHide(c)); also.id = 'maskAlso';
     foot.appendChild(also); b.appendChild(foot);
   });
   const row = focus && [...$('pnBody').querySelectorAll('.mask-row')].find(r => r.dataset.key === focus);
   if (row) row.querySelector('button').focus();
+}
+// What the model received: the last request the chat sent under the mask (sentAs), as the cloud model got it, in a fold
+// that is closed when the panel opens. Its texts are shown as text, never as markup; a picture or a file by its name.
+function sentFold(chat, open) {
+  const d = el('details', 'mask-sent'), sum = el('summary');
+  d.id = 'maskSent'; d.dataset.chat = chat.id; d.open = open; sum.textContent = 'What the model received';
+  d.appendChild(sum); fillSent(d, chat);
+  return d;
+}
+const ROLES = { user: 'User', assistant: 'Assistant', system: 'System', tool: 'Tool' };
+const sentPart = (label, text) => { const box = el('div', 'mask-sent-msg'), role = el('b', 'mask-sent-role'), pre = el('pre', 'mask-sent-text'); role.textContent = label; pre.textContent = text; box.append(role, pre); return box; };
+// Of the chat as the list has it now and the chat the panel was opened for, the newer entry: a pull can put a new copy
+// of the chat in the list while the panel is open.
+const sentOf = chat => { const a = sentAs.get(chatNow(chat)), b = sentAs.get(chat); return !a ? b : !b || a.at >= b.at ? a : b; };
+function fillSent(d, chat) {
+  const had = d.contains(document.activeElement) && document.activeElement.tagName !== 'SUMMARY';
+  [...d.children].forEach(x => { if (x.tagName !== 'SUMMARY') x.remove(); });
+  const body = el('div', 'mask-sent-body'), e = sentOf(chat);
+  const note = t => { const p = el('p', 'mask-sent-note'); p.textContent = t; body.appendChild(p); };
+  if (!e) note('Nothing was sent under the mask since this page was loaded.');
+  else {
+    note(`Sent to ${e.to} at ${new Date(e.at).toLocaleTimeString()}.`);
+    if (e.system === undefined) note('The instructions sent along are not shown here yet.');
+    else if (!e.system) note('No instructions were sent along.');
+    else body.appendChild(sentPart('Instructions', e.system));
+    if (e.before) note(`${e.before} earlier message${e.before === 1 ? ' is' : 's are'} not shown.`);
+    e.messages.forEach(m => body.appendChild(sentPart(ROLES[m.role] || m.role || 'Message', m.text)));
+  }
+  d.appendChild(body);
+  // what had the focus in the fold went with what it showed
+  if (had) d.querySelector('summary').focus();
 }
 // A row: the real value, its placeholder under it, and the one button, which names the value for a screen reader.
 function hiddenRow(chat, r, i) {

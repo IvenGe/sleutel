@@ -1320,6 +1320,21 @@ p.vm-key{line-height:1.45}
 .mask-row .mask-kept{color:var(--accent)}
 .mask-row .pn-acts .btn{white-space:nowrap}
 @media (pointer:coarse){.mask-row{min-height:40px}}
+/* What the model received (openMaskPanel sentFold): a fold under the rows, closed when the panel opens, as the folds of
+   the editor are. Each part of the request is its role above its text, which keeps its line breaks and wraps, so that a
+   long line never makes the panel wider than a phone; a long text scrolls inside its box. On a touch screen the line
+   that opens it is a 40px touch target. */
+.mask-sent{margin:14px 0 0;padding-top:12px;border-top:1px solid var(--line)}
+.mask-sent > summary{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;font-weight:600;cursor:pointer;list-style:none}
+.mask-sent > summary::-webkit-details-marker{display:none}
+.mask-sent > summary::before{content:'';flex:none;width:7px;height:7px;margin-left:2px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+.mask-sent[open] > summary::before{transform:rotate(45deg)}
+.mask-sent-body{margin-top:10px}
+.mask-sent-note{color:var(--muted);font-size:13px;margin:0 0 10px}
+.mask-sent-msg{margin:0 0 12px}
+.mask-sent-role{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin:0 0 4px}
+.mask-sent-text{margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 var(--mono);color:var(--text);background:var(--surface-2);border-radius:8px;padding:8px 10px}
+@media (pointer:coarse){.mask-sent > summary{min-height:40px}}
 
 </style>
 </head>

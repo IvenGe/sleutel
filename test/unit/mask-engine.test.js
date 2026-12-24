@@ -129,3 +129,36 @@ test('the panel lists a row per value, by kind and then by number, and says whic
   assert.deepEqual(hiddenRows({ '⟦NAME-1⟧': '⟦NAME-1⟧' }), []);
   assert.deepEqual(hiddenRows(undefined), []);
 });
+
+// What the panel of a chat shows of the last request it sent under the mask (features/mask.js openMaskPanel, What the
+// model received): each message as its role and its text, in the shape each request format gives it (chat/formats:
+// anthropic's blocks, the parts of chat/completions, the input of responses), a picture or a file as its name in
+// brackets and never its data, and of a large request the last 20 messages with how many came before.
+test('a request is shown as its messages, each as its role and text, with pictures and files by their name only', async () => {
+  const { sentView } = await load();
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', url = 'data:image/png;base64,' + data;
+  // anthropic: blocks; a picture there has no name left, a document may have a title
+  const anthropic = [
+    { role: 'user', content: [{ type: 'text', text: 'Look, ⟦NAME-1⟧.' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data } }, { type: 'document', source: { type: 'base64', data }, title: 'lease.pdf' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Seen it.' }] }];
+  assert.deepEqual(sentView(anthropic), { before: 0, messages: [{ role: 'user', text: 'Look, ⟦NAME-1⟧.\n\n[picture]\n\n[lease.pdf]' }, { role: 'assistant', text: 'Seen it.' }] });
+  // chat/completions: a text on its own, or parts; a file by its file name
+  const completions = [
+    { role: 'user', content: [{ type: 'text', text: 'Hi ⟦EMAIL-1⟧' }, { type: 'image_url', image_url: { url } }, { type: 'file', file: { filename: 'notes.pdf', file_data: url } }] },
+    { role: 'assistant', content: 'Hello.' }, { role: 'user', content: 'Plain text' }];
+  assert.deepEqual(sentView(completions).messages, [{ role: 'user', text: 'Hi ⟦EMAIL-1⟧\n\n[picture]\n\n[notes.pdf]' }, { role: 'assistant', text: 'Hello.' }, { role: 'user', text: 'Plain text' }]);
+  // responses: input and output texts, a file by its file name
+  const responses = [
+    { role: 'user', content: [{ type: 'input_text', text: 'Hi' }, { type: 'input_image', image_url: url }, { type: 'input_file', filename: 'b.pdf', file_data: url }] },
+    { role: 'assistant', content: [{ type: 'output_text', text: 'Yes.' }] }];
+  assert.deepEqual(sentView(responses).messages, [{ role: 'user', text: 'Hi\n\n[picture]\n\n[b.pdf]' }, { role: 'assistant', text: 'Yes.' }]);
+  // nothing of what a picture or a file holds
+  assert.doesNotMatch(JSON.stringify([anthropic, completions, responses].map(r => sentView(r))), /iVBOR|base64/);
+  // a large request: its last 20 messages, and how many came before
+  const many = Array.from({ length: 23 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'm' + (i + 1) }));
+  const v = sentView(many);
+  assert.equal(v.before, 3);
+  assert.deepEqual([v.messages.length, v.messages[0], v.messages[19]], [20, { role: 'assistant', text: 'm4' }, { role: 'user', text: 'm23' }]);
+  assert.deepEqual(sentView(many.slice(0, 20)).before, 0);
+  assert.deepEqual(sentView(undefined), { before: 0, messages: [] });
+});

@@ -577,3 +577,30 @@ export function hiddenRows(map, keep = NO_KEEP) {
   }
   return rows.sort((a, b) => rankOfKind(a.kind) - rankOfKind(b.kind) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.n - b.n);
 }
+
+/* ---- what a chat sent under the mask (features/mask.js openMaskPanel, What the model received) ---- */
+// A request as its panel shows it: each message as its role and its text, in the shape the service takes it in
+// (chat/formats: the blocks of anthropic, the parts of chat/completions, the input of responses). A picture or a file is
+// its name in brackets, never what it holds: under the mask the page sends none (features/mask.js maskFiles puts a line
+// in their place), and the panel must not be the place that shows their data. Of a large request only the last
+// SENT_LAST messages, with how many came before (before), so that the panel stays light.
+export const SENT_LAST = 20;
+const PICTURE = new Set(['image', 'image_url', 'input_image']), FILE = new Set(['document', 'file', 'input_file']);
+const fileName = p => p.filename || p.fileName || p.title || (p.file && p.file.filename) || '';
+const partText = p => {
+  if (typeof p === 'string') return p;
+  if (Array.isArray(p)) return p.map(partText).filter(Boolean).join('\n\n');
+  if (!p || typeof p !== 'object') return '';
+  if (PICTURE.has(p.type)) return `[${fileName(p) || 'picture'}]`;
+  if (FILE.has(p.type)) return `[${fileName(p) || 'file'}]`;
+  if (typeof p.text === 'string') return p.text;
+  if (p.content != null) return partText(p.content);
+  // what a later round of a reply hands back: the output of a command, the command itself
+  if (typeof p.output === 'string') return p.output;
+  if (typeof p.arguments === 'string') return p.arguments;
+  return p.input != null ? JSON.stringify(p.input) : '';
+};
+export function sentView(msgs, last = SENT_LAST) {
+  const all = Array.isArray(msgs) ? msgs : [], shown = all.slice(Math.max(0, all.length - last));
+  return { before: all.length - shown.length, messages: shown.map(m => ({ role: String((m && (m.role || m.type)) || ''), text: partText(m) })) };
+}
