@@ -1,7 +1,8 @@
 // Design A's random histories (sim.mjs) under node --test: three devices and one server, on fixed seeds, and every
 // promise of the design is checked after each history (sim.mjs says which). It fails on the first broken one and
 // names the seeds. SYNC-DESIGN 9.5: 300 histories, a few seconds. More by hand: SIM_SEEDS=60000 node --test ...
-// This drives design A's PROTOTYPE (./rules.mjs, ./model.mjs), not the product's rules; 9.5 points it at them later.
+// This drives design A's PROTOTYPE (./rules.mjs, ./model.mjs); ../server/a-on-rules.test.mjs drives the same devices
+// against the server rules of api/lib/sync-rules.js, and the page part points the devices at the page's rules.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { history } from './sim.mjs';

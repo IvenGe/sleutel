@@ -23,9 +23,11 @@
 //      Release 1's answers to today's page (P0) and the twins that read a labelled pull, todo until it comes.
 //   2. Release 1, marked todo: what step 1 builds. Each test switches on by itself: take out its { todo } and run
 //      node --test --test-name-pattern '<a word of its name>' api/test/sync-v1.test.js
-//   Then Release 1 and today's pages together: the model of the page of Release 1 and today's page (each model), a
-//      scheduled task, a restart, two tabs, on one account.
-//   3. Rollback: the API of the version before on a Release 1 data folder (test/helpers/old-server.js).
+//   Then the crash states (every row of repairPlan's table in a folder written by hand, each followed by a restart,
+//      and the API killed again and again in a stream of labelled requests), and Release 1 and today's pages together:
+//      the model of the page of Release 1 and today's page (each model), a scheduled task, a restart, two tabs.
+//   3. Rollback: the API of the version before on a Release 1 data folder (test/helpers/old-server.js), and the update
+//      itself: a folder the API of solid wrote while its page drove it, opened by Release 1.
 //   4. The helpers: what this file counts on in test/helpers/.
 //
 // Run on ed2a796 (the base of the sync package, before step 1), 4 December 2026: 46 tests, 14 pass (today's answers,
@@ -72,6 +74,11 @@
 // page, back to the version before, which writes and deletes in it, and forward again through the repair. 79 tests,
 // 79 pass, 0 todo, 0 fail, and node exits 0. Without p1-model.mjs the 12 new or switched-on tests fail; on the code
 // of 1961376 (before step 1) the two rollback tests fail (the folder is not in the layout of Release 1).
+// Step 1's last gate (crash states and the update, 24 December 2026): twelve crash tests (eleven rows of repairPlan,
+// each with a restart after it, and the API killed with SIGKILL fifteen times in a stream of labelled batches, deletes
+// and pulls) and the update from solid (its API and its page: chats, a task's answer, deletes, a lock) are new. 92
+// tests, 92 pass, 0 todo, 0 fail, and node exits 0. On the code of 1961376 the 13 fail (no labelled pull, no bases);
+// each passes on this code, and fails when a rule it covers is broken in a copy (the probes of the step).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -1000,6 +1007,178 @@ test('Release 1: the first request of an account after a start repairs what a cr
 });
 
 /* ======================================================================================================== */
+/* Crash states (3.1, 3.2 repairPlan, 7.6): folders written by hand, and the API killed in a stream         */
+/* ======================================================================================================== */
+// Each row of repairPlan's table, as a crash leaves it in a folder of Release 1 (test/helpers/data-folder.js): the
+// first request after the start repairs it, as the row says, and a restart after that finds nothing to do. Throughout,
+// no chat that has a readable file is lost (it is listed, or its file is in the trash), and the only tombstones are
+// those the folder had and the delete the row finishes.
+const NOW = Date.parse('2030-01-01T00:00:00Z');
+const listOf = async api => { const l = (await ok(p1(api, 'tab-check').pull(0, '&list=1'))).list; return { live: Object.fromEntries(l.chats), dead: Object.fromEntries(l.deleted), settings: l.settings, projects: l.projects }; };
+// What a restart may not change: the index, every file of chats/ and trash/ by its text, and what the list says.
+function snapshot(user) {
+  const texts = sub => { const d = path.join(user, sub); return Object.fromEntries(namesIn(d).sort().map(f => [f, fs.readFileSync(path.join(d, f), 'utf8')])); };
+  return { index: fs.readFileSync(path.join(user, 'index.json'), 'utf8'), chats: texts('chats'), trash: texts('trash'), top: fs.readdirSync(user).sort() };
+}
+const repairLines = log => log.join('').split('\n').filter(l => /repair of /.test(l));
+const namesIn = d => { try { return fs.readdirSync(d); } catch { return []; } };
+const r1chat = (id, rev, more = {}) => ({ rev, data: chat(id), ...more });
+const CRASH_ROWS = [
+  ['a chat file whose id the index does not list is listed, above the floor, and its record takes that revision', {
+    build: dir => folder.release1(dir, { chats: [r1chat('chat-ok', 100)], files: { 'chats/chat-new.json': JSON.stringify(folder.head({ rev: 120, data: chat('chat-new') })) } }),
+    check: ({ list, d, log }) => {
+      assert.ok(list.live['chat-new'] > NOW, 'above the floor: ' + list.live['chat-new']); assert.equal(d.chats['chat-new'].rev, list.live['chat-new']);
+      assert.deepEqual(d.chats['chat-new'].hist[0], [120, ''], 'its history says the revision it had'); assert.deepEqual(d.chats['chat-new'].data, chat('chat-new'));
+      assert.equal(list.live['chat-ok'], 100); assert.match(log, /listed chat-new at \d+, its file at 120/);
+    }, tombs: [] }],
+  ['a file newer than its tombstone (a put after a delete whose index write did not happen) is listed again, and the tombstone goes', {
+    build: dir => folder.release1(dir, { deleted: { 'chat-back': 200 }, files: { 'chats/chat-back.json': JSON.stringify(folder.head({ rev: 300, data: chat('chat-back', ['q', 'put back']) })) } }),
+    check: ({ list, d, log }) => {
+      assert.ok(list.live['chat-back'] > NOW); assert.equal(list.dead['chat-back'], undefined);
+      assert.equal(texts(d.chats['chat-back'].data), 'q / put back'); assert.match(log, /restored chat-back at \d+, its file at 300, after its delete at 200/);
+    }, tombs: [] }],
+  ['a file not newer than its tombstone (a delete whose move to the trash did not happen) goes to the trash, and the tombstone stays', {
+    build: dir => folder.release1(dir, { deleted: { 'chat-x': 250 }, files: { 'chats/chat-x.json': JSON.stringify(folder.head({ rev: 150, data: chat('chat-x') })) } }),
+    before: user => ({ text: fs.readFileSync(path.join(user, 'chats', 'chat-x.json'), 'utf8') }),
+    check: ({ list, d, user, was }) => {
+      assert.equal(list.live['chat-x'], undefined); assert.equal(list.dead['chat-x'], 250); assert.equal(d.chats['chat-x'], undefined);
+      const entry = fs.readFileSync(path.join(user, 'trash', 'chat-x@150.json'), 'utf8');
+      assert.match(entry, /^\{"at":\d+,"by":"repair","rec":/); assert.ok(entry.endsWith(',"rec":' + was.text + '}'), 'the record whole, byte for byte');
+    }, tombs: ['chat-x'] }],
+  ['a file not newer than its tombstone whose trash entry is there already: the file goes, and the entry (who deleted it, when) stays as it was', {
+    build: dir => folder.release1(dir, { deleted: { 'chat-x': 250 }, trash: [{ id: 'chat-x', rev: 150, at: NOW - 3600e3, by: 'p1:tab-phone', data: chat('chat-x') }], files: { 'chats/chat-x.json': JSON.stringify(folder.head({ rev: 150, data: chat('chat-x') })) } }),
+    before: user => ({ entry: fs.readFileSync(path.join(user, 'trash', 'chat-x@150.json'), 'utf8') }),
+    check: ({ list, d, user, was }) => {
+      assert.equal(list.live['chat-x'], undefined); assert.equal(list.dead['chat-x'], 250); assert.equal(d.chats['chat-x'], undefined);
+      assert.equal(fs.readFileSync(path.join(user, 'trash', 'chat-x@150.json'), 'utf8'), was.entry);
+    }, tombs: ['chat-x'] }],
+  ['a file whose revision is not the one the index lists (an index write that did not happen) is listed again, above the floor', {
+    build: dir => { const user = folder.release1(dir, { chats: [r1chat('chat-m', 140)] }), f = path.join(user, 'index.json'), idx = JSON.parse(fs.readFileSync(f, 'utf8')); idx.chats['chat-m'] = 130; fs.writeFileSync(f, JSON.stringify(idx)); return user; },
+    check: ({ list, d, log }) => { assert.ok(list.live['chat-m'] > NOW); assert.equal(d.chats['chat-m'].rev, list.live['chat-m']); assert.match(log, /moved chat-m from 130 to \d+, its file at 140/); },
+    tombs: [] }],
+  ['a file that cannot be read is left alone: neither listed again, moved nor dropped from the list', {
+    build: dir => folder.release1(dir, { chats: [r1chat('chat-ok', 100), r1chat('chat-bad', 110)], files: { 'chats/chat-bad.json': '{"rev":110,"by":"p1:tab-0","wid":"","k":"","hist":[],"shas":[],"at":1,"data":{"id":"chat-bad","messages":[' } }),
+    before: user => ({ text: fs.readFileSync(path.join(user, 'chats', 'chat-bad.json'), 'utf8') }),
+    check: ({ list, user, log, was }) => {
+      assert.equal(list.live['chat-bad'], 110); assert.equal(fs.readFileSync(path.join(user, 'chats', 'chat-bad.json'), 'utf8'), was.text); assert.match(log, /unreadable chat-bad/);
+    }, tombs: [], again: /unreadable chat-bad/ }],
+  ['a chat the index lists whose file is in the trash under that revision (a delete whose index write did not happen) is deleted, at the next revision', {
+    build: dir => { const user = folder.release1(dir, { trash: [{ id: 'chat-t', rev: 170, data: chat('chat-t') }] }), f = path.join(user, 'index.json'), idx = JSON.parse(fs.readFileSync(f, 'utf8')); idx.chats['chat-t'] = 170; fs.writeFileSync(f, JSON.stringify(idx)); return user; },
+    check: ({ list, log }) => { assert.equal(list.live['chat-t'], undefined); assert.ok(list.dead['chat-t'] > NOW); assert.match(log, /deleted chat-t at \d+, its file is in the trash as chat-t@170/); },
+    tombs: ['chat-t'] }],
+  ['a chat the index lists without a file, and with a tombstone at least as new, is taken off the list; the tombstone stays', {
+    build: dir => { const user = folder.release1(dir, { deleted: { 'chat-u': 180 } }), f = path.join(user, 'index.json'), idx = JSON.parse(fs.readFileSync(f, 'utf8')); idx.chats['chat-u'] = 160; fs.writeFileSync(f, JSON.stringify(idx)); return user; },
+    check: ({ list, log }) => { assert.equal(list.live['chat-u'], undefined); assert.equal(list.dead['chat-u'], 180); assert.match(log, /unlisted chat-u, deleted at 180/); },
+    tombs: ['chat-u'] }],
+  ['a chat the index lists without a file and without a trash entry is lost: taken off the list and logged, never given a tombstone (devices that hold it put it back)', {
+    build: dir => { const user = folder.release1(dir, { chats: [r1chat('chat-ok', 100)] }), f = path.join(user, 'index.json'), idx = JSON.parse(fs.readFileSync(f, 'utf8')); idx.chats['chat-lost'] = 160; fs.writeFileSync(f, JSON.stringify(idx)); return user; },
+    check: ({ list, log }) => { assert.equal(list.live['chat-lost'], undefined); assert.equal(list.dead['chat-lost'], undefined, 'a missing file is no delete'); assert.match(log, /lost chat-lost/); },
+    tombs: [] }],
+  ['the floor: the account\'s revision is lifted above every revision on disk, the settings and projects too, also with the clock of the server behind them', {
+    clock: Date.parse('2001-01-01T00:00:00Z'),
+    build: dir => folder.today(dir, { chats: [{ rev: 1764000000100, data: chat('chat-ok') }], settings: { rev: 1764000000500, data: { theme: 'dark' } }, projects: { rev: 1764000000600, data: [] } }),
+    check: async ({ api, d }) => {
+      assert.ok(d.index.rev >= 1764000000600, 'the projects\' revision counts: ' + d.index.rev);
+      assert.ok((await p1put(p1(api, 'tab-after'), chat('chat-after'))) > 1764000000600, 'and a write after it comes above it');
+    }, tombs: [], writes: true }],
+  ['the temporary files of writes a killed process left behind are removed; the records beside them stay', {
+    build: dir => folder.release1(dir, { chats: [r1chat('chat-ok', 100)], files: { 'chats/chat-ok.json.4242.1700000000000.tmp': '{"rev":101', 'index.json.4242.1700000000001.tmp': '{"rev":', 'trash/chat-y@5.json.4242.1700000000002.tmp': '{' } }),
+    check: ({ list, user, log }) => {
+      assert.equal(list.live['chat-ok'], 100);
+      for (const sub of ['', 'chats', 'trash']) assert.deepEqual(namesIn(path.join(user, sub)).filter(f => f.endsWith('.tmp')), [], sub || 'the folder');
+      assert.equal((log.match(/removed a leftover/g) || []).length, 3);
+    }, tombs: [] }],
+];
+for (const [name, row] of CRASH_ROWS) {
+  test(`crash: ${name}; a restart then finds nothing to do (3.2 repairPlan)`, async t => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'data-')), user = row.build(dir);
+    const deadBefore = Object.keys(JSON.parse(fs.readFileSync(path.join(user, 'index.json'), 'utf8')).deleted || {});
+    const readable = namesIn(path.join(user, 'chats')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).filter(id => { try { JSON.parse(fs.readFileSync(path.join(user, 'chats', id + '.json'), 'utf8')); return true; } catch { return false; } });
+    const was = row.before ? row.before(user) : {};
+    const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))); clock.set(row.clock || NOW);
+    const api = await apiFor(t, { dir, clock });
+    const list = await listOf(api), d = disk(api), log = repairLines(api.log).join('\n');
+    await row.check({ api, list, d, user, log, was });
+    for (const id of readable) assert.ok(list.live[id] !== undefined || namesIn(path.join(user, 'trash')).some(f => f.startsWith(id + '@')), `no chat is lost: ${id}`);
+    assert.deepEqual(Object.keys(list.dead).filter(id => !deadBefore.includes(id)).sort(), row.tombs.filter(id => !deadBefore.includes(id)), 'no tombstone made up');
+    assert.ok(d.index.rev >= Math.max(...Object.values(list.live), ...Object.values(list.dead), list.settings, list.projects), 'the floor');
+    if (row.writes) return;      // the row wrote after its repair: the restart is that of the other rows
+    const keep = snapshot(user), lines = repairLines(api.log).length;
+    await api.restart();
+    assert.deepEqual(await listOf(api), list, 'the same list after a restart');
+    assert.deepEqual(snapshot(user), keep, 'the next start changes nothing on disk');
+    const more = repairLines(api.log).slice(lines);
+    assert.deepEqual(more.filter(l => !(row.again && row.again.test(l))), [], 'and repairs nothing');
+  });
+}
+
+test('crash: the API killed (SIGKILL) again and again during a stream of labelled batches, deletes and pulls: after each restart every revision an answer acknowledged is on disk as it was answered, no chat is lost or deleted that nobody deleted, and the account\'s revision is never below a cursor handed out (3.1, 3.2, 7.6)', async t => {
+  const api = await apiFor(t), ROUNDS = 15, TABS = ['tab-a', 'tab-b', 'tab-c'];
+  const state = new Map();      // id → what its tab knows: {rev, text} or {gone: rev}; pending: the request on its way
+  const pending = new Map(), everDeleted = new Set(), lines = [];
+  let cursor = 0, n = 0;
+  const body = text => chat('x', ['q', text, 'x'.repeat(3000)]).messages;
+  // One tab: batches of new chats, changes and deletes of its own chats, each on the base its answer gave, one after the other.
+  async function tab(name, stop) {
+    while (!stop.done) {
+      const mine = [...state].filter(([id, s]) => id.startsWith(name) && !s.gone);
+      const put = [], del = [], base = {}, plan = new Map();
+      for (let i = 0; i < 3; i++) { const id = `${name}-${++n}`, text = 'made ' + n; put.push({ ...chat(id), messages: body(text) }); plan.set(id, { text }); }
+      for (const [id, s] of mine.slice(0, 2)) { const text = 'changed ' + (++n); put.push({ ...chat(id), messages: body(text) }); base[id] = s.rev; plan.set(id, { text }); }
+      for (const [id, s] of mine.slice(2, 3)) { del.push(id); base[id] = s.rev; plan.set(id, { del: true }); everDeleted.add(id); }
+      for (const id of plan.keys()) pending.set(id, plan.get(id));
+      let r;
+      try { r = await call(api, 'POST', '/api/batch', { pv: 1, tab: name, put, base, del }, { wait: 5000 }); } catch { return; }      // killed: its fate is not known
+      if (r.status !== 200) throw new Error('the batch got ' + r.status + ' ' + r.text);
+      assert.deepEqual([r.json.conflicts, r.json.refused], [[], []], 'each on its base');
+      for (const [id, p] of plan) { state.set(id, p.del ? { gone: r.json.revs[id] } : { rev: r.json.revs[id], text: p.text }); pending.delete(id); }
+      if (r.json.now > cursor) cursor = r.json.now;
+    }
+  }
+  async function puller(stop) {
+    while (!stop.done) {
+      let r;
+      try { r = await call(api, 'GET', `/api/sync?pv=1&tab=tab-pull&since=${cursor}`, undefined, { wait: 5000 }); } catch { return; }
+      if (r.status === 200 && r.json.now > cursor) cursor = r.json.now;
+    }
+  }
+  for (let round = 1; round <= ROUNDS; round++) {
+    const stop = { done: false }, runs = [...TABS.map(name => tab(name, stop)), puller(stop)];
+    await new Promise(done => setTimeout(done, 20 + Math.floor(Math.random() * 120)));
+    api.child.kill('SIGKILL'); stop.done = true;
+    await Promise.allSettled(runs); await api.gone;
+    await api.start();
+    const list = await listOf(api), d = disk(api);
+    for (const [id, s] of state) {
+      const p = pending.get(id), inFlight = p !== undefined;
+      if (s.gone !== undefined) { assert.equal(list.dead[id], s.gone, `round ${round}: ${id} stays deleted at the revision its answer gave`); assert.equal(list.live[id], undefined); continue; }
+      const text = d.chats[id] && texts(d.chats[id].data).split(' / ')[1];
+      if (list.live[id] === s.rev) { assert.equal(d.chats[id].rev, s.rev, `round ${round}: ${id}`); assert.equal(text, s.text, `round ${round}: ${id} holds what was answered`); continue; }
+      assert.ok(inFlight, `round ${round}: ${id} is at ${list.live[id] ?? list.dead[id]}, not at ${s.rev} that its answer gave, and nothing else was sent for it`);
+      if (p.del) assert.ok(list.dead[id] > s.rev || list.live[id] === s.rev, `round ${round}: ${id}: deleted, or as it was`);
+      else assert.ok(list.live[id] > s.rev && text === p.text, `round ${round}: ${id}: what was on its way, or as it was`);
+    }
+    for (const [id, p] of pending) if (!state.has(id)) assert.ok(list.live[id] === undefined || texts(d.chats[id].data).split(' / ')[1] === p.text, `round ${round}: ${id}, made on the way, is there whole or not at all`);
+    assert.deepEqual(Object.keys(list.dead).filter(id => !everDeleted.has(id)), [], `round ${round}: no tombstone that no delete asked for`);
+    assert.ok(d.index.rev >= cursor, `round ${round}: the account's revision ${d.index.rev} is not below the cursor ${cursor} that was handed out`);
+    for (const sub of ['', 'chats', 'trash']) assert.deepEqual(namesIn(path.join(api.user, sub)).filter(f => f.endsWith('.tmp')), [], `round ${round}: no temporary file left in ${sub || 'the folder'}`);
+    // what was on its way is known again from the list, as a page's start check knows it (5.12 p1Start)
+    for (const id of pending.keys()) {
+      if (list.live[id] !== undefined) state.set(id, { rev: list.live[id], text: texts(d.chats[id].data).split(' / ')[1] });
+      else if (list.dead[id] !== undefined) state.set(id, { gone: list.dead[id] });
+      else { state.delete(id); everDeleted.delete(id); }
+    }
+    pending.clear();
+    lines.push(...repairLines(api.log));
+  }
+  assert.ok(state.size > 20, 'the stream wrote: ' + state.size);
+  const w = await p1put(p1(api, 'tab-after'), chat('chat-after'));
+  assert.ok(w > cursor, 'a write after the last start comes after every cursor handed out');
+  t.diagnostic(`${state.size} chats; repairs: ${lines.filter(l => /listed|moved|restored|trashed|deleted|unlisted|lost/.test(l)).length} (${lines.filter(l => /lost/.test(l)).length} lost)`);
+  assert.deepEqual(lines.filter(l => /lost /.test(l)), [], 'a kill never loses a file the index lists');
+});
+
+/* ======================================================================================================== */
 /* Release 1 and today's pages together: the page of Release 1 as a model (test/helpers/p1-model.mjs)       */
 /* ======================================================================================================== */
 // The page of Release 1 is driven as a client of 5.12 and 6.6 (its rounds, its start check, its proposals, its lock),
@@ -1277,6 +1456,83 @@ for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.so
   // the old pages it served are closed again: today's page says the session ended and keeps its work
   const back = dev.reload(); back.url = api.url; await back.init();
   assert.equal(back.state, 'expired'); assert.deepEqual(back.chats.map(c => c.id).sort(), ['chat-during-rollback', 'chat-kept', 'chat-live']);
+});
+
+// The update itself (7.1): a folder that the API of solid wrote, driven by the page of solid (test/helpers/p0-today.mjs)
+// as a browser drives it today: chats, an answer of a scheduled task, a delete and a changed chat, and then encryption
+// turned on. Release 1 opens it.
+test('upgrade: a folder that the API of solid (bae6b0b) wrote while its page drove it (chats, a scheduled task\'s answer, deletes, then a lock) is opened by Release 1: its first request repairs it (the floor, nothing lost); that page goes on, hearing "nothing new", and its upload becomes a proposal; the page of Release 1 gets every record from 0; and loaded on that page\'s store, whose cursor is a clock reading above every revision of the old server, it misses nothing written after the update (7.1) [page bae6b0b]', { skip: available(OLD.solid) || false }, async t => {
+  const M = pageOf('bae6b0b'), P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-')));
+  let at = clock.set('2030-03-01T08:00:00Z');
+  const tick = ms => (at = clock.set(at + ms));
+  const model = await mock.start(); t.after(() => model.close());
+  const env = { BASE_ANTHROPIC: model.url + 'anthropic/v1', SITE_ANTHROPIC_KEY: 'pretend-site-key-for-tests' };
+  const old = await startOld({ ref: OLD.solid, dir, env, clock }); t.after(() => old.stop());
+  // the page of solid writes, a task answers, the page deletes and changes, and turns encryption on
+  const dev = new M.P0Device({ url: old.url, account: EMAIL });
+  await dev.init();
+  for (const c of [chat('chat-a', ['q', 'a']), chat('chat-b'), chat('chat-gone'), chat('chat-task', ['q', 'a'])]) dev.addChat(c);
+  await dev.flush();
+  tick(1000);
+  const task = { id: 'task-0001', title: 'Morning news', prompt: 'say: the answer of the task', time: '07:30', repeat: 'daily', days: [], tz: 'UTC', provider: 'anthropic', model: 'claude-sonnet-5', web: false, enabled: true, chatId: 'chat-task' };
+  await ok(call(old, 'PUT', '/api/tasks', { tasks: [task] }));
+  await ok(call(old, 'POST', '/api/tasks/task-0001/run', {}));
+  await until(() => { const f = folder.read(old.user).chats['chat-task']; return f && JSON.stringify(f.data).includes('the answer of the task') && !/running/.test(JSON.stringify(f)); }, 'the task to write its answer');
+  tick(1000); await dev.round();
+  assert.match(JSON.stringify(dev.chat('chat-task')), /the answer of the task/, 'the page of solid took the task\'s answer');
+  dev.remove('chat-gone'); dev.say('chat-a', 'more'); await dev.flush();
+  tick(1000);
+  assert.equal(await dev.lockOn(PASS), true); await dev.flush();
+  assert.equal(dev.state, 'ok');
+  const fp = dev.S.lock.salt;
+  tick(1000); await dev.round();
+  const cursor = dev.meta.since;      // the page of solid's cursor: a reading of the clock of its last pull
+  await old.stop();
+  const was = folder.read(old.user), oldRevs = [...Object.values(was.index.chats), ...Object.values(was.index.deleted), was.settings.rev, ...(was.projects ? [was.projects.rev] : [])];
+  assert.equal(was.index.rev, undefined, 'the layout of the version before'); assert.equal(was.settings.data.lock.salt, fp);
+  for (const id of ['chat-a', 'chat-b', 'chat-task']) assert.deepEqual(Object.keys(was.chats[id].data).sort(), ['enc', 'id', 'updatedAt'], id + ' is sealed');
+  assert.ok(cursor > Math.max(...oldRevs), `the page's cursor (${cursor}) is above every revision the old server wrote: only the floor keeps the revisions of Release 1 above it`);
+  // Release 1, a minute later: the first request repairs: the floor, and nothing else to do
+  tick(60000);
+  const api = await apiFor(t, { dir, clock, env }), first = at;
+  const list = await listOf(api), d = disk(api);
+  assert.ok(d.index.rev >= first && d.index.rev > cursor, `the floor: the account's revision ${d.index.rev} is at least the clock of the first request`);
+  assert.deepEqual(Object.keys(list.live).sort(), ['chat-a', 'chat-b', 'chat-task']); assert.deepEqual(Object.keys(list.dead), ['chat-gone']);
+  for (const id of Object.keys(list.live)) { assert.equal(list.live[id], was.index.chats[id], id + ' keeps its revision'); assert.deepEqual(d.chats[id], was.chats[id], id + ': today\'s file stays as it is'); }
+  assert.deepEqual(repairLines(api.log).filter(l => !/removed a leftover/.test(l)), [], 'nothing to repair but the floor');
+  // the page of solid goes on: its pull brings nothing new, its upload (sealed, as under a lock) becomes a proposal
+  dev.url = api.url;
+  await dev.round();
+  assert.equal(dev.state, 'ok'); assert.equal(dev.meta.since, cursor, 'nothing new: its cursor stays');
+  dev.say('chat-b', 'written in the old tab after the update'); await dev.flush();
+  assert.equal(dev.state, 'ok', 'answered as done');
+  assert.deepEqual(disk(api).legacy.map(p => [p.kind, p.id, p.k]), [['chat', 'chat-b', fp]]);
+  assert.deepEqual(disk(api).chats, d.chats, 'and no record changed');
+  // the page of Release 1 in a new browser: after the passphrase (it asks: the account has a lock), every record from 0
+  const B = newer(P, api);
+  await B.init();
+  assert.equal(B.state, 'ask'); assert.deepEqual(B.questions, [{ kind: 'ask-on', fp }]);
+  await B.unlockAs(PASS); await B.flush();
+  assert.equal(B.state, 'ok');
+  assert.deepEqual(B.chats.map(c => [c.id, texts(c)]).sort(), [['chat-a', 'q / a / more'], ['chat-b', 'Hello / Hi there / written in the old tab after the update'], ['chat-task', 'q / a / say: the answer of the task / the answer of the task']]);
+  assert.match(texts(B.chat('chat-task')), /the answer of the task/);
+  assert.equal(B.S.lock.salt, fp);
+  assert.equal(disk(api).legacy.length, 1, 'the proposal is named done in the batch after the one that carried its merge (5.12)');
+  // writes after the update, and the page of Release 1 loaded on the store of the page of solid (its notes: the cursor)
+  B.addChat(chat('chat-new', ['written after the update'])); B.say('chat-a', 'after the update'); await B.flush();
+  const after = disk(api);
+  assert.deepEqual(after.legacy, [], 'the proposal was merged into the record, and named done');
+  for (const id of ['chat-new', 'chat-a', 'chat-b']) assert.ok(after.index.chats[id] > cursor, `${id} at ${after.index.chats[id]}, above the cursor ${cursor}`);
+  const C = newer(P, api, { store: dev.store });
+  await C.init();
+  assert.equal(C.state, 'locked');
+  await C.unlock(PASS); await C.flush();
+  assert.equal(C.state, 'ok');
+  assert.deepEqual(C.chats.map(c => [c.id, texts(c)]).sort(), B.chats.map(c => [c.id, texts(c)]).sort(), 'it has every chat as the server has it');
+  assert.equal(texts(C.chat('chat-new')), 'written after the update'); assert.match(texts(C.chat('chat-a')), /after the update$/);
+  assert.equal(C.chat('chat-gone'), undefined);
+  assert.doesNotMatch(api.log.join(''), /lost /);
 });
 
 /* ======================================================================================================== */
