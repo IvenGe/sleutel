@@ -496,14 +496,13 @@ const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel 
 // A form stands in the text as a whole word, with an s or digits glued to its end as maskText hides it: 'Els Pe' of a
 // list cut off is not 'Els Peeters'.
 const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=s?(?![\\p{L}]))`, 'u').test(where);
-// A name as the text writes it: the longest form that stands in it (of 'Sofie Janssens: person' the name, not the word
-// 'person'), or else the places where the text writes a form otherwise, also without the marks on its letters
-// (features/mask-rules.js writtenAs).
+// A name as the text writes it: the longest form that stands in it as it is, or that the text writes otherwise, also
+// without the marks on its letters (features/mask-rules.js writtenAs). Of 'Sofie Janssens: person' the name, not the
+// word 'person'; of 'Kerkstraat 12, 9000 Gent' the whole address where the text writes it on two lines, not the part
+// before the comma that stands in it as it is.
 const namesAs = (x, src, where) => {
   const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1).sort((a, b) => b.length - a.length);
-  const as = forms.find(f => standsIn(where, f));
-  if (as) return [as];
-  for (const f of forms) { const w = writtenAs(src, f); if (w.length) return w; }
+  for (const f of forms) { if (standsIn(where, f)) return [f]; const w = writtenAs(src, f); if (w.length) return w; }
   return [];
 };
 // The words to always hide, in the editor. save gets the words as they are saved: the menu saves them at once, a row of

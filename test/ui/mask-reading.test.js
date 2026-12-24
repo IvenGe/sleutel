@@ -466,4 +466,72 @@ test('an answer in words that gives a name and then says there are no other name
   assert.equal(x.chat[0].said, 'say: ⟦NAME-1⟧ moved in.');
 });
 
+/* ================= shapes, notes and words read otherwise in the second repair ================= */
+
+test('a list in single quotes without commas between its names holds the message, and a Python list of tuples is masked', async () => {
+  for (const said of ["['Sofie Janssens'\n'Tom Maes']", "['Sofie Janssens' 'Tom Maes']", "['Sofie Janssens'; 'Tom Maes']"]) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
+    const x = await turn('say: ' + TWO, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), [], said);
+    assert.deepEqual(await words(), ['Sofie Janssens', 'Tom Maes'], said + ': every name it gave is kept');
+  }
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? "[('Sofie Janssens', 'person'), ('Tom Maes', 'person')]" : '[]' });
+  const x = await turn('say: ' + TWO, /Sofie/);
+  assert.deepEqual([x.step, x.asked.length], ['Masked 2 private values | 2 new', 1]);
+  assert.match(x.chat[0].said, /^say: Write to ⟦NAME-\d⟧ and ⟦NAME-\d⟧ about the lease\.$/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+});
+
+test('an address the local model gives on one line with a comma, which the message writes on two lines, is hidden whole', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /Kerkstraat/.test(r.said) ? '["Sofie Janssens", "Kerkstraat 12, 9000 Gent"]' : '[]' });
+  const x = await turn('say: Send the letter to Sofie Janssens\nKerkstraat 12\n9000 Gent\nThanks.');
+  assert.equal(x.step, 'Masked 2 private values | 2 new');
+  assert.deepEqual(leaks(away(), /Janssens|Kerkstraat|9000|Gent/), []);
+  assert.deepEqual(await words(), ['Sofie Janssens', 'Kerkstraat 12\n9000 Gent']);
+});
+
+test('a whole list with a note after it, or an empty list with a sentence that no names can be found, is read: the request goes', async () => {
+  const SAID = {
+    'no names can be identified': ['Hello there, how are you?', '[]\nI cannot identify any personal names in this text.', 'Nothing private found to mask'],
+    'that sentence before the list': ['Hello there, how are you?', "I can't identify any names in this text, so: []", 'Nothing private found to mask'],
+    'a note with etc.': [TWO, '["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.', 'Masked 2 private values | 2 new'],
+    'no other names': [TWO, '["Sofie Janssens", "Tom Maes"]\nI cannot identify any other names.', 'Masked 2 private values | 2 new'],
+  };
+  for (const [shape, [q, said, step]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie|Hello/.test(r.said) ? said : '[]' });
+    const x = await turn('say: ' + q, /Sofie|Hello/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [step, 1, 1], shape);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), [], shape);
+  }
+});
+
+test('an empty list with words that tell how the local model answered is read as none: the request goes', async () => {
+  for (const said of ['Here is a JSON array of strings: []', '[]\n\nI did not list common words, places, products or technologies.']) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Hello/.test(r.said) ? said : '[]' });
+    const x = await turn('say: Hello there, how are you?', /Hello/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
+    assert.equal(x.chat[0].said, 'say: Hello there, how are you?', said);
+  }
+});
+
+test('an answer in words that there are no names, which says the language of the text, masks no word in this chat or another', async () => {
+  await fresh({ set: { system: 'Always answer in English, also when I write in Dutch.' } });
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /English/.test(r.said) ? 'There are no personal names in this text. It only says to answer in English.' : '[]' });
+  const x = await turn('say: Translate this to English: goedemorgen.');
+  assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Translate this to English: goedemorgen.']);
+  assert.match(raw(x.chat[0]), /Always answer in English, also when I write in Dutch\./);
+  assert.deepEqual(await words(), []);
+  assert.deepEqual(Object.values(await ui.sl(() => window.__sl.S.maskSeen || {})), [[]], 'your instructions are read, and have no names');
+  await ui.page.click('#newChat');
+  const y = await turn('say: Which English word means goedemorgen?');
+  assert.deepEqual([y.step, y.chat[0].said], ['Nothing private found to mask', 'say: Which English word means goedemorgen?']);
+  assert.match(raw(y.chat[0]), /Always answer in English/);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
