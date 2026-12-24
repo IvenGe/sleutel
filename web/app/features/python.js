@@ -2,13 +2,14 @@
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
-import { current } from '../core/chats.js';
+import { answerOf, current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { submit } from '../chat/send.js';
 import { openChat } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
+import { parseInfo } from '../ui/block-names.js';
 import { keptBytes } from '../ui/attachments.js';
 import { fileBody, isStored, storedSig } from '../core/stored-rules.js';
 import { bytesOf as storedBytes } from '../core/stored.js';
@@ -68,6 +69,12 @@ const pyPage = () => `<meta charset="utf-8"><meta http-equiv="Content-Security-P
 // loaded. Stop and the time limit take it away, which ends its worker; the next Run makes a new one.
 let pyFrame = null, pyRuns = 0, pyHeard = false;
 const PY_WAIT = new Map();   // run id -> { frame, take(t, x), end(result) } of a run that waits for its answer
+// Runs go to the frame one at a time, in the order they were asked for: the relay stamps what the worker says with
+// the run it was given last, and a worker given a second run before the first ended would mix the two. A run that
+// waits for its turn says so, and can be stopped while it waits; the 3 minutes of a run count from its turn.
+const PY_QUEUE = [];         // runs that wait for their turn: { start(), over }
+let pyNow = null;            // the run in the frame now
+function pyNext() { if (!pyNow && PY_QUEUE.length) { pyNow = PY_QUEUE.shift(); pyNow.start(); } }
 function pythonFrame() {
   if (pyFrame) return pyFrame;
   if (!pyHeard) { pyHeard = true; addEventListener('message', fromPython); }   // one listener for every frame and run
@@ -81,7 +88,7 @@ function fromPython(e) {
   const d = e.data, run = d && typeof d === 'object' ? PY_WAIT.get(d.sleutelPy) : null;
   if (run && e.source === run.frame.win) run.take(d.t, d.x);
 }
-// Takes the frame away; a run that was still waiting in it ends.
+// Takes the frame away; a run still going on in it ends. Runs that wait for their turn are not in it yet.
 function dropFrame(frame) {
   frame.el.remove(); if (pyFrame === frame) pyFrame = null;
   for (const run of [...PY_WAIT.values()]) if (run.frame === frame) run.end({ error: 'Python stopped before this run ended. Run it again.' });
@@ -95,6 +102,27 @@ const doneOf = x => { const o = x && typeof x === 'object' ? x : {};
     files: Array.isArray(o.files) ? o.files.filter(f => f && isText(f.name) && f.name && f.bytes instanceof Uint8Array).map(f => ({ name: f.name, bytes: f.bytes })) : [] }; };
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
+// The blocks of Python of a reply, read as ui/markdown.js reads them, with its parser and as its fallback splits the
+// text at the fences (whichever drew the reply); pythonBlock below takes the same languages.
+const PY_LANG = /^(python|py|python3)$/i, isPy = info => PY_LANG.test(parseInfo(info).lang);
+function pythonCodes(m) {
+  const text = answerOf(m), codes = [];
+  if (window.marked) { try { marked.walkTokens(marked.lexer(text), t => { if (t.type === 'code' && isPy(t.lang)) codes.push(t.text.replace(/\n$/, '')); }); } catch {} }
+  text.split(/```/).forEach((part, i) => { const nl = part.indexOf('\n'); if (i % 2 && nl > -1 && isPy(part.slice(0, nl))) codes.push(part.slice(nl + 1).replace(/\n$/, '')); });
+  return codes;
+}
+const holds = (m, key) => !!m && m.role === 'assistant' && pythonCodes(m).some(c => codeHash(c) === key);
+// The chat and the message of a run as they are kept now. A sync pull can put new copies of them in their place while
+// the code runs: the chat is found again by its id, and the message at its place in it, or else the one that holds
+// the block (as features/visuals.js whereNow finds a picture's). null: the chat is gone (deleted, or a private chat
+// that was closed), or no message of it holds the block any more.
+function whereNow(chat, m, key) {
+  const c = app.chats.find(x => x.id === chat.id); if (!c) return null;
+  const i = chat.messages.indexOf(m);
+  if (i > -1 && (c.messages[i] === m || holds(c.messages[i], key))) return { chat: c, m: c.messages[i] };
+  const found = [...c.messages].reverse().find(x => holds(x, key));
+  return found ? { chat: c, m: found } : null;
+}
 // Base64 to bytes, once for each attached file (by its source), and only when they go somewhere: runFiles is asked
 // again for every command, and the sandbox gets a file once (sandbox/tool.js).
 const b64ToBytes = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
@@ -182,13 +210,21 @@ export function runUi(chat, m, code, tools, wrap) {
 }
 // For the list of block kinds that main.js gives to ui/markdown.js: a finished block of Python in a message can be run.
 export const pythonBlock = {
-  wants: b => b.final && !!b.ctx && /^(python|py|python3)$/i.test(b.lang || ''),
+  wants: b => b.final && !!b.ctx && PY_LANG.test(b.lang || ''),
   buttons: () => [],       // runUi puts the Run button in front of the others itself
   extend: (b, frame) => runUi(b.ctx.chat, b.ctx.m, b.raw, frame.tools, frame.wrap),
 };
-let runRaf = 0;
+// A run's news is painted at most once a frame, into the box of each run that has some.
+const PAINTS = new Map(); let runRaf = 0;
+function paintSoon(chat, m, key, code) {
+  PAINTS.set(chat.id + ':' + key, [chat, m, key, code]);
+  if (!runRaf) runRaf = requestAnimationFrame(() => { runRaf = 0; const all = [...PAINTS.values()]; PAINTS.clear(); all.forEach(a => paintRun(...a)); });
+}
+// Paints the box of a block: the run going on, or the result kept in the message. RUN_EL holds the box drawn last for
+// the block, which is painted also while it is not in the page yet: a message is put in the thread once it is drawn
+// whole (ui/thread.js), so a kept result shows after every redraw, chat switch and reload.
 function paintRun(chat, m, key, code) {
-  const id = chat.id + ':' + key, box = RUN_EL.get(id); if (!box || !box.isConnected) return;
+  const id = chat.id + ':' + key, box = RUN_EL.get(id); if (!box) return;
   const live = RUNS.get(id), r = m.runs && m.runs[key];
   box.textContent = ''; box.hidden = !live && !r; if (box.hidden) return;
   if (live) {
@@ -221,7 +257,7 @@ function sendRun(chat, r) {
 async function runPython(chat, m, key, code) {
   const id = chat.id + ':' + key; if (RUNS.has(id)) return;
   const live = { status: 'Starting Python…', out: '', err: '' }; RUNS.set(id, live); paintRun(chat, m, key, code);
-  const repaint = () => { if (!runRaf) runRaf = requestAnimationFrame(() => { runRaf = 0; paintRun(chat, m, key, code); }); };
+  const repaint = () => paintSoon(chat, m, key, code);
   const t0 = Date.now();
   // The files of the chat; those kept on the Sleutel server are fetched first (at most 20 MB each, as the computer takes
   // them). A file whose contents this browser no longer has, one that could not be fetched and one that is larger are not
@@ -237,30 +273,48 @@ async function runPython(chat, m, key, code) {
     gone.length ? `Not among the files of this run, as this browser no longer has ${them(gone, 'its', 'their')} contents (attach ${them(gone, 'it', 'them')} again): ${gone.join(', ')}` : '',
     unfetched.length ? `Not among the files of this run, as ${them(unfetched, 'it', 'they')} could not be fetched from the Sleutel server: ${unfetched.join(', ')}` : '',
     big.length ? `Not among the files of this run, as ${them(big, 'it is', 'they are')} larger than ${RUN_MAX / 1e6} MB: ${big.join(', ')}` : ''].filter(Boolean);
-  const frame = pythonFrame(), run = ++pyRuns;
+  const run = ++pyRuns;
   const res = await new Promise(resolve => {
-    let timer = 0;
-    const end = r => { if (!PY_WAIT.has(run)) return; clearTimeout(timer); PY_WAIT.delete(run); resolve(r); };
-    const stop = why => { end({ error: why }); dropFrame(frame); };
-    timer = setTimeout(() => stop('Stopped after 3 minutes.'), 180000);
+    let timer = 0, frame = null;
+    const job = { over: false, start };
+    // Ends the run, once. The next run in the queue goes once this one has left the frame (pyNext).
+    const end = r => {
+      if (job.over) return; job.over = true; clearTimeout(timer); PY_WAIT.delete(run);
+      const i = PY_QUEUE.indexOf(job); if (i > -1) PY_QUEUE.splice(i, 1);
+      if (pyNow === job) pyNow = null;
+      resolve(r);
+    };
+    // Stop and the time limit take the frame away, which ends its worker. A run that still waits has no frame yet,
+    // and the run before it goes on.
+    const stop = why => { if (job.over) return; const f = frame; end({ error: why }); if (f) dropFrame(f); pyNext(); };
+    function start() {
+      frame = pythonFrame(); live.status = 'Starting Python…'; repaint();
+      timer = setTimeout(() => stop('Stopped after 3 minutes.'), 180000);
+      PY_WAIT.set(run, { frame, end: r => { end(r); pyNext(); }, take: (t, x) => {
+        if (t === 'done') { end(doneOf(x)); pyNext(); }
+        else if (t === 'error') { end({ error: isText(x) ? x : 'Python stopped working.' }); pyNext(); }
+        else if (!isText(x)) return;
+        else if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else return;
+        repaint();
+      } });
+      // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.
+      frame.ready.then(() => { if (PY_WAIT.has(run)) frame.win.postMessage({ run, code, files: inputs }, '*'); });
+    }
     live.stop = () => stop('You stopped the code.');
-    PY_WAIT.set(run, { frame, end, take: (t, x) => {
-      if (t === 'done') end(doneOf(x));
-      else if (t === 'error') end({ error: isText(x) ? x : 'Python stopped working.' });
-      else if (!isText(x)) return;
-      else if (t === 'status') live.status = x; else if (t === 'out') live.out += x; else if (t === 'err') live.err += x; else return;
-      repaint();
-    } });
-    if (said.length) { live.out = said.join('\n') + '\n'; repaint(); }
-    // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.
-    frame.ready.then(() => { if (PY_WAIT.has(run)) frame.win.postMessage({ run, code, files: inputs }, '*'); });
+    if (said.length) live.out = said.join('\n') + '\n';
+    PY_QUEUE.push(job);
+    if (pyNow) { live.status = 'Waiting for the run before it'; repaint(); }
+    pyNext();
   });
   let budget = 3e6;
   const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
   const errText = [live.err.trim(), res.error ? String(res.error).replace(/^PythonError:\s*/, '').trim() : ''].filter(Boolean).join('\n');
   const r = { out: live.out + (res.shown ? res.shown + '\n' : ''), err: res.error ? errText.slice(-6000) : '', imgs: (res.imgs || []).slice(0, 6).map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now() };
   if (!res.error && live.err.trim()) r.out += live.err;   // warnings
-  RUNS.delete(id);
-  m.runs = m.runs || {}; m.runs[key] = r; if (app.chats.includes(chat)) saveChats();
-  paintRun(chat, m, key, code);
+  RUNS.delete(id); PAINTS.delete(id);
+  // Into the chat and the message as they are kept now: a result written into a copy that a pull replaced would be
+  // lost. Of a chat that is gone the result is only shown.
+  const at = whereNow(chat, m, key), into = at ? at.m : m;
+  into.runs = into.runs || {}; into.runs[key] = r; if (at) saveChats();
+  paintRun(at ? at.chat : chat, into, key, code);
 }

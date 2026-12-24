@@ -2,8 +2,10 @@
 // Python in a reply runs in this browser (web/app/features/python.js), in a hidden frame of its own: sandbox
 // allow-scripts alone, so the code has an origin of its own ('null'), with no storage, no cookie and no way to
 // Sleutel's API, under the frame's own policy, which lets it reach only Pyodide's folder on the CDN. The frame passes
-// what the code gives back to Sleutel, which checks it before it shows or keeps it. Pyodide is stood in for by
-// test/ui/fake-pyodide.js; the last run uses the real one when the CDN can be reached (cdn() of lib.js keeps its files).
+// what the code gives back to Sleutel, which checks it before it shows or keeps it. Runs go one at a time, each result
+// under its own block and into the chat as it is kept when the result comes, and a kept result is shown every time
+// the chat is drawn. Pyodide is stood in for by test/ui/fake-pyodide.js; the last run uses the real one when the CDN
+// can be reached (cdn() of lib.js keeps its files).
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/python-frame.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -25,15 +27,16 @@ const FENCE = '```', RUN = 'Run this Python code in your browser';
 const POLICY = `default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: ${PYODIDE}; worker-src blob:; connect-src ${PYODIDE}`;
 let n = 0;
 // Puts a chat with a question and a reply with these blocks of Python in the page, as if it had been stored, and
-// opens it. Gives the chat's id once every block has its Run button.
-async function put(u, ...codes) {
+// opens it. Gives the chat's id once every block has its Run button. putWith: the question has these blocks.
+const put = (u, ...codes) => putWith(u, [{ type: 'text', text: 'Work it out.' }], ...codes);
+async function putWith(u, question, ...codes) {
   const id = 'py' + (++n) + Date.now().toString(36), text = 'Here it is.\n\n' + codes.map(c => FENCE + 'python\n' + c + '\n' + FENCE).join('\n\nAnd more.\n\n');
-  await u.sl(([id, text]) => {
+  await u.sl(([id, text, question]) => {
     const sl = window.__sl, at = Date.now();
     sl.chats.push({ id, title: 'Python ' + id, titled: true, createdAt: at, updatedAt: at,
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Work it out.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+      messages: [{ role: 'user', content: question }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
     sl.saveChats(); sl.openChat(id);
-  }, [id, text]);
+  }, [id, text, question]);
   await u.page.waitForFunction(([t, c]) => document.querySelectorAll(`#thread button[title="${t}"]`).length === c, [RUN, codes.length]);
   return id;
 }
@@ -54,6 +57,14 @@ const frames = () => page.evaluate(() => [...document.querySelectorAll('iframe.p
   sandbox: f.getAttribute('sandbox'), inBody: f.parentNode === document.body, display: getComputedStyle(f).display, readable: !!f.contentDocument,
   page: f.srcdoc, old: f.dataset.old === '1' })));
 const inChat = id => ui.sl(id => { const c = window.__sl.chats.find(c => c.id === id); return c && c.messages[1].runs; }, id);
+// What the box under the i-th block shows right now, without waiting: whether it is hidden, its status, its output
+// and the line under the result.
+const shown = i => page.evaluate(i => {
+  const b = document.querySelectorAll('#thread .run-out')[i], t = s => { const e = b && b.querySelector(s); return e ? e.textContent : ''; };
+  return { hidden: !b || b.hidden, status: t('.run-status'), out: t('.run-text'), meta: t('.run-meta').replace(/, \d+\.\d s$/, '') };
+}, i);
+// The outputs kept in the message of a chat, as the chat is now in the list of this page.
+const keptOuts = async id => Object.values((await inChat(id)) || {}).map(r => r.out);
 
 test('Run executes in a frame of its own: no page origin, no storage, no API, no other site', async () => {
   const api = app.url + 'api/me', away = 'https://outside.example/?d=secret';
@@ -140,6 +151,103 @@ test('Stop ends the run and the next Run starts a new frame, as the 3-minute lim
   } finally { await page.evaluate(() => { window.setTimeout = window.__setTimeout; }); }
   await run(1);
   assert.equal((await result(1)).out.trim(), 'again', 'Run works again after the limit');
+});
+
+test('two Runs at once each show their own output under their own block', async () => {
+  await put(ui, '#sleep 800\nprint("one")', 'print("two")');
+  await run(0); await run(1);
+  // Both end, each with its own output; the first does not wait for the limit of 3 minutes.
+  await page.waitForFunction(() => [...document.querySelectorAll('#thread .run-out')].every(b => b.querySelector('.run-meta')), null, { timeout: 15000 }).catch(() => {});
+  assert.deepEqual([await shown(0), await shown(1)].map(s => [s.out, s.meta]), [['one\n', 'Ran in your browser'], ['two\n', 'Ran in your browser']]);
+});
+
+test('a Run that waits for the one before it says so, and Stop ends it without stopping the others', async () => {
+  await put(ui, '#sleep 1500\nprint("one")', 'print("two")', 'print("three")');
+  await run(0); await run(1); await run(2);
+  await status(1, 'Waiting for the run before it'); await status(2, 'Waiting for the run before it');
+  await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
+  await page.locator('#thread .run-out').nth(1).locator('.run-status button', { hasText: 'Stop' }).click();
+  const stopped = await result(1);
+  assert.equal(stopped.err, 'You stopped the code.'); assert.equal(stopped.out, '');
+  assert.equal((await result(0)).out, 'one\n', 'the run before it went on');
+  assert.equal((await result(2)).out, 'three\n', 'and the one after it had its turn');
+  assert.deepEqual((await frames()).map(f => f.old), [true], 'in the same frame');
+});
+
+test('Stop of the run in the frame lets the run that waits go, in a new frame', async () => {
+  await put(ui, '#sleep 60000\nprint("never")', 'print("next")');
+  await run(0); await status(0, 'Running…');
+  await run(1); await status(1, 'Waiting for the run before it');
+  await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
+  await page.locator('#thread .run-out').nth(0).locator('.run-status button', { hasText: 'Stop' }).click();
+  assert.equal((await result(0)).err, 'You stopped the code.');
+  assert.equal((await result(1)).out, 'next\n', 'the run that waited had its turn');
+  assert.deepEqual((await frames()).map(f => f.old), [false], 'in a new frame, as the old one went with its worker');
+});
+
+test('a stored result is shown after a redraw, a chat switch and a reload', async () => {
+  const id = await put(ui, 'print("kept")');
+  await run(0);
+  assert.equal((await result(0)).out, 'kept\n');
+  const want = { hidden: false, status: '', out: 'kept\n', meta: 'Ran in your browser' };
+  await ui.sl(() => window.__sl.renderAll());
+  assert.deepEqual(await shown(0), want, 'drawn again');
+  await ui.sl(() => window.__sl.newChat());
+  await ui.sl(id => window.__sl.openChat(id), id);
+  assert.deepEqual(await shown(0), want, 'back in the chat');
+  await ui.reload();
+  await ui.sl(id => window.__sl.openChat(id), id);
+  assert.deepEqual(await shown(0), want, 'after a reload');
+});
+
+test('a result that arrives after a sync pull replaced the chat is kept in the chat as it is now', async () => {
+  const id = await put(ui, '#sleep 1000\nprint("late")');
+  await run(0); await status(0, 'Running…');
+  // As core/sync.js takeChat puts the server's copy of a chat in its place, and the thread is drawn again.
+  await ui.sl(id => { const sl = window.__sl, i = sl.chats.findIndex(c => c.id === id); sl.chats[i] = JSON.parse(JSON.stringify(sl.chats[i])); sl.renderAll(); }, id);
+  const during = await shown(0);
+  assert.equal((await result(0)).out, 'late\n');
+  assert.deepEqual(await keptOuts(id), ['late\n'], 'the result is in the chat as it is now');
+  assert.match(during.status, /^Running…/, 'the copy, drawn while the code ran, showed the run going on');
+  await ui.reload();
+  assert.deepEqual(await keptOuts(id), ['late\n'], 'and it was saved');
+});
+
+test('a result whose reply moved in the chat while the code ran is kept with the reply that holds the block', async () => {
+  const id = await put(ui, 'print("first")', '#sleep 1000\nprint("moved")');
+  await run(1); await status(1, 'Running…');
+  // The server's copy has another question and reply in front: the place of the reply is now held by one without the block.
+  await ui.sl(id => { const sl = window.__sl, i = sl.chats.findIndex(c => c.id === id), copy = JSON.parse(JSON.stringify(sl.chats[i]));
+    copy.messages.unshift({ role: 'user', content: [{ type: 'text', text: 'Before.' }] }, { role: 'assistant', content: [{ type: 'text', text: 'No code here.' }] });
+    sl.chats[i] = copy; sl.renderAll(); }, id);
+  assert.equal((await result(1)).out, 'moved\n');
+  const runs = () => ui.sl(id => window.__sl.chats.find(c => c.id === id).messages.map(m => Object.values(m.runs || {}).map(r => r.out)), id);
+  assert.deepEqual(await runs(), [[], [], [], ['moved\n']]);
+  await ui.reload();
+  assert.deepEqual(await runs(), [[], [], [], ['moved\n']], 'and it was saved');
+});
+
+test('the result of a chat deleted while its code ran is only shown, and does not bring the chat back', async () => {
+  const id = await put(ui, '#sleep 800\nprint("gone")');
+  await run(0); await status(0, 'Running…');
+  // As Delete in the chat's menu does (ui/chat-menu.js). The box of the run is kept here to see the result come.
+  await ui.sl(id => { const sl = window.__sl; window.__pyBox = document.querySelector('#thread .run-out');
+    sl.chats.splice(sl.chats.findIndex(c => c.id === id), 1); sl.newChat(); sl.saveChats(); }, id);
+  await page.waitForFunction(() => !!window.__pyBox.querySelector('.run-meta'), null, { timeout: 15000 });
+  assert.equal(await page.evaluate(() => window.__pyBox.querySelector('.run-text').textContent), 'gone\n');
+  assert.equal(await inChat(id), undefined, 'the chat stays deleted');
+  await ui.reload();
+  assert.equal(await inChat(id), undefined, 'also after a reload');
+});
+
+test('a file whose contents this browser no longer has is named first: Not among the files of this run', async () => {
+  // A recording attached before this page was loaded: the chat keeps the line that stands in for it, not its bytes.
+  const line = '<file name="voice.m4a" type="audio/mp4" size="4.3 MB">[This is a binary file. Its contents cannot be shown to you; only its name, type and size are known.]</file>';
+  await putWith(ui, [{ type: 'text', text: 'Work it out.' }, { type: 'text', fileName: 'voice.m4a', fileRef: 'attached-before-a-reload', text: line }], '#probe file voice.m4a\nprint("done")');
+  await run(0);
+  const r = await result(0);
+  assert.equal(r.out, 'Not among the files of this run, as this browser no longer has its contents (attach it again): voice.m4a\nfile voice.m4a missing\ndone\n');
+  assert.equal(r.err, '');
 });
 
 test('real Pyodide prints 42', async t => {
