@@ -110,9 +110,11 @@ const doneOf = x => { const o = x && typeof x === 'object' ? x : {};
 // message; a run of the code goes on under each of them (RUNS, one for each chat and code).
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
 // What a box shows of a run's output, the last 20,000 characters, is all that is held of it, while it runs and in the
-// message, and the charts of a run are kept up to 2 MB of base64 in all: a block that prints 50 MB or makes a chart
-// of 30 MB would be saved with the chat, and a chat that large can no longer be written to this browser's storage,
-// nor can any chat after it.
+// message, and the charts and files of a run are kept up to 2 MB of base64 together, the charts first: a block that
+// prints 50 MB or makes a chart of 30 MB would be saved with the chat, and a chat that large can no longer be written
+// to this browser's storage, nor can any chat after it. A file over what is left is held only while this page is open
+// (RUN_FILES). Runs of many blocks still add up: when the storage is full, core/local.js leaves their charts and files
+// out of it, and the box says so (r.slim).
 const RUN_KEEP = 20000, IMG_KEEP = 2e6, tail = s => s.length > RUN_KEEP ? s.slice(-RUN_KEEP) : s;
 const codeHash = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + t.length.toString(36); };
 // The blocks of Python of a reply, read as ui/markdown.js reads them, with its parser and as its fallback splits the
@@ -255,6 +257,7 @@ function paintBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
   if (r.out && r.out.trim()) { const p = el('pre', 'run-text'); p.textContent = r.out.slice(-RUN_KEEP); box.appendChild(p); }
   if (r.err) { const p = el('pre', 'run-err'); p.textContent = r.err.slice(-6000); box.appendChild(p); }
   (r.imgs || []).forEach(src => { const img = el('img'); img.src = src; img.alt = 'Chart made by the code'; box.appendChild(img); });
+  if (r.slim) { const p = el('p', 'run-gone'); p.textContent = 'Its charts and files were not kept, as this browser\'s storage was full. Run the code again to see them.'; box.appendChild(p); }
   const row = el('div', 'run-row'), meta = el('span', 'run-meta');
   meta.textContent = `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${r.ms ? `, ${(r.ms / 1000).toFixed(1)} s` : ''}`; row.appendChild(meta);
   (r.files || []).forEach(f => row.appendChild(pbtn(`⤓ ${f.name}`, () => {
@@ -326,12 +329,13 @@ async function runPython(chat, m, key, code) {
     if (pyNow) { live.status = 'Waiting for the run before it'; repaint(); }
     pyNext();
   });
-  let budget = 3e6;
-  const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
-  const errText = [live.err.trim(), res.error ? String(res.error).replace(/^PythonError:\s*/, '').trim() : ''].filter(Boolean).join('\n');
-  // The first 6 charts, as far as they fit in IMG_KEEP; the output says how many of them did not.
+  // The first 6 charts, as far as they fit in IMG_KEEP; the output says how many of them did not. The files share
+  // what is left of it, in bytes (4 characters of base64 for 3 bytes).
   const charts = (res.imgs || []).slice(0, 6), imgs = []; let room = IMG_KEEP;
   for (const b of charts) if (b.length <= room) { imgs.push(b); room -= b.length; }
+  let budget = Math.floor(room * 3 / 4);
+  const files = (res.files || []).map(f => { const keep = f.bytes.length <= budget; budget -= keep ? f.bytes.length : 0; if (!keep) RUN_FILES.set(id + ':' + f.name, f.bytes); return { name: f.name, size: f.bytes.length, ...(keep ? { b64: bytesToB64(f.bytes) } : {}) }; });
+  const errText = [live.err.trim(), res.error ? String(res.error).replace(/^PythonError:\s*/, '').trim() : ''].filter(Boolean).join('\n');
   const left = charts.length - imgs.length;
   const out = live.out + (res.shown ? res.shown + '\n' : '') + (!res.error && live.err.trim() ? live.err : '')   // warnings
     + (left ? `${left === 1 ? '1 chart is' : left + ' charts are'} not shown, as the charts of a run are kept up to ${IMG_KEEP / 1e6} MB in all.\n` : '');

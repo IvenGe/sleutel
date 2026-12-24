@@ -310,6 +310,46 @@ test('a file whose contents this browser no longer has is named first: Not among
   assert.equal(r.err, '');
 });
 
+// What this browser's storage keeps of these chats: null for a chat it does not have, else for each run of the chat
+// its output, its number of charts, its files (name and whether their bytes are kept) and whether it says it lost them.
+const local = ids => page.evaluate(ids => {
+  const key = Object.keys(localStorage).find(k => k.endsWith('.chats.v1')), chats = JSON.parse(localStorage.getItem(key) || '[]');
+  return ids.map(id => { const c = chats.find(c => c.id === id); if (!c) return null;
+    return Object.values(c.messages[1].runs || {}).map(r => ({ out: r.out, imgs: r.imgs.length, files: (r.files || []).map(f => [f.name, !!f.b64]), gone: !!r.slim })); });
+}, ids);
+const forget = id => ui.sl(id => { const sl = window.__sl; sl.chats.splice(sl.chats.findIndex(c => c.id === id), 1); sl.newChat(); sl.saveChats(); }, id);
+
+test('the charts and files of a run are kept up to 2 MB together, so the chat and a chat made after it are still saved', async () => {
+  // A file of 2.9 MB (3.9 million characters of base64) and a chart of 1.9 million: more than this browser's storage holds.
+  const id = await put(ui, 'import matplotlib\n#bigfile data.bin 2900000\n#bigpng 1900000\nprint("made")');
+  await run(0);
+  const r = await result(0, ui, 60000);
+  assert.deepEqual([r.out, r.imgs.length, r.buttons[0]], ['made\n', 1, '⤓ data.bin']);
+  const [kept] = Object.values(await inChat(id));
+  assert.deepEqual([kept.imgs.length, kept.files.map(f => [f.name, f.size, !!f.b64])], [1, [['data.bin', 2900000, false]]],
+    'the chart is kept with the chat; the file only while this page is open');
+  const later = await put(ui, 'print("later")');
+  assert.deepEqual(await local([id, later]), [[{ out: 'made\n', imgs: 1, files: [['data.bin', false]], gone: false }], []]);
+  await forget(id);
+});
+
+test('when this browser\'s storage is full, the charts and files of runs are left out of it and the chats are still saved', async () => {
+  // Three charts of 1.9 million characters, each within what a run keeps: together more than this storage holds.
+  const id = await put(ui, 'import matplotlib\n#bigpng 1900000\nprint("one")', 'import matplotlib\n#bigpng 1900000\nprint("two")',
+    'import matplotlib\n#file t.csv a,b\n#bigpng 1900000\nprint("three")');
+  for (const i of [0, 1, 2]) { await run(i); await result(i, ui, 60000); }
+  const later = await put(ui, 'print("later")');
+  const stored = await local([id, later]);
+  assert.deepEqual(stored, [[{ out: 'one\n', imgs: 0, files: [], gone: true }, { out: 'two\n', imgs: 0, files: [], gone: true },
+    { out: 'three\n', imgs: 0, files: [['t.csv', false]], gone: true }], []]);
+  // As a reload from this storage gives them: the box shows the output and says what was not kept.
+  await ui.sl(id => { const key = Object.keys(localStorage).find(k => k.endsWith('.chats.v1')), c = JSON.parse(localStorage.getItem(key)).find(c => c.id === id);
+    window.__sl.chats.find(c => c.id === id).messages[1].runs = c.messages[1].runs; window.__sl.openChat(id); window.__sl.renderAll(); }, id);
+  const box = await page.evaluate(() => { const b = document.querySelector('#thread .run-out'); return { out: b.querySelector('.run-text').textContent, imgs: b.querySelectorAll('img').length, note: (b.querySelector('.run-gone') || {}).textContent }; });
+  assert.deepEqual(box, { out: 'one\n', imgs: 0, note: 'Its charts and files were not kept, as this browser\'s storage was full. Run the code again to see them.' });
+  await forget(id);
+});
+
 test('real Pyodide prints 42', async t => {
   const first = PYODIDE + 'pyodide.js', kept = fs.existsSync(path.join(CDN, encodeURIComponent(first)));
   const why = kept ? '' : await fromCdn(first, 5000).then(r => r.status === 200 ? '' : `${first} answered ${r.status}`, e => `${first} did not answer within 5 s: ${e.message}`);

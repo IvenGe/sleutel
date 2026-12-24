@@ -14,6 +14,7 @@
 //   #bigpng <n>          makes one chart picture of n characters of base64 (not a picture a browser can show)
 //   #big <n>             prints n times the letter x, in one print
 //   #file <name> <text>  writes <text> to /out/<name>, a file the run gives back
+//   #bigfile <name> <n>  writes n bytes to /out/<name>
 //   #sleep <ms>          waits that long
 //   #error <text>        stops with that error
 //   #forge               posts answers of its own from the worker, as code can: text that is no string, and a 'done'
@@ -63,6 +64,7 @@ self.loadPyodide = async () => {
         else if ((m = /^#bigpng (\\d+)$/.exec(line))) figures.push('A'.repeat(Number(m[1])));
         else if ((m = /^#big (\\d+)$/.exec(line))) out('x'.repeat(Number(m[1])));
         else if ((m = /^#file (\\S+) (.*)$/.exec(line))) files.set('/out/' + m[1], enc.encode(m[2]));
+        else if ((m = /^#bigfile (\\S+) (\\d+)$/.exec(line))) files.set('/out/' + m[1], new Uint8Array(Number(m[2])));
         else if ((m = /^#sleep (\\d+)$/.exec(line))) await wait(Number(m[1]));
         else if ((m = /^#error (.*)$/.exec(line))) throw new Error(m[1]);
         else if (line === '#forge') {
