@@ -22,7 +22,7 @@ export const RUN_TOOL = { name: 'run_command', description: 'Run a bash command 
   parameters: { type: 'object', properties: { command: { type: 'string', description: 'The bash command or script to run.' }, timeout_seconds: { type: 'integer', description: 'Time limit, 1 to 90 seconds (default 60).' } }, required: ['command'] } };
 /* ---- what the model is told ---- */
 const SBX_BASE = 'Debian, bash, Python 3.12 with numpy/pandas/matplotlib/requests/openpyxl/python-docx/python-pptx, Node.js, git, curl, jq, sqlite3, pandoc, ImageMagick, build tools';
-// prov: the service the hint goes to; left out, it counts as a service, not a local model, as for the privacy mask.
+// prov: the service the hint goes to; left out, the one chosen for the chats (S.provider), as for the privacy mask.
 export function sandboxHint(chat, prov) {
   const e = envOfChat(chat), info = sbxNew() ? sbxInfo : null, d = info ? info.defaults : {}, cap = info ? info.limits : {};
   const img = info ? info.images.find(i => i.key === ((e && e.image) || 'base')) : null;
@@ -48,9 +48,13 @@ export function sandboxHint(chat, prov) {
     e && (e.setup || e.start) ? `- The user's own scripts prepare this environment: ${[e.setup ? 'a setup script ran when the workspace was made' : '', e.start ? 'a start script runs every time the sandbox starts' : ''].filter(Boolean).join(', and ')}.` : '',
     keys.length ? `- These variables hold keys or passwords the user gave this environment: ${keys.join(', ')}. Use them by name (as $${keys[0]}); what you see of their values is hidden as [secret NAME], so do not try to print them.` : '',
     // Under the mask its commands run with the placeholders (commandOf), on files that hold them too (maskedFiles): the
-    // model works with them, and asks for the mask to go off when a task cannot do without a real value. The line writes
-    // no placeholder, so masking it changes nothing.
-    maskOn(chat, prov) ? '- The privacy mask is on: commands run exactly as you write them, placeholders included, and the files in /workspace/data hold placeholders where the user\'s files hold private values. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.' : '',
+    // model works with them, and asks for the mask to go off when a task cannot do without a real value. Only a text
+    // file it leaves comes back with the real values (realFile), so it is told which files keep the placeholders. The
+    // files in /workspace/data go again in place of the copies there when the mask goes on or off (maskedFiles), so
+    // what it changes in them is lost then. The line writes no placeholder, so masking it changes nothing. Without prov
+    // (chat/send.js does not pass it yet) the chat's chosen model counts: a chat answered by the local model on this
+    // device runs its commands with the real values, and is not told otherwise.
+    maskOn(chat, prov === undefined ? S.provider : prov) ? '- The privacy mask is on: commands run exactly as you write them, placeholders included, and the files in /workspace/data hold placeholders where the user\'s files hold private values. Work with the placeholders. A text file you save in /workspace/out reaches the user with the real values; any other file (Excel, Word, PDF, a picture, an archive) keeps the placeholders. If a task needs a real value, or such a file, tell the user to turn the privacy mask off. The files in /workspace/data are put there again when the privacy mask is turned on or off, so do not change them in place: save changed copies in /workspace or /workspace/out.' : '',
     e && e.notes ? `- About this environment, from the user:\n${e.notes}` : '',
     '- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don\'t paste long raw output.',
   ].filter(Boolean).join('\n');
@@ -76,6 +80,9 @@ export function sandboxAskEl(st) {
   w.appendChild(why);
   const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => whereNow(u.env);
   if (where) where.textContent = now();
+  // The question shows the command with the real values, and Run sends it with the placeholders (commandOf): the person
+  // approves what runs, so the question says so (a curl to a website gets the placeholder, not the address shown).
+  if (u.placeholders) w.appendChild(el('p', 'sbx-context')).textContent = 'It runs with placeholders for private values (privacy mask), not with the real values shown here.';
   const go = v => () => {
     if (!u.answer) return;
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
@@ -156,6 +163,8 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
     // other end of the reply take the mark away again.
+    // In memory only, as the environment: whether what Run sends holds placeholders where the question shows real values.
+    uiOf(st).placeholders = command !== asShown;
     st.ask = why; uiOf(st).env = e || null; app.waiting.add(chat.id); queue(); renderList();
     notifyWaiting(chat.id);            // a notification, when the person allowed those and Sleutel is in the background
     let answer;

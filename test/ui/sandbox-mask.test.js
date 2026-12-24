@@ -58,7 +58,9 @@ const shownSteps = () => page.locator('.msg-assistant').last().evaluate(m => [..
 }));
 // What the step of a command that ran with placeholders says, and what the model is told about it.
 const PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
-const HINT = '- The privacy mask is on: commands run exactly as you write them, placeholders included, and the files in /workspace/data hold placeholders where the user\'s files hold private values. Work with the placeholders; if a task needs a real value, tell the user to turn the privacy mask off.';
+const HINT = '- The privacy mask is on: commands run exactly as you write them, placeholders included, and the files in /workspace/data hold placeholders where the user\'s files hold private values. Work with the placeholders. A text file you save in /workspace/out reaches the user with the real values; any other file (Excel, Word, PDF, a picture, an archive) keeps the placeholders. If a task needs a real value, or such a file, tell the user to turn the privacy mask off. The files in /workspace/data are put there again when the privacy mask is turned on or off, so do not change them in place: save changed copies in /workspace or /workspace/out.';
+// What the question before a command says when the command runs with placeholders.
+const ASKS_PLACEHOLDERS = 'It runs with placeholders for private values (privacy mask), not with the real values shown here.';
 const system = r => { const s = r.body.system; return Array.isArray(s) ? s.map(x => (x && x.text) || '').join('\n') : String(s || ''); };
 const maskIs = on => page.waitForFunction(v => !!window.__sl.S.mask.on === v, on);
 const text = f => Buffer.from(f.b64, 'base64').toString();                       // a file as it went to the sandbox
@@ -356,6 +358,65 @@ test('under the mask, a JSON or XML file that writes a placeholder escaped downl
     assert.deepEqual((await download('a.xml')).bytes.toString(), '<t>Sofie Janssens</t>');
     assert.deepEqual((await download('b.xml')).bytes.toString(), '<t>Smith &#38; Jones</t>');
   } finally { await maskOff(); await hide([]); }
+});
+
+// A chat whose chosen model is the local one on this device: its commands run with the real values (nothing goes to a
+// service), so it is not told that they run with placeholders.
+test('a chat with the local model under the mask is not told about placeholders, and its commands get the real values', { skip }, async () => {
+  await page.click('#newChat');
+  await ui.use('local', 'local-test-model');
+  await ui.sl(() => { const sl = window.__sl; sl.S.mask.on = true; sl.saveSettings(); sl.renderModes(); });
+  await maskIs(true);
+  try {
+    await ask('run: echo to jan@voorbeeld.be');
+    const local = app.model.requests.filter(r => r.stream && r.provider === 'local').pop();
+    assert.ok(local, 'the local model got the message');
+    const said = JSON.stringify(local.body);
+    assert.ok(said.includes('# Your sandbox computer'), 'the local model is told about its sandbox');
+    assert.equal(said.includes('privacy mask is on'), false, 'the local model is not told about placeholders');
+    assert.equal(runs.pop().command, 'echo to jan@voorbeeld.be');
+    assert.deepEqual(await shownSteps(), [{ command: '$ echo to jan@voorbeeld.be', output: 'to jan@voorbeeld.be\n', note: '' }]);
+  } finally {
+    await ui.sl(() => { const sl = window.__sl; sl.S.mask.on = false; sl.saveSettings(); sl.renderModes(); });
+    await maskIs(false);
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  }
+});
+
+// The person approves what runs: when that holds placeholders where the question shows real values, the question says so.
+test('under the mask, the question before a command says that it runs with placeholders', { skip }, async () => {
+  await page.click('#newChat');
+  await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'always'; window.__sl.saveSettings(); });
+  const question = async text => {
+    const n = await page.locator('.msg-assistant').count();
+    await ui.say(text);
+    await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 });
+    const q = page.locator('.msg-assistant').last().locator('.cmd-ask');
+    await q.waitFor();
+    return { lines: await q.locator('.sbx-context').allTextContents(), q };
+  };
+  const answer = async (q, name) => {
+    await q.getByRole('button', { name, exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: 90000, polling: 50 });
+  };
+  await maskOn();
+  try {
+    const asked = await question('run: echo to jan@voorbeeld.be');
+    assert.ok(asked.lines.includes(ASKS_PLACEHOLDERS), `the question says that the command runs with placeholders: ${JSON.stringify(asked.lines)}`);
+    await answer(asked.q, 'Run');
+    assert.equal(runs.pop().command, 'echo to ⟦EMAIL-1⟧');
+    // A command without a placeholder runs as the question shows it: nothing to say.
+    const plain = await question('run: echo plain');
+    assert.equal(plain.lines.includes(ASKS_PLACEHOLDERS), false);
+    await answer(plain.q, 'Skip');
+  } finally { await maskOff(); }
+  try {
+    // With the mask off a placeholder from before gets its real value, as the question shows.
+    const off = await question('run: echo to ⟦EMAIL-1⟧');
+    assert.equal(off.lines.includes(ASKS_PLACEHOLDERS), false);
+    await answer(off.q, 'Run');
+    assert.equal(runs.pop().command, 'echo to jan@voorbeeld.be');
+  } finally { await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'never'; window.__sl.saveSettings(); }); }
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
