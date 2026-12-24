@@ -931,8 +931,15 @@ test('in the light theme every text of the sidebar reaches 4.5:1 on its backgrou
   });
 });
 
-test('in the light theme the labels of the selected chat reach 4.5:1 on its fill', { todo: 'not this package: .chat-tags is --muted #66625a, 4.34:1 on --sel #dcdad3 (look, wave 2b)' }, async () => {
-  await lightSidebar(async () => { assert.deepEqual(under(await sideTexts('#side .chat-item.is-active'), 4.5), []); });
+test('in the light theme the labels of the selected chat reach 4.5:1 on its fill', async () => {
+  await lightSidebar(async () => {
+    assert.deepEqual(under(await sideTexts('#side .chat-item.is-active'), 4.5), []);
+    // With more contrast the labels keep that mode's own, deeper grey.
+    const tags = () => ui.sl(() => getComputedStyle(document.querySelector('#side .chat-item.is-active .chat-tags')).color);
+    await ui.sl(() => { document.documentElement.dataset.contrastWas = document.documentElement.dataset.contrast || ''; document.documentElement.dataset.contrast = 'more'; });
+    try { assert.equal(await tags(), 'rgb(75, 71, 64)'); }
+    finally { await ui.sl(() => { const d = document.documentElement.dataset; if (d.contrastWas) d.contrast = d.contrastWas; else delete d.contrast; delete d.contrastWas; }); }
+  });
 });
 
 // The status line for screen readers (#replyNews) is out of sight in the top corner: it never makes the page scroll.

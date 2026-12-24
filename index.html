@@ -53,7 +53,7 @@
 }
 /* sizes, radii and the colours of states: no text uses --faint (it is for icons, chevrons, dots and borders) */
 :root{--fs-xs:12px;--fs-s:13px;--fs-m:14.5px;--fs-l:16px;--fs-h3:20px;--fs-h2:24px;--r-s:6px;--r-m:8px;--r-l:10px;--r-xl:12px;--r-dlg:18px;--r-pill:999px;--h-s:30px;--h-m:36px;--hover:var(--surface);--sel:var(--surface-2);--ok:#a9c08a;--ok-soft:rgba(169,192,138,.14);--warn:#d2a95a;--danger-ink:#1b1a18;--surface-dlg:var(--bg)}
-:root[data-theme='light']{--hover:rgba(0,0,0,.04);--sel:#dcdad3;--ok:#4d6b2c;--ok-soft:rgba(77,107,44,.10);--warn:#7d5a12;--danger-ink:#fff;--faint:#7d786e}
+:root[data-theme='light']{--hover:rgba(0,0,0,.04);--sel:#dcdad3;--muted-sel:#5a564f;--ok:#4d6b2c;--ok-soft:rgba(77,107,44,.10);--warn:#7d5a12;--danger-ink:#fff;--faint:#7d786e}
 @media (pointer:coarse){:root{--h-s:40px;--h-m:44px}}
 
 /* ---------- base ---------- */
@@ -988,10 +988,10 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
    separators (--line-soft) stay a step lighter. Reduce motion: no animations, transitions or smooth scrolling; System
    leaves the attribute off, so the device's own setting applies (the prefers-reduced-motion rule above). */
 :root[data-contrast='more']{--muted:#c4beb1;--faint:#a39d90;--line:#7d776d;--line-soft:#5a554c}
-:root[data-contrast='more'][data-theme='light']{--muted:#4b4740;--faint:#5f5a51;--line:#858073;--line-soft:#9c968a}
+:root[data-contrast='more'][data-theme='light']{--muted:#4b4740;--muted-sel:#4b4740;--faint:#5f5a51;--line:#858073;--line-soft:#9c968a}
 @media (prefers-contrast:more){
   :root:not([data-contrast]){--muted:#c4beb1;--faint:#a39d90;--line:#7d776d;--line-soft:#5a554c}
-  :root[data-theme='light']:not([data-contrast]){--muted:#4b4740;--faint:#5f5a51;--line:#858073;--line-soft:#9c968a}
+  :root[data-theme='light']:not([data-contrast]){--muted:#4b4740;--muted-sel:#4b4740;--faint:#5f5a51;--line:#858073;--line-soft:#9c968a}
 }
 :root[data-motion='reduce'] *,:root[data-motion='reduce'] *::before,:root[data-motion='reduce'] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 /* Warnings get an amber of their own, apart from the gold accent: 7-8:1 in dark and 4.9-6:1 in light on --bg, --side
@@ -1010,6 +1010,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .chat-item:hover,.chat-item.is-menu{background:var(--hover)}
 .chat-item.is-active{background:var(--sel)}
 .chat-item.is-active .chat-link{font-weight:500}
+/* The light fill of the selected chat is darker than the page: its labels take a deeper grey there (--muted-sel), to
+   stay at 4.5:1; with more contrast it is that mode's own grey. */
+.chat-item.is-active .chat-tags{color:var(--muted-sel,var(--muted))}
 /* No keyboard hints on touch screens without a keyboard. */
 @media (hover:none) and (pointer:coarse){.nav-item kbd,.menu-kbd{display:none}}
 /* The toast (ui/toast.js puts it in the top-most open dialog). On a computer it stands just above the message box
