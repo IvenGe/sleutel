@@ -1,0 +1,200 @@
+'use strict';
+// The privacy mask: what happens to a text the local model could not read for names. It is never taken as read: it
+// is read again by the local model in use, also by another one, piece by piece, and nothing goes out while it is not.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, start;
+before(async () => {
+  app = await stack(); ui = await open(app);
+  // While its tab is in view the page asks the server for news every 30 seconds and then swaps its settings and
+  // chats for the server's copies. Here the tab says it is in the background, so that no test depends on where those
+  // 30 seconds fall. Saving to the server goes on as usual.
+  const background = () => { Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }); };
+  await ui.ctx.addInitScript(background); await ui.sl(background);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  // No request for a name of the chat after the first answer.
+  start = await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); return JSON.stringify(S); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ---- what left the page (as at the top of mask-plan-agents.test.js) ---- */
+const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// What a request was for. Nothing in a request says so; the first words of its system text tell them apart.
+const kind = r => { const s = sysOf(r); return /^You name conversations/.test(s) ? 'title' : /^You are the router/.test(s) ? 'router' : /^You shorten a chat/.test(s) ? 'summary' : /^List the personal names/.test(s) ? 'names'
+  : /You plan work for a chat assistant/.test(s) ? 'plan' : /You are "[^"]+", one of \d+ AI agents/.test(s) ? 'agent' : r.stream ? 'chat' : 'second'; };
+const sent = what => app.model.requests.filter(r => kind(r) === what);
+const raw = r => JSON.stringify(r.body);
+const away = () => app.model.requests.filter(r => r.provider !== 'local');
+// Where in these requests something shows that should not be in them, with a little of what is around it.
+const leaks = (reqs, re) => [].concat(reqs).flatMap(r => { const m = new RegExp('.{0,40}(?:' + re.source + ').{0,40}', re.flags).exec(raw(r)); return m ? [`${r.provider}, ${kind(r)}: ${m[0]}`] : []; });
+
+/* ---- the screen ---- */
+const answer = () => ui.page.locator('.msg-assistant').last();
+// The steps above the last answer, each as 'label | detail'.
+const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
+
+/* ---- two local models ---- */
+// The local server offers two models. tiny-model is a small one that cannot give a list of names for a text that holds
+// one: it answers in words. local-test-model answers as asked, with a JSON list.
+const LOCAL_MODELS = url => /\/local\/v1\/models$/.test(url.pathname);
+const twoModels = route => route.fulfill({ json: { object: 'list', data: [{ id: 'tiny-model', object: 'model' }, { id: 'local-test-model', object: 'model' }] } });
+// The local model that reads for names, as Settings › Modes › Save tokens chooses it.
+const useLocal = model => ui.sl(async m => { const sl = window.__sl; await sl.refreshModels(); sl.S.saveLocal = m; sl.saveSettings(); }, model);
+async function bothModels(first) { await ui.page.route(LOCAL_MODELS, twoModels); await useLocal(first); }
+// A local model that finds these names wherever they stand whole in what it reads.
+const finds = (...names) => r => ({ text: JSON.stringify(names.filter(n => r.said.includes(n))) });
+// tiny-model on a text with one of these names: a sentence, twice the same, which is no list of names. On a text
+// without them it says in words that there are none, which counts as read.
+const NO_LIST = 'Sorry, I cannot help with listing personal data.';
+const tinyOr = (...names) => r => kind(r) !== 'names' ? null : r.body.model !== 'tiny-model' ? finds(...names)(r)
+  : { text: names.some(n => r.said.includes(n)) ? NO_LIST : 'There are no names in this text.' };
+const HELD = 'Nothing was sent | your local model gave no usable answer when it looked for names';
+
+// Every test starts from the same place: nothing running, the settings of a new account with Claude Sonnet 5 as the
+// chat model, a local model connected, an empty new chat, and no requests remembered. set: settings on top of that.
+async function fresh({ set = {} } = {}) {
+  await ui.page.unroute(LOCAL_MODELS, twoModels).catch(() => {});
+  app.model.script(null);
+  await ui.page.keyboard.press('Escape');
+  await ui.sl(() => { const b = document.querySelector('#send'); if (b.getAttribute('aria-label') === 'Stop reply') b.click(); });
+  await ui.page.waitForSelector('#send[aria-label="Send message"]');
+  await ui.sl(([was, more]) => {
+    const S = window.__sl.S; Object.keys(S).forEach(k => delete S[k]); Object.assign(S, JSON.parse(was));
+    for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
+    window.__sl.saveSettings();
+  }, [start, { mask: { on: true }, ...set }]);
+  await ui.use('local', 'local-test-model');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+}
+// One turn: the message goes, and the answer ends (the reply, or the note that nothing was sent). Gives the first
+// step, the requests for names that were about texts that fit about, and the requests to the service.
+async function turn(q, about = /$^/) {
+  app.model.requests.length = 0;
+  await ui.say(q);
+  await ui.reply();
+  return { step: (await steps())[0], asked: sent('names').filter(r => about.test(r.said)).map(r => r.body.model), chat: sent('chat') };
+}
+
+/* ================= a text the local model could not read ================= */
+
+test('a message the local model twice answered about in words is read again by another local model', async () => {
+  await fresh();
+  await bothModels('tiny-model');
+  app.model.script(tinyOr('Sofie Janssens'));
+  const first = await turn('Write a short note to Sofie Janssens about the lease.', /Sofie/);
+  assert.deepEqual(first.asked, ['tiny-model', 'tiny-model'], 'asked once more at once');
+  assert.equal(first.step, HELD);
+  assert.deepEqual(first.chat, [], 'nothing went to the service');
+  const second = await turn('say: Thanks.', /Sofie/);
+  assert.deepEqual([second.step, second.asked, second.chat], [HELD, ['tiny-model', 'tiny-model'], []], 'not taken as read after two turns either');
+  // the person sees the note and chooses a local model that answers as asked
+  await useLocal('local-test-model');
+  const third = await turn('say: Good morning.', /Sofie/);
+  assert.deepEqual(third.asked, ['local-test-model']);
+  assert.equal(third.step, 'Masked 1 private value | 1 new');
+  assert.equal(third.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+  assert.match(await ui.last(), /Good morning\./);
+});
+
+test('a remembered fact the local model twice answered about in words is read again by another local model, also after a reload', async () => {
+  await fresh({ set: { memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } } });
+  await bothModels('tiny-model');
+  app.model.script(tinyOr('Els Peeters'));
+  const turns = [await turn('say: Hello.', /Els Peeters/), await turn('say: Thanks.', /Els Peeters/)];
+  assert.deepEqual(turns.map(t => [t.step, t.asked.length, t.chat.length]), [[HELD, 2, 0], [HELD, 2, 0]]);
+  // no mark of it is kept: not as read, and not with names it never gave
+  assert.ok(!(await ui.sl(() => Object.values(window.__sl.S.maskSeen || {}).some(names => Array.isArray(names) && !names.length))), 'the fact counts as read with no names');
+  await useLocal('local-test-model');
+  await ui.reload();
+  app.model.script(tinyOr('Els Peeters'));
+  await ui.page.click('#newChat');
+  const next = await turn('say: Good morning.', /Els Peeters/);
+  assert.deepEqual(next.asked, ['local-test-model']);
+  assert.equal(next.step, 'Masked 1 private value | 1 new');
+  assert.equal(next.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Els|Peeters/), []);
+  // and now it is read: a new chat has its name without asking again
+  await ui.page.click('#newChat');
+  const later = await turn('say: Hi again.', /Els Peeters/);
+  assert.deepEqual([later.asked, later.step], [[], 'Masked 1 private value | 1 new']);
+  assert.deepEqual(leaks(away(), /Els|Peeters/), []);
+});
+
+test('a file the local model twice answered about in words is read again by another local model', async () => {
+  await fresh();
+  await bothModels('tiny-model');
+  app.model.script(tinyOr('Sofie Janssens'));
+  await attach('lease.txt', 'text/plain', Buffer.from('Lease of the flat at the Kerkstraat.\nTenant: Sofie Janssens.\nRent: 750 per month.\n'));
+  const turns = [await turn('say: Summarise the lease.', /Tenant/), await turn('say: Thanks.', /Tenant/)];
+  assert.deepEqual(turns.map(t => [t.step, t.asked.length, t.chat.length]), [[HELD, 2, 0], [HELD, 2, 0]]);
+  assert.deepEqual(await ui.sl(() => { const b = window.__sl.current().messages[0].content.find(x => x.fileName); return [b.namesRead || null, b.namesUpTo || 0]; }), [null, 0], 'the file is not marked as read');
+  await useLocal('local-test-model');
+  const next = await turn('say: Good morning.', /Tenant/);
+  assert.deepEqual(next.asked, ['local-test-model']);
+  assert.equal(next.step, 'Masked 1 private value | 1 new');
+  assert.equal(next.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+  assert.equal(await ui.sl(() => window.__sl.current().messages[0].content.find(x => x.fileName).namesRead), true);
+});
+
+test('a long message is not taken as read when only one of its pieces was answered about, and its other piece is read once the server works again', async () => {
+  await fresh();
+  let broken = true;
+  // the piece with the name makes the local server fail; the other piece it answers in words that are no list
+  app.model.script(r => kind(r) !== 'names' ? null : r.said.includes('Sofie Janssens') ? (broken ? { error: { status: 500, message: 'model crashed' } } : { text: '["Sofie Janssens"]' })
+    : { text: broken ? NO_LIST : '[]' });
+  const filler = Array.from({ length: 125 }, (_, i) => `Week ${i + 1}: the hedge was trimmed and the roses got water.`).join('\n');
+  const long = `Notes from the garden club.\n${filler}\nThe minutes were written by Sofie Janssens, who chairs the club.`;
+  assert.ok(long.length > 6000, 'two pieces');
+  const turns = [await turn(long, /Week 125/), await turn('say: Next.', /Week 125/)];
+  assert.deepEqual(turns.map(t => [t.step, t.chat.length]), [[HELD, 0], [HELD, 0]]);
+  assert.equal(await ui.sl(() => window.__sl.current().messages[0].namesRead || null), null, 'the message is not marked as read');
+  broken = false;                                       // the server works again, and answers as asked
+  const third = await turn('say: And now?', /Week 125/);
+  assert.equal(third.step, 'Masked 1 private value | 1 new');
+  assert.ok(third.asked.length > 0, 'the piece that was not read is asked about');
+  const fourth = await turn('say: Once more?', /Week 125/);
+  assert.deepEqual([fourth.step, fourth.asked], ['Masked 1 private value', []], 'and then it is read');
+  assert.deepEqual(await ui.sl(() => window.__sl.current().maskWords || []), ['Sofie Janssens']);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
+test('while a text the local model gave up on is held, every turn says so, and it is not asked about more often on every turn', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : r.said.includes('Sofie Janssens') ? { text: NO_LIST } : { text: 'There are no names in this text.' });
+  const turns = [];
+  for (const q of ['say: Sofie Janssens moved in.', 'say: Question 2?', 'say: Question 3?', 'say: Question 4?']) turns.push(await turn(q, /Sofie/));
+  // every turn: the text with the name on its own, asked once more at once; nothing goes out, and the step says why
+  assert.deepEqual(turns.map(t => [t.step, t.asked.length, t.chat.length]), turns.map(() => [HELD, 2, 0]));
+  assert.deepEqual(sent('chat'), []);
+  assert.deepEqual(await ui.sl(() => window.__sl.current().messages.filter(m => m.role === 'user').map(m => !!m.namesRead)), [false, true, true, true],
+    'the messages that were read keep their mark; the one given up on has none');
+});
+
+test('two readings in a row for one chat ask nothing twice and find the same names', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Tom Maes', 'Els Peeters')(r) : null);
+  const read = () => ui.sl(async () => {
+    const { readForNames } = await import('/app/features/mask.js');
+    // a chat of its own, the same object both times, as the readings of one reply come one after the other
+    // (the message, then what each command printed, on one computer or several)
+    const chat = window.__twoReadings = window.__twoReadings || { id: 'two-readings', messages: [{ role: 'user', content: [{ type: 'text', text: 'Write to Sofie Janssens about the lease.' }] }] };
+    const note = await readForNames(chat, null, { msgs: chat.messages, mine: ['I am Tom Maes, a notary in Gent.'], texts: ['Plan: call Els Peeters first.'], files: true });
+    return { note, words: [...(chat.maskWords || [])].sort(), seen: Object.values(window.__sl.S.maskSeen || {}).flat() };
+  });
+  const first = await read(), askedFirst = sent('names').map(r => r.said);
+  app.model.requests.length = 0;
+  const second = await read();
+  assert.deepEqual(first, { note: '', words: ['Els Peeters', 'Sofie Janssens', 'Tom Maes'], seen: ['Tom Maes'] });
+  assert.equal(askedFirst.length, 3, 'the message, your own text and the other text');
+  assert.deepEqual(sent('names'), [], 'the second reading asks nothing');
+  assert.deepEqual(second, first);
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -145,8 +145,11 @@ export async function maskFiles(chat, sendChat, progress, signal) {
 // that it is read again only when it changes, also after the page is loaded again: a message its namesRead (a short hash
 // of its text), a file how far it was read (namesUpTo, namesRead), a text that goes along its mark in chat.namesSeen, and
 // your own texts, which every chat sends, their mark with the names found in them in S.maskSeen, so that a new chat
-// has those names without asking again. A text the local model answered about twice with no list of names counts as
-// read too: asking it again does not help.
+// has those names without asking again. A text the local model did not read (no answer in time, an error, or twice no
+// list of names) gets no mark: nothing goes out while it is unread (heldError), and it is asked about again on the next
+// try, by the local model in use then, piece by piece, so that a better model or a server that works again reads it.
+// Before, a text answered about twice with no list counted as read; such a mark, written then, cannot be told from one
+// of a real read, and stays one.
 const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM = 3000, BATCH = 150;
 // The names found in your own texts, by the mark of each text. They are a secret like the texts they were found in
 // (core/secrets.js): with encryption on they go to the server sealed. They were kept in S.mask.seen before, which the
@@ -224,8 +227,10 @@ export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'
 // names come back without asking when they were read before, also while the local model is off. texts: what else goes
 // along (keep: false for what goes out only once, so that its marks are not kept). files: also the files of the user in
 // the chat. One time limit for the messages and texts, one for the files. say(what) tells what it is reading. Gives the
-// note for the step: '' when all was read, else what was not and why. Stop (the signal) ends it at once; nothing else
-// makes it fail.
+// note for the step: '' when all was read. When something was left unread it fails with MaskHeld, which says why, so
+// that nothing goes out (hold: false gives that reason as the note instead). Stop (the signal) ends it at once.
+// Nothing of one reading stays in this module but what holds for the whole reply (tooSlow, missed, by its signal):
+// readings one after the other for one chat, as each command of a reply has, give the same names and ask nothing twice.
 export async function readForNames(chat, signal, { msgs = [], mine = [], texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true, hold = true } = {}) {
   if (!chat) return '';
   const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
