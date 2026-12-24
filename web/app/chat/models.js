@@ -3,8 +3,9 @@ import { emit } from '../core/events.js';
 import { ALL, PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
-import { saveSettings } from '../core/save.js';
+import { writeSettingsLocal } from '../core/local.js';
 import { SYNC } from '../core/sync.js';
+import { chooseModel } from '../core/sync-rules.js';
 import { apiError, headers } from './api.js';
 
 export const allModels = p => (S.models[p] && S.models[p].length ? S.models[p] : PROVIDERS[p].fallback);
@@ -23,19 +24,42 @@ export function hiddenIds(p) {
 }
 export const modelList = p => { if (S.allModels) return allModels(p); const h = hiddenIds(p); return allModels(p).filter(m => !h.has(m.id) || (p === S.provider && m.id === S.model)); };
 export const modelName = (p, id) => ((PROVIDERS[p] ? allModels(p) : []).find(m => m.id === id) || {}).name || id || '';
+// The lists a choice is judged by (core/sync-rules.js chooseModel, SYNC-DESIGN 5.10): the models of each service, the
+// one a choice falls back to first at the front (the default of the service, else the one it prefers, else the first it
+// shows). Where this device never had the list of the chosen service (it fetches its own lists: they do not sync), the
+// choice cannot be judged and stands, as a model of the list another device fetched is no wrong choice here.
+function choiceLists(stored) {
+  return p => {
+    const P = PROVIDERS[p];
+    if (!P) return [];
+    if (p === stored.provider && stored.model && !P.catalog && !((S.models || {})[p] || []).length) return [];
+    const shown = modelList(p), first = (P.dflt && shown.find(m => P.dflt.test(m.id))) || shown.find(m => P.prefer.test(m.id)) || shown[0];
+    return first ? [first, ...allModels(p).filter(m => m.id !== first.id)] : allModels(p);
+  };
+}
 // Makes the choice valid: a provider that can be used, and a model that provider has. Says so when it has checked,
 // also when the choice stays as it was. Locked, the keys are sealed: a service is not given up for another one because
 // its key is not there now. The choice is checked once the app is unlocked (ui/lock.js).
+// The stored choice (S.provider and S.model, which sync) changes only when the person picks one: a service or a model
+// this device cannot use now is replaced for now by one it can (chooseModel's auto), marked in S._auto with the choice
+// it stands in for, which this device keeps for itself (core/sync-rules.js syncedSettings sends the stored choice while
+// the fallback is in place). Each check starts again from the stored choice, so the person's choice comes back here
+// once it can be used (a key arrives, a list holds the model again) (lock-resets-model).
 export function ensureModel() {
   if (!PROVIDERS[S.provider]) S.provider = 'anthropic';
   if (SYNC.paused()) { emit('model-checked'); return; }
-  if (!ready(S.provider)) { const p = ALL.find(ready); if (p) { S.provider = p; S.model = ''; } }
-  const list = modelList(S.provider);
-  const P = PROVIDERS[S.provider], dflt = P.dflt && list.find(m => P.dflt.test(m.id));
+  const a = S._auto;
+  if (a && typeof a === 'object' && a.stored && S.provider === a.provider && S.model === a.model) {
+    S.provider = PROVIDERS[a.stored.provider] ? a.stored.provider : 'anthropic'; S.model = a.stored.model;
+  }
+  delete S._auto;
+  const P = PROVIDERS[S.provider], dflt = P.dflt && modelList(S.provider).find(m => P.dflt.test(m.id));
   // Default model (Claude Haiku 5.5) until the person picks one themselves. Older settings never stored whether the
   // model was picked by hand, so an automatic Sonnet choice from before is treated as untouched; any other pick is kept.
   if (dflt && !S.modelPicked && (!S.model || P.prefer.test(S.model))) S.model = dflt.id;
-  if (!list.some(m => m.id === S.model)) S.model = ((dflt || list.find(m => P.prefer.test(m.id)) || list[0]) || { id: '' }).id;
+  const stored = { provider: S.provider, model: S.model };
+  const c = chooseModel({ stored, lists: choiceLists(stored), loaded: true, ready: ALL.filter(ready) });
+  if (c.auto) { S._auto = { provider: c.provider, model: c.model, stored }; S.provider = c.provider; S.model = c.model; }
   emit('model-checked');
 }
 // The models of p that can be picked for a chat, as { id, name }, asked of the service with key (at base, when given).
@@ -52,8 +76,11 @@ export async function tryKey(p, key, base) {
   if (P.keyCheck) { const res = await fetch(at + P.keyCheck, { headers: headers(p, key) }); if (!res.ok) throw await apiError(res, p); }
   return fetchModels(p, key, at);
 }
+// The services that can be used are asked for their models. The lists are this device's own (they do not sync, so a
+// list fetched anew is no change of the settings), and so is a model it falls back to for now: they are kept in this
+// browser only. Only what the person chooses goes to the other devices (chooseModel's save).
 export async function refreshModels() {
   await claude.find();                 // whether this site offers Claude decides whether Claude counts as ready
   await Promise.all(ALL.filter(p => ready(p) && !PROVIDERS[p].catalog).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
-  ensureModel(); saveSettings();
+  ensureModel(); writeSettingsLocal();
 }

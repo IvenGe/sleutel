@@ -210,7 +210,7 @@ test('cursorOf is the cursor a pull from 0 ends at, now', LIMIT, async t => {
 // with the page's window. This one is a stand-in that pushes its settings and chats as a device and pulls in one of two
 // ways: as today's page against today's server, which puts the server's copy in the place of its own (new objects,
 // also for what this page sent itself), or as P1, which brings nothing of what this page sent itself (here: nothing).
-function standInPage(api, { takes }) {
+function standInPage(api, { takes, inPlace }) {
   const self = probe.asDevice(api, 'this-page');
   const win = { __sl: {
     S: { theme: 'dark', skills: [{ id: 'alpha', name: 'Alpha', on: false }, { id: 'beta', name: 'Beta', on: false }], sandbox: { envs: [{ id: 'env-a', name: 'A' }, { id: 'env-b', name: 'B' }] } },
@@ -221,6 +221,8 @@ function standInPage(api, { takes }) {
       async pull() {
         this.pulls++;
         if (!takes) return;
+        // P1 since E2: the settings are applied path by path, so an item stays the object it was, changed in place
+        if (inPlace) { const there = await probe.settingsOnServer(api); for (const s of win.__sl.S.skills) Object.assign(s, there.skills.find(x => x.id === s.id)); return; }
         win.__sl.S = await probe.settingsOnServer(api);
         win.__sl.app.chats = await Promise.all(win.__sl.app.chats.map(async c => (await probe.chatOnServer(api, c.id)) || c));
       },
@@ -232,7 +234,7 @@ function standInPage(api, { takes }) {
   } };
 }
 
-test('anew: another device changes an item that the page holds, and the page pulls; it says whether the page holds a new object then', LIMIT, async t => {
+test('anew: another device changes an item that the page holds, and the page pulls; it says whether the page holds a new object or the change then', LIMIT, async t => {
   const api = await apiFor(t);
   const today = standInPage(api, { takes: true });
   assert.equal(await probe.anew(api, today, { list: 'skills' }), true, 'the first skill');
@@ -246,6 +248,12 @@ test('anew: another device changes an item that the page holds, and the page pul
   assert.equal((await probe.chatOnServer(api, 'c-held')).title, 'Renamed on the phone');
   await assert.rejects(probe.anew(api, today, { list: 'skills', id: 'gamma' }), /holds no item gamma of skills/);
   await assert.rejects(probe.anew(api, today, { chat: 'c-other' }), /holds no chat c-other/);
+
+  // P1 since E2: the item stays the object it was, and the other device's change is in it: that counts as come too.
+  const inPlace = standInPage(api, { takes: true, inPlace: true }), held = inPlace.win.__sl.S.skills[0];
+  assert.equal(await probe.anew(api, inPlace, { list: 'skills' }), true, 'the change came into the same object');
+  assert.equal(inPlace.win.__sl.S.skills[0], held, 'the same object');
+  assert.match(held.mark, /^phone /);
 
   // P1: nothing of what this page sent comes back, and here nothing else either: asked again until the time is up
   const p1 = standInPage(api, { takes: false });

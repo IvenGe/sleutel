@@ -13,8 +13,9 @@ import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
-import { carriedBack, hasPasswords, keysOfBoth, lockTag, mergePasswords, mergesOnKeep, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Push, p1Start, p1Tombstone,
-  projectsAfterPull, secretsOf, secretsToUse, settingsToTake, settingsVerdict, signature, syncable, syncedSettings, wire } from './sync-rules.js';
+import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergePasswords, mergesOnKeep,
+  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
+  syncedSettings, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -26,7 +27,10 @@ import { carriedBack, hasPasswords, keysOfBoth, lockTag, mergePasswords, mergesO
 // saw them come down or put them up (lockSeen: its tag, '' for none); and since Release 1 (pv: 1) the revision of each
 // chat as last seen (rev, the base of its next upload), the chats the person deleted here with the revision they had
 // (del: the only source of deletes), the chats that are not sent (held: too big, or held for their conflicts), and
-// the server's boot at the last start check (boot). Notes without pv were written by the page before Release 1.
+// the server's boot at the last start check (boot), the revisions of the settings and the projects as last seen (setRev,
+// projRev: the base of their next save), and the ids of the items of their lists as they last went up or came down
+// (setIds, projIds: listIds, so that a merge without a base can tell a removed item from a new one). Notes without pv
+// were written by the page before Release 1.
 const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const own = (o, k) => isObj(o) && Object.prototype.hasOwnProperty.call(o, k);
 const at = (o, k) => (own(o, k) ? o[k] : undefined);
@@ -93,61 +97,176 @@ function keepInStep() {
   window.addEventListener('online', () => pull());
 }
 
-// The saved passwords of this device (those S holds at this moment) and of the server's vault (opened) become one, in
-// S, when either has any (sync-rules.js says how). Says whether the server's copy lacks something of the result
-// (sendBack) and whether this device gained something (gained).
-function mergeSaved(opened) {
-  if (!hasPasswords(S) && !hasPasswords(opened)) return { sendBack: false, gained: false };
-  const { passwords, sendBack, gained } = mergePasswords(S.passwords, opened.passwords, Date.now());
-  S.passwords = passwords;
-  return { sendBack, gained };
-}
-// The secrets but the saved passwords: those are merged (mergeSaved), never taken or put back whole, so that one that
-// was put or deleted here while the server's vault was being opened is not undone.
-const allButPasswords = ({ passwords, ...rest }) => rest;
-// Takes the server's settings in place of this device's. S is changed, never replaced: every part of the app holds
-// on to it. mix: the keys only this device has are kept. The saved passwords are merged, not taken, when the server's
-// vault opened here. Says whether the server's copy lacks something of that merge, so that it has to go up again.
-// The vault is opened before anything here changes, and nothing is taken (null) when the app was locked meanwhile, or
-// when encryption was turned off or the passphrase changed here: Lock now seals the secrets as they are at the click, so
-// they may not have been emptied by the readable settings yet, what the vault holds may not land in the locked app, and
-// the server's lock may not undo the one set here. Only the key of the lock this device has can open the vault
-// (mergesOnKeep says when): a relock has nothing to wait for.
-async function takeSettings(theirs, mix) {
-  const lock = S.lock, opened = theirs.vault && app.vaultKey && mergesOnKeep(theirs.lock, lock) ? await open({ enc: theirs.vault }) : null;
-  if (paused() || S.lock !== lock) return null;
-  const mine = secretsOf(S), { values, lockOff } = settingsToTake(S, theirs);
-  let sendBack = false;
-  if (lockOff) delete S.lock;
-  Object.assign(S, values);
-  if (S.lock) {
-    Object.assign(S, allButPasswords(secretsToUse(opened, mine)));
-    // A vault sealed by an older version, without the addresses, is sealed again with them by the push after this pull.
-    if (opened) sendBack = mergeSaved(opened).sendBack || !hasAddresses(opened);
+// S is changed, never replaced: every part of the app holds on to it, and an editor that is open holds on to the object
+// it edits (an agent, a skill). So what came from the server is applied path by path (5.12): only where a value differs,
+// into the object that is there; a list of items with an id keeps the items it has, each changed in place, and only
+// gains, loses or reorders where the other copy does. The paths are given as merge3 names them ('keys.openai',
+// 'skills#abc.name'). Not applied here: what each device keeps for itself (SETTINGS_SCHEMA's device paths), the lock
+// (it moves only through its own steps), the saved passwords (merged), the asides (a union) and the removals. A setting
+// the other copy does not have at all stays, as it always did (a device of an older version never had it); below the
+// top what the other copy lacks goes (a key removed, a field of a skill emptied).
+const APART = new Set(['lock', 'vault', 'passwords', 'asides', '_gone', 'provider', 'model']);
+const pathText = parts => parts.map((p, n) => ('i' in p ? '#' + p.i : (n ? '.' : '') + p.k)).join('');
+const itemId = x => (isObj(x) && (typeof x.id === 'string' || Number.isFinite(x.id)) ? String(x.id) : undefined);
+const idList = x => Array.isArray(x) && x.every(y => itemId(y) !== undefined);
+function become(t, n, schema, parts, out, apart) {
+  for (const k of new Set([...Object.keys(t), ...Object.keys(n)])) {
+    if (!parts.length && apart.has(k)) continue;
+    const p = [...parts, { k }];
+    if (schema('', p) === 'device') continue;
+    const a = at(t, k), b = at(n, k);
+    if (canon(a) === canon(b) || (b === undefined && !parts.length)) continue;
+    if (isObj(a) && isObj(b)) { become(a, b, schema, p, out, apart); continue; }
+    if (idList(a) && idList(b) && (a.length || b.length)) { becomeList(a, b, schema, p, out, apart); continue; }
+    if (b === undefined) delete t[k]; else put(t, k, structuredClone(b));
+    out.push(pathText(p));
   }
-  if (mix) S.keys = keysOfBoth(mine.keys, S.keys);
-  if (!S.lock) delete S.passwords;                                     // they are only kept sealed: encryption is off
+}
+function becomeList(a, b, schema, parts, out, apart) {
+  const had = new Map(a.map(x => [itemId(x), x]));
+  const next = b.map(y => {
+    const x = had.get(itemId(y));
+    if (isObj(x) && isObj(y)) { become(x, y, schema, [...parts, { i: itemId(y) }], out, apart); return x; }
+    return structuredClone(y);
+  });
+  if (next.length !== a.length || next.some((x, i) => x !== a[i])) { a.splice(0, a.length, ...next); out.push(pathText(parts)); }
+}
+// The settings target applied to S, path by path. The choice of service and model is compared with the stored choice
+// (a model this device uses for now in its place, S._auto, is no choice: chat/models.js); where it differs, both come
+// from target and the fallback is forgotten (chat/models.js chooses again on 'settings-replaced'). Gives the paths.
+function applySettings(target) {
+  const out = [], a = S._auto, stood = isObj(a) && isObj(a.stored) && S.provider === a.provider && S.model === a.model;
+  const stored = stood ? a.stored : { provider: S.provider, model: S.model };
+  if (canon(stored.provider) !== canon(target.provider) || canon(stored.model) !== canon(target.model)) {
+    for (const k of ['provider', 'model']) { if (canon(at(S, k)) !== canon(target[k])) out.push(k); if (target[k] === undefined) delete S[k]; else S[k] = target[k]; }
+    delete S._auto;
+  }
+  become(S, target, SETTINGS_SCHEMA, [], out, APART);
+  return out;
+}
+// The server's settings as one readable whole: what anyone can read of them, with the secrets of their vault where it
+// was opened here, and where it could not be (another lock, or none sent) this device's own secrets in their place, so
+// that the empty values a locked copy carries are never taken for a change. The saved passwords never come from the
+// readable copy (with a lock they come from the vault, merged; without one there are none), and a memory that cannot
+// be used is this device's.
+function serverWhole(theirs, opened, mine) {
+  const { vault: _vault, passwords: _passwords, ...values } = theirs;
+  const whole = theirs.lock ? { ...values, ...secretsToUse(opened, mine) } : values;
+  if (!isObj(whole.memory) || !Array.isArray(whole.memory.items)) whole.memory = S.memory || { on: true, items: [] };
+  return whole;
+}
+// What the settings and the server's copy are compared by: the settings as they sync, without the saved passwords (the
+// merge of those says itself whether the server lacks something: sendBack).
+const settingsView = x => { const v = syncedSettings(x); delete v.passwords; return v; };
+// The asides of the settings (and of the projects, which have no place of their own: features/storage-page.js shows
+// them together) gain those given; true when S.asides changed.
+function keepAside(...lists) {
+  const before = canon(S.asides), all = unionAsides(...lists, S.asides);
+  if (!all.length && S.asides === undefined) return false;
+  S.asides = all;
+  return canon(S.asides) !== before;
+}
+
+// The settings of a pull page or of an ids= answer ({rev, k, hist, data} or {rev, same}), first: this device had not
+// synced yet. Today's lock branch comes first, unchanged (L3a puts p1Lock there): another lock on the server that this
+// device has not seen is a relock. Then, by 5.12: not changed here (the signature is meta.set) and the server's copy grew
+// from the one this device last had (descends): applied path by path; otherwise this device's and the server's are
+// merged without a base (merge3 by SETTINGS_SCHEMA, with the items removed since the last sync on either side as _gone),
+// applied, and they stay changed here unless the result is the server's copy, to go up on its revision. same: only the
+// revision. The saved passwords are merged item by item where the server's vault opened here; the vault is opened before
+// anything here changes, and nothing is taken when the app was locked meanwhile, or when the lock here changed meanwhile
+// (Lock now seals the secrets as they are at the click; encryption turned off or a passphrase changed here goes up with
+// the next push). Says 'stop' after a relock or when the app was locked meanwhile, else whether anything here changed.
+async function settingsNews(rec, first) {
+  if (!isObj(rec)) return false;
+  if (rec.same) { if (Number.isFinite(rec.rev)) meta.setRev = rec.rev; return false; }
+  if (!isObj(rec.data)) return false;
+  const theirs = { ...rec.data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig(), dirty = was !== meta.set;
+  const verdict = settingsVerdict(theirs.lock, S.lock, dirty, first, moved);
+  if (verdict === 'relock') {
+    const ids = app.chats.map(c => c.id);
+    await relock(theirs, first);
+    emit('data-changed', ids); setState('locked'); emit('passphrase-needed'); return 'stop';
+  }
+  // The server holds the very copy this device last synced (its revision is the one noted; after a reload this tab's
+  // own write comes with its data): what changed here since is newer, and goes up as it is, on that revision. A merge
+  // without a base would set it back (a switch to the old value, a text aside: merge3 rules 11 and 12).
+  const ours = dirty && Number.isFinite(rec.rev) && rec.rev === meta.setRev;
+  const lock = S.lock, lockOff = !ours && verdict !== 'keep' && !('lock' in theirs);
+  const opened = theirs.vault && app.vaultKey && mergesOnKeep(theirs.lock, lock) ? await open({ enc: theirs.vault }) : null;
+  if (paused()) { setState('locked'); return 'stop'; }
+  meta.lockSeen = lockTag(theirs);
+  if (S.lock !== lock) return false;
+  const whole = serverWhole(theirs, opened, secretsOf(S));
+  // The saved passwords: this device's and those of the server's vault as one, where it opened here. A vault sealed by an
+  // older version, without the addresses, is sealed again with them by the push after this pull.
+  let pw = null, sendBack = !!opened && !hasAddresses(opened);
+  if (opened && S.lock && !lockOff && (hasPasswords(S) || hasPasswords(opened))) { pw = mergePasswords(S.passwords, opened.passwords, Date.now()); sendBack = sendBack || pw.sendBack; }
+  if (ours) {
+    // Only the saved passwords are merged, item by item: a copy of this browser whose last write of the vault did not
+    // land (the page was reloaded a moment after a pull) gets back what that pull had brought, and then sends it again.
+    if (!pw || canon(pw.passwords) === canon(S.passwords)) return false;
+    S.passwords = pw.passwords; writeSettingsLocal(); emit('settings-replaced', false, ['passwords']);
+    return true;
+  }
+  const take = verdict === 'take' && descends(Number.isFinite(meta.setRev) ? meta.setRev : 0, rec);
+  let target = whole, made = [];
+  // The first sync of this device (it never synced, or starts over): what it has are mostly the settings it began with,
+  // whose lists (the prompts, the agents) it seeded with ids of its own. Merged, they would join the account's as copies;
+  // so the account's settings are taken, as before Release 1, and only the keys this device alone has stay ('mix').
+  if (!take && first) target = { ...whole, keys: keysOfBoth(S.keys, whole.keys) };
+  else if (!take) {
+    const mine = settingsView(S), r = merge3(UNKNOWN, { ...mine, asides: undefined, _gone: removedIds(meta.setIds, mine, SETTINGS_SCHEMA) },
+      { ...whole, asides: undefined, _gone: removedIds(meta.setIds, whole, SETTINGS_SCHEMA) }, SETTINGS_SCHEMA, '', { now: Date.now(), dev: DEV });
+    target = r.value; made = r.asides;
+  }
+  const paths = [];
+  if (lockOff && S.lock) { delete S.lock; paths.push('lock'); }
+  paths.push(...applySettings(target));
+  if (pw && canon(pw.passwords) !== canon(S.passwords)) { S.passwords = pw.passwords; paths.push('passwords'); }
+  if (!S.lock && 'passwords' in S) delete S.passwords;                 // they are only kept sealed: encryption is off
+  if (keepAside(whole.asides, made)) paths.push('asides');
   // Encryption turned off elsewhere. The key goes, and is told along to what this browser keeps sealed with it apart from
   // the vault: the text of the project files (features/kb.js), which is kept readable again.
   if (!S.lock && app.vaultKey) { const key = app.vaultKey; leaveVault(); schedule(); emit('encryption-off-elsewhere', key); }
-  writeSettingsLocal();
-  return sendBack;
+  if (Number.isFinite(rec.rev)) meta.setRev = rec.rev;
+  meta.setIds = listIds(whole, SETTINGS_SCHEMA);
+  const now = setSig();
+  // Not changed here any more when what is here now is the server's copy; '' is no signature, so they go up otherwise.
+  meta.set = !sendBack && (take || canon(settingsView(S)) === canon(settingsView(whole))) ? now : '';
+  if (!paths.length) return false;
+  // Whether they came back as this device had them is told along (repaintOpenPage): that is no news, and the offer to
+  // undo a change in Settings stays. The paths that changed come second.
+  writeSettingsLocal(); emit('settings-replaced', now === was, paths);
+  return true;
 }
-// The settings here were changed since the last sync: they stay, and go up over the server's with the push that
-// follows. Before that, the saved passwords of the server's vault are merged into them when this device can open it,
-// so that the push does not drop what another device added or deleted meanwhile. Says whether this device gained some.
-// The lock is looked at again once the vault is open: encryption may have been turned off, or the app locked, meanwhile.
-async function keepSettings(theirs) {
-  const canMerge = () => !!theirs.vault && !!app.vaultKey && mergesOnKeep(theirs.lock, S.lock);
-  if (!canMerge()) return false;
-  const opened = await open({ enc: theirs.vault });
-  return !!opened && canMerge() && mergeSaved(opened).gained;
-}
-function takeProjects(theirs) {
-  const changedHere = projSig() !== meta.proj;
-  app.projects = projectsAfterPull(app.projects, theirs, changedHere);
-  if (!changedHere) meta.proj = projSig();
-  writeProjectsLocal();
+// The projects of a pull page or of an ids= answer, by the same rule (PROJECTS_SCHEMA, the projects wrapped as
+// {projects} for merge3): today's rule "changed here: only gain the projects the server has that are unknown here" is
+// gone, since merge3 also keeps a change of a known one and a removal. What a merge kept aside joins the asides of the
+// settings. Says 'stop' when the app was locked meanwhile, else whether the projects here changed.
+async function projectsNews(rec) {
+  if (!isObj(rec)) return false;
+  if (rec.same) { if (Number.isFinite(rec.rev)) meta.projRev = rec.rev; return false; }
+  const theirs = await open(rec.data);
+  if (paused()) { setState('locked'); return 'stop'; }
+  if (!Array.isArray(theirs)) return false;
+  const dirty = projSig() !== meta.proj, take = !dirty && descends(Number.isFinite(meta.projRev) ? meta.projRev : 0, rec);
+  if (dirty && Number.isFinite(rec.rev) && rec.rev === meta.projRev) return false;      // the copy this device last synced: as for the settings
+  let target = theirs, made = [];
+  if (!take) {
+    const here = { projects: app.projects }, there = { projects: theirs };
+    const r = merge3(UNKNOWN, { ...here, _gone: removedIds(meta.projIds, here, PROJECTS_SCHEMA) }, { ...there, _gone: removedIds(meta.projIds, there, PROJECTS_SCHEMA) },
+      PROJECTS_SCHEMA, '', { now: Date.now(), dev: DEV });
+    if (Array.isArray(r.value.projects)) { target = r.value.projects; made = r.asides; }
+  }
+  const paths = [];
+  becomeList(app.projects, target, PROJECTS_SCHEMA, [{ k: 'projects' }], paths, new Set());
+  if (made.length && keepAside(made)) { writeSettingsLocal(); emit('settings-replaced', false, ['asides']); }
+  if (Number.isFinite(rec.rev)) meta.projRev = rec.rev;
+  meta.projIds = listIds({ projects: theirs }, PROJECTS_SCHEMA);
+  meta.proj = take || canon(app.projects) === canon(theirs) ? projSig() : '';
+  if (paths.length) writeProjectsLocal();
+  return paths.length > 0;
 }
 // A record of a pull page or of an ids= answer ({id, rev, k, hist, data} or {id, rev, same}), through the rows of
 // p1Incoming (5.12): skip (busy: the cursor stays below it, or it stays on the fetch list), own (this tab's own write:
@@ -217,7 +336,10 @@ function takeCarried() {
 async function relock(theirs, first) {
   if (first) carry = app.chats.filter(syncable);
   const key = app.vaultKey;
-  await takeSettings(theirs, false);
+  // The server's settings with their lock, as they can be read: the vault cannot be opened here (another passphrase),
+  // so the secrets stay this device's until they are kept aside below.
+  put(S, 'lock', theirs.lock); applySettings(serverWhole(theirs, null, secretsOf(S)));
+  writeSettingsLocal();
   // A device that never synced has no addresses of its own: those the server sent stand in until the vault is opened,
   // and stay when it holds none (sealed by an older version), so that it does not send its own empty ones to every device.
   if (first) Object.assign(S, addressesIn(theirs));
@@ -227,7 +349,8 @@ async function relock(theirs, first) {
   Object.assign(S, empty);
   dropLocalCopy();
   // The chats come again from the start once it is unlocked; the deletes the person made here still go.
-  Object.assign(meta, { since: 0, sig: {}, rev: {}, held: {}, conflicts: {}, set: '', proj: '', lockSeen: lockTag(theirs) }); saveMeta();
+  // What this device knew of the lists goes too: the lists here are empty now, which is no removal by the person.
+  Object.assign(meta, { since: 0, sig: {}, rev: {}, held: {}, conflicts: {}, set: '', proj: '', setIds: {}, projIds: {}, lockSeen: lockTag(theirs) }); saveMeta();
   wanted.clear(); forced.clear();
   emit('relocked', key);
 }
@@ -298,40 +421,6 @@ async function earlyDeletes(list) {
   return true;
 }
 
-// The settings of a pull page, as today's page takes them (E2 merges them path by path): says 'stop' after a relock
-// or when the app was locked meanwhile, else whether they changed here.
-async function settingsNews(data, first) {
-  const theirs = { ...data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig();
-  const verdict = settingsVerdict(theirs.lock, S.lock, was !== meta.set, first, moved);
-  if (verdict === 'relock') {
-    const ids = app.chats.map(c => c.id);
-    await relock(theirs, first);
-    emit('data-changed', ids); setState('locked'); emit('passphrase-needed'); return 'stop';
-  }
-  let changed = false;
-  if (verdict === 'keep') {
-    if (await keepSettings(theirs)) { writeSettingsLocal(); emit('settings-replaced'); }
-  } else {
-    // When the merged saved passwords hold something the server lacks, the settings are not marked as synced (as
-    // for 'mix'), so that the push that ends this pull sends them. '' is no signature, so they go in every case,
-    // also when they are the very settings this device sent last (its edit of an item is newer than the one another
-    // device sent since): leaving the old signature would then mark them as sent, and the newer edit would stay here.
-    const sendBack = await takeSettings(theirs, verdict === 'mix');
-    // Locked while the vault was being opened: nothing was taken, and nothing is marked as taken.
-    if (paused()) { setState('locked'); return 'stop'; }
-    // null: the lock here changed meanwhile, and the settings here stay, to go up with the next push. Otherwise they
-    // were taken, and the screen is drawn again in every case: the settings hold new objects now. Whether they came
-    // back as this device had them is told along: that is no news, and the offer to undo a change in Settings stays.
-    if (sendBack !== null) {
-      const now = setSig();
-      if (sendBack) meta.set = ''; else if (verdict !== 'mix') meta.set = now;
-      emit('settings-replaced', now === was); changed = true;
-    }
-  }
-  meta.lockSeen = lockTag(theirs);
-  return changed;
-}
-
 // What a pull or a fetch took in is kept and told once it is done. news: the ids of the chats taken, merged or removed
 // here (own and same change nothing on screen and are not among them); other: the settings or the projects were taken.
 // The chats here are written to this browser, the notes after them, and the screen hears 'data-changed' with the ids
@@ -365,14 +454,10 @@ async function pullAll() {
       if (!(await startCheck())) { setState('locked'); return false; }
       cursor = meta.since || 0; skipped = []; continue;
     }
-    if (b.settings && b.settings.data) {
-      const r = await settingsNews(b.settings.data, first);
+    for (const [rec, news] of [[b.settings, r => settingsNews(r, first)], [b.projects, projectsNews]]) {
+      const r = rec ? await news(rec) : false;
       if (r === 'stop') return false;
       if (r) other = true;
-    }
-    if (b.projects && b.projects.data !== undefined) {
-      const theirs = await open(b.projects.data);
-      if (Array.isArray(theirs)) { takeProjects(theirs); other = true; }
     }
     for (const rec of Array.isArray(b.chats) ? b.chats : []) {
       if (!isObj(rec) || typeof rec.id !== 'string') continue;
@@ -428,15 +513,51 @@ async function fetchAll() {
   return true;
 }
 
-// The steps of push. The settings and the projects go up as today's page sends them (E2 labels them); once the server
-// has them, sync remembers that they went up (and, for the settings, the lock the server has now).
-async function sendSettings() {
-  const ss = setSig(), tag = lockTag(S);
-  if (ss !== meta.set) { await api('PUT', '/settings', { data: await wireSettings() }); meta.set = ss; meta.lockSeen = tag; saveMeta(); }
+// The settings and the projects, fetched by ids= whatever since is (after a conflict: another device saved in between),
+// and taken through the same rows as a pull's: changed here, they are merged. Says false when the round cannot go on.
+async function fetchDocs() {
+  const b = await api('GET', pullPath(meta.since || 0, '&ids=settings,projects'));
+  if (paused()) { setState('locked'); return false; }
+  let other = false;
+  for (const [rec, news] of [[b.settings, r => settingsNews(r, false)], [b.projects, projectsNews]]) {
+    const r = rec ? await news(rec) : false;
+    if (r === 'stop') return false;
+    if (r) other = true;
+  }
+  taken(new Set(), other, []);
+  return true;
 }
-async function sendProjects() {
-  const ps = projSig();
-  if (ps !== meta.proj) { await api('PUT', '/projects', { data: await wireProjects() }); meta.proj = ps; saveMeta(); }
+// The word a save of the settings carries when the lock here is not the one the server had when this device last saw it
+// (3.3: the server takes a change of the lock only with the word that names it). L1 gives the lock its own route.
+const lockWord = (seen, tag) => (seen === tag ? '' : !seen ? 'on' : !tag ? 'off' : 'change');
+// The steps of push for the settings and the projects (3.3, 5.12): each goes up labelled when its signature is not the
+// one the notes keep, on the revision this device last had of it (setRev, projRev; 0 for the first save), and through
+// p1AfterPush with the answer. A conflict (another device saved in between) is fetched, merged and sent again on the
+// revision that came. 409 proposals (a change of the lock while an older page's work waits) leaves them changed here: the
+// next round sends them again (E4 merges the proposals first). Says false when the round stops: locked meanwhile, or the
+// server refused them for their lock (halted, state 'locked').
+async function sendDoc(kind) {
+  const settings = kind === 'settings';
+  for (let pass = 0; pass < 4; pass++) {
+    const tag = lockTag(S), view = settings ? syncedSettings(S) : app.projects, sig = signature(tag, view);
+    if (sig === (settings ? meta.set : meta.proj)) return true;
+    const base = Number.isFinite(meta[settings ? 'setRev' : 'projRev']) ? meta[settings ? 'setRev' : 'projRev'] : 0, word = settings ? lockWord(meta.lockSeen, tag) : '';
+    const ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
+    const data = await (settings ? wireSettings() : wireProjects());     // made from the settings as they were signed above
+    if (paused() || lockTag(S) !== tag) return false;                        // locked, or the lock changed, while sealing: nothing goes
+    const answer = await answerOf('PUT', '/' + kind, { pv: 1, tab: TAB, base, data, ...(word ? { lock: word } : {}) });
+    const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}) }, answer, Date.now());
+    meta = notesOf(a.meta);
+    if (answer.status === 200) meta[settings ? 'setIds' : 'projIds'] = ids;
+    saveMeta();
+    if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
+    if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
+    if (a.state) throw stopped(a.state);
+    if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
+    if (!a.fetchIds.length) return true;
+    if (!(await fetchDocs())) return false;
+  }
+  return true;
 }
 // Once per device: the chats of scheduled tasks that this device took in readable before it knew better (takeRecord)
 // are sent again, sealed. An older server wrote them that way while encryption was on.
@@ -499,8 +620,7 @@ async function wholeRound() {
   if (!(await pullPart())) return;
   // Refused for its lock: nothing more goes up while the lock here is the one the server refused.
   if (halted && halted.why === 'lock') { if (halted.tag === lockTag(S)) { setState('locked'); return; } halted = null; }
-  await sendSettings();
-  await sendProjects();
+  if (!(await sendDoc('settings')) || !(await sendDoc('projects'))) return;
   resendTaskChatsSealed();
   if (!(await pushChats())) return;
   problem = null; lastOk = Date.now(); setState('ok');

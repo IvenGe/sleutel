@@ -225,12 +225,14 @@ function device(script, preload = {}) {
       if (o.body !== undefined) server.bodies.push({ where: m[1], body: String(o.body) });
       const [, where, query] = m;
       if (where === '/me') return reply(200, { email: 'me@example.com' });
+      // As the server of Release 1 answers a labelled pull: the settings or projects a tab wrote itself come to that tab as
+      // same, without their data (no echo); another device's write (set straight into server.blobs) comes with its data.
       if (where === '/sync') {
-        const since = Number(new URLSearchParams(query).get('since')) || 0, r = { now: server.rev, chats: [], deleted: [] };
-        for (const n of ['settings', 'projects']) if (server.blobs[n] && server.blobs[n].rev > since) r[n] = server.blobs[n];
+        const q = new URLSearchParams(query), since = Number(q.get('since')) || 0, r = { now: server.rev, chats: [], deleted: [] };
+        for (const n of ['settings', 'projects']) if (server.blobs[n] && server.blobs[n].rev > since) r[n] = server.blobs[n].by && server.blobs[n].by === q.get('tab') ? { rev: server.blobs[n].rev, same: 1 } : server.blobs[n];
         return reply(200, r);
       }
-      if (method === 'PUT' && (where === '/settings' || where === '/projects')) { server.blobs[where.slice(1)] = { rev: ++server.rev, data: JSON.parse(o.body).data }; return reply(200, { rev: server.rev }); }
+      if (method === 'PUT' && (where === '/settings' || where === '/projects')) { const b = JSON.parse(o.body); server.blobs[where.slice(1)] = { rev: ++server.rev, data: b.data, by: b.tab }; return reply(200, { rev: server.rev }); }
       if (method === 'POST' && where === '/batch') return reply(200, { revs: {}, now: server.rev });
       return reply(404, { error: 'not here' });
     };
@@ -689,7 +691,10 @@ test('a page from before kept no note of the server\'s lock: the lock this devic
     server.blobs.settings = { rev: 10, data: { theme: 'dark', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, lock: ${JSON.stringify(LOCK)},
       vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 }], gone: [] }, app.vaultKey) } };
     await SYNC.init(); await later();
-    out.after = { paused: SYNC.paused(), sent: puts().map(d => [d.theme, d.lock.salt]), here: P.listItems().map(x => x.name) };
-  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light', lock: LOCK }), [A + 'sync.v1']: OLD_META });
-  assert.deepEqual(same.after, { paused: false, sent: [['light', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
+    out.after = { paused: SYNC.paused(), sent: puts().map(d => [d.theme, d.name, d.lock.salt]), here: P.listItems().map(x => x.name) };
+  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light', name: 'Made here', lock: LOCK }), [A + 'sync.v1']: OLD_META });
+  // Since Release 1 settings changed here are merged with the server's without a base (merge3): what only this device
+  // has goes up, and a switch both have gives way to the server's (SYNC-DESIGN 11.2 item 6); before, the whole settings
+  // here went up over the server's.
+  assert.deepEqual(same.after, { paused: false, sent: [['dark', 'Made here', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
 });

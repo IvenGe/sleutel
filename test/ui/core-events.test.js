@@ -27,10 +27,11 @@ async function pullUntil(u, fn, arg, ms = 30000) {
   }
 }
 // Device u and the server hold the same settings: what u changed went up, and u took what the server has. Settings
-// that wait to go up would be kept over the ones another device sends.
+// that wait to go up would be kept over the ones another device sends. What each device keeps for itself (the sidebar,
+// the lists of models it fetched: core/sync-rules.js syncedSettings) never goes up.
 const inStep = u => until('the settings of a device and of the server are the same', async () => {
   await u.sl(() => window.__sl.sync.pull());
-  const mine = await u.sl(() => { const { sideClosed, ...rest } = window.__sl.S; return JSON.parse(JSON.stringify(rest)); });
+  const mine = await u.sl(async () => JSON.parse(JSON.stringify((await import('/app/core/sync-rules.js')).syncedSettings(window.__sl.S))));
   try { assert.deepEqual(mine, await serverSettings()); return true; } catch { return false; }
 });
 // A second device of the same person, opened when a test first needs it.

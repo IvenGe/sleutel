@@ -99,8 +99,8 @@ test('the rules import only secrets.js and computers.js, and none of the three n
 // the page before that worked deletes out (a chat gone from here was deleted on the server, a chat deleted elsewhere went
 // here unless changed), let the newer time win, cut the batches and made "since = 0" the start for a shortened chat are
 // gone with their tests, and so is the second name of legacyHash. core/sync.js names none of them.
-const GONE = ['localChatWins', 'deleteApplies', 'deletedHere', 'uploadBatches', 'wireSize', 'hash'];
-test('the rules that worked deletes out, cut today\'s batches and named legacyHash hash are gone, and core/sync.js asks none of them', async () => {
+const GONE = ['localChatWins', 'deleteApplies', 'deletedHere', 'uploadBatches', 'wireSize', 'hash', 'settingsToTake', 'projectsAfterPull', 'unknownTo'];
+test('the rules that worked deletes out, cut today\'s batches, named legacyHash hash, took the settings whole and only added projects are gone, and core/sync.js asks none of them', async () => {
   const r = await rules();
   for (const name of GONE) is(r[name], undefined, `sync-rules.js still exports ${name}`);
   const code = fs.readFileSync(path.join(CORE, 'sync.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
@@ -153,6 +153,57 @@ test('a new passphrase, or turning encryption on or off, changes every signature
 });
 
 /* ================= the settings ================= */
+
+// What each device keeps for itself (SETTINGS_SCHEMA's device paths, R3): changing it is no change of the settings.
+const DEVICE_PATHS = { sideClosed: true, imageModels: ['gpt-image-2'], effortOk: { 'anthropic::claude-opus-6': 'high' },
+  _auto: { provider: 'deepseek', model: 'deepseek-flash', stored: { provider: 'deepseek', model: 'deepseek-v4-pro' } } };
+const MODEL_LISTS = { anthropic: [{ id: 'claude-haiku-5-5' }], openai: [{ id: 'gpt-6-luna' }], local: [{ id: 'llama3.3' }], 'own-abc1': [{ id: 'm1' }] };
+test('the settings signature ignores every device key: the sidebar, the lists of models fetched, the image models, the efforts and the fallback', async () => {
+  const r = await rules();
+  for (const lock of [undefined, LOCK_A]) {
+    const S = { theme: 'dark', keys: { openai: 'sk' }, provider: 'anthropic', model: 'claude-haiku-5-5', models: { openrouter: [{ id: 'moonshotai/kimi-k3.1-pro' }] },
+      memory: { on: true, items: [] }, ...(lock ? { lock } : {}) };
+    const sig = s => r.signature(r.lockTag(s), r.syncedSettings(frozen(copy(s))));
+    for (const [k, v] of Object.entries(DEVICE_PATHS)) is(sig({ ...S, [k]: v }), sig(S), `${k} changed (lock ${!!lock})`);
+    for (const [p, list] of Object.entries(MODEL_LISTS)) {
+      is(sig({ ...S, models: { ...S.models, [p]: list } }), sig(S), `the models of ${p} fetched anew (lock ${!!lock})`);
+      assert.ok(!(p in (r.syncedSettings(frozen({ ...copy(S), models: { [p]: list } })).models || {})), `the models of ${p} do not go up`);
+    }
+    // What a person chose does count: the theme, and the models taken from OpenRouter's catalog.
+    assert.notStrictEqual(sig({ ...S, theme: 'light' }), sig(S));
+    assert.notStrictEqual(sig({ ...S, models: { openrouter: [{ id: 'deepseek/deepseek-v4-pro' }] } }), sig(S));
+    same(r.syncedSettings(frozen(copy(S))).models, S.models, 'the catalog picks go up');
+    for (const k of Object.keys(DEVICE_PATHS)) assert.ok(!(k in r.syncedSettings(frozen({ ...copy(S), ...copy(DEVICE_PATHS) }))), k + ' does not go up');
+    assert.ok(!('models' in r.syncedSettings(frozen({ ...copy(S), models: copy(MODEL_LISTS) }))), 'only fetched lists: no models go up at all');
+  }
+  // Every device kind of the schema is left out: a key the schema calls device and the test above does not name fails.
+  const named = new Set([...Object.keys(DEVICE_PATHS), 'models']);
+  for (const k of ['sideClosed', 'models', 'imageModels', 'effortOk', '_auto', 'theme', 'keys']) if (r.SETTINGS_SCHEMA(k) === 'device') assert.ok(named.has(k), k);
+});
+
+test('a model this device uses for now in place of the stored choice (S._auto) is not sent: the stored choice is', async () => {
+  const r = await rules();
+  const S = { theme: 'dark', provider: 'anthropic', model: 'claude-haiku-5-5',
+    _auto: { provider: 'anthropic', model: 'claude-haiku-5-5', stored: { provider: 'openai', model: 'gpt-6-luna' } } };
+  const d = r.syncedSettings(frozen(copy(S)));
+  same([d.provider, d.model, '_auto' in d], ['openai', 'gpt-6-luna', false], 'the stored choice goes up while the fallback is in place');
+  same(Object.keys(d), ['theme', 'provider', 'model'], 'in the order of the settings');
+  // The fallback is no longer in place (the person picked, or the settings of another device came): what S holds goes.
+  const picked = r.syncedSettings(frozen({ ...copy(S), provider: 'deepseek', model: 'deepseek-flash' }));
+  same([picked.provider, picked.model], ['deepseek', 'deepseek-flash']);
+  const half = r.syncedSettings(frozen({ ...copy(S), model: 'claude-opus-6' }));
+  same([half.provider, half.model], ['anthropic', 'claude-opus-6']);
+  // A broken mark is no mark.
+  for (const bad of [null, 'x', { provider: 'anthropic', model: 'claude-haiku-5-5' }]) same(r.syncedSettings(frozen({ ...copy(S), _auto: bad })).model, 'claude-haiku-5-5', JSON.stringify(bad));
+  // Its signature is the one of the stored choice.
+  is(r.signature('', d), r.signature('', r.syncedSettings(frozen({ theme: 'dark', provider: 'openai', model: 'gpt-6-luna' }))));
+});
+
+test('with a lock the asides stay out of what goes up: they belong to the sealed part, which the server would refuse readable', async () => {
+  const r = await rules(), asides = [{ id: 'a1', at: 1, dev: 'd', path: 'name', value: 'Bea', why: 'no-base' }];
+  same(r.syncedSettings(frozen({ theme: 'dark', asides: copy(asides) })).asides, asides, 'without a lock they sync');
+  assert.ok(!('asides' in r.syncedSettings(frozen({ theme: 'dark', asides: copy(asides), lock: LOCK_A }))), 'with a lock they do not go up readable');
+});
 
 test('settings from the server: not changed here, they are taken', async () => {
   const r = await rules();
@@ -212,29 +263,6 @@ test('settings from the server: the verdict is the branch the old code took, for
   is(n, 400);
 });
 
-test('taking the settings: all of the server\'s, but the sidebar stays as it is on this device', async () => {
-  const r = await rules();
-  const here = frozen({ theme: 'dark', name: 'Me', sideClosed: true, onlyHere: 1, memory: { on: true, items: [] } });
-  const there = frozen({ theme: 'light', name: 'Them', sideClosed: false, onlyThere: 2, vault: { iv: 'x', data: 'y' } });
-  const { values, vault, lockOff } = r.settingsToTake(here, there);
-  same(values, { theme: 'light', name: 'Them', sideClosed: true, onlyThere: 2 });
-  is(vault, there.vault, 'the sealed secrets are handed over apart, they are no setting');
-  is(lockOff, true, 'the server\'s settings have no lock: encryption is off');
-  is(r.settingsToTake(here, frozen({ lock: LOCK_A })).lockOff, false);
-  is(r.settingsToTake(here, frozen({ lock: null })).lockOff, false, 'a lock that is there but empty is not "turned off", as before');
-});
-
-test('taking the settings: a memory that cannot be used does not replace the one of this device', async () => {
-  const r = await rules(), mine = { on: true, items: [{ text: 'here' }] }, here = frozen({ sideClosed: false, memory: mine });
-  const taken = server => r.settingsToTake(here, frozen(server)).values;
-  assert.ok(!('memory' in taken({ theme: 'x' })), 'the server sent none: nothing to change');
-  for (const bad of [null, 0, 'x', {}, { on: true }, { on: true, items: 'x' }]) is(taken({ memory: bad }).memory, mine, JSON.stringify(bad));
-  const theirs = { on: false, items: [] };
-  is(taken({ memory: theirs }).memory, theirs);
-  const neither = r.settingsToTake(frozen({ sideClosed: false, memory: null }), frozen({ memory: null })).values;
-  same(neither.memory, { on: true, items: [] }, 'neither has one: an empty memory that is on');
-});
-
 test('taking the settings with encryption on: the secrets come from the vault, or stay as they were here', async () => {
   const r = await rules();
   const mine = frozen({ keys: { openai: 'sk-here' }, localKey: 'lk-here', connectors: [{ id: 'c-here' }], memory: { on: true, items: [{ text: 'here' }] } });
@@ -279,7 +307,7 @@ test('taking the settings: a secret that secrets.js names is taken from the vaul
     const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, token: '' };   // what the server can read
     const take = (opened, mix) => {
       const S = { ...copy(sealed), token: 'token-here', keys: { openai: 'sk-here' }, lock: copy(LOCK_A), sideClosed: false };
-      const mine = r.secretsOf(S), { values, vault } = r.settingsToTake(S, frozen({ ...sealed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }));
+      const { vault, passwords, ...values } = frozen({ ...sealed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }), mine = r.secretsOf(S);   // as core/sync.js reads them
       Object.assign(S, values);
       if (S.lock) Object.assign(S, r.secretsToUse(vault ? opened : null, mine));
       if (mix) S.keys = r.keysOfBoth(mine.keys, S.keys);
@@ -302,7 +330,7 @@ test('taking the settings with encryption on: the addresses the keys go to come 
   const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };   // what the server can read
   const take = (opened, mix = false) => {
     const S = { ...copy(sealed), keys: { 'own-a1': 'sk-own' }, localKey: 'lk', ...copy(here), lock: copy(LOCK_A), sideClosed: false };
-    const mine = r.secretsOf(S), { values, vault } = r.settingsToTake(S, frozen({ ...sealed, ...changed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }));
+    const { vault, passwords, ...values } = frozen({ ...sealed, ...changed, lock: LOCK_A, vault: { iv: 'v', data: 'w' } }), mine = r.secretsOf(S);   // as core/sync.js reads them
     Object.assign(S, values);
     if (S.lock) Object.assign(S, r.secretsToUse(vault ? opened : null, mine));
     if (mix) S.keys = r.keysOfBoth(mine.keys, S.keys);
@@ -314,56 +342,6 @@ test('taking the settings with encryption on: the addresses the keys go to come 
   same(take(null), here, 'the vault could not be opened here: the addresses of this device stay');
   same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' })), here, 'a vault sealed by an older version has none: those of this device stay');
   same(take(frozen({ keys: { 'own-a1': 'sk-own' }, localKey: 'lk' }), true), here);
-});
-
-test('taking the settings: used as core/sync.js uses them, the rules leave the settings exactly as the old code did', async () => {
-  const r = await rules();
-  const memory = text => ({ on: true, items: [{ text }] });
-  const locals = [
-    () => ({ keys: { openai: 'sk-here', mistral: 'm-here' }, localKey: 'lk-here', theme: 'dark', name: 'Me', sideClosed: true, connectors: [{ id: 'c-here' }],
-      memory: memory('here'), onlyHere: 1 }),
-    () => ({ keys: {}, localKey: '', theme: 'light', sideClosed: false, connectors: [], memory: { on: false, items: [] }, lock: copy(LOCK_A) }),
-    () => ({ keys: { openai: 'sk-here' }, lock: copy(LOCK_B), localKey: '', sideClosed: false, connectors: [{ id: 'c-here' }], memory: { on: true } }),
-    () => ({ keys: { openai: 'sk-here' }, localKey: '', sideClosed: false, connectors: [], memory: null }),
-    () => ({ keys: { openai: 'sk-here' } }),
-  ];
-  const sealed = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };   // what a device with encryption on leaves readable
-  const servers = [
-    { keys: { openai: 'sk-there', groq: 'g-there' }, localKey: 'lk-there', theme: 'light', name: 'Them', sideClosed: false, connectors: [{ id: 'c-there' }],
-      memory: memory('there'), onlyThere: 2 },
-    { theme: 'light' },
-    { ...sealed, theme: 'light', lock: LOCK_A, vault: { iv: 'v', data: 'w' } },
-    { sideClosed: true, vault: { iv: 'v', data: 'w' }, lock: LOCK_B, ...sealed },
-    { keys: {}, lock: LOCK_A },
-    { keys: { groq: 'g-there' }, memory: null },
-    { keys: { groq: 'g-there' }, memory: { on: true } },
-    { keys: { groq: 'g-there' }, memory: 'x', lock: null },
-    { vault: { iv: 'v', data: 'w' } },
-    {},
-  ];
-  const vaults = [null, { keys: { openai: 'sk-vault' }, localKey: 'lk-vault', connectors: [{ id: 'c-vault' }], memory: memory('vault') }, {},
-    { keys: null, localKey: 0, connectors: 'x', memory: null }, { connectors: [] }];
-  // Whose object a secret is afterwards: the app keeps working on these very objects.
-  const whose = (S, before, server, opened) => ['keys', 'connectors', 'memory', 'lock'].map(k =>
-    S[k] === undefined ? 'none' : S[k] === before[k] ? 'here' : S[k] === server[k] ? 'server' : opened && S[k] === opened[k] ? 'vault' : 'new');
-  let n = 0;
-  for (const [local, server, opened, vaultKey, mix] of combos(locals, servers.map(frozen), vaults.map(frozen), [null, {}], [false, true])) {
-    const app = { vaultKey }, what = JSON.stringify({ local: local(), server, opened, key: !!vaultKey, mix });
-    const was = local(), wasBefore = { ...was };
-    OLD.applySettings(was, app, { ...server }, mix, opened);
-    // The lines of takeSettings in core/sync.js, without the writes to storage.
-    const now = local(), nowBefore = { ...now };
-    const mine = r.secretsOf(now), { values, vault, lockOff } = r.settingsToTake(now, server);
-    if (lockOff) delete now.lock;
-    Object.assign(now, values);
-    if (now.lock) Object.assign(now, r.secretsToUse(vault && app.vaultKey ? opened : null, mine));
-    if (mix) now.keys = r.keysOfBoth(mine.keys, now.keys);
-    is(JSON.stringify(now), JSON.stringify(was), what);                       // the same settings, in the same order
-    same(Object.keys(now), Object.keys(was), what);
-    same(whose(now, nowBefore, server, opened), whose(was, wasBefore, server, opened), what);
-    n++;
-  }
-  is(n, 1000);
 });
 
 /* ================= the saved passwords ================= */
@@ -521,14 +499,6 @@ test('settings without a lock never carry passwords', async () => {
   const L = frozen({ theme: 'dark', sideClosed: true, passwords: copy(P), memory: { on: true, items: [] }, lock: LOCK_A });
   same(r.syncedSettings(L).passwords, P);
   same(Object.keys(r.syncedSettings(L)), ['theme', 'passwords', 'memory', 'lock']);
-  // Coming down: the readable settings never bring saved passwords, with a lock or without. With a lock they come from
-  // the vault, merged; without one there are none.
-  const here = frozen({ sideClosed: false, memory: { on: true, items: [] } });
-  for (const server of [{ theme: 'light', passwords: P }, { theme: 'light', lock: LOCK_A, vault: { iv: 'v', data: 'w' }, passwords: P },
-    { lock: LOCK_A, passwords: store() }, { passwords: null }]) {
-    const { values } = r.settingsToTake(here, frozen(copy(server)));
-    assert.ok(!('passwords' in values), JSON.stringify(server));
-  }
   // What a device has of its secrets: its saved passwords when it has any, and nothing more when it has none.
   same(Object.keys(r.secretsOf(frozen({ keys: {}, localKey: '', connectors: [], memory: null }))), ['keys', 'localKey', 'connectors', 'memory']);
   const withThem = frozen({ keys: {}, localKey: '', connectors: [], memory: null, passwords: copy(P) });
@@ -622,46 +592,34 @@ test('saved passwords: a deletion that one device has forgotten and another not 
   same(held(pull(B, ahead)).gone, []);
 });
 
-/* ================= the projects ================= */
+/* ================= the lists of the settings and the projects ================= */
 
-test('projects changed here: the list only gains the projects of the server it does not know', async () => {
-  const r = await rules(), here = frozen([{ id: 'pppp1', name: 'Mine' }, { id: 'pppp2', name: 'Also mine' }]);
-  const there = frozen([{ id: 'pppp3', name: 'New there' }, { id: 'pppp1', name: 'Renamed there' }, { id: 'pppp4', name: 'Newer there' }]);
-  const after = r.projectsAfterPull(here, there, true);
-  same(after, [...here, there[0], there[2]], 'in the order of the server, after those here; the one that is here too keeps the name it has here');
-  is(after[0], here[0]); is(after[2], there[0], 'the very projects: the app goes on working on them');
-  same(there.filter(r.unknownTo(here)), [there[0], there[2]]);
-  same(r.projectsAfterPull(frozen([]), there, true), [...there]);
-  same(r.projectsAfterPull(here, frozen([]), true), [...here], 'the server has none: the list here stays');
-  same(here.filter(r.unknownTo(here)), []);
-  const twice = frozen([{ id: 'pppp9' }, { id: 'pppp9' }]);
-  is(r.projectsAfterPull(here, twice, true).length, 4, 'the ids are those of the list when asked: a project the server lists twice is gained twice, as before');
+test('listIds: the ids of every list the schema names, by the path merge3 gives it, the lists inside items too', async () => {
+  const r = await rules();
+  const S = frozen({ theme: 'dark', skills: [{ id: 'plain', name: 'P' }, { id: 'mine', name: 'M' }], memory: { on: true, items: [{ id: 'm1', text: 'x' }] },
+    connectors: [], council: { agents: [{ id: 'ag1', name: 'Critic' }] }, compare: { models: ['openai::gpt-6-luna'] },
+    models: { openrouter: [{ id: 'moonshotai/kimi-k3.1-pro' }], openai: [{ id: 'gpt-6-luna' }] }, prompts: [{ text: 'no id' }], asides: [{ id: 'aside1' }] });
+  same(r.listIds(S, r.SETTINGS_SCHEMA), { skills: ['plain', 'mine'], 'memory.items': ['m1'], 'council.agents': ['ag1'] },
+    'an empty list, a set, a list without ids, the models and the asides are no lists of items');
+  same(r.listIds(S, 'settings'), r.listIds(S, r.SETTINGS_SCHEMA));
+  const projects = frozen({ projects: [{ id: 'p1', name: 'A', kb: [{ id: 'f1', name: 'a.txt' }, { id: 'f2', name: 'b.txt' }] }, { id: 'p2', name: 'B' }] });
+  same(r.listIds(projects, r.PROJECTS_SCHEMA), { projects: ['p1', 'p2'], 'projects#p1.kb': ['f1', 'f2'] });
+  same(r.listIds(projects, 'projects'), r.listIds(projects, r.PROJECTS_SCHEMA));
+  same(r.listIds(frozen({ projects: [] }), r.PROJECTS_SCHEMA), {});
 });
 
-test('projects not changed here: the server\'s list replaces the one here, whatever it holds', async () => {
-  const r = await rules(), here = frozen([{ id: 'pppp1', name: 'Mine' }]), there = frozen([{ id: 'pppp1', name: 'Renamed there' }]);
-  is(r.projectsAfterPull(here, there, false), there, 'the very list of the server');
-  const none = frozen([]);
-  is(r.projectsAfterPull(here, none, false), none, 'also when it is empty: the projects deleted elsewhere go here too');
-});
-
-test('projects: the same list as with the old code, for every pair of lists, changed here or not', async () => {
-  const r = await rules(), next = dice(11), S = { keys: {} };
-  const list = () => Array.from({ length: pick(next, 6) }, () => ({ id: next() < 0.15 ? undefined : 'pppp' + pick(next, 6), name: 'P' + pick(next, 100) }));
-  for (let i = 0; i < 500; i++) {
-    const here = list(), there = frozen(list());
-    // Changed here: the old code pushed the projects it did not know into the list here.
-    const app = { projects: copy(here) }, meta = { proj: 'changed here, so another signature' };
-    OLD.projects(S, app, meta, there);
-    const after = r.projectsAfterPull(frozen(copy(here)), there, true);
-    same(after, app.projects);
-    after.slice(here.length).forEach((p, k) => is(p, app.projects[here.length + k], 'the gained ones are the server\'s very projects'));
-    is(meta.proj, 'changed here, so another signature', 'and the signature of the last sync stays: the list goes up with the next push');
-    // Not changed here: the old code took the server's list as it is.
-    const clean = { projects: copy(here) }, cleanMeta = { proj: OLD.projSig(S, { projects: here }) };
-    OLD.projects(S, clean, cleanMeta, there);
-    is(r.projectsAfterPull(frozen(copy(here)), there, false), clean.projects);
-  }
+test('removedIds: what went from each list since, here or on the server, and nothing for an item that is new', async () => {
+  const r = await rules(), before = frozen({ skills: ['plain', 'mine'] }), had = frozen({ projects: ['p1', 'p2'], 'projects#p1.kb': ['f1', 'f2'] });
+  same(r.removedIds(before, frozen({ skills: [{ id: 'plain' }, { id: 'new' }] }), r.SETTINGS_SCHEMA), { skills: ['mine'] });
+  same(r.removedIds(before, frozen({ skills: [] }), r.SETTINGS_SCHEMA), { skills: ['plain', 'mine'] }, 'every skill removed');
+  same(r.removedIds(before, frozen({ skills: [{ id: 'mine' }, { id: 'plain' }] }), r.SETTINGS_SCHEMA), {}, 'another order is no removal');
+  same(r.removedIds(had, frozen({ projects: [{ id: 'p1', kb: [{ id: 'f2' }] }, { id: 'p3' }] }), r.PROJECTS_SCHEMA), { projects: ['p2'], 'projects#p1.kb': ['f1'] });
+  same(r.removedIds(had, frozen({ projects: [{ id: 'p2' }] }), r.PROJECTS_SCHEMA), { projects: ['p1'], 'projects#p1.kb': ['f1', 'f2'] }, 'the files go with their project');
+  for (const none of [undefined, null, {}, 'x']) same(r.removedIds(none, frozen({ skills: [] }), r.SETTINGS_SCHEMA), {}, 'nothing known before: nothing removed');
+  // With them as _gone, merge3 without a base keeps a removed item out (5.3 rule 9), and what was added stays.
+  const mine = { skills: [{ id: 'plain', name: 'P' }, { id: 'mine', name: 'M' }, { id: 'added', name: 'A' }] }, theirs = { skills: [{ id: 'plain', name: 'P' }] };
+  const out = r.merge3(r.UNKNOWN, { ...mine, _gone: r.removedIds(before, mine, r.SETTINGS_SCHEMA) }, { ...theirs, _gone: r.removedIds(before, theirs, r.SETTINGS_SCHEMA) }, r.SETTINGS_SCHEMA);
+  same(out.value.skills.map(x => x.id), ['plain', 'added'], 'the skill removed elsewhere does not come back; the one added here stays');
 });
 
 /* ================= the chats ================= */

@@ -20,9 +20,35 @@ export const legacyHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.lengt
 // The tag goes into every signature, so a new passphrase or lock state re-sends everything.
 export const lockTag = settings => settings.lock ? settings.lock.salt : '';
 export const signature = (tag, value) => legacyHash(tag + JSON.stringify(value));
-// The settings that sync: all but the state of the sidebar, which stays per device. Saved passwords only sync while
-// encryption is on (sealed, see core/wire.js): settings without a lock never carry them, whatever S holds.
-export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) delete rest.passwords; return rest; };
+// The settings that sync: all but what each device keeps for itself (the paths SETTINGS_SCHEMA calls device: the state
+// of the sidebar, the lists of models it fetched, the image models it was given, the efforts the models took and the
+// model it falls back to on its own, _auto). They are left out of what goes up, of the signature the notes keep (set),
+// and of what a device takes, so that a list of models fetched anew is no change of the settings (the page-load hole
+// of settings-last-writer-wins). The models a person took from a catalog (OpenRouter) are a choice, and sync.
+// Saved passwords only sync while encryption is on (sealed, see core/wire.js): settings without a lock never carry them,
+// whatever S holds. With a lock the asides (S.asides, what a merge kept aside) belong to the sealed part: until the
+// vault holds them they stay out of what goes up, which the server would refuse readable (secretsPlain).
+// A model this device uses for now in place of the stored choice (chat/models.js marks it in S._auto, with the choice it
+// stands in for) is not sent: while it is in place, the stored choice goes up (5.10, lock-resets-model).
+export function syncedSettings(s) {
+  const out = {};
+  for (const k of Object.keys(s)) {
+    const kind = SETTINGS_SCHEMA(k, [{ k }]);
+    if (kind === 'device') continue;
+    if (k === 'models' && isObj(s.models)) {
+      const kept = Object.keys(s.models).filter(p => SETTINGS_SCHEMA('', [{ k }, { k: p }]) !== 'device');
+      if (kept.length) put(out, k, Object.fromEntries(kept.map(p => [p, s.models[p]])));
+      continue;
+    }
+    put(out, k, s[k]);
+  }
+  if (!out.lock) delete out.passwords; else delete out.asides;
+  const a = s._auto;
+  if (isObj(a) && isObj(a.stored) && s.provider === a.provider && s.model === a.model) {
+    for (const k of ['provider', 'model']) { if (a.stored[k] === undefined) delete out[k]; else put(out, k, a.stored[k]); }
+  }
+  return out;
+}
 
 /* ---- Release 1: signatures, the base of a chat and its fields (SYNC-DESIGN 5.1) ---- */
 
@@ -242,7 +268,7 @@ const dismissed = x => isObj(x) && own(x, 'dismissed');
 // The asides of both copies and the new ones as one list, one entry per id: the first one met, unless another with that
 // id was dismissed (Dismiss puts {id, dismissed: at} in its place), so that a copy still holding the value does not
 // bring it back. Of two dismissals the earlier stays, whichever side it came from.
-function unionAsides(...lists) {
+export function unionAsides(...lists) {
   const at = new Map(), out = [];
   for (const list of lists) for (const x of Array.isArray(list) ? list : []) {
     const k = asideKey(x), i = at.get(k);
@@ -496,7 +522,10 @@ function schemaOf(rows, strip = p => p) {
 // A path no row names is merged by what it holds: a string as a text, two objects key by key, two lists of items with an
 // id by id, anything else as a value.
 const SETTINGS_ROWS = [
-  ['sideClosed', 'device'], ['models', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
+  ['sideClosed', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
+  // The lists of models a device fetched from each service are its own; OpenRouter's (core/providers.js: catalog) holds
+  // the models the person took from its catalog, which refreshModels never asks for: a pick, which syncs.
+  ['models', 'object'], ['models.openrouter', 'value'], ['models.*', 'device'],
   ['lock', 'lock'], ['vault', 'lock'], ['passwords', 'passwords'], ['asides', 'asides'], ['_gone', 'gone'],
   ['name', 'text'], ['system', 'text'], ['localUrl', 'text'], ['localKey', 'text'], ['prices', 'text'],
   ['apiKey', 'text'],                                         // the key of the first version (core/settings.js moves it)
@@ -682,6 +711,38 @@ export function merge3(base, mine, theirs, schema, path = '', ctx) {
   if (isObj(mine) && isObj(theirs) && kindOf(textOf(goneKey), goneKey) === 'gone') st.gone = goneOf(st, hasBase, own2(base, '_gone'), own2(mine, '_gone'), own2(theirs, '_gone')) || null;
   const value = node(st, parts, hasBase ? base : undefined, mine, theirs, hasBase);
   return { value, asides: st.asides, notes: st.notes };
+}
+
+// The ids of the items of each list in v, by the path merge3 gives the list ('skills', 'memory.items', 'projects' and
+// 'projects#<id>.kb' for the projects as {projects}), the lists inside the items included. A list is what schema calls
+// one (SETTINGS_SCHEMA, PROJECTS_SCHEMA or their names) and holds only items with an id; an empty one is left out. The
+// notes keep this of the settings and of the projects as they last went up or came down (setIds, projIds): only ids,
+// never values, so the notes hold no secret.
+export function listIds(v, schema, path = '') {
+  const kindOf = typeof schema === 'function' ? schema : schema === 'projects' ? PROJECTS_SCHEMA : SETTINGS_SCHEMA, out = {};
+  const walk = (x, parts) => {
+    if (Array.isArray(x)) {
+      if (!x.length || !x.every(y => idOf(y) !== undefined) || kindOf(textOf(parts), parts) !== 'list') return;
+      put(out, textOf(parts), x.map(idOf));
+      for (const y of x) walk(y, [...parts, { i: idOf(y) }]);
+    } else if (isObj(x)) {
+      for (const k of Object.keys(x)) if (k !== '_gone' && k !== 'asides') walk(x[k], [...parts, { k }]);
+    }
+  };
+  walk(v, partsOf(path));
+  return out;
+}
+// The items that went from the lists since the ids before (listIds as last synced): for each list, the ids v no longer
+// holds, in the shape of _gone ({listPath: [ids]}). Of this device's settings they are what the person removed here; of
+// the server's, what was removed elsewhere. P1 merges without a base, so this is what tells a removal from an item
+// the other side added (5.3 rule 9): a removed skill or project does not come back from a copy that still holds it.
+export function removedIds(before, v, schema, path = '') {
+  const now = listIds(v, schema, path), out = {};
+  for (const lp of Object.keys(isObj(before) ? before : {})) {
+    const has = new Set(own(now, lp) ? now[lp] : []), gone = (Array.isArray(before[lp]) ? before[lp] : []).filter(id => typeof id === 'string' && !has.has(id));
+    if (gone.length) put(out, lp, gone);
+  }
+  return out;
 }
 
 /* ---- Release 1: what a person changed in a form, and the model choice (SYNC-DESIGN 5.3, 5.10) ---- */
@@ -898,16 +959,19 @@ export function p1Delete(meta, ids, ctx) {
   return out;
 }
 
-// The settings with the device keys of here (SETTINGS_SCHEMA's device rows, all at the top): an old page's model
+// The settings with the device paths of here (SETTINGS_SCHEMA's device rows, at the top and below an object): an old page's model
 // lists, sidebar or automatic model never come with its proposal. merge3 keeps mine's, and in a proposal mine is the
 // old page.
-function devicesOf(v, here) {
+function devicesOf(v, here, parts = []) {
   if (!isObj(v)) return v;
   let out = null;
   for (const k of new Set([...Object.keys(v), ...(isObj(here) ? Object.keys(here) : [])])) {
-    if (SETTINGS_SCHEMA(k) !== 'device') continue;
+    const p = [...parts, { k }], kind = SETTINGS_SCHEMA('', p), was = own(v, k) ? v[k] : undefined, h = isObj(here) && own(here, k) ? here[k] : undefined;
+    // a device path, also one below an object (the lists of models fetched: models.<service>)
+    const x = kind === 'device' ? h : kind === 'object' && isObj(was) ? devicesOf(was, h, p) : was;
+    if (x === was) continue;
     out = out || { ...v };
-    if (isObj(here) && own(here, k)) put(out, k, here[k]); else delete out[k];
+    if (x === undefined) delete out[k]; else put(out, k, x);
   }
   return out || v;
 }
@@ -1281,20 +1345,6 @@ export function settingsVerdict(serverLock, localLock, dirty, first, moved = fal
   return dirty ? 'mix' : 'take';
 }
 
-// What the settings here get when the server's are taken. values: everything the server sent, except that the state
-// of the sidebar stays as it is here, that settings without a usable memory keep the memory of this device, and that
-// saved passwords never come from the readable settings (with encryption on they come from the vault, merged with
-// those of this device; without it there are none). vault: the sealed secrets the server sent along. lockOff:
-// encryption was turned off on another device.
-export function settingsToTake(local, server) {
-  const { vault, ...values } = server;
-  delete values.passwords;
-  values.sideClosed = local.sideClosed;
-  const memory = 'memory' in values ? values.memory : local.memory;
-  if (!memory || !Array.isArray(memory.items)) values.memory = local.memory || { on: true, items: [] };
-  return { values, vault, lockOff: !('lock' in server) };
-}
-
 // The secrets (secrets.js says which settings they are): with encryption on they are not among the settings the
 // server can read, but in the sealed vault next to them. This is what a device has of them before it takes the
 // server's settings; the keys are copied, because the settings get other keys before these are used.
@@ -1354,16 +1404,6 @@ export function mergePasswords(mine, theirs, now) {
   const passwords = { items: [...items.values()], gone: [...gone.values()] }, after = contents(passwords, forgotten);
   return { passwords, sendBack: contents(there, forgotten) !== after, gained: contents(here, forgotten) !== after };
 }
-
-/* ---- The projects ---- */
-
-// The list of projects after the server's list (theirs) came in. Not changed here since the last sync (changedHere):
-// the server's list replaces the one here. Changed here: the list here stays as it is, so that the change goes up with
-// the next push, and only gains the projects of the server it does not know.
-export const projectsAfterPull = (here, theirs, changedHere) => changedHere ? here.concat(theirs.filter(unknownTo(here))) : theirs;
-// The test for one project of the server's list: does the list here not know it? A project is known by its id, and the
-// ids are those the list has at the moment this is asked.
-export function unknownTo(projects) { const ids = new Set(projects.map(p => p.id)); return p => !ids.has(p.id); }
 
 /* ---- The chats ---- */
 

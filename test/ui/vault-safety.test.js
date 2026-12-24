@@ -442,9 +442,10 @@ test('a device locked while its pull or its push is on its way takes the whole a
     await a.sl(c => { window.__sl.app.chats.push(c); window.__sl.saveChats(); }, chatOf(gone.id, gone.title, t));
     await inStep(a);
     await until('the chat on B', async () => { await pull(b); return (await titles(b)).includes(gone.title); });
+    // B deletes it as a person does (Delete chat): since Release 1 only that is a delete (SYNC-DESIGN 5.6, H1).
     await b.sl(([id, c]) => {
       const sl = window.__sl;
-      sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === id), 1); sl.app.chats.push(c); sl.saveChats();
+      sl.sync.deleted([id]); sl.app.chats.push(c); sl.saveChats();
     }, [gone.id, chatOf(added.id, added.title, t)]);
     await push(b);
     await until('the changes of B on the server', async () => {

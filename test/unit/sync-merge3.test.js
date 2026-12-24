@@ -34,8 +34,11 @@ test('merge3 rule 1: a device key is mine; it is never taken from theirs', async
   const out = m3(r, r.UNKNOWN, mine, theirs);
   same(out.value, { theme: 'light', sideClosed: true, models: mine.models, effortOk: mine.effortOk, imageModels: ['a'], _auto: mine._auto });
   same(out.asides, []);
-  // A device key this device does not have is not taken from theirs either.
-  same(m3(r, r.UNKNOWN, { theme: 'dark' }, theirs).value, { theme: 'light' });
+  // A device key this device does not have is not taken from theirs either: of theirs' models nothing is left.
+  same(m3(r, r.UNKNOWN, { theme: 'dark' }, theirs).value, { theme: 'light', models: {} });
+  // The models a person took from OpenRouter's catalog are a pick, and sync (theirs stands, as for any value).
+  same(m3(r, r.UNKNOWN, { models: { openrouter: [{ id: 'a' }], openai: [{ id: 'x' }] } }, { models: { openrouter: [{ id: 'b' }], openai: [{ id: 'y' }] } }).value,
+    { models: { openrouter: [{ id: 'b' }], openai: [{ id: 'x' }] } });
 });
 
 test('merge3 rule 2: the lock is theirs; a merge never moves it', async () => {
@@ -361,7 +364,7 @@ const SETTINGS_KEYS = {
 // The keys sync itself adds (SYNC-DESIGN 5.3, 5.10): the automatic model of this device, the asides, the removals, and
 // the sealed secrets that travel with the settings while encryption is on.
 const SYNC_KEYS = { _auto: 'device', asides: 'asides', _gone: 'gone', vault: 'lock' };
-const DEVICE = ['sideClosed', 'models', 'imageModels', 'effortOk', '_auto'];
+const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto'];
 
 test('SETTINGS_SCHEMA: every S.<key> used in the code has a kind', async () => {
   const r = await rules();
@@ -371,6 +374,11 @@ test('SETTINGS_SCHEMA: every S.<key> used in the code has a kind', async () => {
   // The device keys by name: what a device fetches or decides for itself. Nothing else is device.
   same(Object.keys({ ...SETTINGS_KEYS, ...SYNC_KEYS }).filter(k => r.SETTINGS_SCHEMA(k) === 'device').sort(), [...DEVICE].sort());
   is(r.SETTINGS_SCHEMA('lock'), 'lock'); is(r.SETTINGS_SCHEMA('passwords'), 'passwords');
+  // The models: the lists a device fetched are its own (E2: a list fetched anew is no change by the person); the ones
+  // taken from a catalog are a pick.
+  is(r.SETTINGS_SCHEMA('models'), 'object');
+  for (const p of ['anthropic', 'openai', 'deepseek', 'gemini', 'local', 'own-abc1']) is(r.SETTINGS_SCHEMA('models.' + p), 'device', p);
+  is(r.SETTINGS_SCHEMA('models.openrouter'), 'value');
   // A key that is not listed is unknown, so the first assertion fails for it until it gets a kind.
   for (const key of ['somethingNew', 'constructor', 'toString', '__proto__']) is(r.SETTINGS_SCHEMA(key), 'unknown', key);
 });
@@ -390,6 +398,16 @@ test('SETTINGS_SCHEMA: every S.<key> the code names is one of those keys', () =>
   assert.ok(found.size >= 40, `the search found ${found.size} keys: it searched`);
   const missing = [...found].filter(([key]) => !Object.hasOwn(SETTINGS_KEYS, key) && !Object.hasOwn(SYNC_KEYS, key)).map(([key, f]) => `${key} (${f})`);
   same(missing, [], 'keys of S that SETTINGS_SCHEMA has no decision for');
+});
+
+test('SETTINGS_SCHEMA: the models of a service with a catalog sync, the lists of every other service stay on the device', () => {
+  // core/providers.js marks with catalog: true a service whose models the person takes from a catalog (refreshModels never
+  // asks for them): those are a choice. A service that gets a catalog later needs a row in SETTINGS_SCHEMA, or its picks
+  // would stay on one device; this test fails for it.
+  const code = fs.readFileSync(path.join(APP, 'core', 'providers.js'), 'utf8');
+  const catalogs = [...code.matchAll(/^\s{2}([a-z][\w-]*): \{[^\n]*(?:\n(?!\s{2}[a-z][\w-]*: \{)[^\n]*)*?catalog: true/gm)].map(m => m[1]);
+  same(catalogs, ['openrouter'], 'the services with a catalog');
+  return rules().then(r => { for (const p of catalogs) assert.notStrictEqual(r.SETTINGS_SCHEMA('models.' + p), 'device', p); });
 });
 
 test('SETTINGS_SCHEMA: the paths of 5.3 below the keys', async () => {

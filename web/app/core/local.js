@@ -8,11 +8,12 @@ import { forgetKey, removeVault, saveVault } from './vault.js';
 import { isStored } from './stored-rules.js';
 
 // Says whether the browser kept them: false when it refused the write (its storage is full). Without encryption the
-// passwords of the vault are never written in the open, whoever put them in the settings.
+// passwords of the vault are never written in the open, whoever put them in the settings. With encryption on, what a
+// merge kept aside (S.asides: a key, an instruction) is not written in the open either (SYNC-DESIGN 4.1).
 export function writeSettingsLocal() {
   let open = S;
   if (!S.lock && 'passwords' in S) { open = { ...S }; delete open.passwords; }
-  try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? withoutSecrets(S) : open)); } catch { return false; }
+  try { localStorage.setItem(LS_SET, JSON.stringify(S.lock ? { ...withoutSecrets(S), asides: undefined } : open)); } catch { return false; }
   if (S.lock) saveVault();
   return true;
 }

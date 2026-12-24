@@ -54,11 +54,14 @@ test('a new browser stores its settings with their keys in the same order as bef
     const k = (a => a ? `sleutel.u.${a}.settings.v1` : 'sleutel.settings.v1')(localStorage.getItem('sleutel.account'));
     return { live: Object.keys(window.__sl.S), stored: Object.keys(JSON.parse(localStorage.getItem(k))) };
   });
+  await S(() => window.__sl.sync.push());                  // the first round of a new browser sends its settings
   const onServer = await probe.settingsOnServer(app);      // read as a device of Release 1 reads it (test/ui/sync-probe.js)
   got.server = onServer ? Object.keys(onServer) : null;
   assert.deepEqual(got.live, KEYS);
   assert.deepEqual(got.stored, KEYS);
-  assert.deepEqual(got.server, KEYS.filter(k => k !== 'sideClosed'));      // whether the sidebar is closed stays on the device
+  // What each device keeps for itself stays on it (core/sync-rules.js syncedSettings): whether the sidebar is closed, the
+  // efforts the models took and the lists of models it fetched.
+  assert.deepEqual(got.server, KEYS.filter(k => !['sideClosed', 'effortOk', 'models'].includes(k)));
 });
 
 const PLUS_TOP = ['{clip} Add files or photos [Ctrl+U]', '{camera} Take a screenshot', '{spark} Create · Diagrams, presentations, images, charts and more [>]',

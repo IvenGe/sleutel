@@ -297,17 +297,21 @@ const cursorOf = async app => (await pull(nodeTransport(app), { since: Number.MA
 // The page sends what it has first: the other device starts from the server's copy, which then holds this page's item.
 // It is asked again (a push or a pull asked for while sync is busy waits for later) until the page holds a new object
 // or ms have gone by. opts: device (the name of the other device), ms.
+// Since Release 1 applies the settings path by path (core/sync.js, step E2), an item of the settings that the other
+// device changed stays the object it was, with the change in it: for {list, id} the change counts as come when the
+// page holds a new object or its item's mark is no longer the one it had (the pull brought the other device's
+// change). A page without any echo still gives false.
 const HOLD = w => {
   const sl = window.__sl, list = w.chat ? sl.app.chats : String(w.list).split('.').reduce((o, k) => (o == null ? o : o[k]), sl.S);
   const it = !Array.isArray(list) ? undefined : w.chat ? list.find(c => c && c.id === w.chat) : w.id == null ? list[0] : list.find(x => x && x.id === w.id);
-  window.__probeHeld = it;
+  window.__probeHeld = it; window.__probeMark = it ? it.mark : undefined;
   return it && it.id != null ? it.id : null;
 };
 const ANEW = async w => {
   await window.__sl.sync.pull();
   const sl = window.__sl, list = w.chat ? sl.app.chats : String(w.list).split('.').reduce((o, k) => (o == null ? o : o[k]), sl.S);
   const it = Array.isArray(list) ? list.find(x => x && x.id === w.id) : undefined;
-  return !!it && it !== window.__probeHeld;
+  return !!it && (it !== window.__probeHeld || (!w.chat && it.mark !== window.__probeMark));
 };
 const itemIn = (data, list, id) => { const l = String(list).split('.').reduce((o, k) => (o == null ? o : o[k]), data); return Array.isArray(l) ? l.find(x => isObject(x) && x.id === id) : undefined; };
 async function anew(app, u, what, { device = 'phone', ms = 20000 } = {}) {
