@@ -311,6 +311,20 @@ test('with the mask on, a file named after a person with letters the sandbox rep
   } finally { await maskOff(); await hide([]); }
 });
 
+// A name with an e-mail address in it: the address pattern would take its extension (.txt) as part of the address, and
+// tools that go by the extension would miss the file. The extension stays; the rest of the name is masked.
+test('with the mask on, a file named with an e-mail address keeps its extension in the sandbox', { skip, todo: skip ? undefined : RAW }, async () => {
+  await page.click('#newChat');
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'mail jan@voorbeeld.be.txt', mimeType: 'text/plain', buffer: Buffer.from('write to jan@voorbeeld.be\n') }]);
+    await chips(1);
+    await ask('run: LC_ALL=C ls /workspace/data');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['mail _EMAIL-2_.txt', 'write to ⟦EMAIL-2⟧\n']]);
+    assert.deepEqual(await notes(), ['In the sandbox as mail _EMAIL-2_.txt: mail jan@voorbeeld.be.txt']);
+  } finally { await maskOff(); }
+});
+
 // The names and contents of the files in a tar archive, as tar reads them: a header of 512 bytes (the name at 0, the
 // size in octal at 124), then the contents in blocks of 512.
 function tarFiles(buf) {
@@ -417,6 +431,45 @@ test('under the mask, the question before a command says that it runs with place
     await answer(off.q, 'Run');
     assert.equal(runs.pop().command, 'echo to jan@voorbeeld.be');
   } finally { await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'never'; window.__sl.saveSettings(); }); }
+});
+
+// A short name repeated often makes a file larger once masked (⟦NAME-1⟧ for Jo): one that only then is over what the
+// sandbox takes is not too large as the person attached it, so the model and the step say why it stays out.
+test('under the mask, a text file that is too large for the sandbox only once masked is named as such', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Jo']);
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'grows.txt', mimeType: 'text/plain', buffer: Buffer.from('Jo '.repeat(1600000)) },
+      { name: 'small.txt', mimeType: 'text/plain', buffer: Buffer.from('hi\n') }]);
+    await chips(2);
+    await ask('run: ls /workspace/data');
+    assert.deepEqual(runs.pop().files.map(f => f.name), ['small.txt']);
+    assert.deepEqual(results(), ['Note: grows.txt is too large for the sandbox once its private values are replaced by placeholders, so it did not come along to /workspace/data.\n' + ok('small.txt\n')]);
+    assert.deepEqual(await notes(), ['Too large for the sandbox once masked: grows.txt']);
+  } finally {
+    await maskOff(); await hide([]);
+    // The chat holds megabytes of text: emptied, so that the next tests do not save it again and again.
+    await ui.sl(() => { const sl = window.__sl, c = sl.current(); if (c) { c.messages.length = 0; sl.saveChats(); } });
+  }
+});
+
+// A value the mask knows is hidden where it stands as a word, as the rule for names finds it, not inside a longer word:
+// with Jan hidden, January stays, so a command on the file in /workspace/data still finds the month.
+test('under the mask, a known value is hidden as a word, not inside a longer word', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Jan']);
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'months.csv', mimeType: 'text/csv', buffer: Buffer.from('who,month\nJan,January\nPiet,June\n') }]);
+    await chips(1);
+    await ask('run: cat /workspace/data/months.csv; grep -c January /workspace/data/months.csv');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['months.csv', 'who,month\n⟦NAME-1⟧,January\nPiet,June\n']]);
+    assert.deepEqual(results(), [ok('who,month\n⟦NAME-1⟧,January\nPiet,June\n1\n')]);
+    // As the rule for names: with an s or digits glued to its end, and next to signs; not inside a word.
+    const out = await ui.sl(async () => { const { maskText } = await import('/app/features/mask.js'); return maskText(window.__sl.current(), 'Jan, January, Jans, Jan2024, (Jan), Janet, DeJan and _Jan_.'); });
+    assert.equal(out, '⟦NAME-1⟧, January, ⟦NAME-1⟧s, ⟦NAME-1⟧2024, (⟦NAME-1⟧), Janet, DeJan and _⟦NAME-1⟧_.');
+  } finally { await maskOff(); await hide([]); }
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

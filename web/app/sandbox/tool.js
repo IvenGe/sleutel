@@ -198,8 +198,11 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   // does not fit with the command goes first, in requests that run nothing (FILES_ONLY) but put the files in, until the
   // rest fits. A file larger than FILES_MAX never goes, and the model is told (fileNotes). stuck: the server could not
   // put the files of such a request in; the next ones then go with the command, whose answer says why.
-  const oversize = () => all.filter(f => !known.sigs.has(f.sig) && f.size > FILES_MAX).map(f => f.name);
-  let tooBig = masking ? [] : oversize(), stuck = false;
+  // Under the mask a file can be too large only once masked (a short name repeated often: maskedFiles marks it grew),
+  // which the person cannot help by sending a smaller file: those are named apart (grown), by the name they gave it.
+  const oversize = () => { const big = all.filter(f => !known.sigs.has(f.sig) && f.size > FILES_MAX), name = f => f.own || f.name;
+    return [big.filter(f => !f.grew).map(name), big.filter(f => f.grew).map(name)]; };
+  let [tooBig, grown] = masking ? [[], []] : oversize(), stuck = false;
   // A file kept on the Sleutel server comes with load() (features/python.js runFiles): its bytes are fetched for the
   // request it goes in, and the request waits for them. One that could not be fetched stays out of this command, and the
   // model is told (fileNotes).
@@ -220,7 +223,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   // sandbox, as the command then starts within it: a Stop may come before that or while it runs.
   let r, inFlight = false;
   try {
-    if (masking) { all = await maskedFiles(chat, runFiles(chat, true), signal, unfetched, fetching); tooBig = oversize(); }
+    if (masking) { all = await maskedFiles(chat, runFiles(chat, true), signal, unfetched, fetching); [tooBig, grown] = oversize(); }
     for (let again = 0, building = false; ; ) {
       // While the server installs the extra packages there is no sandbox yet, so the files wait: the request says
       // it left files out, and the server asks for them as soon as there is a sandbox to put them in.
@@ -312,7 +315,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
-  const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()]);
+  const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()], grown);
   about.forEach(([toModel]) => notes.push(toModel));
   // The step shows what the command printed with the real values: under the mask it printed the placeholders it ran
   // with. A placeholder can stand for a sandbox secret that was written in the chat, so the secrets are hidden again.
@@ -347,6 +350,17 @@ const inSandbox = n => { const s = String(n || 'file').split(/[\\/]/).pop().repl
 // would overwrite the other there): "a (2).txt", within the sandbox's 120 characters.
 const another = (n, i) => { const dot = n.lastIndexOf('.'), ext = dot > 0 && n.length - dot <= 20 ? n.slice(dot) : '', tag = ` (${i})`;
   return (ext ? n.slice(0, dot) : n).slice(0, 120 - ext.length - tag.length) + tag + ext; };
+// A file's name masked, with its extension kept where a value took it in: the e-mail pattern reads the .txt of
+// "mail jan@voorbeeld.be.txt" as part of the address, and tools that go by the extension (pandoc, a glob of *.csv) would
+// then miss the file. The name is masked without its extension only when that still hides the value that took it in
+// (it ends in a placeholder) and the extension itself holds nothing to mask; else it is masked whole, as before
+// ("mail jan@voorbeeld.be" without its .be is no address, and would go as it is).
+function maskedName(chat, own) {
+  const whole = maskText(chat, own), dot = own.lastIndexOf('.'), ext = dot > 0 ? own.slice(dot) : '';
+  if (!/^\.[\p{L}\p{N}]{1,8}$/u.test(ext) || whole.endsWith(ext)) return whole;
+  const stem = maskText(chat, own.slice(0, dot));
+  return stem.endsWith('⟧') && maskText(chat, ext) === ext ? stem + ext : whole;
+}
 // The files of a chat (features/python.js runFiles under the mask, which gives text alone) as they go to the sandbox
 // under the privacy mask: as the service sees them, with their texts and names masked, so that whatever a command
 // prints of them holds no private value the service did not get as a placeholder. One whose masked text and name are
@@ -354,6 +368,7 @@ const another = (n, i) => { const dot = n.lastIndexOf('.'), ext = dot > 0 && n.l
 // what goes, so a file masked anew, once the mask has learnt a name, goes again and replaces the copy there, and so
 // does a text file that went before the mask was on and keeps its name. One the mask gives another name is listed in
 // renamed, with its own signature, by which fileNotes tells a copy from before the mask that stays under its old name.
+// A text that only masked is larger than the sandbox takes is marked grew, so that fileNotes says why it stays out.
 // The name is masked as the file was attached (raw, where runFiles gives it), before the sandbox's rule takes letters
 // such as ë out of it: a name the mask knows would no longer be found in what that leaves.
 // A file that is no text after all (a later kind of file) is held back, as the mask holds such files back from the
@@ -376,7 +391,7 @@ async function maskedFiles(chat, files, signal, lost, fetching) {
       try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw); } catch { /* no text: held back below */ }
       if (text === null) m = { bad: true, size: raw.length };
       else {
-        const own = typeof f.raw === 'string' && f.raw ? f.raw : f.name, masked = maskText(chat, text), name = inSandbox(maskText(chat, own));
+        const own = typeof f.raw === 'string' && f.raw ? f.raw : f.name, masked = maskText(chat, text), name = inSandbox(maskedName(chat, own));
         const same = masked === text && name === f.name;
         m = { at: state = maskState(chat), own, name, same, bytes: same ? null : new TextEncoder().encode(masked) };
       }
@@ -390,7 +405,8 @@ async function maskedFiles(chat, files, signal, lost, fetching) {
     if (name !== f.name) renamed.push({ name: m.own, as: name, sig: f.sig });
     if (m.sigFor !== name) Object.assign(m, { sigFor: name, sig: m.bytes ? fileSig(name, m.bytes.length, m.bytes) : `${name}:as:${f.sig}` });
     const bytes = m.bytes;
-    out.push(bytes ? { name, size: bytes.length, sig: m.sig, bytes } : { name, size: f.size, sig: m.sig, ...(f.load ? { load: f.load } : {}), get bytes() { return f.bytes; } });
+    const grew = !!bytes && bytes.length > FILES_MAX && f.size <= FILES_MAX;
+    out.push(bytes ? { name, size: bytes.length, sig: m.sig, bytes, own: m.own, ...(grew ? { grew } : {}) } : { name, size: f.size, sig: m.sig, own: m.own, ...(f.load ? { load: f.load } : {}), get bytes() { return f.bytes; } });
   }
   const now = new Set(files.map(f => f.sig));
   for (const k of memo.keys()) if (!now.has(k)) memo.delete(k);          // a file that left the chat
@@ -399,15 +415,15 @@ async function maskedFiles(chat, files, signal, lost, fetching) {
 // What did not go along with the commands of a chat (features/python.js runFiles), as [what the model is told, what the
 // step says], each said once for every change of it: files whose contents this browser does not have, and under the
 // privacy mask the files it keeps out, those that went to the sandbox before it was on (also a text file the mask
-// gives another name, whose copy from before stays under its own), the PDFs that are there as their text only, and the
-// files the mask gives another name there. known: what the page knows of the sandbox of the chat (its files by sig),
-// and what it said last.
-function fileNotes(all, known, sig, big = [], lost = []) {
+// gives another name, whose copy from before stays under its own), the PDFs that are there as their text only, the
+// files the mask gives another name there, and those too large only once masked (grown). known: what the page knows
+// of the sandbox of the chat (its files by sig), and what it said last.
+function fileNotes(all, known, sig, big = [], lost = [], grown = []) {
   const one = a => a.length === 1, list = a => a.join(', '), is = a => one(a) ? 'is' : 'are', it = a => one(a) ? 'it' : 'them';
   const held = all.held || [], renamed = all.renamed || [], out = held.filter(f => !known.sigs.has(sig(f))).map(f => f.name);
   const stays = [...held.filter(f => known.sigs.has(sig(f))), ...renamed.filter(f => known.sigs.has(f.sig))].map(f => f.name);
   const as = renamed.map(f => [f.name, f.as]);
-  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big, lost, as]);
+  const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big, lost, as, grown]);
   if (told === known.told) return [];
   known.told = told;
   return [
@@ -419,6 +435,8 @@ function fileNotes(all, known, sig, big = [], lost = []) {
       `In the sandbox from before the privacy mask: ${list(stays)}`],
     big.length && [`Note: ${list(big)} ${is(big)} larger than ${FILES_MAX / 1e6} MB, more than the sandbox takes, so ${one(big) ? 'it' : 'they'} did not come along to /workspace/data. Ask the user for a smaller file, or for it in parts.`,
       `Too large for the sandbox (over ${FILES_MAX / 1e6} MB): ${list(big)}`],
+    grown.length && [`Note: ${list(grown)} ${is(grown)} too large for the sandbox once ${one(grown) ? 'its' : 'their'} private values are replaced by placeholders, so ${one(grown) ? 'it' : 'they'} did not come along to /workspace/data.`,
+      `Too large for the sandbox once masked: ${list(grown)}`],
     text.length && [`Note: because of the privacy mask, ${list(text)} ${is(text)} in /workspace/data only as the text read from ${it(text)}: ${list(text.map(n => n + '.txt'))}.`,
       `Only as text, because of the privacy mask: ${list(text)}`],
     // The model gets this masked, as all it is told: the name it knows the file by is the placeholder.

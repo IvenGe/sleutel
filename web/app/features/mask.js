@@ -457,6 +457,8 @@ const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskW
 // hides. Under the same key a text is masked as it was before, so a copy masked then can be used again: the sandbox
 // keeps its files by it (sandbox/tool.js), which would otherwise mask every file again for every command.
 export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
+// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u;
 export function maskText(chat, text) {
   if (!text) return text;
   const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
@@ -466,7 +468,14 @@ export function maskText(chat, text) {
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
   const words = hiddenWords(chat);
-  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
+  // Already known values first. A value made of letters (a name) is replaced where it stands as a word, as the rule for
+  // names below finds it, not inside a longer word: with Jan known, January stays (also in a file the sandbox gets).
+  // Any other value (an address, a number) is replaced wherever it stands, as it always was. A value the text does not
+  // hold is passed over first: a pattern made for each value of each text would make a long request slow.
+  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
+    if (!out.includes(real)) return;
+    out = WORDLIKE.test(real) ? out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?![\\p{L}]))`, 'gu'), () => ph) : out.split(real).join(ph);
+  });
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
   // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.
