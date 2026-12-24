@@ -1248,3 +1248,7 @@ Thu Dec  3 16:34:14 UTC 2026
 - Close round 2 launched: wf_8ba78c1f-3bf (task wh55me3fq): Fix -> Check -> Repair (if must). Then merge part 3 + applyC.py.
 - SYNC page B still running (wf_caa9714c-7c5 / wni78sg9f).
 - AT MERGE of part 3: extra commit replacing example texts that name the user: mask.js 'Iven\nNumonix\nProject Falcon' (2x) -> 'Jan Peeters\nAcme\nProject Falcon'; memory.js 'Iven runs servers with Pterodactyl and Cloudflare.' -> generic; test/unit/versions.test.js maskMap 'Iven' -> 'Jan'. No test asserts these placeholders.
+
+## 2026-12-24 SYNC page B done, C launched
+- Run B (wf_caa9714c-7c5) built 7 commits on pkg-sync-page: 4fb2870 69e4501 0e49edc 8640c47 83913e5 b9814bb f94255e (HEAD f94255e). Pushed claude/wip-sync-page. Results saved in sync-page-plan/B-built.json (notDone list there: 413/507/boot browser tests later steps; server-files-move 155 trash vs 7-day row is B1's; security.test.js cleanup via sl.sync.deleted; asides not sealed (linesForMerge 1, core/secrets.js); modelmenu fallback line (linesForMerge 2); vault write order risk (E5/L2)).
+- Run C launched: wf_30f72a16-15b (task wenkzlviq): e5-local-store e6-slim-fetch l1-lock-route l2-lock-sizes-words l3a-lock-follow l3b-lock-handoffs (steps 15-20 of 27).
