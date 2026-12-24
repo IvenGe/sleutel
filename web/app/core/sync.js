@@ -14,7 +14,7 @@ import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, baseOf, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergeChat, mergePasswords, mergesOnKeep,
-  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
+  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
   syncedSettings, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
@@ -65,6 +65,10 @@ let limits = {}, halted = null, problem = null;
 // chats the person deleted in this page load.
 const wanted = new Set(), forced = new Set(), removed = new Set();
 const toldTooBig = new Set();
+// fetching: a fetch by ids= is under way (the status line says how many chats it brings). sealedElsewhere: the chats
+// whose copy on the server is sealed with a passphrase this device does not have, so they could not be taken.
+let fetching = false;
+const sealedElsewhere = new Set();
 // waiting: the chats whose copy from the server was passed over because they were busy, with what this device had synced
 // of them then: {rev, base}. base is baseOf the chat as it was when the copy was first passed over, if it was unchanged
 // here then (its signature the one the notes keep), else null. It is what both copies grew from, so once the chat is
@@ -319,6 +323,7 @@ async function takeRecord(rec) {
   let res = p1Incoming(local, { ...rec, data }, { busy: rec.same ? false : busy, forced: force, lockTag: lockTag(S), sig: at(meta.sig, id), rev: at(meta.rev, id),
     del: at(meta.del, id), now: Date.now(), dev: DEV });
   if (res.action === 'skip') { wait(id, local); return 'skip'; }
+  if (res.action === 'unreadable' && sealed && !data) sealedElsewhere.add(id); else sealedElsewhere.delete(id);
   const w = waiting.get(id);
   waiting.delete(id); forced.delete(id); wanted.delete(id);
   // The copy waited while the chat was busy, and grew from what this device had then: merged on that (5.7, onIdle).
@@ -354,7 +359,7 @@ function takeTomb(pair) {
   if (!Array.isArray(pair) || typeof pair[0] !== 'string') return false;
   const [id, rev] = pair, i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
   if (local && busy(id)) { wait(id, local); return 'skip'; }
-  waiting.delete(id); forced.delete(id); wanted.delete(id);
+  waiting.delete(id); forced.delete(id); wanted.delete(id); sealedElsewhere.delete(id);
   const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
   if (t.action === 'both' || t.action === 'remove') {
     delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
@@ -538,6 +543,10 @@ async function pullAll() {
 // they come with their data, and go through the same rows as a pull's. A busy one is not asked for: it stays on the list
 // until it is free (chat-idle).
 async function fetchAll() {
+  if (fetchable().length) { fetching = true; emit('sync-counts-changed'); }        // the line says how many come
+  try { return await fetchSome(); } finally { fetching = false; }
+}
+async function fetchSome() {
   const news = new Set(), gone = [];
   for (let n = 0; n < 3 && fetchable().length; n++) {
     let want = fetchable().slice(0, 100);
@@ -672,6 +681,7 @@ function askDeletes(n) {
   const ids = (Array.isArray(n.ids) ? n.ids : []).filter(id => app.chats.some(c => c.id === id));
   pids.forEach(pid => asking.add(pid));
   emit('old-page-deleted', { by: n.by, ids, titles: ids.map(id => app.chats.find(c => c.id === id).title || ''), pids });
+  emit('sync-counts-changed');
 }
 // The person's answer to the question of an older page's deletes: 'delete' (Delete them here too: the caller deleted
 // those chats here as Delete chat does, through deleted()) or 'keep' (Keep them). Either way those proposals are done,
@@ -788,6 +798,7 @@ async function pushChats() {
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     if (p.needIds.length) { for (const id of p.needIds) wanted.add(id); if (!(await fetchAll())) return false; continue; }
     for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
+    for (const id of toldTooBig) if (p.held[id] !== 'too-big' && !busy(id)) toldTooBig.delete(id);
     if (!p.steps.length) return true;
     for (const step of p.steps) {
       if (step.kind !== 'batch') continue;
@@ -810,7 +821,7 @@ async function pushChats() {
       for (const id of sent) if (removed.has(id) && !app.chats.some(c => c.id === id) && Number.isFinite(at(meta.rev, id))) put(meta.del, id, meta.rev[id]);
       for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
       saveMeta();
-      if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw stopped('offline'); }
+      if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw Object.assign(stopped('offline'), { refused: true }); }
       if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
       if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
       if (a.state) throw stopped(a.state);
@@ -856,7 +867,9 @@ let running = null, queued = null, queuedWhole = false;
 function run(whole) {
   if (!running) {
     if (whole) clearTimeout(timer);
-    running = (whole ? wholeRound() : pullRound()).catch(e => { setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
+    // A round that stopped for another reason than the server refusing the upload (413, 507) forgets that refusal: the
+    // status line says what stopped the last round.
+    running = (whole ? wholeRound() : pullRound()).catch(e => { if (!e.refused) problem = null; setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
       .finally(() => { running = null; });
     return running;
   }
@@ -866,15 +879,18 @@ function run(whole) {
 }
 function pull() { if (!on) return Promise.resolve(); if (paused()) { setState('locked'); return Promise.resolve(); } return run(false); }
 function push() { if (!on || paused()) return Promise.resolve(); return run(true); }
-// A chat over the largest the server takes stays in this browser. That is said once per chat while the page is open.
+// A chat over the largest the server takes stays in this browser. That is said once per chat, by its name, while the page
+// is open and the chat is too big (made smaller and grown again, it is said again); the status line names it meanwhile.
+const maxChatMB = () => (Number.isFinite(limits.maxChat) && limits.maxChat > 0 ? Math.floor(limits.maxChat / 1048576) : 95);
 function tellTooBig(id) {
   if (toldTooBig.has(id)) return;
   toldTooBig.add(id);
-  const mb = Number.isFinite(limits.maxChat) && limits.maxChat > 0 ? Math.floor(limits.maxChat / 1048576) : 95;
-  emit('notice', `One chat is larger than ${mb} MB with its files and stays only in this browser. Remove big attachments to sync it.`);
+  const c = app.chats.find(x => x.id === id), name = c && typeof c.title === 'string' && c.title.trim() ? `“${c.title}”` : 'One chat';
+  emit('notice', `${name} is larger than ${maxChatMB()} MB with its files and stays only in this browser. Remove big attachments to sync it.`);
 }
-// A round in ms (one that waits is replaced by it).
-function schedule(ms = 1500) { if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
+// A round in ms (one that waits is replaced by it). It is asked for after every change here, so the status line counts
+// again too (ui/syncstate.js).
+function schedule(ms = 1500) { emit('sync-counts-changed'); if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
 // Sleutel was unlocked (ui/lock.js): sync goes on. What else this browser keeps sealed hears it once the pull that this
 // starts has ended (features/kb.js): it then follows the lock as the server has it, not one changed elsewhere meanwhile.
 async function resume() { if (on) await pull(); emit('unlocked'); }
@@ -901,6 +917,38 @@ function deleted(ids) {
     saveMeta();
   }
   app.chats = app.chats.filter(c => !gone.has(c.id));
+  emit('sync-counts-changed');
+}
+
+// What the status line is made of (5.11 with P1's counts, 5.12; core/sync-status.js statusOf makes the line of it). What is
+// not on the server yet is counted as for sign-out: the chats whose signature differs from what the notes say went up,
+// the deletes in meta.del, the settings and the projects changed here. p1Push decides which of those chats go and which
+// are held (too big, held for their conflicts), exactly as the next push will, but with no chat left out for being busy:
+// a chat being answered is not on the server yet either. Where sync stands comes from the state and from why the rounds
+// send nothing (halted). The titles of the chats behind the numbers are in names, for the detail.
+const LOCK_ASKS = { 'ask-on': 'ASK-ON', 'ask-changed': 'ASK-CHANGED', 'ask-both': 'ASK-CHANGED', 'ask-off': 'ASK-OFF' };
+function status() {
+  const tag = lockTag(S), names = { unsent: [], docs: [], tooBig: [], conflict: [], otherKey: [] };
+  const title = id => { const c = app.chats.find(x => x.id === id); return c && typeof c.title === 'string' ? c.title : ''; };
+  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: tag, now: Date.now() });
+  const held = { tooBig: 0, otherKey: 0, conflict: 0 };
+  for (const [id, why] of Object.entries(p.held)) { const k = why === 'too-big' ? 'tooBig' : 'conflict'; held[k]++; names[k].push(title(id)); }
+  for (const id of [...Object.keys(p.sigs), ...p.needIds]) names.unsent.push(title(id));
+  // The settings and the projects of a locked device hold no secrets and no projects: nothing can be judged of them then.
+  if (!paused()) { if (setSig() !== meta.set) names.docs.push('settings'); if (projSig() !== meta.proj) names.docs.push('projects'); }
+  const unsent = { chats: names.unsent.length + held.tooBig + held.conflict, deletes: p.del.length, docs: names.docs.length };
+  const N = unsent.chats + unsent.deletes + unsent.docs;
+  const lock = paused() ? 'LOCKED' : halted && halted.why === 'lock' ? LOCK_ASKS[p1Lock(halted.fp, tag, !!app.vaultKey, meta)] : undefined;
+  const net = state === 'sync2' || (halted && halted.why === 'sync2') ? 'sync2' : state === 'expired' ? 'auth' : state === 'offline' ? 'offline' : undefined;
+  const seen = Number.isFinite(legacy.oldSeen) && legacy.oldSeen > 0 && Date.now() - legacy.oldSeen < 864e5 ? legacy.oldSeen : undefined;
+  for (const id of sealedElsewhere) names.otherKey.push(title(id));
+  return { phase: !ACCT || state === 'local' ? 'local' : 'signed-in', net, refused: net === 'offline' && problem ? problem.status : undefined, lock,
+    busy: state === 'starting' || state === 'syncing', toFetch: fetching ? fetchable().length : 0, converting: 0,
+    // Browser storage that is full has its rows (4, 5): the notes marked stale say the chats here may be newer than
+    // what this browser could keep (core/local.js), so what is unsent is only in this tab.
+    quota: false, tabNewer: meta.stale && N ? Math.max(1, unsent.chats) : 0, room: 0, lostOnServer: 0,
+    unsent, held, undecodable: sealedElsewhere.size, proposals: asking.size + legacy.held,
+    lastOk, encrypted: !!S.lock, maxChatMB: maxChatMB(), oldSeen: seen, names };
 }
 
 // SYNC.api: a call to the server for the parts of the app. Reads of /sync and writes to /batch made through it carry
@@ -917,7 +965,7 @@ function labelled(method, path, body, signal) {
 // person deleted chats here. problem: why the last round stopped on a 413 or a 507 ({status, why}), or null.
 // answerOldDeletes: the person's answer to the question of an older page's deletes. proposals: what the last pull said of
 // older pages (waiting: how many proposals wait on the server, oldSeen: when an older page was last seen there) and how
-// many of them wait for a lock this device does not have (held).
+// many of them wait for a lock this device does not have (held). status: what the status line is made of (statusOf).
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes,
-  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }) };
+  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status };

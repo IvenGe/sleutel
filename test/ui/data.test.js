@@ -588,7 +588,7 @@ test('Export, Import, Sync now and Sign out still work from their new rows', asy
   await settings('account');
   const asked = page.waitForRequest(r => /\/api\/sync\?since=/.test(r.url()));
   await page.click('#syncNow'); await asked;
-  await seen('the state of sync', () => /^Synced at \S+$/.test(document.getElementById('syncState').textContent));
+  await seen('the state of sync', () => /^Everything is on the server\. Checked at \S+\.$/.test(document.getElementById('syncState').textContent));
   await page.keyboard.press('Escape'); await closed();
 
   // Sign out, in a tab of its own: a question, then this browser forgets the account.
@@ -777,7 +777,7 @@ test('Account: no repeated label, and the help says encrypted while encryption i
   assert.equal(await page.locator('#acctField .label').count(), 0);
   const [first, signOut] = await setRows('#acctField');
   assert.deepEqual([first[0], signOut], [mail, ['Sign out', 'This browser forgets its copy and your keys; your chats stay on the server.']]);
-  assert.match(first[1], /^Synced at \S+$/);
+  assert.match(first[1], /^Everything is on the server\. Checked at \S+\.$/);
   assert.deepEqual(await page.evaluate(() => ['syncNow', 'signOut'].map(id => { const b = document.getElementById(id); return [b.textContent, b.classList.contains('btn-danger'), b.getAttribute('aria-describedby')]; })),
     [['Sync now', false, 'syncNow-n syncNow-d'], ['Sign out', true, 'signOut-n signOut-d']]);
   const help = () => page.evaluate(() => { const h = document.getElementById('acctHelp'), d = h.closest('details.set-more'); return [d.querySelector('summary').textContent, h.textContent]; });
@@ -793,6 +793,6 @@ test('Account: no repeated label, and the help says encrypted while encryption i
   // Only what is sealed is said to be: the rest of the settings, such as the name, stays readable for the server.
   assert.deepEqual(await help(), ['More about this', 'Chats, projects and settings, including your API keys, are stored with this account on your Sleutel server. Your chats, projects, API keys, saved passwords, connectors and memory are encrypted with your passphrase: the server cannot read them. Your other settings, such as your name and the instructions for every chat, are not encrypted. Sign in with the same e-mail address on another device and unlock with your passphrase, and everything is there.']);
   await page.click('#syncNow');
-  await seen('the state of sync with encryption', () => /^Synced at \S+, encrypted$/.test(document.getElementById('syncState').textContent));
+  await seen('the state of sync with encryption', () => /^Everything is on the server, encrypted\. Checked at \S+\.$/.test(document.getElementById('syncState').textContent));
   await page.keyboard.press('Escape'); await closed();
 });

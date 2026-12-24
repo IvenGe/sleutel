@@ -1,22 +1,39 @@
-// How sync is doing, in words, next to the e-mail address on the Account page of Settings; and what sync asks the person
-// or tells them: the deletes of an older page, and a chat that stayed or came back.
-import { $ } from '../core/dom.js';
-import { S } from '../core/settings.js';
+// How sync is doing, in words, next to the e-mail address on the Account page of Settings, with the chats behind its
+// numbers under it; and what sync asks the person or tells them: the deletes of an older page, and a chat that stayed or
+// came back.
+import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { emit, on } from '../core/events.js';
 import { saveChats } from '../core/save.js';
 import { filesGoWith } from '../core/stored.js';
 import { SYNC } from '../core/sync.js';
+import { statusOf } from '../core/sync-status.js';
 import { confirmDialog, toast } from './toast.js';
 import { renderAll } from './navigation.js';
 
-// s is the state core/sync.js is in, lastOk the moment sync last worked (0: not yet).
-export function paintSyncState(s, lastOk) {
+// The line says what core/sync-status.js makes of what the engine knows (SYNC.status()): "Everything is on the server"
+// only when it is so (H8), and otherwise what is not, with how many. It is drawn when sync's state changes (main.js
+// hears 'sync-state-changed') and soon after a change here ('sync-counts-changed', a few at a time). It stands out, as
+// it always did, while the server cannot be reached or the session ended, and when something is wrong.
+let soon = 0;
+export function paintSyncState() {
+  clearTimeout(soon); soon = 0;
   const st = $('syncState'); if (!st) return;
-  const t = lastOk ? new Date(lastOk).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  st.textContent = s === 'ok' ? `Synced${t ? ' at ' + t : ''}${S.lock ? ', encrypted' : ''}` : s === 'syncing' || s === 'starting' ? 'Syncing…' : s === 'locked' ? 'Locked. Unlock to sync.'
-    : s === 'offline' ? 'Offline. Changes sync when the server can be reached.' : s === 'expired' ? 'Your session ended. Reload the page to sign in again.' : '';
-  st.className = 'sync-state' + (s === 'offline' || s === 'expired' ? ' bad' : '');
+  const s = statusOf(SYNC.status());
+  st.textContent = s.text;
+  st.className = 'sync-state' + (s.level === 'bad' || s.row === 10 || s.row === 11 ? ' bad' : '');
+  st.dataset.level = s.level;
+  const d = detailOf(st);
+  if (d) { d.textContent = s.detail.join(' '); d.hidden = !s.detail.length; }
+}
+on('sync-counts-changed', () => { if (!soon) soon = setTimeout(paintSyncState, 250); });
+// The detail goes under the line, as a second line of the row's description (ui/events.js accountRows makes the row).
+function detailOf(st) {
+  const line = st.closest('.set-row-desc');
+  if (!line) return null;
+  let d = $('syncDetail');
+  if (!d) { d = el('p', 'set-row-desc'); d.id = 'syncDetail'; d.hidden = true; line.after(d); }
+  return d;
 }
 
 // The titles of a few chats, as one line: “A”, “B” and 3 more.

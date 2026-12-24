@@ -83,14 +83,15 @@ test('how sync is doing shows in Settings and under the name: synced, offline wh
   const state = () => ui.page.evaluate(() => { const s = document.getElementById('syncState'); return { text: s.textContent, cls: s.className, under: document.getElementById('userState').textContent }; });
   await inStep(ui);
   const start = await state();
-  assert.match(start.text, /^Synced at \S/); assert.doesNotMatch(start.text, /encrypted/); assert.equal(start.cls, 'sync-state');
+  assert.match(start.text, /^Everything is on the server\. Checked at \S/); assert.doesNotMatch(start.text, /encrypted/); assert.equal(start.cls, 'sync-state');
   assert.doesNotMatch(start.under, /Offline/);
   const away = /\/api\/(sync|settings)\b/;
   await ui.page.route(away, route => route.abort());
   try {
-    // A change waits to go up, so the push that follows the failed pull fails too, and the state stays as it is.
+    // A change waits to go up, so the push that follows the failed pull fails too, and the state stays as it is. The line
+    // counts it (SYNC-DESIGN 5.11 row 11).
     await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Ada'; sl.saveSettings(); await sl.sync.pull(); });
-    await ui.page.waitForFunction(() => document.getElementById('syncState').textContent === 'Offline. Changes sync when the server can be reached.');
+    await ui.page.waitForFunction(() => document.getElementById('syncState').textContent === 'Offline. 1 change is only on this device.');
     const offline = await state();
     assert.equal(offline.cls, 'sync-state bad');
     assert.equal(offline.under, 'Offline. Changes sync later');
@@ -98,7 +99,7 @@ test('how sync is doing shows in Settings and under the name: synced, offline wh
     await ui.sl(() => { const sl = window.__sl; sl.S.name = ''; sl.saveSettings(); });      // nothing is left to go up
     await ui.page.unroute(away);
   }
-  await pullUntil(ui, () => /^Synced at \S/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => /^Everything is on the server\. Checked at \S/.test(document.getElementById('syncState').textContent));
   const back = await state();
   assert.equal(back.cls, 'sync-state');
   assert.equal(back.under, start.under);
@@ -127,10 +128,10 @@ test('encryption turned on on another device: this one asks for the passphrase, 
   await until('the lock on the server', async () => { const s = await serverSettings(); return !!s && !!s.lock; });
   await pullUntil(ui, () => document.getElementById('unlock').open);
   assert.equal(await ui.page.locator('#chatList .chat-item').count(), 0, 'what this device held is put away until it is unlocked');
-  assert.equal(await textOf(ui, 'syncState'), 'Locked. Unlock to sync.');
+  assert.equal(await textOf(ui, 'syncState'), 'Locked.');
   await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
   await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
-  await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
 });
 
 // With encryption on and unlocked, as the test before leaves this device; this one leaves it so too.
@@ -174,7 +175,7 @@ test('the Encryption row of an open Settings follows the lock another device rem
   await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
   await ui.sl(() => window.__sl.openSettingsTab('security'));
   assert.deepEqual(await row(), ON);
-  await pullUntil(ui, () => /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
 });
 
 // With encryption on and unlocked, as the test before leaves this device.
