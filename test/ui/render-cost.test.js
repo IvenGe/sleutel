@@ -6,16 +6,15 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/render-cost.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path');
-const { stack, open, done, sleep, ROOT } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
-let app, ui, page;
+let app, ui, page, other = null;     // other: a second device of the same person, from the lock test on
 const seen = [];         // every address the tab asked for
 before(async () => {
   app = await stack(); ui = await open(app); page = ui.page; await ui.use('anthropic', 'claude-haiku-5-5');
   page.on('request', r => seen.push(r.url()));
 });
-after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+after(async () => { if (other) await other.close(); if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 const FENCE = '```';
 const user = text => ({ role: 'user', content: [{ type: 'text', text }] });
@@ -38,6 +37,22 @@ const longReply = i => `## Part ${i}\n\nThis is **reply ${i}**, with \`inline co
 // What the thread shows of each reply, to see that a redraw shows the same.
 const shown = () => page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose')].map(p => p.innerHTML));
 
+// The calls a redraw makes to the libraries that parse, sanitize and highlight, counted in one renderAll.
+const redrawCalls = () => ui.sl(() => {
+  const c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 }, undo = [];
+  const count = (lib, name) => { const f = lib[name]; lib[name] = function (...a) { c[name]++; return f.apply(this, a); }; undo.push(() => { lib[name] = f; }); };
+  count(marked, 'parse'); count(DOMPurify, 'sanitize'); count(hljs, 'highlight'); count(hljs, 'highlightAuto');
+  try { window.__sl.renderAll(); } finally { undo.forEach(u => u()); }
+  return c;
+});
+const NONE = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 };
+// A chat deleted as a person does it from the menu of the chat.
+const remove = async id => {
+  await ui.sl(async id => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.chats.find(c => c.id === id)).run(); }, id);
+  await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+  await page.waitForFunction(id => !window.__sl.chats.some(c => c.id === id), id);
+};
+
 test('redrawing a 200-message chat parses, sanitizes and highlights nothing again', async t => {
   const messages = [];
   for (let i = 1; i <= 100; i++) messages.push(user(`Question ${i}`), reply(longReply(i)));
@@ -54,17 +69,28 @@ test('redrawing a 200-message chat parses, sanitizes and highlights nothing agai
   await sleep(1500);                    // the echo of the save from the server, which draws the thread again, is in
 
   // Counted from here: a redraw, and nothing else in between.
-  const counts = await ui.sl(() => {
-    const c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 }, undo = [];
-    const count = (lib, name) => { const f = lib[name]; lib[name] = function (...a) { c[name]++; return f.apply(this, a); }; undo.push(() => { lib[name] = f; }); };
-    count(marked, 'parse'); count(DOMPurify, 'sanitize'); count(hljs, 'highlight'); count(hljs, 'highlightAuto');
-    try { window.__sl.renderAll(); } finally { undo.forEach(u => u()); }
-    return c;
-  });
+  const counts = await redrawCalls();
   const redraws = await ui.sl(() => [1, 2, 3, 4, 5].map(() => { const t0 = performance.now(); window.__sl.renderAll(); return Math.round(performance.now() - t0); }));
   t.diagnostic(`first draw ${Math.round(first)} ms; redraws ${redraws.join(', ')} ms; counted in one redraw ${JSON.stringify(counts)}`);
-  assert.deepEqual(counts, { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 });
+  assert.deepEqual(counts, NONE);
   assert.deepEqual(await shown(), before, 'a redraw shows each reply as the first draw did');
+});
+
+// The thread draws every message in order, and a cache that holds fewer than one draw of the chat keeps none of what the
+// next draw asks for first: each text is made again. A long chat (here 2,000 messages, 1,000 replies with 2,000 blocks of
+// code and 100 documents) is held whole.
+test('redrawing a 2,000-message chat parses, sanitizes and highlights nothing again', { timeout: 240000 }, async t => {
+  const messages = [];
+  for (let i = 1; i <= 1000; i++) messages.push(user(`Question ${i}`), reply(longReply(i)));
+  const id = await put(messages);
+  const first = await ui.sl(id => { const t0 = performance.now(); window.__sl.openChat(id); return performance.now() - t0; }, id);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('#thread .msg-assistant').length), 1000);
+  await sleep(2500);                    // the echo of the save from the server, which draws the thread again, is in
+  const counts = await redrawCalls();
+  const redraws = await ui.sl(() => [1, 2, 3].map(() => { const t0 = performance.now(); window.__sl.renderAll(); return Math.round(performance.now() - t0); }));
+  t.diagnostic(`first draw ${Math.round(first)} ms; redraws ${redraws.join(', ')} ms; counted in one redraw ${JSON.stringify(counts)}`);
+  assert.deepEqual(counts, NONE);
+  await remove(id);                     // the tests after this one save and sync a page without it
 });
 
 test('a reply that changes is drawn anew, and a block without a language is highlighted only when it is short', async () => {
@@ -132,20 +158,57 @@ test('a chat that is deleted leaves nothing kept of what was drawn of it', async
   await countParses('MARK-DEL');
   await opened(a); await ui.sl(() => window.__sl.renderAll());
   assert.equal(await parsed('MARK-DEL'), 1, 'drawn twice, parsed once');
-  // Deleted as a person does it from the menu of the chat.
-  await ui.sl(async id => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.chats.find(c => c.id === id)).run(); }, a);
-  await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
-  await page.waitForFunction(id => !window.__sl.chats.some(c => c.id === id), a);
+  await remove(a);
   await opened(await put([user('Two'), reply(text)]));
   assert.equal(await parsed('MARK-DEL'), 2, 'the same text drawn after the delete is parsed anew');
   assert.match(await page.locator('#thread .msg-assistant .prose').last().innerText(), /Kept until it is deleted/);
 });
 
-// Sleutel locked puts away every chat (ui/lock.js lockNow), and what was kept of their texts goes too, once lockNow calls
-// forgetDrawn (the line this step gives for the merge: lock.js is not this package's file). Until then this is a todo.
-const LOCK_FORGETS = fs.readFileSync(path.join(ROOT, 'web', 'app', 'ui', 'lock.js'), 'utf8').includes('forgetDrawn');
-const PASS = 'zq-render cost passphrase';
-test('a lock leaves nothing kept of what was drawn', { todo: LOCK_FORGETS ? false : 'ui/lock.js lockNow calls forgetDrawn() once the line for the merge is in' }, async () => {
+// A private chat is not saved, not synced and gone once it is left (features/private.js): nothing drawn of it is kept,
+// neither its replies, their code, nor the answers of other models under them (features/compare.js draws those without
+// naming the chat).
+test('a private chat keeps nothing of what was drawn of it, also once it is left', async () => {
+  const text = `Private words (ZQ-PRIVREPLY).\n\n${FENCE}js\nconst secret = 'ZQ-PRIVCODE';\n${FENCE}`, other = 'Another model says (ZQ-PRIVCMP).';
+  await countParses('ZQ-PRIVREPLY'); await countParses('ZQ-PRIVCMP');
+  // What one draw asks of the libraries for these texts: { reply, compare, code }. With open, the draw is that of a new
+  // chat with the reply and an answer of another model under it, put in the page and opened at once (a draw of the page
+  // between the two would take a private chat that is not open away); else it is a redraw.
+  const once = open => ui.sl(([open, text, other]) => {
+    const sl = window.__sl, p0 = { ...window.__parsed }, f = hljs.highlight; let code = 0;
+    hljs.highlight = function (...a) { if (String(a[0]).includes('ZQ-PRIVCODE')) code++; return f.apply(this, a); };
+    try {
+      if (!open) sl.renderAll();
+      else {
+        const at = Date.now(), id = 'rc' + open + at.toString(36);
+        sl.chats.push({ id, title: 'Chat ' + id, ...(open === 'private' ? { private: true } : {}), createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hush' }] },
+          { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5', compare: [{ id: 'cmp-' + id, prov: 'anthropic', model: 'claude-haiku-5-5', text: other }] }] });
+        if (open !== 'private') sl.saveChats();
+        sl.openChat(id); window.__opened = id;
+      }
+    } finally { hljs.highlight = f; }
+    return { reply: window.__parsed['ZQ-PRIVREPLY'] - p0['ZQ-PRIVREPLY'], compare: window.__parsed['ZQ-PRIVCMP'] - p0['ZQ-PRIVCMP'], code };
+  }, [open, text, other]);
+  assert.deepEqual(await once('private'), { reply: 1, compare: 1, code: 1 }, 'opened');
+  assert.match(await page.locator('#thread .msg-assistant > .prose').last().innerText(), /Private words/);
+  assert.match(await page.locator('#thread .cmp-body').last().innerText(), /Another model says/);
+  assert.equal(await ui.sl(() => window.__sl.chats.find(c => c.id === window.__opened).private), true);
+  assert.deepEqual(await once(null), { reply: 1, compare: 1, code: 1 }, 'drawn again, the private chat is made anew: nothing of it was kept');
+  // Left: a new chat takes the private chat away. The same texts drawn in an ordinary chat are made anew, and kept from then on.
+  const gone = await ui.sl(() => window.__opened);
+  await ui.sl(() => window.__sl.newChat());
+  await page.waitForFunction(id => !window.__sl.chats.some(c => c.id === id), gone);
+  assert.deepEqual(await once('plain'), { reply: 1, compare: 1, code: 1 }, 'nothing of the private chat was kept once it was left');
+  assert.deepEqual(await once(null), { reply: 0, compare: 0, code: 0 }, 'an ordinary chat is kept');
+  await remove(await ui.sl(() => window.__opened));
+});
+
+// Sleutel locked puts away every chat (ui/lock.js lockNow), and what was kept of their texts goes with them: the unlock
+// dialog empties the fields of Settings (ui/settings.js emptyKeyFields, 'keys-emptied'), and ui/markdown.js hears that.
+const PASS = 'zq-render cost passphrase', PASS2 = 'zq-render cost passphrase two';
+// A device in the background pulls only when a test says so.
+const background = () => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
+test('a lock leaves nothing kept of what was drawn', async () => {
+  other = await open(app); await other.ctx.addInitScript(background); await other.page.evaluate(background);     // for the relock below
   const id = await put([user('Three'), reply(`Kept until Sleutel locks (MARK-LOCK).\n\n${FENCE}js\nconst locked = true;\n${FENCE}`)]);
   await countParses('MARK-LOCK');
   await opened(id);
@@ -166,6 +229,39 @@ test('a lock leaves nothing kept of what was drawn', { todo: LOCK_FORGETS ? fals
   await page.waitForFunction(() => /Kept until Sleutel locks/.test((document.querySelector('#thread .msg-assistant .prose') || {}).textContent || ''), null, { timeout: 20000 });
   await ui.sl(() => window.__sl.renderAll());
   assert.equal(await parsed('MARK-LOCK'), 2, 'drawn after the lock, the text is parsed anew, and only once');
+});
+
+// Another device changes the passphrase: this one forgets its chats and asks for the new one (core/sync.js relock, then
+// ui/lock.js showUnlock). What was kept of their texts goes as well.
+test('a relock from another device leaves nothing kept of what was drawn', { timeout: 120000 }, async () => {
+  const id = await put([user('Four'), reply(`Kept until another device relocks (MARK-RELOCK).\n\n${FENCE}js\nconst relocked = true;\n${FENCE}`)]);
+  await countParses('MARK-RELOCK');
+  await opened(id);
+  assert.equal(await parsed('MARK-RELOCK'), 1);
+  await ui.sl(() => window.__sl.sync.push());
+  // The other device hears at its next pull that encryption is on, is unlocked, and changes the passphrase.
+  const o = other.page;
+  await other.sl(() => window.__sl.sync.pull()).catch(() => {});
+  await o.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 30000 });
+  await o.fill('#ulPass', PASS); await o.click('#ulGo');
+  await o.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+  await o.waitForFunction(() => window.__sl.sync.fresh(), null, { timeout: 30000 });
+  const was = await other.sl(() => window.__sl.S.lock.salt);
+  await other.sl(() => window.__sl.openSettingsTab('security'));
+  await o.locator('#lockRow button', { hasText: 'Change passphrase' }).click();
+  await o.fill('#ed-p1', PASS2); await o.fill('#ed-p2', PASS2); await o.click('#edSave');
+  await o.waitForFunction(s => window.__sl.S.lock.salt !== s, was, { timeout: 30000 });
+  await other.sl(() => window.__sl.sync.push()).catch(() => {});
+  // This device hears it at its next pull.
+  await ui.sl(() => window.__sl.sync.pull()).catch(() => {});
+  await page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 30000 });
+  assert.equal(await ui.sl(() => window.__sl.chats.length), 0, 'relocked, this device holds no chat');
+  await page.fill('#ulPass', PASS2); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+  await page.waitForFunction(id => window.__sl.chats.some(c => c.id === id), id, { timeout: 30000 });
+  await opened(id);
+  assert.match(await page.locator('#thread .msg-assistant .prose').last().innerText(), /Kept until another device relocks/);
+  assert.equal(await parsed('MARK-RELOCK'), 2, 'drawn after the relock, the text is parsed anew');
 });
 
 test('the page logged no errors', () => {

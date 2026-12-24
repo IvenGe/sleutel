@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
 import { on } from '../core/events.js';
+import { current } from '../core/chats.js';
 import { toast } from './toast.js';
 import { parseCsv } from '../files/xlsx.js';
 import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
@@ -77,13 +78,23 @@ if (window.marked) marked.use({ renderer: {
 // from: the sanitized HTML of a text, by the text and the pictures option (the hooks above give the same HTML for the
 // same two), and the highlighted HTML of a block of code, by its language and its code. What the page adds after that
 // (tables, buttons, pictures, previews) is made on each draw, as it depends on the session. A text that is still being
-// written is never kept: it is another text with every piece. The limits hold a long chat (100 replies are some 100
-// texts and 200 blocks) and keep the memory at a few MB, however many chats are opened.
-const madeHtml = bounded(400, 4e6), litCode = bounded(300, 2e6);
+// written is never kept: it is another text with every piece. The thread is drawn in order, and a cache that holds less
+// than one draw of it keeps nothing the next draw asks for first (the oldest goes, and that is the next one asked): so
+// the entries hold a chat of some 2,000 messages (1,000 replies with 2,000 blocks of code), and the characters, counted
+// with the keys, are what bound the memory, to a few MB however many chats are opened. A chat whose texts are longer
+// than that is drawn as it would be without them.
+const madeHtml = bounded(4000, 4e6), litCode = bounded(8000, 2e6);
 // What was kept of a text goes with its chat: a chat deleted (here or on another device) leaves nothing of its words
-// in the page. A lock puts away every chat, so lockNow (ui/lock.js) calls this too.
+// in the page. Locked, every chat is put away, and so is this: the unlock dialog that then shows (ui/lock.js showUnlock:
+// Lock now, the idle lock, a relock from another device, a page that opens locked) empties the fields of Settings and
+// says so with 'keys-emptied', as features/services.js hears it too.
 export function forgetDrawn() { madeHtml.clear(); litCode.clear(); }
 on('chats-deleted', forgetDrawn);
+on('keys-emptied', forgetDrawn);
+// A private chat is not saved and is gone once it is left (features/private.js): nothing drawn of it is kept. ctx names
+// the chat of a message; a text drawn without one (the answers of other models under a reply, the canvas) is of the
+// chat that is open.
+const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.private); };
 // pictures: keep the address of a picture from elsewhere, for a file of the person's own (files/save.js mdToPage);
 // on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
 // next time it is drawn.
@@ -131,7 +142,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx) });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -145,7 +156,7 @@ function codeFrame(pre, code, b, kinds) {
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
-  if (final && window.hljs) { const html = highlighted(lang, raw); if (html !== null) code.innerHTML = html; }
+  if (final && window.hljs) { const html = highlighted(lang, raw, keeps(b.ctx)); if (html !== null) code.innerHTML = html; }
 }
 // A block without a language (or with one highlight.js does not know) is guessed among the languages a reply mostly
 // has, as highlight.js tries each one it is given: all of them would take long. A long block is shown as it is, as a
@@ -153,8 +164,8 @@ function codeFrame(pre, code, b, kinds) {
 const AUTO_NAMES = ['python', 'javascript', 'typescript', 'json', 'bash', 'sql', 'xml', 'css', 'java', 'c', 'cpp', 'csharp', 'go', 'rust', 'php', 'ruby', 'yaml', 'markdown'];
 const AUTO_MAX = 5000;
 let AUTO = null;
-// The highlighted HTML of a block, or null when it is shown as it is.
-function highlighted(lang, raw) {
+// The highlighted HTML of a block, or null when it is shown as it is; keep: it is kept for the next draw.
+function highlighted(lang, raw, keep) {
   const known = !!lang && !!hljs.getLanguage(lang);
   if (!known && raw.length >= AUTO_MAX) return null;
   const key = (known ? lang : '') + '\n' + raw, had = litCode.get(key);
@@ -164,13 +175,13 @@ function highlighted(lang, raw) {
     if (known) html = hljs.highlight(raw, { language: lang }).value;
     else { if (!AUTO) AUTO = AUTO_NAMES.filter(n => hljs.getLanguage(n)); html = hljs.highlightAuto(raw, AUTO).value; }
   } catch { return null; }
-  litCode.set(key, html);
+  if (keep) litCode.set(key, html);
   return html;
 }
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
-  target.innerHTML = mdToHtml(text, { keep: final });
+  target.innerHTML = mdToHtml(text, { keep: final && keeps(ctx) });
   wrapTables(target);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
