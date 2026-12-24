@@ -2,7 +2,7 @@
 // sent again. The rules of versions themselves are in chat/versions.js.
 import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
-import { app } from '../core/app.js';
+import { app, holdChat } from '../core/app.js';
 import { plainText } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { branchAt, editedQuestion, stepVersion, versionsOf } from '../chat/versions.js';
@@ -42,9 +42,12 @@ export function editMessage(chat, i, box) {
   // server: the box is taken out when it is done, and the chat is found again by its id when the question is sent.
   // When the box goes, the keyboard goes on from where it was: Esc and Cancel give the focus back to Edit message of the
   // question, and once the question is sent it goes to the message box (on a phone nowhere, so that its keyboard stays down).
+  // While the box is open the chat is busy (core/app.js holdChat): a newer copy of it from another device waits until the
+  // box is done, also when it goes another way than here (ui/thread.js lets go of a box it does not put back).
   wrap.question = questionKey(chat, i);
+  wrap.release = holdChat(chat.id, 'edit');
   const close = sent => {
-    wrap.question = null; renderThread();
+    wrap.question = null; wrap.release(); renderThread();
     const th = $('thread'), q = th.dataset.chat === chat.id ? th.children[i] : null, back = q && q.querySelector('button[aria-label="Edit message"]');
     if (!sent && back) back.focus({ preventScroll: true }); else if (!isSmall()) $('input').focus({ preventScroll: true });
   };

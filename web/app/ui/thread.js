@@ -31,11 +31,14 @@ export function paintTop() {
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }
 export function renderThread() {
-  const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c);
+  const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c), boxes = [...th.querySelectorAll(':scope > .edit-box')];
   main.classList.toggle('is-home', !c || !c.messages.length);
   th.textContent = ''; th.dataset.chat = c ? c.id : '';
   if (c) c.messages.forEach((m, i) => th.appendChild(drawn(c, m, i)));
   if (edit) edit.putBack();
+  // A box that is not put back is done (its chat is not shown, its question is gone, or it was closed): the hold it had on
+  // its chat ends (ui/versions.js), so that what waited for the chat comes in.
+  for (const b of boxes) if (!b.isConnected && typeof b.release === 'function') b.release();
   // Busy while the reply of this chat is being written (chat/send.js, features/plan.js), and not while another chat is shown.
   th.setAttribute('aria-busy', String(!!c && !!app.streaming && app.streaming.chatId === c.id));
   paintTop();

@@ -2,7 +2,7 @@
 import { I } from '../core/icons.js';
 import { $, el, isSmall, uid } from '../core/dom.js';
 import { ALL, keyOfModel, PROVIDERS } from '../core/providers.js';
-import { app } from '../core/app.js';
+import { app, holdChat } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { answerOf, current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -60,23 +60,28 @@ function cardIn(chat, id) {
   for (const m of chat.messages) for (const x of [m, ...(m.versions || []).flat()]) { const c = (x.compare || []).find(y => y.id === id); if (c) return c; }
   return null;
 }
-// The other models get the same question as the chat model. Their answers come once the reply is done, and a sync may
-// have put a new copy of the chat in place by then: an answer goes into the card of the chat as it is when it comes.
+// The other models get the same question as the chat model. Their answers come once the reply is done. Until the last
+// one is in, the chat is busy (core/app.js holdChat): a newer copy of it from another device waits. An answer goes into
+// the card of the chat as it is when it comes, found by its id, should another copy have taken its place all the same.
 export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
   const list = usable(prov, model, chat).slice(0, 2);
   if (!list.length) return;
   msg.compare = list.map(x => ({ id: uid(), prov: x.prov, model: x.model, text: '', busy: true }));
   watchLeaving();
+  let left = msg.compare.length;
+  const release = holdChat(chat.id, 'compare');
   msg.compare.forEach(c => {
     live.add(c.id);
     const done = got => {
-      live.delete(c.id);
-      if (leaving) return;
-      const now = app.chats.find(x => x.id === chat.id), there = now && now !== chat ? cardIn(now, c.id) : null;
-      for (const card of [c, there]) if (card) { delete card.busy; Object.assign(card, got); }
-      if (!now) return;
-      saveChats();
-      if (app.currentId === now.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); }
+      try {
+        live.delete(c.id);
+        if (leaving) return;
+        const now = app.chats.find(x => x.id === chat.id), there = now && now !== chat ? cardIn(now, c.id) : null;
+        for (const card of [c, there]) if (card) { delete card.busy; Object.assign(card, got); }
+        if (!now) return;
+        saveChats();
+        if (app.currentId === now.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); }
+      } finally { if (--left === 0) release(); }
     };
     askOnce(chat, sendChat, c.prov, c.model, sys, signal, 8000)
       // An answer of a service under the mask came back with placeholders, like the reply (features/mask.js cameMasked);

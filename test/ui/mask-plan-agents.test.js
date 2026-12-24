@@ -969,13 +969,13 @@ test('steps changed in the editor are kept when a new copy of the chat came from
   await planIs(/not started$/);
   await planButton('Edit steps').click();
   await ui.page.fill('#ed-steps', 'Write chapter one — About the start\nWrite chapter two\nWrite chapter three\nWrite the index');
-  // while the editor is open the chat comes back from the server, as a new object in place of the one that was open (one
-  // another device renamed: the server of Release 1 brings no echo of what this page sent itself; sync-probe.js anew)
-  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A book, named on the phone' }), true);
+  // while the editor is open another device renames the chat: its copy waits, as the chat is busy (SYNC-DESIGN 5.7), and
+  // is merged with what the editor saved once it closes (sync-probe.js anew)
+  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A book, named on the phone' }, { ms: 4000 }), false);
   await ui.page.click('#edSave');
   assert.equal(await planLine(), 'Three chapters · 0 of 4 done · not started');
   assert.deepEqual(await planSteps(), ['todo: Write chapter one', 'todo: Write chapter two', 'todo: Write chapter three', 'todo: Write the index']);
-  const theirs = await stored(c => c.plan && c.plan.steps.length === 4);
+  const theirs = await stored(c => c.plan && c.plan.steps.length === 4 && c.title === 'A book, named on the phone');
   assert.equal(theirs.plan.steps[3].title, 'Write the index');
   assert.match(textOf(theirs.messages.find(m => m.planMsg).content), /4\. Write the index$/);
 });
@@ -1237,13 +1237,14 @@ test('a second answer that comes after a new copy of the chat came from the serv
   await until(() => gate.count() === 1, 'the question for the second model');
   await ui.page.waitForSelector('#send[aria-label="Send message"]');
   assert.equal(await answer().locator('.prose').first().innerText(), 'Sonnet says A.');
-  // a new copy of the chat comes from the server: one another device renamed (no echo of this page's own push: sync-probe.js)
-  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A or B, named on the phone' }), true);
-  assert.match(await answer().locator('.cmp-body').innerText(), /Writing…/);           // still on its way in the new copy
+  // another device renames the chat: its copy waits while the second answer is on its way, as the chat is busy
+  // (SYNC-DESIGN 5.7), and is merged with the answer once it is there (sync-probe.js anew)
+  assert.equal(await probe.anew(app, ui, { chat: await ui.sl(() => window.__sl.current().id), title: 'A or B, named on the phone' }, { ms: 4000 }), false);
+  assert.match(await answer().locator('.cmp-body').innerText(), /Writing…/);           // still on its way
   await gate.release();
   await ui.reply(/Haiku says B\./);
   assert.deepEqual(await ui.page.locator('.cmp-card button').allInnerTexts(), ['Use this answer', 'Copy']);
-  const theirs = await stored(c => c.messages[1] && c.messages[1].compare && !c.messages[1].compare[0].busy);
+  const theirs = await stored(c => c.messages[1] && c.messages[1].compare && !c.messages[1].compare[0].busy && c.title === 'A or B, named on the phone');
   assert.equal(theirs.messages[1].compare[0].text, 'Haiku says **B**.');
   await ui.page.locator('.cmp-card button', { hasText: 'Use this answer' }).click();
   assert.equal(await answer().locator('.prose').first().innerText(), 'Haiku says B.');

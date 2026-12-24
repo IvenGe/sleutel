@@ -3,17 +3,17 @@
 
 // The calls to the server are in server.js, who is signed in is in account.js, the sealing of what goes over the
 // line in wire.js, the copy in this browser in local.js, and the rules that say which version wins in sync-rules.js.
-import { emit } from './events.js';
+import { emit, on as listen } from './events.js';
 import { ACCT, LS_SYNC, read } from './storage.js';
-import { app } from './app.js';
-import { S } from './settings.js';
+import { app, chatBusy } from './app.js';
+import { S, withAgentIds } from './settings.js';
 import { api } from './server.js';
 import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
-import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergePasswords, mergesOnKeep,
+import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, baseOf, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergeChat, mergePasswords, mergesOnKeep,
   p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
   syncedSettings, unionAsides, wire } from './sync-rules.js';
 
@@ -65,13 +65,34 @@ let limits = {}, halted = null, problem = null;
 // chats the person deleted in this page load.
 const wanted = new Set(), forced = new Set(), removed = new Set();
 const toldTooBig = new Set();
+// waiting: the chats whose copy from the server was passed over because they were busy, with what this device had synced
+// of them then: {rev, base}. base is baseOf the chat as it was when the copy was first passed over, if it was unchanged
+// here then (its signature the one the notes keep), else null. It is what both copies grew from, so once the chat is
+// free, the copy that waited is merged on it (5.7: onIdle): an edit made meanwhile and another device's change of
+// something else are both kept, without anything put aside.
+const waiting = new Map();
 
 const setSig = () => signature(lockTag(S), syncedSettings(S));
 const projSig = () => signature(lockTag(S), app.projects);
 const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
 const streamingHere = id => !!app.streaming && app.streaming.chatId === id;   // the chat that is being answered right now is left alone
-// A busy chat takes nothing from a pull and is not sent (5.7): the chat a reply streams into.
-const busy = id => streamingHere(id);
+// A busy chat takes nothing from a pull (5.7: decideIncoming row 2, pull row 6): a reply or a compared answer is on its
+// way into it, a question of it or its plan is being edited, or its title is being made (core/app.js chatBusy). It is
+// still sent, as it is, except while its reply streams (5.7: planPush holds a streaming chat) or while a copy from the
+// server waits for it: that copy is newer than what the notes say the server has, so it would only come back as a
+// conflict, and it goes up once the copy is merged in.
+const busy = id => chatBusy(id);
+const holdsBack = id => streamingHere(id) || waiting.has(id);
+// The chats on the fetch list that can be taken now: a busy one stays on it until it is free.
+const fetchable = () => [...wanted].filter(id => !busy(id));
+// A copy passed over for a busy chat: noted, with the base it can be merged on later (waiting, above).
+function wait(id, local) {
+  if (waiting.has(id)) return;
+  const sig = at(meta.sig, id), unchanged = isObj(local) && !local._slim && typeof sig === 'string' && signature(lockTag(S), local) === sig;
+  waiting.set(id, { rev: Number.isFinite(at(meta.rev, id)) ? meta.rev[id] : 0, base: unchanged ? baseOf(local) : null });
+}
+// The last reason that kept a chat busy ended (core/app.js holdChat): a round takes in what waited for it, then sends it.
+listen('chat-idle', id => { if (waiting.has(id) || wanted.has(id)) schedule(0); });
 
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
@@ -153,8 +174,12 @@ function serverWhole(theirs, opened, mine) {
   const { vault: _vault, passwords: _passwords, ...values } = theirs;
   const whole = theirs.lock ? { ...values, ...secretsToUse(opened, mine) } : values;
   if (!isObj(whole.memory) || !Array.isArray(whole.memory.items)) whole.memory = S.memory || { on: true, items: [] };
+  // Agents that an older version kept without an id get the ids every device gives them (core/settings.js withAgentIds),
+  // so that this device and the server's copy know each agent by the same id: an open editor or menu keeps its agent.
+  if (unnamed(whole)) whole.council = { ...whole.council, agents: withAgentIds(whole.council.agents) };
   return whole;
 }
+const unnamed = x => isObj(x) && isObj(x.council) && Array.isArray(x.council.agents) && withAgentIds(x.council.agents) !== x.council.agents;
 // What the settings and the server's copy are compared by: the settings as they sync, without the saved passwords (the
 // merge of those says itself whether the server lacks something: sendBack).
 const settingsView = x => { const v = syncedSettings(x); delete v.passwords; return v; };
@@ -232,8 +257,9 @@ async function settingsNews(rec, first) {
   if (Number.isFinite(rec.rev)) meta.setRev = rec.rev;
   meta.setIds = listIds(whole, SETTINGS_SCHEMA);
   const now = setSig();
-  // Not changed here any more when what is here now is the server's copy; '' is no signature, so they go up otherwise.
-  meta.set = !sendBack && (take || canon(settingsView(S)) === canon(settingsView(whole))) ? now : '';
+  // Not changed here any more when what is here now is the server's copy; '' is no signature, so they go up otherwise:
+  // also when the server's agents got their ids here, so that the server has them too.
+  meta.set = !sendBack && !unnamed(theirs) && (take || canon(settingsView(S)) === canon(settingsView(whole))) ? now : '';
   if (!paths.length) return false;
   // Whether they came back as this device had them is told along (repaintOpenPage): that is no news, and the offer to
   // undo a change in Settings stays. The paths that changed come second.
@@ -278,11 +304,15 @@ async function projectsNews(rec) {
 async function takeRecord(rec) {
   const id = rec.id, sealed = !!(rec.data && rec.data.enc), data = rec.same ? undefined : await open(rec.data);
   if (paused()) return false;
-  const i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
-  const res = p1Incoming(local, { ...rec, data }, { busy, forced: forced.has(id), lockTag: lockTag(S), sig: at(meta.sig, id), rev: at(meta.rev, id),
+  const i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined, force = forced.has(id);
+  // This tab's own write ('same') brings nothing to take, so it is noted also while the chat is busy.
+  let res = p1Incoming(local, { ...rec, data }, { busy: rec.same ? false : busy, forced: force, lockTag: lockTag(S), sig: at(meta.sig, id), rev: at(meta.rev, id),
     del: at(meta.del, id), now: Date.now(), dev: DEV });
-  if (res.action === 'skip') return 'skip';
-  forced.delete(id); wanted.delete(id);
+  if (res.action === 'skip') { wait(id, local); return 'skip'; }
+  const w = waiting.get(id);
+  waiting.delete(id); forced.delete(id); wanted.delete(id);
+  // The copy waited while the chat was busy, and grew from what this device had then: merged on that (5.7, onIdle).
+  if (res.action === 'merge' && w && w.base && !force && !local._slim && descends(w.rev, rec)) res = onBase(w.base, local, data);
   if (res.action === 'own') {
     put(meta.rev, id, rec.rev);
     // This tab's write of a chat that is no longer here. Deleted by the person (before the write's answer came, or
@@ -300,14 +330,21 @@ async function takeRecord(rec) {
   if (res.action === 'merge' && res.kept) emit('notice', `Two versions of “${res.chat.title || 'a chat'}” were kept.`);
   return res.action !== 'same';
 }
+// The merge of p1Incoming's row 6, on the base the chat had when the copy began to wait (waiting): what only one side
+// changed is that side's, without an aside.
+function onBase(base, local, data) {
+  const out = mergeChat(base, local, data, { now: Date.now(), dev: DEV });
+  const changed = out.kind !== 'theirs' && out.kind !== 'same', kept = out.asides.length > 0 || out.notes.some(n => n.code === 'forked');
+  return { action: 'merge', chat: out.chat, kind: out.kind, changed, kept, asides: out.asides, notes: out.notes, sig: changed ? null : signature(lockTag(S), out.chat) };
+}
 // A tombstone [id, rev] of a pull page or of an ids= answer, through p1Tombstone: deleted on both sides, or a copy here
 // that nobody changed, goes ('gone'); a copy changed here stays, on the tombstone's revision, so that the push brings
 // it back ('kept'). A busy chat waits ('skip'). Says what happened, or false.
 function takeTomb(pair) {
   if (!Array.isArray(pair) || typeof pair[0] !== 'string') return false;
   const [id, rev] = pair, i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
-  if (local && busy(id)) return 'skip';
-  forced.delete(id); wanted.delete(id);
+  if (local && busy(id)) { wait(id, local); return 'skip'; }
+  waiting.delete(id); forced.delete(id); wanted.delete(id);
   const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
   if (t.action === 'both' || t.action === 'remove') {
     delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
@@ -351,7 +388,7 @@ async function relock(theirs, first) {
   // The chats come again from the start once it is unlocked; the deletes the person made here still go.
   // What this device knew of the lists goes too: the lists here are empty now, which is no removal by the person.
   Object.assign(meta, { since: 0, sig: {}, rev: {}, held: {}, conflicts: {}, set: '', proj: '', setIds: {}, projIds: {}, lockSeen: lockTag(theirs) }); saveMeta();
-  wanted.clear(); forced.clear();
+  wanted.clear(); forced.clear(); waiting.clear();
   emit('relocked', key);
 }
 
@@ -484,11 +521,12 @@ async function pullAll() {
 }
 
 // The chats on the fetch list, by ids= (in requests of at most 100, each paged by the server: left), whatever since is:
-// they come with their data, and go through the same rows as a pull's. A busy one stays on the list for the next round.
+// they come with their data, and go through the same rows as a pull's. A busy one is not asked for: it stays on the list
+// until it is free (chat-idle).
 async function fetchAll() {
   const news = new Set(), gone = [];
-  for (let n = 0; n < 3 && wanted.size; n++) {
-    let want = [...wanted].slice(0, 100);
+  for (let n = 0; n < 3 && fetchable().length; n++) {
+    let want = fetchable().slice(0, 100);
     for (let i = 0; want.length && i < 1000; i++) {
       const b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(',')));
       if (paused()) { setState('locked'); return false; }
@@ -573,7 +611,7 @@ function resendTaskChatsSealed() {
 // nothing counted as sent (problem keeps why); a 401 as signed out.
 async function pushChats() {
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, busy, { lockTag: tag, now: Date.now() });
+    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now() });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     if (p.needIds.length) { for (const id of p.needIds) wanted.add(id); if (!(await fetchAll())) return false; continue; }
     for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
@@ -600,7 +638,7 @@ async function pushChats() {
       if (a.state) throw stopped(a.state);
       if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
     }
-    if (!wanted.size) return true;
+    if (!fetchable().length) return true;
     if (!(await fetchAll())) return false;
   }
   return true;
@@ -672,7 +710,7 @@ function deleted(ids) {
     const early = meta.pv ? [] : [...gone].filter(id => own(meta.sig, id) && !(at(meta.rev, id) > 0)).map(id => [id, meta.sig[id]]);
     meta = notesOf(p1Delete(meta, [...gone], { chats: app.chats, lockTag: lockTag(S) }));
     for (const [id, sig] of early) { put(meta.del, id, -1); put(meta.sig, id, sig); }
-    for (const id of gone) { removed.add(id); wanted.delete(id); forced.delete(id); }
+    for (const id of gone) { removed.add(id); wanted.delete(id); forced.delete(id); waiting.delete(id); }
     saveMeta();
   }
   app.chats = app.chats.filter(c => !gone.has(c.id));

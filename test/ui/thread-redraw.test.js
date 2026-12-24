@@ -60,18 +60,21 @@ test('an open edit box keeps what was typed and the cursor when the server sends
   await page.evaluate(() => window.__sl.sync.pull());
   assert.deepEqual(await editBox(), typed, 'the box, what was typed and the cursor are kept');
 
-  // A newer copy from another device, with a new name: the title shows it, and the box stays.
+  // A newer copy from another device, with a new name. While a question of the chat is being edited the chat is busy
+  // (SYNC-DESIGN 5.7): the copy waits, so nothing is drawn again and the box stays as it was.
   const theirs = await onServer(id);
   await phone().put({ ...theirs, title: 'Roses and violets', updatedAt: Date.now() + 1000 });
-  await mark(); await pullNews();
-  assert.equal(await page.textContent('#topTitle'), 'Roses and violets');
-  assert.equal(await marked(), false);
+  await mark(); await page.evaluate(() => window.__sl.sync.pull());
+  assert.notEqual(await page.textContent('#topTitle'), 'Roses and violets', 'the copy of the other device waits while the box is open');
+  assert.equal(await marked(), true, 'nothing was drawn again');
   assert.deepEqual(await editBox(), typed);
 
-  // Send: the edited question goes into the chat as it is now, as its second version, and the box closes.
+  // Send: the edited question goes into the chat as it is now, as its second version, and the box closes. Once its reply
+  // is done the chat is free: the copy that waited is merged in, and the title shows the other device's name.
   await page.press('#thread > .edit-box textarea', 'Enter');
   await ui.reply(/Roses are pink/);
   assert.equal(await editBox(), null);
+  await until('the name of the other device', async () => { await page.evaluate(() => window.__sl.sync.pull()); return (await page.textContent('#topTitle')) === 'Roses and violets'; });
   const now = await ui.sl(i => {
     const c = window.__sl.app.chats.find(x => x.id === i);
     return { title: c.title, n: c.messages.length, versions: c.messages[0].versions.length, q: JSON.stringify(c.messages[0].content) };
