@@ -1241,3 +1241,9 @@ Thu Dec  3 16:34:14 UTC 2026
 - Part B launched: wf_caa9714c-7c5 (task wni78sg9f), steps e1-chat-round e1b-redraw-old-rules e2-settings-projects e3-busy-by-id e4-old-pages-tasks u1-status-line (offset 8, total 27).
 - A's notDone to carry: 5 P1 sim seeds (2861 3718 4033 4265 lost text, 3473 device differs) of 301-4300 unanalysed; Release-1 limit restoreDeletes (tombstone has no base: needs server to send delete base + p1Tombstone row, main-session design decision); server-work 176 setup impossible on P1 (needs record file placed directly); mask-plan-agents cascade on branch is expected until page part lands.
 - MASK-AFTER part 3 still running: wf_9b17e7b5-c5c (task w1n06wamo).
+
+## 2026-12-24 MASK-AFTER 3 close round 1 done, round 2 launched
+- Close round 1 (wf_760bf936-ff4): ec02f11 (adjacent kept number) + ccb7b1b (LONG cut, glued address, kept values in other capitals). pushed claude/wip-mask-after-3 at ccb7b1b.
+- Recheck open: N1 must (kept address glued to phone by . _ -), N2 should (other-capitals twice glued), nits a/b (cut too narrow/eager). Trial in ux/build/mask-after-3/close/recheck/trial.
+- Close round 2 launched: wf_8ba78c1f-3bf (task wh55me3fq): Fix -> Check -> Repair (if must). Then merge part 3 + applyC.py.
+- SYNC page B still running (wf_caa9714c-7c5 / wni78sg9f).
