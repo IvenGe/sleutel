@@ -418,10 +418,10 @@ const NO_KEEP = new Set();
 // A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
 const PH_AT = /⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_/y, PH_WHOLE = /^⟦[A-Z]+-\d+⟧$/, PH_KEY = /^⟦([A-Z]+)-(\d+)⟧$/;
 // A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
-const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u, AN = /^[\p{L}\p{N}]$/u;
-// What a pattern's run goes on with after a hit (unshield): a gap of a long number (GAP) and a digit, a space and a
-// group of an account number.
-const GAP_AT = new RegExp(`^${GAP}$`, 'u'), DIGIT_AT = /^\d$/, SPACE_AT = /^\s$/, GROUP_AT = /^[A-Z0-9]$/;
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u, LL = /^\p{Ll}$/u, LU = /^\p{Lu}$/u, HAS_LL = /\p{Ll}/u, AN = /^[\p{L}\p{N}]$/u, HAS_AN = /[\p{L}\p{N}]/u;
+// What a run goes on with past a hit (unshield): a gap of a long number (GAP, one UTF-16 unit) between digits, a space
+// and a group of four of an account number.
+const GAP_AT = new RegExp(`^${GAP}$`, 'u'), DIGIT_AT = /^\d$/, IBAN_ON = /^\s[A-Z0-9]{4}/;
 const OTHER = 0, LOW = 1, CAP = 2;
 // The letter at i, and the one that ends right before i, as whole code points.
 const cpAt = (t, i) => { const c = t.codePointAt(i); return c === undefined ? '' : String.fromCodePoint(c); };
@@ -614,34 +614,65 @@ function unshield(st, map, text, held, mark, other) {
   // value, so a kept number with another number one such gap before or after it is one hit. Such a hit holds the kept
   // value only where it goes on from it inside a group: a letter or digit right before or right after it (0475 12 34 567
   // holds 0475 12 34 56). Across a gap the other number is a neighbour, which (3) hides whole next to the kept value.
-  // An address goes on from a kept one over a dash or a dot as well (sales-info@numonix.be), a word over a space.
+  // An address goes on from a kept one over a dash or a dot as well (sales-info@numonix.be), a word over a space. An
+  // address that adds no letter or digit to the kept one is that address with a dot or a dash glued to it, as the next
+  // message reads 'Tel ⟦PHONE-1⟧.info@numonix.be' when it masks the earlier ones again: the kept address goes as it is.
   const goesOn = (s, a, b) => (s[0] > a && AN.test(cpBefore(plain, s[0]))) || (s[1] < b && AN.test(cpAt(plain, s[1])));
-  // A hit that its pattern cut off lets nothing go. The run it is part of goes on after it, further than the pattern
-  // reaches (a long number stops after seven groups, eight with a country code, an account number after nine), and
-  // with the kept value let go (3) would hide the hit and leave the rest of the run, too short to be a value on its own,
-  // as it is ('Call ⟦PHONE-2⟧ 678 now.'), where without keep it is hidden. Held, the text is masked as it is around the
-  // kept value's placeholder, so nothing goes out that goes out without keep. A number is cut off where a gap and a
-  // digit follow it, an account number where a space and a group do, an address where the @ of another address glued
-  // to it does: such a hit (jan@x.be-info) is the front of that address, not an address that holds the kept one.
-  const cut = (kind, b) => kind === 'EMAIL' ? plain.charCodeAt(b) === 0x40
-    : kind === 'PHONE' ? GAP_AT.test(cpAt(plain, b)) && DIGIT_AT.test(cpAt(plain, b + 1))
-      : kind === 'IBAN' && SPACE_AT.test(cpAt(plain, b)) && GROUP_AT.test(cpAt(plain, b + 1));
+  const adds = (lo, end, a, b) => {                                    // a letter or digit of the hit outside spans[lo..end)
+    let at = a;
+    for (let k = lo; k < end; k++) { if (HAS_AN.test(plain.slice(at, Math.max(at, spans[k][0])))) return true; at = Math.max(at, spans[k][1]); }
+    return at < b && HAS_AN.test(plain.slice(at, b));
+  };
+  // A hit that is cut off from a run lets nothing go. With the kept value let go (3) would hide the hit and leave the
+  // rest of the run, too short to be a value on its own, as it is ('Call ⟦PHONE-2⟧ 678 now.'), where without keep it is
+  // hidden. Held, the text is masked as it is around the kept value's placeholder, so nothing goes out that goes out
+  // without keep. A hit of any kind is cut off from a run of numbers where it starts or ends with digits that a gap and
+  // two digits, a group the pattern of numbers takes, stand next to: a long number goes on further than its pattern
+  // reaches (seven groups, eight with a country code), an account number goes on with a dash, an IP address with a
+  // fifth group, an address holds a group of a phone number glued to it (02 123 45 67.info@numonix.be). A lone digit
+  // is no such group: 'Call 0475 12 34 567 3 times' holds the kept 0475 12 34 56, and is hidden whole. Nor are digits
+  // glued to a letter of the hit that is not the kept value's ('02 123 45 67xjan@x.be'): around the placeholder the
+  // pattern of numbers would not take them either, and the hit, let go, hides them. An account number is cut off where
+  // a space and a group of four follow it as well, an address where the @ of another address glued to it does: such a
+  // hit (jan@x.be-info) is the front of that address, not an address that holds the kept one.
+  const inKept = (lo, end, i) => { for (let k = lo; k < end; k++) if (spans[k][0] <= i && i < spans[k][1]) return true; return false; };
+  const cut = (kind, a, b, lo, end) => {
+    let j = a, i = b;                                                  // the digits the hit starts with, and those it ends with
+    while (j < b && DIGIT_AT.test(plain.charAt(j))) j++;
+    while (i > a && DIGIT_AT.test(plain.charAt(i - 1))) i--;
+    return (j - a >= 2 && GAP_AT.test(plain.charAt(a - 1)) && DIGIT_AT.test(plain.charAt(a - 2)) && DIGIT_AT.test(plain.charAt(a - 3))
+        && (!AN.test(cpAt(plain, j)) || inKept(lo, end, j)))
+      || (i < b && GAP_AT.test(plain.charAt(b)) && DIGIT_AT.test(plain.charAt(b + 1)) && DIGIT_AT.test(plain.charAt(b + 2))
+        && (!AN.test(cpBefore(plain, i)) || inKept(lo, end, i - 1)))
+      || (kind === 'EMAIL' ? plain.charCodeAt(b) === 0x40 : kind === 'IBAN' && IBAN_ON.test(plain.slice(b, b + 5)));
+  };
   // A kept value held in other capitals than the map writes it (be68 5390 0754 7034) stands where, without keep, no
   // value of the map stands: there the patterns read it as the text writes it, and a pattern hit that runs into it or
   // out of it (be68 5390 0754 7034 12 34, a long number from 5390 on) hides what it takes of the text around it. Held,
-  // that hit would be broken at the kept value, and the rest of it could go out as it is. So such a hit lets the kept
-  // value go, and the text is masked there as it is without keep.
+  // that hit would be broken at the kept value, and the rest of it could go out as it is. So such a hit is masked as it
+  // is without keep: each kept value in other capitals it touches goes, also one that it holds and that would have made
+  // it a cut-off front ('JAN@X.BE-JAN' of JAN@X.BE-JAN@X.BE-info@numonix.be), and one in the map's capitals is held.
   // kind: the kind of the pattern that found the hit, none for a word
   const over = (a, b, kind) => {
     let lo = 0, hi = spans.length;                                     // the first kept value that ends after a
     while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][1] <= a) lo = mid + 1; else hi = mid; }
-    let isCut;
-    for (let k = lo; k < spans.length && spans[k][0] < b; k++) {
+    let end = lo, other = false;                                       // spans[lo..end) touch the hit
+    for (; end < spans.length && spans[end][0] < b; end++) {
+      const s = spans[end];
+      if (s[3] && (s[0] < a || s[1] > b) && !(s[0] <= a && b <= s[1])) other = true;
+    }
+    if (kind && other) {
+      for (let k = lo; k < end; k++) if (spans[k][3] && !(spans[k][0] <= a && b <= spans[k][1])) free.add(spans[k][2]);
+      return;
+    }
+    let isCut, own;
+    for (let k = lo; k < end; k++) {
       const s = spans[k];
       if (s[0] <= a && b <= s[1]) continue;                            // the hit stands in the kept value, or is it
-      if (s[0] < a || s[1] > b) { if (kind && s[3]) free.add(s[2]); continue; }   // the hit runs into it or out of it
-      if (kind && kind !== 'EMAIL' && !goesOn(s, a, b)) continue;      // a number next to it across a gap
-      if (isCut === undefined) isCut = !!kind && cut(kind, b);
+      if (s[0] < a || s[1] > b) continue;                              // the hit runs into it or out of it: held
+      if (kind === 'EMAIL') { if (own === undefined) own = adds(lo, end, a, b); if (!own) continue; }   // the kept address with a dot or a dash
+      else if (kind && !goesOn(s, a, b)) continue;                     // a number next to it across a gap
+      if (isCut === undefined) isCut = !!kind && cut(kind, a, b, lo, end);
       if (isCut) return;
       free.add(s[2]);
     }
