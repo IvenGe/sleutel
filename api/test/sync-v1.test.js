@@ -576,6 +576,22 @@ test('Release 1: boot is the start of the API process; it changes with a restart
   assert.notEqual((await ok(tab.pull(0))).boot, a);
 });
 
+test('Release 1: a chat today\'s page deletes is kept aside as a proposal, but its shared link stops working at once, as the page told the person, also after a restart (privacy)', async t => {
+  const api = await apiFor(t), c = chat('chat-s', ['secret question', 'secret answer']);
+  await p1put(p1(api), c);
+  const sh = await ok(call(api, 'POST', '/api/share', { chat: { id: 'chat-s', title: 'S', messages: [{ role: 'user', text: 'secret question' }] } }));
+  const pub = async () => (await fetch(api.url + sh.url)).status;
+  assert.equal(await pub(), 200);
+  const before = records(api);
+  await ok(p0(api).batch({ del: ['chat-s'] }));      // today's page: Delete chat ("Its shared link stops working too.")
+  assert.equal(await pub(), 404, 'the link is taken back');
+  assert.deepEqual((await ok(call(api, 'GET', '/api/shares'))).shares, [], 'and gone from the list of links');
+  assert.deepEqual(records(api), before, 'the record and the index stay');
+  assert.deepEqual(disk(api).legacy.map(p => [p.kind, p.id]), [['del', 'chat-s']], 'the delete waits as a proposal');
+  await api.restart();
+  assert.equal(await pub(), 404, 'also after a restart');
+});
+
 /* ---- the lock, with the page of Release 1 ---- */
 test('Release 1: a labelled lock change needs its word; with an old page about it needs force; then old pages get 401 everywhere (3.3 lockGuardP1)', async t => {
   const api = await apiFor(t), tab = p1(api), { lock, key, fp } = await lockFor('correct horse battery');
@@ -1292,6 +1308,29 @@ pages('Release 1 and today\'s pages together: a page of today whose store lost c
   assert.deepEqual(A.chats.map(c => c.id), ['chat-old']); assert.equal(texts(disk(api).chats['chat-old'].data), 'q / a / continued');
 });
 
+test('Release 1 and today\'s page together: a tab of today\'s page pulled just before the API was stopped (the updater, docker stop): the note reaches the index, and a lock change right after the start still asks first (3.5, lockGuardP1)', async t => {
+  const P = await p1Model(), api = await apiFor(t), asked = [];
+  const A = newer(P, api, { ask: async kind => { asked.push(kind); return false; } });
+  await A.init(); A.addChat(chat('chat-1')); await A.flush();
+  await ok(p0(api).pull(0));                                                            // the old tab is about
+  assert.equal(disk(api).index.oldSeen, undefined, 'only in memory');
+  await api.restart();                                                                  // SIGTERM, as docker stop sends it
+  assert.ok(disk(api).index.oldSeen > 0, 'kept at the stop');
+  assert.equal(await A.lockOn(PASS), false);
+  assert.deepEqual(asked, ['old-pages'], 'the person is asked about the old tab that was about seconds ago');
+  assert.notEqual(disk(api).index.p0, 'closed');
+  assert.equal((await p0(api).pull(0)).status, 200, 'and that tab is served still');
+});
+
+test('Release 1 with SYNC_OLD=closed: an old tab that asks gets 401 and can change nothing, so turning the lock on does not wait for it (3.5, 3.7)', async t => {
+  const P = await p1Model(), api = await apiFor(t, { env: { SYNC_OLD: 'closed' } }), asked = [];
+  const A = newer(P, api, { ask: async kind => { asked.push(kind); return false; } });
+  await A.init(); A.addChat(chat('chat-1')); await A.flush();
+  assert.equal((await p0(api).pull(0)).status, 401);
+  assert.equal(await A.lockOn(PASS), true);
+  assert.deepEqual(asked, [], 'nobody is asked about a tab that is shut out');
+});
+
 pages('Release 1 and today\'s pages together: the page of Release 1 turns encryption on while an old page is about: 409 old-pages, and only after Continue anyway it goes again with force, merges what the old page sent first, and is taken; another tab of Release 1 then asks for the passphrase before it sends anything, and the old page gets 401 everywhere, says the session ended and keeps every chat (3.3 lockGuardP1, 6.6 p1Lock, 7.3; lock-dropped-by-stale-device)', async (t, M, m) => {
   const P = await p1Model(), api = await apiFor(t), questions = [];
   const A = newer(P, api, { ask: async (kind, answer) => { questions.push([kind, answer.error]); return kind === 'old-pages'; } });
@@ -1424,9 +1463,10 @@ function release1Folder() {
   });
   return { dir, user };
 }
-// Each version comes with its page: main and the base of the sync package with the page of ed2a796, solid with bae6b0b's.
+// Each version comes with its page: main when the sync package began and the base of the sync package with the page of
+// ed2a796, solid and main as installations run it now (1961376: core/sync.js and sync-merge.js as in bae6b0b) with bae6b0b's.
 const pageOf = page => MODELS.find(m => m.page === page).M;
-for (const [name, ref, page] of [['main as it runs today', OLD.main, 'ed2a796'], ['the base of the sync package', OLD.base, 'ed2a796'], ['solid, the base of the server part', OLD.solid, 'bae6b0b']]) {
+for (const [name, ref, page] of [['main when the sync package began', OLD.main, 'ed2a796'], ['the base of the sync package', OLD.base, 'ed2a796'], ['solid, the base of the server part', OLD.solid, 'bae6b0b'], ['main as installations run it now', OLD.today, 'bae6b0b']]) {
   test(`rollback: the API of ${name} (${ref}) serves a Release 1 data folder, and leaves trash/ and legacy/ alone [page ${page}]`, { skip: available(ref) || false }, async t => {
     const { dir, user } = release1Folder(), keep = folder.read(user);
     const old = await startOld({ ref, dir }); t.after(() => old.stop());
@@ -1449,7 +1489,7 @@ for (const [name, ref, page] of [['main as it runs today', OLD.main, 'ed2a796'],
 // trash/, legacy/, the account's counter, p0 closed (SYNC_OLD=closed, then a change), oldSeen. It goes back to the
 // version before, which serves it and writes and deletes in it with today's page, and then forward to Release 1 again,
 // whose first request repairs it (the counter above everything the old API wrote, with the clock of the server behind).
-for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.solid, 'bae6b0b']]) test(`rollback: a folder that Release 1 wrote (heads, trash/, legacy/, idx.rev, p0, oldSeen) is served by the version before (${name}, ${ref}) with every chat's rev and data; after the old API wrote and deleted in it, Release 1 takes it back through its repair, and loses no chat and no proposal (7.7) [page ${page}]`, { skip: available(ref) || false }, async t => {
+for (const [name, ref, page] of [['main when the sync package began', OLD.main, 'ed2a796'], ['solid', OLD.solid, 'bae6b0b'], ['main as installations run it now, the updater\'s way back', OLD.today, 'bae6b0b']]) test(`rollback: a folder that Release 1 wrote (heads, trash/, legacy/, idx.rev, p0, oldSeen) is served by the version before (${name}, ${ref}) with every chat's rev and data; after the old API wrote and deleted in it, Release 1 takes it back through its repair, and loses no chat and no proposal (7.7) [page ${page}]`, { skip: available(ref) || false }, async t => {
   const P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   let api = await apiFor(t, { dir });
   const at = { get url() { return api.url; } }, A = newer(P, at);
@@ -1486,7 +1526,8 @@ for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.so
   assert.equal(dev.state, 'ok');
   await old.stop();
   const O = folder.read(api.user), wrote = Math.max(...Object.values(O.index.chats), ...Object.values(O.index.deleted));
-  assert.deepEqual([O.trash, O.legacy, O.index.p0, O.index.oldSeen, O.index.rev], [R1.trash, R1.legacy, 'closed', R1.index.oldSeen, R1.index.rev], 'the old API left trash/, legacy/ and the fields of Release 1 alone');
+  assert.deepEqual([O.trash, O.legacy, O.index.p0, O.index.oldSeen], [R1.trash, R1.legacy, 'closed', R1.index.oldSeen], 'the old API left trash/, legacy/ and the fields of Release 1 alone');
+  assert.ok(O.index.rev >= R1.index.rev, `and the counter (${O.index.rev}) where Release 1 left it, or lifted by the repair of a version that has one (1961376)`);
   assert.ok(wrote > R1.index.rev, 'and wrote above the counter of Release 1');
   // Release 1 again, with the clock of the server a day behind: only the repair can put the counter above what the old API wrote
   const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))); clock.set(Date.now() - 86400000);
@@ -1508,17 +1549,67 @@ for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.so
   assert.equal(back.state, 'expired'); assert.deepEqual(back.chats.map(c => c.id).sort(), ['chat-during-rollback', 'chat-kept', 'chat-live']);
 });
 
+// The way back with the clock of the server behind the counter of Release 1 (the rollback test above leaves the counter a
+// day ahead of the clock): the old API writes a chat below the revision the page of Release 1 holds. Back on Release 1,
+// the start check sees the server's revision below its own; it fetches the server's copy and merges it before anything
+// goes up, so the write made during the way back stays (7.7).
+for (const ref of [OLD.solid, OLD.today]) test(`rollback and return: a chat the version before (${ref}, its clock behind the counter of Release 1) changed during the way back keeps that change when Release 1 is back: the page of Release 1 fetches the server's copy at its start check and merges it, and sends nothing over it (7.7, 5.12 p1Start) [page bae6b0b]`, { skip: available(ref) || false }, async t => {
+  const P = await p1Model(), M = pageOf('bae6b0b'), dir = fs.mkdtempSync(path.join(tmp, 'data-')), clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-')));
+  clock.set(Date.now() + 86400000);                                                     // Release 1 ran with the clock a day ahead
+  let api = await apiFor(t, { dir, clock });
+  const A = newer(P, { get url() { return api.url; } });
+  await A.init(); A.addChat(chat('chat-live', ['q', 'a'])); await A.flush();
+  const r1 = disk(api).index.chats['chat-live'];
+  await api.stop();
+  const old = await startOld({ ref, dir }); t.after(() => old.stop());                  // the version before, its clock right
+  const dev = new M.P0Device({ url: old.url, account: EMAIL });
+  await dev.init(); dev.say('chat-live', 'written during the rollback'); await dev.flush();
+  assert.equal(dev.state, 'ok');
+  assert.ok(folder.read(old.user).index.chats['chat-live'] < r1, 'the old API wrote below what the page of Release 1 holds');
+  await old.stop();
+  clock.set(Date.now() + 86400000 + 60000);                                             // Release 1 again, a minute later on its clock
+  api = await apiFor(t, { dir, clock });
+  await A.round(); await A.flush();
+  assert.equal(texts(disk(api).chats['chat-live'].data), 'q / a / written during the rollback', 'the record keeps the write of the way back');
+  assert.equal(texts(A.chat('chat-live')), 'q / a / written during the rollback', 'and the page has it');
+  A.say('chat-live', 'after the return'); await A.flush();
+  assert.equal(texts(disk(api).chats['chat-live'].data), 'q / a / written during the rollback / after the return');
+});
+
+// A tab of the page of Release 1 left open while the updater goes back to the version before: that server's /api/me says
+// no sync and its pulls carry no boot. The tab sends nothing to it (a labelled batch would be written without a look at
+// any base) and says an older server runs, to be reloaded (7.7).
+for (const ref of [OLD.today, OLD.solid]) test(`rollback: a tab of the page of Release 1 left open after the way back to the version before (${ref}) sends nothing to it, takes nothing of it, and asks to be reloaded; opened there it does the same (7.7)`, { skip: available(ref) || false }, async t => {
+  const P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  const api = await apiFor(t, { dir }), at = { url: api.url }, A = newer(P, at);
+  await A.init(); A.addChat(chat('chat-1')); A.addChat(chat('chat-2')); await A.flush();
+  await api.stop();
+  const old = await startOld({ ref, dir }); t.after(() => old.stop()); at.url = old.url;
+  const kept = () => { const d = folder.read(old.user); return JSON.stringify({ ...d, index: { chats: d.index.chats, deleted: d.index.deleted } }); };      // idx.rev: the floor of 1961376's own repair
+  const before = kept(), sent = A.log.length;
+  A.say('chat-1', 'said in the tab during the way back'); A.remove('chat-2'); A.changeSettings(S => { S.theme = 'light'; });
+  await A.flush(); await A.flush();
+  assert.equal(A.state, 'older');
+  const writes = A.log.slice(sent).filter(l => l.method !== 'GET');
+  assert.deepEqual(writes, [], 'no write reached the older server');
+  assert.equal(kept(), before, 'no record on its disk changed');
+  assert.equal(texts(A.chat('chat-1')), 'Hello / Hi there / said in the tab during the way back', 'the tab keeps its work');
+  const B = newer(P, { url: old.url });
+  await B.init();
+  assert.equal(B.state, 'older'); assert.deepEqual(B.log.map(l => [l.method, l.path]), [['GET', '/me']], 'it asks who is signed in, and nothing more');
+});
+
 // The update itself (7.1): a folder that the API of solid wrote, driven by the page of solid (test/helpers/p0-today.mjs)
 // as a browser drives it today: chats, an answer of a scheduled task, a delete and a changed chat, and then encryption
 // turned on. Release 1 opens it.
-test('upgrade: a folder that the API of solid (bae6b0b) wrote while its page drove it (chats, a scheduled task\'s answer, deletes, then a lock) is opened by Release 1: its first request repairs it (the floor, nothing lost); that page goes on, hearing "nothing new", and its upload becomes a proposal; the page of Release 1 gets every record from 0; and loaded on that page\'s store, whose cursor is a clock reading above every revision of the old server, it misses nothing written after the update (7.1) [page bae6b0b]', { skip: available(OLD.solid) || false }, async t => {
+for (const [name, ref] of [['solid', OLD.solid], ['main as installations run it now', OLD.today]]) test(`upgrade: a folder that the API of ${name} (${ref}) wrote while its page drove it (chats, a scheduled task's answer, deletes, then a lock) is opened by Release 1: its first request repairs it (the floor, nothing lost); that page goes on, hearing "nothing new", and its upload becomes a proposal; the page of Release 1 gets every record from 0; and loaded on that page's store, whose cursor is a clock reading above every revision of the old server, it misses nothing written after the update (7.1) [page bae6b0b]`, { skip: available(ref) || false }, async t => {
   const M = pageOf('bae6b0b'), P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
   const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-')));
   let at = clock.set('2030-03-01T08:00:00Z');
   const tick = ms => (at = clock.set(at + ms));
   const model = await mock.start(); t.after(() => model.close());
   const env = { BASE_ANTHROPIC: model.url + 'anthropic/v1', SITE_ANTHROPIC_KEY: 'pretend-site-key-for-tests' };
-  const old = await startOld({ ref: OLD.solid, dir, env, clock }); t.after(() => old.stop());
+  const old = await startOld({ ref, dir, env, clock }); t.after(() => old.stop());
   // the page of solid writes, a task answers, the page deletes and changes, and turns encryption on
   const dev = new M.P0Device({ url: old.url, account: EMAIL });
   await dev.init();
@@ -1540,7 +1631,8 @@ test('upgrade: a folder that the API of solid (bae6b0b) wrote while its page dro
   const cursor = dev.meta.since;      // the page of solid's cursor: a reading of the clock of its last pull
   await old.stop();
   const was = folder.read(old.user), oldRevs = [...Object.values(was.index.chats), ...Object.values(was.index.deleted), was.settings.rev, ...(was.projects ? [was.projects.rev] : [])];
-  assert.equal(was.index.rev, undefined, 'the layout of the version before'); assert.equal(was.settings.data.lock.salt, fp);
+  assert.ok(was.index.rev === undefined || was.index.rev < cursor, `the layout of the version before: no counter, or the floor of its repair (1961376) below the page's cursor: ${was.index.rev}`);
+  assert.equal(was.settings.data.lock.salt, fp);
   for (const id of ['chat-a', 'chat-b', 'chat-task']) assert.deepEqual(Object.keys(was.chats[id].data).sort(), ['enc', 'id', 'updatedAt'], id + ' is sealed');
   assert.ok(cursor > Math.max(...oldRevs), `the page's cursor (${cursor}) is above every revision the old server wrote: only the floor keeps the revisions of Release 1 above it`);
   // Release 1, a minute later: the first request repairs: the floor, and nothing else to do

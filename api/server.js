@@ -55,7 +55,7 @@ const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
 const fileStore = createFileStore({ files, now, pid: process.pid });
 const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts.at, dirs: accounts.dirs, limits: config.files, now, log });
-// A deleted chat takes its public links with it; it goes to the trash, which keeps its files while it can come back
+// A deleted chat takes its public links with it (also one an old page deleted, which is kept aside as a proposal); it goes to the trash, which keeps its files while it can come back
 // (chat-files.js settles them right after the delete, and the hourly sweep once its trash entry is gone); settings with
 // encryption on take the commands out of the sandbox log. Every change goes through the account's change. Today's page
 // (unlabelled) is served as SYNC_OLD says, its uploads kept aside as proposals up to PROPOSALS_MAX_MB per account, and a
@@ -64,7 +64,7 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // trash entry removed for good (the plain ones, when the lock is turned on) no longer keeps the files of its chat:
 // they are settled as after a delete (chat-files.js: what is due goes, the rest at its time).
 const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
-  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
+  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id) });
 // The trash of deleted chats, for the page's Trash: listed, fetched to restore one, deleted for good (/api/v2/trash, served
 // to every account although version 2 is not: SYNC-DESIGN 3.4, design gap a). What was deleted TRASH_DAYS ago goes, and
 // past TRASH_MAX_MB the oldest (config.trash); the files of a chat whose entry went are settled as after its delete.
@@ -99,6 +99,9 @@ trash.cleanUp();
 // Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), and the clean-up of the trash once its hour
 // has come (also with NO_SCHEDULER: that stops the tasks, not the trash).
 setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); }, 30000);
+// A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
+// when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });
 http.createServer(listener(handle, log)).listen(config.port, () => {
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour.

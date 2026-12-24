@@ -110,7 +110,11 @@ export function p1Start(meta, local, list, { sigOf, boot }) {
     const id = c.id, at = live.has(id) ? live.get(id) : dead.has(id) ? dead.get(id) : undefined, mine = m.rev[id];
     here.add(id);
     if (mine !== undefined && (at === undefined || at < mine)) {      // the server went back (a restore) or lost it
-      delete m.sig[id]; m.rev[id] = at ?? 0; restored.push(id); continue;
+      delete m.sig[id]; m.rev[id] = at ?? 0; restored.push(id);
+      // its copy there may be newer all the same: an older API, its clock behind the counter of Release 1, wrote it
+      // during a way back (7.7). It is fetched and merged without a base before anything goes up, so that write stays.
+      if (live.has(id)) fetchIds.push(id);
+      continue;
     }
     if (m.sig[id] !== undefined && sigOf(c) === m.sig[id]) {          // the copy is what was last synced
       if (at !== undefined && at <= since) m.rev[id] = at; else delete m.rev[id];      // else no base yet: the pull brings the newer copy
@@ -297,6 +301,10 @@ export class P1Device {
 
   /* -- what the page shows -- */
   setState(s) { this.state = s; }
+  // The server runs a version before Release 1 (its /api/me says no sync, its pulls carry no boot): a tab left open
+  // after the updater went back (7.7). It sends nothing more, takes nothing, and asks to be reloaded: the older page
+  // that version serves is the one to use. A labelled batch to it would be written without a look at any base.
+  older() { this.on = false; this.stopped = 'older'; this.due = null; this.setState('older'); }
   notice(n) { this.notices.push(n); }
   toast(text) { this.toasts.push(text); }
   lockState() { return !this.S.lock ? 'off' : this.vaultKey ? 'on' : 'locked'; }
@@ -339,6 +347,7 @@ export class P1Device {
     try { me = await this.json('GET', '/me'); }
     catch (e) { this.setState(e.auth ? 'expired' : 'offline'); if (!e.auth) this.due = { what: 'init', ms: 20000 }; return; }
     if (String(me && me.email || '').toLowerCase() !== this.ACCT) { this.setState('other-account'); return; }      // p1FirstSignIn and switchPlan: not modelled
+    if (!me || me.sync !== 1) { this.older(); return; }
     this.limits = { maxChat: me.maxChat ?? null, maxBody: me.maxBody ?? null };
     this.on = true;
     if (this.paused()) { this.setState('locked'); return; }
@@ -348,6 +357,7 @@ export class P1Device {
   // the stale mark) and whenever an answer carries another boot (the API started again, as after a restore).
   async start() {
     const r = await this.json('GET', `/sync?since=${this.meta.since || 0}&list=1`);
+    if (!r || r.boot === undefined || !r.list) { this.older(); return false; }
     const out = p1Start(this.meta, { chats: this.chats }, r.list, { sigOf: c => this.sigOf(c), boot: r.boot });
     this.meta = out.meta; this.starts++;
     for (const id of out.fetchIds) { this.forced.add(id); this.fetchNext.add(id); }
@@ -369,12 +379,13 @@ export class P1Device {
   async roundOnce() {
     try {
       this.setState('syncing');
-      if (!this.meta.pv || this.meta.stale) await this.start();
+      if ((!this.meta.pv || this.meta.stale) && await this.start() === false) return;
       let legacy = 0;
       for (let starts = 0, pages = 0; pages < 1000; pages++) {
         const r = await this.json('GET', '/sync?since=' + (this.meta.since || 0));
         this.lastPull = r;
-        if (r.boot !== this.meta.boot && starts < 2) { starts++; await this.start(); continue; }      // the round stops after that pull, checks, and starts again
+        if (!r || r.boot === undefined) { this.older(); return; }                                     // an older server: nothing of it is taken, nothing goes up
+        if (r.boot !== this.meta.boot && starts < 2) { starts++; if (await this.start() === false) return; continue; }      // the round stops after that pull, checks, and starts again
         if (!(await this.takeLock(r.lock || ''))) return;
         const skipped = await this.takePage(r);
         this.meta.since = p1Cursor(r, skipped); this.saveMeta();

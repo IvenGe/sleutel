@@ -17,7 +17,8 @@
 //   become proposals (legacy/<pid>.json), answered as done, which a newer page merges. Before that the lock guards
 //   (lockGuardP0, envelopeOk) answer 401 to what would drop or go around the account's lock. An account whose old
 //   pages are closed (idx.p0, or SYNC_OLD=closed) answers every unlabelled request 401. Every unlabelled request is
-//   noted (oldSeen), in memory, and written with the next index write.
+//   noted (oldSeen), in memory, and written with the next index write and when the process is stopped (flushSeen). A
+//   chat it deletes stays, but its public links go at once (oldDeleted): today's page told the person they stop working.
 //   Labelled (P1, pv: 1 and the id of its tab): the rules of 3.3. A batch names the base of every chat it puts or
 //   deletes (the revision it last had of it): a put or a delete on another base is a conflict and changes nothing, a
 //   put that does not fit the lock or is over MAX_CHAT_MB is refused, data equal to the stored data writes nothing, a
@@ -108,8 +109,10 @@ function bufferOf(pieces) {
 // it is written, for what follows from them elsewhere (with encryption switched on, the sandbox log keeps no commands).
 // Neither is told of an old page's upload: a proposal changes no record. trashGone(account, id): told of every trash
 // entry of a chat that was removed for good (a plain one, when the lock was turned on), once that is written, for the
-// files on the server that its trash kept.
-module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {} }) {
+// files on the server that its trash kept. oldDeleted(account, id): told of every chat an old page deleted, once its
+// batch was taken (its del a proposal: the record stays), for what the person was told goes with it at once: today's
+// page says the chat's shared link stops working too, so its public links go (server.js: shares.dropChat).
+module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {}, oldDeleted = () => {} }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
@@ -120,7 +123,23 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
   // list is read again.
   const waiting = new Map(), pending = new Map();      // pending: what waits after a change, until it is written
 
-  const markSeen = a => { const t = now(); if (!(seen.get(a.dir) >= t)) seen.set(a.dir, t); };
+  const seenIn = new Map();      // folder → its account, for flushSeen
+  const markSeen = a => { const t = now(); seenIn.set(a.dir, a); if (!(seen.get(a.dir) >= t)) seen.set(a.dir, t); };
+  // When the process is stopped (server.js, on SIGTERM and SIGINT: docker stop, the updater's install, Ctrl+C): every
+  // note of an old page goes into its account's index, in a change that sets only oldSeen (never back), so a lock change
+  // right after the start still waits for an old tab that was about seconds before (lockGuardP1). A folder that refuses
+  // it is logged and the others are done. A process that is killed (kill -9, a crash) keeps none of the notes since the
+  // last index write. Gives how many accounts were written.
+  function flushSeen() {
+    let n = 0;
+    for (const [dir, t] of seen) {
+      const a = seenIn.get(dir);
+      if (!a) continue;
+      try { a.change(idx => { if (!(Number.isFinite(idx.oldSeen) && idx.oldSeen >= t)) idx.oldSeen = t; return null; }); n++; }
+      catch (e) { log(path.basename(dir) + ': when an old page was seen could not be kept:', e && e.message); }
+    }
+    return n;
+  }
   // When an unlabelled request last came: the later of the note in memory and the index's.
   const oldSeenOf = (a, idx) => Math.max(seen.get(a.dir) || 0, isObject(idx) && Number.isFinite(idx.oldSeen) ? idx.oldSeen : 0);
   // The request's label and who it is (3.2 writerTag): 'p1:' + its tab for a labelled request, else the old page of
@@ -307,7 +326,10 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     const t = now(), fp = lockIn(io), file = io.blob(name);
     let change = false;
     if (name === 'settings') {
-      const g = lockGuardP1(fp, lockOf(b.data).fp, { word: b.lock, force: b.force, oldSeen: oldSeenOf(a, idx), now: t, proposals: contentProposals(waitingIn(a, io).list) });
+      // once the account's old pages are shut out (idx.p0, or SYNC_OLD=closed), an old tab that was about can change
+      // nothing: its 401s are still noted (the notice of 3.5), but a lock change does not wait for them
+      const shut = idx.p0 === 'closed' || syncOld === 'closed';
+      const g = lockGuardP1(fp, lockOf(b.data).fp, { word: b.lock, force: b.force, oldSeen: shut ? 0 : oldSeenOf(a, idx), now: t, proposals: contentProposals(waitingIn(a, io).list) });
       if (g.status) return g;
       change = g.change;
     }
@@ -491,8 +513,11 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
       // told of the chats whose delete was carried out (moved to the trash), once it is written; not of a delete that
       // met a conflict or was refused, nor of one of a chat that was gone already
       if (label === 'p1' && out.status === 200) for (const id of out.gone) chatDeleted(a, id);
+      // an old page's deletes are kept aside as proposals, but what it told the person goes at once: the chat's
+      // public links (not on a 401 or a 507: nothing of that request was taken)
+      if (label === 'p0' && out.status === 200) for (const id of dels) oldDeleted(a, id);
       return reply(out.status, out.body);
     }],
   ];
-  return { routes };
+  return { routes, flushSeen };
 };

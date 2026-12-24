@@ -997,6 +997,65 @@ test('oldSeen: an unlabelled request is noted in memory, and the note reaches in
   assert.equal(files.disk.get(INDEX).oldSeen, 9000, 'an older note does not replace a newer one');
 });
 
+test('an unlabelled batch tells oldDeleted of every delete it took, once its proposals are written: the record stays, only what the person was told goes with it (its public links); not on a 401, a 507 or a closed account', async () => {
+  const told = [], { files, storage, account } = setup({ oldDeleted: (a, id) => told.push([a.dir, id]), sync: { maxProposals: 600 } });
+  await send(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-1' }, { id: 'chat-2' }] } });
+  const before = records(files);
+  assert.equal((await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-1', 'never-seen'] } })).status, 200);
+  assert.deepEqual(told, [[ANN, 'chat-1'], [ANN, 'never-seen']]); assert.equal(records(files), before, 'no record, index or trash changes');
+  assert.deepEqual(proposals(files).map(p => [p.kind, p.id]), [['del', 'chat-1'], ['del', 'never-seen']]);
+  told.length = 0;
+  const full = await call(storage, 'POST', '/batch', { account: account(), body: { put: [{ id: 'chat-2', title: 'x'.repeat(700) }], del: ['chat-2'] } });
+  assert.equal(full.status, 507); assert.deepEqual(told, [], 'a 507: the person hears nothing was taken');
+  files.disk.set(INDEX, { ...files.disk.get(INDEX), p0: 'closed' });
+  assert.equal((await call(storage, 'POST', '/batch', { account: account(), body: { del: ['chat-2'] } })).status, 401);
+  assert.deepEqual(told, [], 'a closed account: nothing');
+  const locked = setup({ oldDeleted: (a, id) => told.push(id) });
+  await send(locked.storage, 'PUT', '/settings', { account: locked.account(), body: { data: LOCKED, lock: 'on' } });
+  assert.equal((await call(locked.storage, 'POST', '/batch', { account: locked.account(), body: { put: [{ id: 'chat-3', title: 'readable' }], del: ['chat-4'] } })).status, 401);
+  assert.deepEqual(told, [], 'a 401 of the lock: nothing');
+});
+
+test('flushSeen (the process is stopped) writes the last moment an old page was seen into the index of each account, a change of oldSeen alone that never goes back; a folder that refuses it is logged and the others are written', async () => {
+  const lines = [], { files, storage, clock } = setup({ log: (...a) => lines.push(a.join(' ')) }), ann = fakeAccount(files), bob = fakeAccount(files, '/users/bob');
+  await send(storage, 'POST', '/batch', { account: ann, body: { put: [{ id: 'chat-1' }] } });      // 1000
+  clock.set(2000); await call(storage, 'GET', '/sync', { account: ann });
+  clock.set(2500); await call(storage, 'GET', '/sync', { account: bob });
+  files.disk.set('/users/bob/index.json', { chats: {}, deleted: {}, oldSeen: 9000 });
+  assert.equal(files.disk.get(INDEX).oldSeen, undefined, 'only in memory until then');
+  files.log.length = 0;
+  assert.equal(storage.flushSeen(), 2);
+  assert.deepEqual(files.disk.get(INDEX), { rev: 1000, chats: { 'chat-1': 1000 }, deleted: {}, oldSeen: 2000 }, 'only oldSeen changes');
+  assert.equal(files.disk.get('/users/bob/index.json').oldSeen, 9000, 'a newer note on disk stays');
+  assert.deepEqual(files.log, [['write', INDEX]], 'an index that needs nothing is not written');
+  const again = createStorage({ files, now: clock.now }), fresh = await pull(again, fakeAccount(files));
+  assert.equal(fresh.oldSeen, 2000, 'a restarted process knows it');
+  const write = files.writeJsonDurable;
+  files.writeJsonDurable = (f, v) => { if (f === INDEX) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return write(f, v); };
+  clock.set(3000); await call(storage, 'GET', '/sync', { account: ann });
+  files.disk.set('/users/bob/index.json', { chats: {}, deleted: {} });
+  assert.equal(storage.flushSeen(), 1);
+  assert.match(lines.join('\n'), /ann: when an old page was seen could not be kept: ENOSPC/);
+  assert.equal(files.disk.get('/users/bob/index.json').oldSeen, 2500);
+});
+
+test('PUT /settings, labelled: once the account\'s old pages are shut out (idx.p0 or SYNC_OLD=closed), a lock change does not wait for an old tab that was about: its requests get 401 and can change nothing (3.3, 3.5)', async () => {
+  const { files, storage, account } = setup();
+  await send(storage, 'PUT', '/settings', { account: account(), body: { data: { theme: 'dark' } } });      // 1000
+  files.disk.set(INDEX, { ...files.disk.get(INDEX), p0: 'closed' });
+  assert.equal((await call(storage, 'GET', '/sync', { account: account() })).status, 401, 'an old tab asks, and is shut out');
+  assert.deepEqual((await save(storage, account(), 'settings', { base: 1000, data: LOCKED, lock: 'on' })).body, { rev: 1001 }, 'no 409 old-pages');
+  assert.ok((await pull(storage, account())).oldSeen > 0, 'its request is still noted, for the notice');
+  const closed = setup({ sync: { old: 'closed' } });
+  await send(closed.storage, 'PUT', '/settings', { account: closed.account(), body: { data: { theme: 'dark' } } });
+  assert.equal((await call(closed.storage, 'GET', '/sync', { account: closed.account() })).status, 401);
+  assert.equal((await save(closed.storage, closed.account(), 'settings', { base: 1000, data: LOCKED, lock: 'on' })).status, 200);
+  const open = setup();
+  await send(open.storage, 'PUT', '/settings', { account: open.account(), body: { data: { theme: 'dark' } } });
+  await call(open.storage, 'GET', '/sync', { account: open.account() });
+  assert.equal((await save(open.storage, open.account(), 'settings', { base: 1000, data: LOCKED, lock: 'on' })).body.error, 'old-pages', 'an account still open waits');
+});
+
 test('two unlabelled uploads that overlap both become proposals, though each opened the account before the other\'s body came (index-race)', async () => {
   const { files, storage } = setup();
   await send(storage, 'POST', '/batch', { account: fakeAccount(files), body: { put: [{ id: 'chat-old' }] } });      // 1000

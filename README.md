@@ -145,7 +145,10 @@ in between would lose what the other one wrote.
 
 Put a backup of the data folder back only while the API is stopped. When it starts again, every pull says that it
 started anew (`boot`), and each page then compares what it holds with the server's list and sends again what the
-server lost; a backup put back under a running API is noticed only when a page starts.
+server lost. Put back under a running API, a backup is not noticed until the API is started again: no page compares,
+chats deleted since the backup are on the server again without any page hearing of it, newer versions the pages hold
+are not sent again, and the API still counts the proposals it knew of, so encryption cannot be turned on. Stop the
+API first, then put the backup back, then start it.
 
 ### Sync of chats, settings and projects
 
@@ -159,12 +162,20 @@ writes without their content.
 
 A tab still open with the page from before this version sends no label, and changes nothing on the server: its pulls
 get "nothing new", and what it uploads (chats, deletes, settings, projects) is kept aside as proposals in `legacy/`,
-answered as done, which a page of this version merges. Under encryption it gets 401 ("Your session ended") for
-anything that would turn the lock off or change it, or send something readable, and keeps its work. Once encryption
-is turned on, off or changed from a page of this version, every request of such a tab gets 401: it asks to be
-reloaded. Such a change waits while such a tab was about in the last 10 minutes (the page asks whether to go on) and
-while proposals with content wait to be merged; turning encryption on also removes the deleted chats in the trash
-that are not encrypted (the page names how many first).
+answered as done, which a page of this version merges. A chat such a tab deletes stays on the server until a page
+of this version merges that delete, but its shared links stop working at once, as that page tells the person. Under
+encryption it gets 401 ("Your session ended") for anything that would turn the lock off or change it, or send
+something readable, and keeps its work. Once encryption is turned on, off or changed from a page of this version,
+every request of such a tab gets 401: it asks to be reloaded. Such a change waits while such a tab was about in the
+last 10 minutes (the page asks whether to go on) and while proposals with content wait to be merged; turning
+encryption on also removes the deleted chats in the trash that are not encrypted (the page names how many first).
+The server keeps when such a tab was last about in memory and in the account's index, also when it is stopped
+(`docker stop`, the updater); after a crash it knows of such a tab only once it asks again.
+
+A tab of the older page that says "Your session ended" after encryption was turned on, or with `SYNC_OLD=closed`,
+keeps what was written since only in that browser: reload that tab, and do not sign out there, which drops it.
+A tab of the older page whose browser storage is full shows its chats without their attachments after a reload, and
+sends no change to them, until the page of this version is loaded (it takes the attachments back from the server).
 
 - `MAX_CHAT_MB`: the largest chat, default 32. The page keeps a larger one on its device; one from an older page is
   skipped, and the log says so.
@@ -173,7 +184,9 @@ that are not encrypted (the page names how many first).
 - `PROPOSALS_MAX_MB`: what the proposals of older pages may hold per account, default 256. An upload that would pass
   it gets 507: that page says Offline, keeps its work and tries again.
 - `SYNC_OLD`: `auto` (the default: older pages are served as above) or `closed` (every request of an older page gets
-  401, in every account). Any other value stops the start.
+  401, in every account). Any other value stops the start. `closed` is for good in an account that changes anything
+  while it is set: its older pages stay shut out after `SYNC_OLD` is back to `auto` (`p0` in its `index.json`); an
+  account that changed nothing is open again.
 
 Deleted chats are kept in the trash for 60 days, or up to 1 GB per account: past that the oldest go first. The page
 lists them (`GET /api/v2/trash`: who deleted each, when, its size, and the lock it is sealed under), restores one by
