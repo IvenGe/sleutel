@@ -47,6 +47,15 @@ const close = async () => { await ui.page.keyboard.press('Escape'); await gone()
 const chat = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.current())));
 async function turn(q) { app.model.requests.length = 0; await ui.say(q); await ui.reply(); return sent('chat').pop(); }
 const answers = () => ui.page.locator('.msg-assistant .prose').allInnerTexts();
+// The head of the mask step of the last reply: what it says the mask did.
+const stepHead = () => ui.sl(() => { const m = [...document.querySelectorAll('.msg-assistant')].pop(), h = m && m.querySelector('.steps-head .step-label'); return h ? h.textContent : ''; });
+// Settings › Security: a button of its lock row.
+async function security(label) { await ui.sl(() => window.__sl.openSettingsTab('security')); await ui.page.locator('#lockRow button', { hasText: label }).click(); }
+const closeSettings = () => ui.sl(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+const PASS = 'correct horse battery staple';
+// The words of the chat that are hidden from the next message on and have no row yet (Also hide…), as the panel lists
+// them: the word and its button's name for a screen reader.
+const waiting = () => ui.page.$$eval('#pnBody .mask-wait', rs => rs.map(r => [r.querySelector('.mask-value').textContent, r.querySelector('button').getAttribute('aria-label')]));
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 async function attach(name, mimeType, buffer) { await ui.page.setInputFiles('#file', { name, mimeType, buffer }); await ui.page.locator('#chips .chip', { hasText: name }).waitFor(); }
 // What the model received, the fold of the panel: whether it is open, its notes, each part of the request as its label
@@ -170,6 +179,8 @@ test('Do not hide this sends that value as it is from the next message on, and t
   await close();
   const next = await turn('say: Thanks, jan.peeters@voorbeeld.be and an.claes@voorbeeld.be.');
   assert.equal(next.said, 'say: Thanks, jan.peeters@voorbeeld.be and ⟦EMAIL-2⟧.');
+  // the step counts what was masked: the value sent as it is is not one of them
+  assert.equal(await stepHead(), 'Masked 1 private value (no local model looks for names)');
   // the whole request: the earlier messages go with the value as it is too, the other value stays hidden
   assert.match(raw(next), /Write to jan\.peeters@voorbeeld\.be and ⟦EMAIL-2⟧ today\./);
   assert.doesNotMatch(raw(next), /⟦EMAIL-1⟧|an\.claes/);
@@ -188,6 +199,8 @@ test('Hide again hides it from the next message on, with the same placeholder', 
   await button('⟦EMAIL-1⟧').click();
   await close();
   assert.equal((await turn('say: Again jan.peeters@voorbeeld.be.')).said, 'say: Again jan.peeters@voorbeeld.be.');
+  // the only value goes as it is, so the step does not say that one was masked
+  assert.equal(await stepHead(), 'Names not checked (no local model looks for names)');
   await openHidden();
   assert.deepEqual(await rows(), [['jan.peeters@voorbeeld.be', '⟦EMAIL-1⟧', 'Sent as it is', 'Hide again']]);
   await button('⟦EMAIL-1⟧').click();
@@ -196,9 +209,24 @@ test('Hide again hides it from the next message on, with the same placeholder', 
   await close();
   const last = await turn('say: Once more jan.peeters@voorbeeld.be.');
   assert.equal(last.said, 'say: Once more ⟦EMAIL-1⟧.');
+  assert.equal(await stepHead(), 'Masked 1 private value (no local model looks for names)');
   assert.doesNotMatch(raw(last), /jan\.peeters/, 'the earlier messages are hidden again too');
   assert.deepEqual(Object.keys((await chat()).maskMap), ['⟦EMAIL-1⟧'], 'no new placeholder');
   assert.deepEqual(await answers(), ['Write to jan.peeters@voorbeeld.be today.', 'Again jan.peeters@voorbeeld.be.', 'Once more jan.peeters@voorbeeld.be.']);
+});
+
+// The row says 'Sent as it is': the model gets the value whole, also when a word the chat hides stands inside it, and
+// no part of it becomes a new hidden value (features/mask-rules.js maskWith).
+test('a value sent as it is goes whole, also with a word the chat hides inside it', async () => {
+  await fresh({ set: { mask: { words: ['Peeters'] } } });
+  assert.equal((await turn('say: Mail jan.peeters@voorbeeld.be today.')).said, 'say: Mail ⟦EMAIL-1⟧ today.');
+  await openHidden();
+  await button('⟦EMAIL-1⟧').click();
+  await close();
+  assert.equal((await turn('say: Again jan.peeters@voorbeeld.be, not Peeters.')).said, 'say: Again jan.peeters@voorbeeld.be, not ⟦NAME-1⟧.');
+  await openHidden();
+  assert.deepEqual(await rows(), [['Peeters', '⟦NAME-1⟧', '', 'Do not hide this'], ['jan.peeters@voorbeeld.be', '⟦EMAIL-1⟧', 'Sent as it is', 'Hide again']]);
+  await close();
 });
 
 test('Also hide… adds a word that is hidden from the next message on', async () => {
@@ -220,12 +248,17 @@ test('Also hide… adds a word that is hidden from the next message on', async (
   await focusOn('maskAlso');
   assert.deepEqual((await chat()).maskWords, ['Falcon']);
   assert.deepEqual(await ui.sl(() => window.__sl.S.mask.words || []), [], 'only this chat hides it');
+  // the panel shows the word at once, before a text that holds it is sent: it has no placeholder yet
+  assert.deepEqual(await rows(), []);
+  assert.deepEqual(await waiting(), [['Falcon', 'Do not hide this: Falcon']]);
+  assert.match(await ui.page.locator('#pnBody').innerText(), /Hidden from the next message on, once a text holds them:/);
   await close();
   const next = await turn('say: Falcon needs a budget.');
   assert.equal(next.said, 'say: ⟦NAME-1⟧ needs a budget.');
   assert.doesNotMatch(raw(next), /Falcon/, 'the earlier message hides it too');
   await openHidden();
   assert.deepEqual(await rows(), [['Falcon', '⟦NAME-1⟧', '', 'Do not hide this']]);
+  assert.deepEqual(await waiting(), [], 'once it has a row it is no longer waiting');
   // a word that was sent as it is and is hidden again with Also hide… is no longer kept
   await button('⟦NAME-1⟧').click();
   assert.deepEqual((await chat()).maskKeep, ['Falcon']);
@@ -238,6 +271,108 @@ test('Also hide… adds a word that is hidden from the next message on', async (
   assert.equal((await chat()).maskKeep, undefined);
   await close();
   assert.equal((await turn('say: Falcon again.')).said, 'say: ⟦NAME-1⟧ again.');
+});
+
+test('a word added with Also hide… by mistake can be taken back before anything is hidden with it', async () => {
+  await fresh({ set: { mask: { words: ['Numonix'] } } });
+  await turn('say: Write to jan.peeters@voorbeeld.be today.');
+  await openHidden();
+  await ui.page.click('#maskAlso');
+  await ui.page.waitForSelector('#editor[open]');
+  await ui.page.fill('#ed-words', 'Peeters\nSofie\nnumonix\nJAN.PEETERS@voorbeeld.be');
+  await ui.page.click('#edSave');
+  await ui.page.waitForFunction(() => !document.getElementById('editor').open);
+  // A word that a row holds already (the address, in whatever case) or that every chat hides (Settings › Words to
+  // always hide) is not listed as waiting: only what this panel can take back.
+  assert.deepEqual(await waiting(), [['Peeters', 'Do not hide this: Peeters'], ['Sofie', 'Do not hide this: Sofie']]);
+  assert.deepEqual(await ui.page.$$eval('#pnBody .mask-waiting', l => l.map(x => [x.getAttribute('role'), x.querySelectorAll('[role="listitem"]').length])), [['list', 2]]);
+  // taken back: the chat no longer hides it, the focus goes to the next waiting word, then to Also hide…
+  await ui.page.locator('#pnBody .mask-wait[data-word="Peeters"] button').click();
+  assert.deepEqual(await waiting(), [['Sofie', 'Do not hide this: Sofie']]);
+  assert.equal(await ui.sl(() => document.activeElement.getAttribute('aria-label')), 'Do not hide this: Sofie');
+  assert.deepEqual((await chat()).maskWords, ['Sofie', 'numonix', 'JAN.PEETERS@voorbeeld.be']);
+  await ui.page.keyboard.press('Enter');
+  await focusOn('maskAlso');
+  assert.deepEqual(await waiting(), []);
+  assert.doesNotMatch(await ui.page.locator('#pnBody').innerText(), /Hidden from the next message on/);
+  assert.deepEqual((await chat()).maskWords, ['numonix', 'JAN.PEETERS@voorbeeld.be']);
+  // saved with the chat at once
+  assert.deepEqual((await stored(c => Array.isArray(c.maskWords) && c.maskWords.length === 2)).maskWords, ['numonix', 'JAN.PEETERS@voorbeeld.be']);
+  await close();
+  const next = await turn('say: Peeters and Sofie, from Numonix.');
+  assert.equal(next.said, 'say: Peeters and Sofie, from ⟦NAME-1⟧.');
+});
+
+// The menu of a chat in the list opens the panel of that chat, also when another chat is open (main.js gets that line
+// through the Lines for the merge): the panel then says which chat it shows.
+test('the panel of a chat that is not the open one says which chat it is', async () => {
+  await fresh();
+  await turn('say: Write to jan.peeters@voorbeeld.be today.');
+  const other = await ui.sl(() => { const c = window.__sl.current(); c.title = 'Lease of the house'; return c.id; });
+  await ui.page.click('#newChat');
+  await turn('say: Mail an.claes@voorbeeld.be.');
+  await ui.sl(async id => (await import('/app/features/mask.js')).openMaskPanel(window.__sl.app.chats.find(c => c.id === id)), other);
+  await shown();
+  assert.equal(await title(), 'Hidden in this chat');
+  assert.equal(await ui.page.locator('#pnBody .pn-note').first().innerText(), 'In the chat “Lease of the house”.');
+  assert.deepEqual(await rows(), [['jan.peeters@voorbeeld.be', '⟦EMAIL-1⟧', '', 'Do not hide this']]);
+  // a change there redraws that chat's panel, still with its name
+  await button('⟦EMAIL-1⟧').click();
+  assert.equal(await ui.page.locator('#pnBody .pn-note').first().innerText(), 'In the chat “Lease of the house”.');
+  await close();
+  // the open chat's panel names no chat
+  await openHidden();
+  assert.equal(await ui.page.locator('#pnBody .pn-note').first().innerText(), 'The real values stay on this device. Cloud models see the placeholders. Changes apply from the next message on.');
+  assert.deepEqual(await rows(), [['an.claes@voorbeeld.be', '⟦EMAIL-1⟧', '', 'Do not hide this']]);
+  await close();
+});
+
+// For a screen reader the rows are a list, and each button says which value it is for.
+test('the rows are a list, and each button names its value', async () => {
+  await fresh();
+  await turn('say: Write to jan.peeters@voorbeeld.be and an.claes@voorbeeld.be today.');
+  await openHidden();
+  await button('⟦EMAIL-2⟧').click();
+  const list = await ui.page.$eval('#pnBody .mask-rows', l => ({ role: l.getAttribute('role'), items: [...l.children].map(r => r.getAttribute('role')) }));
+  assert.deepEqual(list, { role: 'list', items: ['listitem', 'listitem'] });
+  assert.deepEqual(await ui.page.locator('#pnBody').getByRole('listitem').locator('button').evaluateAll(bs => bs.map(b => [b.textContent, b.getAttribute('aria-label')])), [
+    ['Do not hide this', 'Do not hide this: jan.peeters@voorbeeld.be'], ['Hide again', 'Hide again: an.claes@voorbeeld.be']]);
+  assert.equal(await ui.page.getByRole('button', { name: 'Hide again: an.claes@voorbeeld.be', exact: true }).count(), 1);
+  await close();
+});
+
+// Locked, nothing private stays in the page (ui/lock.js showUnlock): the panel is the one place that lists every real
+// value of a chat, and what it last sent, so it is emptied as well, also when it was closed before.
+test('after Lock now nothing the panel showed stays in the page', async () => {
+  await fresh({ set: { mask: { words: ['Numonix'] } } });
+  await turn('say: Numonix mails jan.peeters@voorbeeld.be today.');
+  const id = (await chat()).id;
+  await openHidden();
+  await openReceived();
+  await close();
+  await security('Encrypt with a passphrase'); await ui.page.waitForSelector('#editor[open]');
+  await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave');
+  await ui.page.waitForFunction(() => /Encryption is on/.test(document.getElementById('toast').textContent), null, { timeout: 15000 });
+  await closeSettings();
+  try {
+    await security('Lock now'); await ui.page.waitForSelector('#unlock[open]');
+    const left = await ui.sl(() => ({ open: document.getElementById('panel').open, body: document.getElementById('pnBody').textContent }));
+    assert.deepEqual(left, { open: false, body: '' });
+  } finally {
+    if (await ui.sl(() => document.getElementById('unlock').open)) {
+      await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
+      await ui.page.waitForFunction(() => !document.getElementById('unlock').open && !!window.__sl.app.vaultKey, null, { timeout: 15000 });
+    }
+    await closeSettings();
+    await security('Turn encryption off'); await ui.page.waitForSelector('#confirm[open]'); await ui.page.click('#cfYes');
+    await ui.page.waitForFunction(() => !window.__sl.S.lock);
+    await closeSettings();
+  }
+  // unlocked, the panel shows the chat's values again
+  await ui.sl(x => window.__sl.openChat(x), id);
+  await openHidden();
+  assert.deepEqual((await rows()).map(r => r[0]), ['Numonix', 'jan.peeters@voorbeeld.be']);
+  await close();
 });
 
 test('the panel opens from the mask menu and gives the focus back when it closes, also by keyboard', async () => {
@@ -337,16 +472,22 @@ test('on a phone the panel fits and its buttons are at least 40px high', async (
     assert.ok(await p.$eval('#pnBody', b => b.scrollWidth <= b.clientWidth), 'nothing in the open fold is wider than the panel');
     const text = await p.locator('#maskSent .mask-sent-text').last().boundingBox();
     assert.ok(text.x + text.width <= box.x + box.width, 'a long text wraps inside the panel');
+    // 320 wide, the title takes two lines; the close button keeps its 40px all the same
+    await p.setViewportSize({ width: 320, height: 640 });
+    const narrow = await p.$$eval('#pnBody button, #pnClose, #maskSent > summary', bs => bs.map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label') || b.textContent, Math.round(r.width), Math.round(r.height)]; }));
+    assert.deepEqual(narrow.filter(([, w, h]) => w < 40 || h < 40), []);
+    assert.ok(await p.$eval('#pnBody', b => b.scrollWidth <= b.clientWidth), 'nothing in the panel is wider than it at 320');
     assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await phone.close(); }
 });
 
-// The menu of a chat gets its line through the Lines for the merge (main.js is another package's file for now).
+// The menu of a chat gets its line through the Lines for the merge (main.js is another package's file for now). Its
+// line has the name of the mask menu's line and of the panel, so that both ways in read the same.
 test('the panel opens from the menu of a chat', { todo: 'needs the main.js lines of linesForMerge' }, async () => {
   await fresh();
   await turn('say: Write to jan.peeters@voorbeeld.be today.');
   await ui.page.click('#topTitleBtn');
-  const line = ui.page.getByRole('menuitem', { name: 'Hidden values', exact: true });
+  const line = ui.page.getByRole('menuitem', { name: 'Hidden in this chat', exact: true });
   assert.equal(await line.getAttribute('aria-haspopup'), 'dialog');
   await line.click();
   await shown();
@@ -475,7 +616,7 @@ test("an agent's request shows the instructions it was sent with", async () => {
     assert.match(sys, /Privacy: some values in this conversation are replaced by placeholders/);
     assert.deepEqual(r.parts.slice(1), to.messages.map(m => [{ user: 'User', assistant: 'Assistant' }[m.role], m.content.map(b => b.text).join('\n\n')]));
     assert.deepEqual(r.parts.slice(1), [['User', 'Should I mail ⟦EMAIL-1⟧?']]);
-    assert.ok(!r.notes.includes('The instructions sent along are not shown here yet.'));
+    assert.ok(!r.notes.includes('The instructions that went with it are not shown here.'));
     assert.doesNotMatch(r.text, /voorbeeld/);
     await close();
   } finally {
@@ -501,7 +642,7 @@ test('a large request shows its last 20 messages, and one sent without its instr
   const r = await received();
   assert.equal(r.open, true);
   assert.match(r.notes[0], /^Sent to Anthropic at /);
-  assert.deepEqual(r.notes.slice(1), ['The instructions sent along are not shown here yet.', '5 earlier messages are not shown.']);
+  assert.deepEqual(r.notes.slice(1), ['The instructions that went with it are not shown here.', '5 earlier messages are not shown.']);
   assert.equal(r.parts.length, 20);
   assert.deepEqual([r.parts[0], r.parts[19]], [['Assistant', 'Message 6 to ⟦EMAIL-1⟧'], ['User', 'Message 25 to ⟦EMAIL-1⟧']]);
   assert.doesNotMatch(r.text, /voorbeeld/);
@@ -526,7 +667,7 @@ test('the instructions of a reply are shown once the send.js line is merged', { 
   assert.match(r.parts[0][1], /Always sign as ⟦NAME-1⟧\./);
   assert.match(r.parts[0][1], /Privacy: some values in this conversation are replaced by placeholders/);
   assert.deepEqual(r.parts.slice(1), messagesOf(last));
-  assert.ok(!r.notes.includes('The instructions sent along are not shown here yet.'));
+  assert.ok(!r.notes.includes('The instructions that went with it are not shown here.'));
   assert.doesNotMatch(r.text, /Numonix|voorbeeld/);
   await close();
 });

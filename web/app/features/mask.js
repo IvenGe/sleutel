@@ -345,8 +345,13 @@ export function forgetSeen(texts) {
 on('own-text-gone', t => { if (forgetSeen([].concat(t))) saveSettings(); });
 // Locked (ui/settings.js empties the key fields then): what is remembered and the names found in it are sealed and
 // leave the settings (core/secrets.js), and the names of your own texts leave the chats here as well. The first
-// reading after unlocking gives them back from the settings. What the chats last sent under the mask goes as well.
-on('keys-emptied', () => { ownNames.clear(); sentAs = new WeakMap(); sentBy.clear(); });
+// reading after unlocking gives them back from the settings. What the chats last sent under the mask goes as well, and
+// so does the panel of what a chat hides (openMaskPanel), which lists the chat's real values and what it last sent: the
+// lock closes it, and nothing of it stays in the page while it is locked (ui/lock.js empties the other boxes).
+on('keys-emptied', () => {
+  ownNames.clear(); sentAs = new WeakMap(); sentBy.clear();
+  if (document.getElementById('maskSent')) $('pnBody').textContent = '';
+});
 // Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
 // stands for all that was left.
 function tells(tally, why) {
@@ -649,33 +654,77 @@ export function openMaskMenu() {
 export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : '', menu: true, run: openMaskMenu });
 // Privacy mask as a pill.
 export const maskPill = () => S.mask.on && { text: 'Privacy mask', title: 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', remove() { S.mask.on = false; saveSettings(); renderModes(); } };
-export function maskCount(chat) { return chat && chat.maskMap ? Object.keys(chat.maskMap).length : 0; }
+// The values a chat hides: the entries of its map, less those it sends as they are (maskKeep), so that the step of the
+// mask (maskLabel) never says that it masked a value that went out as it is.
+export function maskCount(chat) {
+  if (!chat || !chat.maskMap) return 0;
+  const keep = keepOf(chat);
+  return keep.size ? Object.values(chat.maskMap).filter(v => typeof v !== 'string' || !keep.has(v.toLowerCase())).length : Object.keys(chat.maskMap).length;
+}
 /* ---- the panel of what a chat hides ---- */
 // Hidden in this chat: each placeholder of the chat's map with the real value it stands for, which only this device
 // shows (as text, never as markup), and ways to send a value as it is (maskKeep) or to hide more words in this chat
 // (its maskWords), from the next message on; under them What the model received. Each change saves the chat and draws
 // the panel again, with the focus on the row it was on and the fold as it was. It works on the chat as the list has it
-// now: a pull can put a new copy there while it is open.
+// now: a pull can put a new copy there while it is open. The menu of a chat in the list opens it for that chat while
+// another one is open (main.js setChatMenu): then it says which chat it shows first. For a screen reader the rows are a
+// list, and each button names the value it is for. focus: the placeholder of a row, a word that waits, or 'maskAlso'.
 const chatNow = chat => app.chats.find(c => c.id === chat.id) || chat;
 export function openMaskPanel(chat, focus = '') {
   const c = chatNow(chat), was = document.getElementById('maskSent');
   const unfolded = !!(was && was.open && was.dataset.chat === c.id && $('panel').open);
   openPanel('Hidden in this chat', b => {
-    const intro = el('p', 'pn-note');
-    intro.textContent = 'The real values stay on this device. Cloud models see the placeholders. Changes apply from the next message on.';
-    b.appendChild(intro);
-    if (!S.mask.on) {
-      const off = el('p', 'pn-note'); off.textContent = 'The privacy mask is off now, so cloud models get the real values until it is on again.'; b.appendChild(off);
-    }
+    const note = t => { const p = el('p', 'pn-note'); p.textContent = t; b.appendChild(p); return p; };
+    if (c.id !== app.currentId) note(`In the chat “${c.title || 'New chat'}”.`);
+    note('The real values stay on this device. Cloud models see the placeholders. Changes apply from the next message on.');
+    if (!S.mask.on) note('The privacy mask is off now, so cloud models get the real values until it is on again.');
     const rows = hiddenRows(c.maskMap, keepOf(c));
-    if (rows.length) { const list = el('div', 'mask-rows'); rows.forEach((r, i) => list.appendChild(hiddenRow(c, r, i))); b.appendChild(list); }
-    else { const none = el('p', 'pn-note'); none.textContent = 'Nothing is hidden in this chat yet.'; b.appendChild(none); }
+    if (rows.length) { const list = el('div', 'mask-rows'); list.setAttribute('role', 'list'); rows.forEach(r => list.appendChild(hiddenRow(c, r))); b.appendChild(list); }
+    else note('Nothing is hidden in this chat yet.');
+    const waits = waitingWords(c, rows);
+    if (waits.length) {
+      note('Hidden from the next message on, once a text holds them:');
+      const list = el('div', 'mask-rows mask-waiting'); list.setAttribute('role', 'list');
+      waits.forEach((w, i) => list.appendChild(waitingRow(c, w, waits[i + 1] || waits[i - 1] || 'maskAlso')));
+      b.appendChild(list);
+    }
     b.appendChild(sentFold(c, unfolded));
     const foot = el('div', 'pn-foot'), also = pbtn('Also hide…', () => alsoHide(c)); also.id = 'maskAlso';
     foot.appendChild(also); b.appendChild(foot);
   });
-  const row = focus && [...$('pnBody').querySelectorAll('.mask-row')].find(r => r.dataset.key === focus);
-  if (row) row.querySelector('button').focus();
+  const body = $('pnBody'), to = focus && ([...body.querySelectorAll('.mask-row')].find(r => r.dataset.key === focus)
+    || [...body.querySelectorAll('.mask-wait')].find(r => r.dataset.word === focus));
+  if (to) to.querySelector('button').focus();
+  else if (focus === 'maskAlso') $('maskAlso').focus();
+}
+// Also hide…'s trace: the words of this chat (its maskWords) that no row holds yet, as a word gets its placeholder only
+// once a text that is sent holds it. Without them the panel would look the same after Also hide…, and a word added by
+// mistake could not be seen or taken back. A word every chat hides (Words to always hide) is changed in Settings, so it
+// is not one of them.
+const flatWord = w => w.trim().replace(/\s+/g, ' ').toLowerCase();
+function waitingWords(c, rows) {
+  const held = new Set([...rows.map(r => flatWord(r.real)), ...(S.mask.words || []).filter(w => typeof w === 'string').map(flatWord)]), out = [];
+  for (const w of Array.isArray(c.maskWords) ? c.maskWords : []) {
+    if (typeof w !== 'string' || w.trim().length < 2 || held.has(flatWord(w))) continue;
+    held.add(flatWord(w)); out.push(w);
+  }
+  return out;
+}
+// A word that waits: the word and Do not hide this, which takes it out of the chat's words again; the focus goes to the
+// word after it, or Also hide… when it was the last (next).
+function waitingRow(chat, word, next) {
+  const row = el('div', 'pn-row mask-wait'), main = el('div', 'pn-main'), value = el('b', 'mask-value');
+  row.setAttribute('role', 'listitem'); row.dataset.word = word; value.textContent = word; main.appendChild(value);
+  const acts = el('div', 'pn-acts'), btn = pbtn('Do not hide this', () => takeBack(chat, word, next));
+  btn.setAttribute('aria-label', `Do not hide this: ${word}`);
+  acts.appendChild(btn); row.append(main, acts);
+  return row;
+}
+function takeBack(chat, word, next) {
+  const c = chatNow(chat), low = flatWord(word);
+  c.maskWords = (Array.isArray(c.maskWords) ? c.maskWords : []).filter(w => typeof w !== 'string' || flatWord(w) !== low);
+  saveChats();
+  openMaskPanel(c, next);
 }
 // What the model received: the last request the chat sent under the mask (sentAs), as the cloud model got it, in a fold
 // that is closed when the panel opens. Its texts are shown as text, never as markup; a picture or a file by its name.
@@ -698,7 +747,7 @@ function fillSent(d, chat) {
   if (!e) note('Nothing was sent under the mask since this page was loaded.');
   else {
     note(`Sent to ${e.to} at ${new Date(e.at).toLocaleTimeString()}.`);
-    if (e.system === undefined) note('The instructions sent along are not shown here yet.');
+    if (e.system === undefined) note('The instructions that went with it are not shown here.');
     else if (!e.system) note('No instructions were sent along.');
     else body.appendChild(sentPart('Instructions', e.system));
     if (e.before) note(`${e.before} earlier message${e.before === 1 ? ' is' : 's are'} not shown.`);
@@ -708,15 +757,16 @@ function fillSent(d, chat) {
   // what had the focus in the fold went with what it showed
   if (had) d.querySelector('summary').focus();
 }
-// A row: the real value, its placeholder under it, and the one button, which names the value for a screen reader.
-function hiddenRow(chat, r, i) {
+// A row: the real value, its placeholder under it, and the one button, whose name for a screen reader is what it says
+// and the value it is for, as each row's button says the same.
+function hiddenRow(chat, r) {
   const row = el('div', 'pn-row mask-row' + (r.kept ? ' is-kept' : '')), main = el('div', 'pn-main');
   const value = el('b', 'mask-value'), line = el('span'), ph = el('code', 'mask-ph');
-  row.dataset.key = r.ph; value.id = 'maskValue' + i; value.textContent = r.real; ph.textContent = r.ph;
+  row.setAttribute('role', 'listitem'); row.dataset.key = r.ph; value.textContent = r.real; ph.textContent = r.ph;
   line.appendChild(ph); main.append(value, line);
   if (r.kept) { const kept = el('span', 'mask-kept'); kept.textContent = 'Sent as it is'; main.appendChild(kept); }
-  const acts = el('div', 'pn-acts'), btn = pbtn(r.kept ? 'Hide again' : 'Do not hide this', () => keepValue(chat, r.real, !r.kept, r.ph));
-  btn.setAttribute('aria-describedby', value.id);
+  const label = r.kept ? 'Hide again' : 'Do not hide this', acts = el('div', 'pn-acts'), btn = pbtn(label, () => keepValue(chat, r.real, !r.kept, r.ph));
+  btn.setAttribute('aria-label', `${label}: ${r.real}`);
   acts.appendChild(btn); row.append(main, acts);
   return row;
 }
