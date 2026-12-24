@@ -8,7 +8,7 @@ import { blockKind, INLINE_MAX, isStored, keyOf } from '../core/stored-rules.js'
 import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
-import { loadScript } from '../files/libs.js';
+import { checkedText, loadScript } from '../files/libs.js';
 import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
@@ -85,8 +85,9 @@ export async function pdfText(b, progress, signal) {
   if (typeof b.localText === 'string') return b.localText;
   await loadScript(PDFJS + 'pdf.min.js').catch(() => { throw readerGone(); });
   if (!pdfWorker) {                                                               // a worker from another site is blocked, so run it from a blob
-    try { const code = await (await fetch(PDFJS + 'pdf.worker.min.js')).text(); pdfWorker = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })); }
-    catch { pdfWorker = PDFJS + 'pdf.worker.min.js'; }
+    // only the file it was made for (files/libs.js checkedText): a changed or unreachable one is a reader that did not load
+    const code = await checkedText(PDFJS + 'pdf.worker.min.js').catch(() => { throw readerGone(); });
+    pdfWorker = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
   }
   const read = async () => {
@@ -483,8 +484,11 @@ export function maskText(chat, text) {
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
     if (!out.includes(real)) return;
     if (!WORDLIKE.test(real)) { out = out.split(real).join(ph); return; }
-    const re = new RegExp(`${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
-    out = /\p{Ll}/u.test(real) ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
+    // A name in capitals (ING, KBC) is not replaced after a capital either: inside a word in capitals (WARNING, STRING)
+    // it is no name, and a file the sandbox gets would no longer work (logging.WARNING).
+    const low = /\p{Ll}/u.test(real);
+    const re = new RegExp(`${low ? '' : '(?<!\\p{Lu})'}${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
+    out = low ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
   });
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to

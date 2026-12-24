@@ -294,10 +294,8 @@ test('a file masked again after the mask learnt a new name goes to the sandbox a
 });
 
 // The sandbox's rule for names takes letters such as ë out of a name, and the mask would no longer find the name in what
-// that leaves: the name is masked first, as it was attached. features/python.js runFiles does not give that name yet
-// (a line for the merge after SECURITY-RENDER, which has that file): until then Zoë Lefèvre.txt is Zo_ Lef_vre.txt there.
-const RAW = 'runFiles gives the name as attached (raw) once its line for the merge is in';
-test('with the mask on, a file named after a person with letters the sandbox replaces is there under its placeholder', { skip, todo: skip ? undefined : RAW }, async () => {
+// that leaves: the name is masked first, as it was attached.
+test('with the mask on, a file named after a person with letters the sandbox replaces is there under its placeholder', { skip }, async () => {
   await page.click('#newChat');
   await hide(['Zoë Lefèvre']);
   await maskOn();
@@ -313,7 +311,7 @@ test('with the mask on, a file named after a person with letters the sandbox rep
 
 // A name with an e-mail address in it: the address pattern would take its extension (.txt) as part of the address, and
 // tools that go by the extension would miss the file. The extension stays; the rest of the name is masked.
-test('with the mask on, a file named with an e-mail address keeps its extension in the sandbox', { skip, todo: skip ? undefined : RAW }, async () => {
+test('with the mask on, a file named with an e-mail address keeps its extension in the sandbox', { skip }, async () => {
   await page.click('#newChat');
   await maskOn();
   try {
@@ -504,6 +502,19 @@ test('under the mask, a known value is hidden also glued to other text, but not 
     assert.deepEqual(glued.map, { '⟦NAME-1⟧': 'Sofie Janssens', '⟦NAME-2⟧': 'Janssens', '⟦NAME-3⟧': 'Jan' });
     assert.deepEqual(glued.out, ['{"note": "Call\\n⟦NAME-1⟧"}', 'printf "Hi\\t⟦NAME-2⟧"', 'Offerte⟦NAME-2⟧.pdf', 'sofie⟦NAME-2⟧', '2024⟦NAME-1⟧', '⟦NAME-2⟧BV',
       'Janssenslaan 5', 'January', '⟦NAME-3⟧s', 'De⟦NAME-3⟧', '⟦NAME-1⟧', '⟦NAME-3⟧2024']);
+    // A name in capitals (ING, KBC) is not hidden inside a longer word in capitals either: WARNING and logging.WARNING
+    // stay, so code and logs in /workspace/data keep working. Glued to anything else it is hidden, as above.
+    const caps = await ui.sl(async () => {
+      const { maskText } = await import('/app/features/mask.js');
+      const c = { id: 'caps', messages: [], maskWords: ['ING', 'KBC'] };
+      maskText(c, 'ING and KBC.');
+      return { map: c.maskMap, out: ['WARNING: STRING PENDING', 'print(logging.WARNING, "my bank is ING")', 'myING', 'INGBank', '2024ING', 'x\\nING', 'KBCs', 'BKBC']
+        .map(t => maskText(c, t)) };
+    });
+    const ph = Object.fromEntries(Object.entries(caps.map).map(([k, v]) => [v, k]));
+    assert.deepEqual(Object.keys(ph).sort(), ['ING', 'KBC']);
+    assert.deepEqual(caps.out, ['WARNING: STRING PENDING', `print(logging.WARNING, "my bank is ${ph.ING}")`, `my${ph.ING}`, `${ph.ING}Bank`, `2024${ph.ING}`,
+      `x\\n${ph.ING}`, `${ph.KBC}s`, 'BKBC']);
   } finally { await maskOff(); await hide([]); }
 });
 

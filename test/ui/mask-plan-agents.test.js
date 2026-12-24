@@ -1978,7 +1978,7 @@ test('under the mask, the step says that what your connectors return is not mask
   await fresh({ set: { mask: { on: true }, connectors: [{ id: 'c1', name: 'Files', url: 'https://mcp.example.com/sse', on: true }] } });
   await ui.say('say: Hello.');
   await ui.reply(/Hello\./);
-  assert.deepEqual(await steps(), ['Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used, what your connectors return is not masked']);
+  assert.deepEqual(await steps(), ['Names not checked | no local model looks for names, so only the built-in patterns and your own words were used, what your connectors return is not masked']);
 });
 
 test('under the mask, the step says that a dictated message went to a speech service as sound', async () => {
@@ -1990,10 +1990,10 @@ test('under the mask, the step says that a dictated message went to a speech ser
     await until(async () => (await ui.page.inputValue('#input')) === 'say: Hello from my voice.', 'the dictated text in the message box');
     await ui.page.click('#send');
     await ui.reply(/Hello from my voice\./);
-    assert.deepEqual(await steps(), ["Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used, what you dictated went to your browser's speech service as sound and was not masked"]);
+    assert.deepEqual(await steps(), ["Names not checked | no local model looks for names, so only the built-in patterns and your own words were used, what you dictated went to your browser's speech service as sound and was not masked"]);
     await ui.say('say: Typed this time.');
     await ui.reply(/Typed this time\./);
-    assert.deepEqual(await steps(), ['Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used']);
+    assert.deepEqual(await steps(), ['Names not checked | no local model looks for names, so only the built-in patterns and your own words were used']);
   } finally { await ui.sl(() => { delete window.SpeechRecognition; }); }
 });
 

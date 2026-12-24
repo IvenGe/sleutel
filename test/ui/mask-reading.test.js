@@ -1164,10 +1164,6 @@ const OFF = 'no local model looks for names, so only the built-in patterns and y
 const reasonOf = step => (step || '').split(' | ').slice(1).join(' | ');
 const folded = () => answer().locator('.steps-head .step-label').innerText();
 const lastMasked = () => ui.sl(() => window.__sl.current().messages.slice(-1)[0].masked);
-// The label of the main mask step comes from chat/send.js, and that of a work plan from features/plan.js: SYNC's files
-// in phase 1, which pass the note to maskLabel through the lines MASK-AFTER hands to the merge.
-const NEEDS_SEND = 'needs the send.js line of linesForMerge (maskLabel(now, note))';
-const NEEDS_PLAN = 'needs the plan.js line of linesForMerge (maskLabel(now, note))';
 const planDone = () => ui.page.waitForFunction(() => { const p = document.querySelector('#planPanel'); return p && !p.hidden && /not started$/.test((p.querySelector('.plan-sub') || {}).textContent || ''); }, null, { timeout: 20000 });
 const PLAN = { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' };
 
@@ -1198,7 +1194,7 @@ test('a work plan made without a local model says in its step that names were no
   assert.equal(reasonOf((await steps())[0]), OFF);
 });
 
-test("without a local model the step's label is Names not checked", { todo: NEEDS_SEND }, async () => {
+test("without a local model the step's label is Names not checked", async () => {
   await fresh({ local: false });
   const x = await turn('say: Write to Sofie Janssens about the lease.');
   assert.equal(x.step, 'Names not checked | ' + OFF);
@@ -1208,7 +1204,7 @@ test("without a local model the step's label is Names not checked", { todo: NEED
   assert.equal(y.step, 'Masked 1 private value | 1 new, ' + OFF);
 });
 
-test("without a local model the label of a work plan's step is Names not checked", { todo: NEEDS_PLAN }, async () => {
+test("without a local model the label of a work plan's step is Names not checked", async () => {
   await fresh({ local: false, set: { planMode: true, planReview: true } });
   app.model.script(r => kind(r) === 'plan' ? PLAN : null);
   await ui.say('Write two mails for Sofie Janssens.');

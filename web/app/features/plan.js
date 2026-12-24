@@ -53,7 +53,7 @@ export async function makePlan(chat) {
       const before = maskCount(chat);
       [...chat.messages.filter(m => !m.pending).flatMap(m => [plainText(m), ...m.content.filter(b => b.type === 'text' && b.fileName).map(b => b.text)]), S.system].forEach(t => maskText(chat, t));
       const now = maskCount(chat);
-      Object.assign(shield, { label: maskLabel(now), reason: [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '), done: true });
+      Object.assign(shield, { label: maskLabel(now, note), reason: [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '), done: true });
       msg.steps.push(making); renderThread();
     }
     // The files kept on the Sleutel server go along as they were attached (core/stored.js); under the mask askOnce reads
