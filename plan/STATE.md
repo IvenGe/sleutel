@@ -1178,3 +1178,10 @@ Thu Dec  3 16:34:14 UTC 2026
   today-page, limits-memory, upgrade-rollback, then repair/recheck (up to 2 rounds).
   Open from B (for C or the page part): sync-v1 862/930 and 172/199/257 todos switch on with P1 pull shape; sync-rules
   applyPut/applyDelete own-property ids; k strict in labelled projects; MAX_BODY_MB='lots' gives NaN; README PAGE_MB.
+- ~11:40 UTC: MASK-AFTER part 1 strict round DONE (wf_6c44da8f-8f1): be6db30 (allowlist) + eca2c21 (repair: items in
+  fixed shapes, objects, kinds, lead before fence, wider none/lead sets). Pushed as claude/wip-mask-after-1 (eca2c21).
+  Recheck left open: must repeated JSON keys; should whole-item kind word dropped (Per, Loc); should none sentences
+  about 'names' (address/username go out) -> DECISION none set only kind-neutral ([] none nothing n/a, empty objects);
+  nit note items of filler words; nit kind words in Dutch/French/German. CLOSING ROUND launched: wf_59849d3b-c59
+  (task wura365tp): build, one check (leaks+usable), repair, recheck; notes $S/ux/build/mask-after-1/close/.
+  Then merge pkg-mask-after-1 into solid (1961376), full check, scan, push main/eloquent.
