@@ -14,7 +14,7 @@ import { forgetKey } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, baseOf, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergeChat, mergePasswords, mergesOnKeep,
-  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
+  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
   syncedSettings, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
@@ -71,6 +71,16 @@ const toldTooBig = new Set();
 // free, the copy that waited is merged on it (5.7: onIdle): an edit made meanwhile and another device's change of
 // something else are both kept, without anything put aside.
 const waiting = new Map();
+// The proposals of older pages (3.5): what an older page that is still open sends is kept aside by the server, and this
+// page merges it in (takeLegacy). legacy: how many wait on the server and when an older page was last seen there (oldSeen),
+// both as the last pull said; the cursor of that pull; the pids of the proposals this page has seen and not yet named
+// done (known: another run is needed only when more wait than that, or again, when one was passed over for a reason that
+// ends: a busy chat, one to fetch first); and how many wait for a lock this device does not have (held). carried: the
+// proposals whose result goes up with the next push, by pid ({pid, kind, id}); once the server has stored that result
+// their pids go into meta.legacyDone, which the next batch names done. asking: the pids of the deletes of older pages
+// the person is being asked about.
+const legacy = { n: 0, oldSeen: null, cursor: 0, known: new Set(), again: false, held: 0 };
+const carried = new Map(), asking = new Set();
 
 const setSig = () => signature(lockTag(S), syncedSettings(S));
 const projSig = () => signature(lockTag(S), app.projects);
@@ -354,6 +364,7 @@ function takeTomb(pair) {
   }
   if (t.action !== 'keep') return false;
   put(meta.rev, id, rev);
+  tell(t.notice);                     // deleted elsewhere, but changed here: it stays, and its push brings it back
   if (t.chat) { app.chats[i] = t.chat; return 'kept'; }
   return false;
 }
@@ -479,7 +490,7 @@ function taken(news, other, gone) {
 async function pullAll() {
   takeKept();
   const first = !meta.since;
-  let cursor = meta.since || 0, skipped = [], other = false, starts = 0;
+  let cursor = meta.since || 0, skipped = [], other = false, starts = 0, last = null;
   const news = new Set(), gone = [];
   for (let pages = 0; ; pages++) {
     const b = await api('GET', pullPath(cursor));
@@ -491,6 +502,7 @@ async function pullAll() {
       if (!(await startCheck())) { setState('locked'); return false; }
       cursor = meta.since || 0; skipped = []; continue;
     }
+    last = b;
     for (const [rec, news] of [[b.settings, r => settingsNews(r, first)], [b.projects, projectsNews]]) {
       const r = rec ? await news(rec) : false;
       if (r === 'stop') return false;
@@ -513,6 +525,8 @@ async function pullAll() {
     cursor = b.now;
   }
   for (const id of takeCarried()) news.add(id);
+  // What the last page says of older pages: how many of their proposals wait, and when one was last seen.
+  if (last) { legacy.n = Number.isFinite(last.legacy) ? last.legacy : 0; if (Number.isFinite(last.oldSeen)) legacy.oldSeen = last.oldSeen; legacy.cursor = cursor; }
   // The cursor stays below a chat that was skipped (busy), so that it comes again with the next pull (p1Cursor).
   meta.since = p1Cursor({ now: cursor }, skipped);
   taken(news, other, gone);
@@ -565,9 +579,159 @@ async function fetchDocs() {
   taken(new Set(), other, []);
   return true;
 }
+/* ---- The proposals of older pages (3.5, 5.12 p1Legacy) ---- */
+
+// What a proposal holds, readable here, or null when it cannot be (sealed under another lock, or not opened: it waits).
+// The settings of an older page carry their secrets in a vault: opened, they stand as their own paths, as the server's
+// do (serverWhole); without a lock there are no saved passwords in them. Agents it kept without an id get the ids every
+// device gives them, so that the merge knows them (core/settings.js withAgentIds).
+async function proposalData(it) {
+  if (it.kind === 'del') return undefined;
+  if (it.kind === 'settings') {
+    const d = it.data;
+    if (!isObj(d) || lockTag(d) !== lockTag(S)) return null;
+    const opened = d.lock && d.vault ? await open({ enc: d.vault }) : null;
+    if (d.lock && !isObj(opened)) return null;
+    const { vault: _vault, passwords: _passwords, ...values } = d;
+    const whole = d.lock ? { ...values, ...secretsToUse(opened, secretsOf(S)) } : values;
+    if (!isObj(whole.memory) || !Array.isArray(whole.memory.items)) delete whole.memory;        // a memory that cannot be used is this device's
+    if (unnamed(whole)) whole.council = { ...whole.council, agents: withAgentIds(whole.council.agents) };
+    return whole;
+  }
+  if (typeof it.k === 'string' && it.k !== '' && it.k !== lockTag(S)) return null;
+  return open(it.data);
+}
+// A notice of sync for the screen (ui/syncstate.js), with the title of the chat it is about where this device has it.
+function tell(n) {
+  if (!isObj(n) || typeof n.code !== 'string') return;
+  const c = typeof n.id === 'string' ? app.chats.find(x => x.id === n.id) : undefined;
+  emit('sync-notice', { ...n, title: c && typeof c.title === 'string' ? c.title : '' });
+}
+// A result of an older page's proposal goes up with the next push: what looks sent already (its signature is the one the
+// notes keep) is counted as changed here, so that it does go. That is the case of a proposal that brought nothing new
+// for the copy here: the copy here is the older page's own last change (the page before, in this browser, noted it as
+// sent; the server had kept it aside), so the server lacks it, and the proposal is done only once the server has it.
+function sendAgain(x) {
+  if (x.kind === 'chat') { const c = app.chats.find(y => y.id === x.id); if (c && !c.private && signature(lockTag(S), c) === at(meta.sig, x.id)) delete meta.sig[x.id]; }
+  else if (x.kind === 'settings') { if (setSig() === meta.set) meta.set = ''; }
+  else if (x.kind === 'projects') { if (projSig() === meta.proj) meta.proj = ''; }
+}
+// One page of proposals (opened) through p1Legacy, with the chats, the settings and the projects here as they are now,
+// and what came out of it put in place. Gives the chats it changed (news), whether the settings or the projects did
+// (other), whether a chat is to be fetched first (fetch), and whether a proposal was passed over for a reason that ends
+// (again: a busy chat, one on the fetch list).
+function settleProposals(items) {
+  const accepted = new Set(Array.isArray(meta.legacyDone) ? meta.legacyDone : []), byPid = new Map(items.map(it => [it.pid, it]));
+  const out = p1Legacy(items, { chats: app.chats, settings: syncedSettings(S), projects: app.projects }, meta,
+    { lockTag: lockTag(S), now: Date.now(), dev: DEV, busy, fetchIds: [...wanted] });
+  const news = new Set();
+  let other = false;
+  for (const e of out.changed) {
+    if (e.kind === 'chat') {
+      const i = app.chats.findIndex(c => c.id === e.id);
+      if (i >= 0) app.chats[i] = e.chat; else app.chats.push(e.chat);
+      delete meta.sig[e.id];
+      if (e.undelete) { delete meta.del[e.id]; removed.delete(e.id); }       // changed on an older page after it was deleted here: it comes back
+      if (Number.isFinite(e.base) && e.base > 0) put(meta.rev, e.id, e.base);
+      news.add(e.id);
+      if (e.kept) emit('notice', `Two versions of “${e.chat.title || 'a chat'}” were kept.`);
+    } else if (e.kind === 'settings' && isObj(e.value)) {
+      const paths = applySettings(e.value);
+      if (S.lock && 'passwords' in e.value && canon(e.value.passwords) !== canon(S.passwords)) { S.passwords = e.value.passwords; paths.push('passwords'); }
+      if (keepAside(e.asides)) paths.push('asides');
+      if (paths.length) { writeSettingsLocal(); emit('settings-replaced', false, paths); }
+      other = true;
+    } else if (e.kind === 'projects' && Array.isArray(e.value)) {
+      const paths = [];
+      becomeList(app.projects, e.value, PROJECTS_SCHEMA, [{ k: 'projects' }], paths, new Set());
+      if (paths.length) writeProjectsLocal();
+      if (keepAside(e.asides)) { writeSettingsLocal(); emit('settings-replaced', false, ['asides']); }
+      other = true;
+    }
+  }
+  // What goes up with this round's push carries its proposals; a proposal with nothing new for the copy here goes the
+  // same way (sendAgain), and only the deletes of chats that are not here and what the server stored before are done now.
+  const up = [...out.carried], done = [];
+  for (const pid of out.done) {
+    const it = byPid.get(pid);
+    if (it && it.kind !== 'del' && !accepted.has(pid)) up.push(it.kind === 'chat' ? { pid, kind: 'chat', id: it.id } : { pid, kind: it.kind });
+    else done.push(pid);
+  }
+  for (const x of up) { carried.set(x.pid, x); sendAgain(x); }
+  done.forEach(accept);
+  for (const id of out.fetchIds) wanted.add(id);
+  for (const n of out.notices) if (n.code === 'old-page-deleted') askDeletes(n); else tell(n);
+  const settled = new Set([...out.done, ...out.carried.map(x => x.pid), ...out.waiting, ...out.notices.flatMap(n => (Array.isArray(n.pids) ? n.pids : []))]);
+  return { news, other, fetch: out.fetchIds.length > 0, again: items.some(it => !settled.has(it.pid) && !accepted.has(it.pid)), held: out.waiting.length };
+}
+// An older page deleted chats that are here: never carried out here by itself (H1). The person is asked, once per older
+// page (ui/syncstate.js shows the question): Delete them here too, or Keep them (answerOldDeletes).
+function askDeletes(n) {
+  const pids = (Array.isArray(n.pids) ? n.pids : []).filter(pid => !asking.has(pid));
+  if (!pids.length) return;
+  const ids = (Array.isArray(n.ids) ? n.ids : []).filter(id => app.chats.some(c => c.id === id));
+  pids.forEach(pid => asking.add(pid));
+  emit('old-page-deleted', { by: n.by, ids, titles: ids.map(id => app.chats.find(c => c.id === id).title || ''), pids });
+}
+// The person's answer to the question of an older page's deletes: 'delete' (Delete them here too: the caller deleted
+// those chats here as Delete chat does, through deleted()) or 'keep' (Keep them). Either way those proposals are done,
+// with the next batch. null: the question went without an answer (another question took its place), so it is asked again.
+function answerOldDeletes(pids, answer) {
+  const list = (Array.isArray(pids) ? pids : []).filter(pid => typeof pid === 'string');
+  list.forEach(pid => asking.delete(pid));
+  if (answer === 'delete' || answer === 'keep') list.forEach(accept);
+  else legacy.again = true;
+  saveMeta(); schedule();
+}
+// The proposals of older pages (5.12), once a pull said that some wait and this device is unlocked: asked for with
+// legacy=1 (in pages: legacyAfter), each opened where it can be, and taken per record, oldest first (settleProposals). A
+// chat, the settings or the projects merged with an older page's copy differ here now and go up with this round's push,
+// each on the revision this device has; such a proposal is done only once the server has stored that result
+// (meta.legacyDone, named in the batch after it). A run is made only when more proposals wait than this page knows of,
+// or when one was passed over for a reason that ends. Says 'stop' when the round cannot go on (locked meanwhile),
+// 'fetch' when a chat is to be fetched first (a shortened copy here), else true.
+async function takeLegacy() {
+  if (!(legacy.n > 0) || paused() || (!legacy.again && legacy.n <= legacy.known.size)) return true;
+  const seen = new Set(), news = new Set();
+  let after = '', other = false, fetch = false, again = false, held = 0;
+  for (let n = 0; n < 1000; n++) {
+    const b = await api('GET', pullPath(legacy.cursor || meta.since || 0, '&legacy=1' + (after ? '&legacyAfter=' + encodeURIComponent(after) : '')));
+    if (paused()) { setState('locked'); return 'stop'; }
+    const l = isObj(b.legacy) ? b.legacy : {}, raw = (Array.isArray(l.items) ? l.items : []).filter(x => isObj(x) && typeof x.pid === 'string' && x.pid);
+    const items = [];
+    for (const it of raw) items.push({ ...it, data: await proposalData(it) });
+    if (paused()) { setState('locked'); return 'stop'; }
+    raw.forEach(it => seen.add(it.pid));
+    const r = settleProposals(items);
+    r.news.forEach(id => news.add(id)); other = other || r.other; fetch = fetch || r.fetch; again = again || r.again; held += r.held;
+    if (!(l.left > 0)) break;
+    if (!raw.length) { again = true; break; }          // the page had no room left for them: the next round asks again
+    after = raw[raw.length - 1].pid;
+  }
+  legacy.known = seen; legacy.again = again; legacy.held = held;
+  taken(news, other, []);
+  return fetch ? 'fetch' : true;
+}
+// The proposals of the round: taken in, and when a chat had to be fetched first, fetched and taken in once more. Says
+// whether the round can go on.
+async function oldPages() {
+  for (let n = 0; n < 2; n++) {
+    const r = await takeLegacy();
+    if (r === 'stop') return false;
+    if (r !== 'fetch') return true;
+    if (!(await fetchAll())) return false;
+  }
+  return true;
+}
+
 // The word a save of the settings carries when the lock here is not the one the server had when this device last saw it
 // (3.3: the server takes a change of the lock only with the word that names it). L1 gives the lock its own route.
 const lockWord = (seen, tag) => (seen === tag ? '' : !seen ? 'on' : !tag ? 'off' : 'change');
+// The proposals whose result goes up with a request of this kind ('chat', 'settings', 'projects'), for p1AfterPush; once
+// one is in meta.legacyDone (the server stored its result), it is no longer carried.
+const carriedOf = kind => [...carried.values()].filter(x => x.kind === kind);
+const forgetCarried = () => { for (const pid of Array.isArray(meta.legacyDone) ? meta.legacyDone : []) carried.delete(pid); };
+const accept = pid => { meta.legacyDone = [...new Set([...(Array.isArray(meta.legacyDone) ? meta.legacyDone : []), pid])]; };
 // The steps of push for the settings and the projects (3.3, 5.12): each goes up labelled when its signature is not the
 // one the notes keep, on the revision this device last had of it (setRev, projRev; 0 for the first save), and through
 // p1AfterPush with the answer. A conflict (another device saved in between) is fetched, merged and sent again on the
@@ -584,14 +748,21 @@ async function sendDoc(kind) {
     const data = await (settings ? wireSettings() : wireProjects());     // made from the settings as they were signed above
     if (paused() || lockTag(S) !== tag) return false;                        // locked, or the lock changed, while sealing: nothing goes
     const answer = await answerOf('PUT', '/' + kind, { pv: 1, tab: TAB, base, data, ...(word ? { lock: word } : {}) });
-    const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}) }, answer, Date.now());
+    const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}), carried: carriedOf(kind) }, answer, Date.now());
     meta = notesOf(a.meta);
     if (answer.status === 200) meta[settings ? 'setIds' : 'projIds'] = ids;
+    forgetCarried();
+    // 409 proposals: a change of the lock waits while an older page's work waits on the server (3.3). What this round
+    // merged of it goes up with its push, and the settings go again in a later round. A proposal of the settings among
+    // them can only be done before that: its result is in these very settings. So it is done now; the settings with it
+    // stay here, changed, until the server takes them.
+    if (a.legacy && settings && word) { for (const x of carriedOf('settings')) accept(x.pid); forgetCarried(); }
     saveMeta();
     if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
     if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
     if (a.state) throw stopped(a.state);
     if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
+    if (a.legacy) return true;
     if (!a.fetchIds.length) return true;
     if (!(await fetchDocs())) return false;
   }
@@ -610,6 +781,8 @@ function resendTaskChatsSealed() {
 // server refused what this device sealed (halted, state 'locked'). A 413 or a 507 stops the round as offline, with
 // nothing counted as sent (problem keeps why); a 401 as signed out.
 async function pushChats() {
+  // The notices of the answers (a delete met a newer copy: the chat comes back) are told once the chat is here again.
+  const later = [], tellLater = () => later.splice(0).forEach(tell);
   for (let pass = 0; pass < 4; pass++) {
     const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now() });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
@@ -626,8 +799,13 @@ async function pushChats() {
       }
       if (paused() || lockTag(S) !== tag) return false;     // locked, or the lock changed, while sealing: nothing goes
       const answer = await answerOf('POST', '/batch', { pv: 1, tab: TAB, put: data, base: step.base, del: step.del, done: step.done });
-      const a = p1AfterPush(meta, { ...step, put: sent }, answer, Date.now());
+      // The proposals of older pages whose merge this batch carries go into meta.legacyDone once their chat has its
+      // revision (p1AfterPush): the next batch names them done, never this one.
+      const a = p1AfterPush(meta, { ...step, put: sent, carried: carriedOf('chat') }, answer, Date.now());
       meta = notesOf(a.meta);
+      forgetCarried();
+      if (answer.status === 200) for (const pid of step.done) legacy.known.delete(pid);
+      later.push(...a.notices);
       // A chat the person deleted while it was on its way: its delete is of the revision it just got.
       for (const id of sent) if (removed.has(id) && !app.chats.some(c => c.id === id) && Number.isFinite(at(meta.rev, id))) put(meta.del, id, meta.rev[id]);
       for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
@@ -638,9 +816,14 @@ async function pushChats() {
       if (a.state) throw stopped(a.state);
       if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
     }
-    if (!fetchable().length) return true;
-    if (!(await fetchAll())) return false;
+    // Another pass when a chat is to be fetched and merged (a conflict), or when proposals whose result the server now
+    // has are to be named done.
+    const fetch = fetchable().length > 0;
+    if (!fetch && !(Array.isArray(meta.legacyDone) && meta.legacyDone.length)) { tellLater(); return true; }
+    if (fetch && !(await fetchAll())) return false;
+    tellLater();
   }
+  tellLater();
   return true;
 }
 
@@ -656,6 +839,7 @@ async function pullPart() {
 // A whole round (5.12): the pull part, then the push. The page never uploads before it has seen the server's newer copies.
 async function wholeRound() {
   if (!(await pullPart())) return;
+  if (!(await oldPages())) return;
   // Refused for its lock: nothing more goes up while the lock here is the one the server refused.
   if (halted && halted.why === 'lock') { if (halted.tag === lockTag(S)) { setState('locked'); return; } halted = null; }
   if (!(await sendDoc('settings')) || !(await sendDoc('projects'))) return;
@@ -711,6 +895,9 @@ function deleted(ids) {
     meta = notesOf(p1Delete(meta, [...gone], { chats: app.chats, lockTag: lockTag(S) }));
     for (const [id, sig] of early) { put(meta.del, id, -1); put(meta.sig, id, sig); }
     for (const id of gone) { removed.add(id); wanted.delete(id); forced.delete(id); waiting.delete(id); }
+    // An older page's change merged into one of them, not yet on the server: the person deleted the chat with it, so
+    // that proposal is done (it would otherwise bring the chat back as changed after the delete).
+    for (const x of carriedOf('chat')) if (gone.has(x.id)) { carried.delete(x.pid); accept(x.pid); }
     saveMeta();
   }
   app.chats = app.chats.filter(c => !gone.has(c.id));
@@ -728,5 +915,9 @@ function labelled(method, path, body, signal) {
 
 // What the rest of the app uses of sync. fresh: this account's settings have arrived from the server. deleted: the
 // person deleted chats here. problem: why the last round stopped on a 413 or a 507 ({status, why}), or null.
+// answerOldDeletes: the person's answer to the question of an older page's deletes. proposals: what the last pull said of
+// older pages (waiting: how many proposals wait on the server, oldSeen: when an older page was last seen there) and how
+// many of them wait for a lock this device does not have (held).
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
-  api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem };
+  api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes,
+  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }) };
