@@ -707,9 +707,10 @@ test('Storage says what this browser could not keep when its storage was full', 
   await page.route('**/api/files/**', full);
   try {
     await fill(300 * 1000);
-    // A chat with a picture of 1 MB: the browser keeps the chats without their pictures and PDFs.
+    // A chat with a picture of 1 MB: the browser keeps the chats without their pictures and PDFs. Only a chat that lost
+    // something is marked as shortened (core/local.js p1WriteLocal, core/sync-rules.js slimChat): the small one is whole.
     await add(picture);
-    assert.deepEqual(await stored(), [['Small one', true], ['With a big picture', true]]);
+    assert.deepEqual(await stored(), [['Small one', false], ['With a big picture', true]]);
     await settings('storage');
     const parts = () => page.evaluate(() => [...document.querySelectorAll('section:has(> .set-section-head #ss-storParts) .set-row')]
       .map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-desc').textContent, (r.querySelector('.key-status') || {}).textContent || '']));
@@ -724,7 +725,7 @@ test('Storage says what this browser could not keep when its storage was full', 
     // Not even the text fits any more: a new chat is not in the browser's copy at all.
     await fill(0);
     await add(chat('c-full-new', 'Too late', { messages: [{ role: 'user', content: [{ type: 'text', text: 'y'.repeat(50 * 1000) }] }] }));
-    assert.deepEqual(await stored(), [['Small one', true], ['With a big picture', true]]);
+    assert.deepEqual(await stored(), [['Small one', false], ['With a big picture', true]]);
     await settings('storage');
     assert.deepEqual((await parts())[0].slice(2), ['1 chat is not kept in this browser: its storage was full. Your Sleutel server keeps it.']);
     assert.deepEqual((await rows('setStorage')).find(([name]) => name === 'Too late'), ['Too late', 'not kept in this browser']);

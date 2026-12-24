@@ -44,7 +44,50 @@ const notesOf = m => {
 let meta = notesOf(read(LS_SYNC, {}));
 // A page from before kept no lockSeen: the lock this device has stands in for it.
 if (typeof meta.lockSeen !== 'string') meta.lockSeen = lockTag(S);
-const saveMeta = () => { try { localStorage.setItem(LS_SYNC, JSON.stringify(meta)); } catch {} };
+// The parts of the copy in this browser whose last write the storage refused (core/local.js and core/vault.js tell it as
+// 'local-store'): 'chats', 'settings', 'projects', 'vault' (which holds the chats, the projects and the secrets while
+// encryption is on), with when the first of them began to be refused. While any is, what this browser keeps of it is
+// older than what the tab holds, and so than what the notes say went up: the notes as written say so (stale, H2), so that
+// the next start checks it against the server first (p1Start: a copy that differs is fetched and merged, a chat that is
+// not here comes back, nothing older goes up over the server's). The tab itself goes on syncing as ever: what it holds
+// is the newest. The mark goes once every part is written again.
+const behind = new Set();
+let behindSince = 0;
+const staleMark = () => (behind.size ? { at: behindSince, parts: [...behind].sort() } : undefined);
+function saveMeta() {
+  const mark = staleMark(), notes = mark ? { ...meta, stale: mark } : meta;
+  try { localStorage.setItem(LS_SYNC, JSON.stringify(notes)); return; } catch {}
+  // The notes do not fit either: the mark goes at least into the notes this browser has, which are no newer than what it
+  // keeps (a few bytes more).
+  if (!mark) return;
+  try { const kept = read(LS_SYNC, null); if (isObj(kept)) localStorage.setItem(LS_SYNC, JSON.stringify({ ...kept, stale: mark })); } catch {}
+}
+// shortened: the chats whose copy in this browser is the shortened one of the last write ('slim': a picture, a file or a
+// long text left out), what they lost being only in the tab until it reaches the server.
+let shortened = new Set();
+listen('local-store', (part, kept, ids) => {
+  const was = behind.size;
+  if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(ids) ? ids : []);
+  if (kept === 'none') { if (!was) behindSince = Date.now(); behind.add(part); }
+  else {
+    behind.delete(part);
+    // With encryption on the chats and the projects are kept in the vault: once it is written, they are too.
+    if (part === 'vault' && kept === 'all') { behind.delete('chats'); behind.delete('projects'); shortened = new Set(); }
+  }
+  if (behind.size !== was) { saveMeta(); emit('sync-counts-changed'); }
+});
+// The tab warns before it is closed while closing it would lose something (5.12, p1WriteLocal): what this browser keeps
+// is behind and something of what the tab holds is not on the server yet, or a chat that is shortened here is not on the
+// server yet. Without sync nothing of it is anywhere else.
+function warnBeforeClose(e) {
+  if (!behind.size && !shortened.size) return;
+  if (on) {
+    const u = unsentNow();
+    if (behind.size ? !(u.chats.size + u.deletes + u.docs) : ![...shortened].some(id => u.chats.has(id))) return;
+  }
+  e.preventDefault(); e.returnValue = '';
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('beforeunload', warnBeforeClose);
 // The ids of this page load (4.1). TAB labels the engine's requests: the server sends what this tab wrote back as
 // "same", without its data (no echo). A reload or a duplicated tab gets another, so two tabs never share one. API_TAB
 // labels the reads and writes that go through SYNC.api, so that what a feature or a test reads is never taken for the
@@ -229,8 +272,10 @@ async function settingsNews(rec, first) {
   }
   // The server holds the very copy this device last synced (its revision is the one noted; after a reload this tab's
   // own write comes with its data): what changed here since is newer, and goes up as it is, on that revision. A merge
-  // without a base would set it back (a switch to the old value, a text aside: merge3 rules 11 and 12).
-  const ours = dirty && Number.isFinite(rec.rev) && rec.rev === meta.setRev;
+  // without a base would set it back (a switch to the old value, a text aside: merge3 rules 11 and 12). Unless what this
+  // browser kept of them is older than the notes (a start on notes marked stale: startCheck): then that copy is the
+  // newer one, and is taken.
+  const synced = dirty && Number.isFinite(rec.rev) && rec.rev === meta.setRev, older = synced && olderHere.settings, ours = synced && !older;
   const lock = S.lock, lockOff = !ours && verdict !== 'keep' && !('lock' in theirs);
   const opened = theirs.vault && app.vaultKey && mergesOnKeep(theirs.lock, lock) ? await open({ enc: theirs.vault }) : null;
   if (paused()) { setState('locked'); return 'stop'; }
@@ -248,7 +293,7 @@ async function settingsNews(rec, first) {
     S.passwords = pw.passwords; writeSettingsLocal(); emit('settings-replaced', false, ['passwords']);
     return true;
   }
-  const take = verdict === 'take' && descends(Number.isFinite(meta.setRev) ? meta.setRev : 0, rec);
+  const take = older || (verdict === 'take' && descends(Number.isFinite(meta.setRev) ? meta.setRev : 0, rec));
   let target = whole, made = [];
   // The first sync of this device (it never synced, or starts over): what it has are mostly the settings it began with,
   // whose lists (the prompts, the agents) it seeded with ids of its own. Merged, they would join the account's as copies;
@@ -290,8 +335,9 @@ async function projectsNews(rec) {
   const theirs = await open(rec.data);
   if (paused()) { setState('locked'); return 'stop'; }
   if (!Array.isArray(theirs)) return false;
-  const dirty = projSig() !== meta.proj, take = !dirty && descends(Number.isFinite(meta.projRev) ? meta.projRev : 0, rec);
-  if (dirty && Number.isFinite(rec.rev) && rec.rev === meta.projRev) return false;      // the copy this device last synced: as for the settings
+  const dirty = projSig() !== meta.proj, synced = dirty && Number.isFinite(rec.rev) && rec.rev === meta.projRev, older = synced && olderHere.projects;
+  const take = older || (!dirty && descends(Number.isFinite(meta.projRev) ? meta.projRev : 0, rec));
+  if (synced && !older) return false;      // the copy this device last synced: as for the settings
   let target = theirs, made = [];
   if (!take) {
     const here = { projects: app.projects }, there = { projects: theirs };
@@ -401,6 +447,7 @@ async function relock(theirs, first) {
   if (!kept) kept = Object.fromEntries(Object.keys(empty).map(k => [k, S[k]]));
   Object.assign(S, empty);
   dropLocalCopy();
+  behind.delete('chats'); behind.delete('projects');                // this browser keeps none of them now: none is older
   // The chats come again from the start once it is unlocked; the deletes the person made here still go.
   // What this device knew of the lists goes too: the lists here are empty now, which is no removal by the person.
   Object.assign(meta, { since: 0, sig: {}, rev: {}, held: {}, conflicts: {}, set: '', proj: '', setIds: {}, projIds: {}, lockSeen: lockTag(theirs) }); saveMeta();
@@ -435,8 +482,13 @@ const stopped = s => Object.assign(new Error(s), { stop: s });
 // or an answer carries another boot (the API started again, as after a restore from a backup). The content-free list
 // says what the server holds; a chat it went back on or lost counts as changed here and goes up, one that differs here
 // is fetched and merged (forced), and one this browser lost comes back. Nothing is deleted for being absent (H1).
+// Notes marked stale for the settings or the projects (their write, or the vault's, was refused): what this browser
+// kept of them is older than what the notes say went up, so they are fetched too, and the server's copy this device last
+// synced is taken instead of going up as a change made here (settingsNews, projectsNews: olderHere).
 // Says false when the app was locked meanwhile.
+const olderHere = { settings: false, projects: false };
 async function startCheck() {
+  const mark = isObj(meta.stale) && Array.isArray(meta.stale.parts) ? meta.stale.parts : [];
   const b = await api('GET', pullPath(meta.since || 0, '&list=1'));
   if (paused()) return false;
   if (!isObj(b.list)) {                    // a server that keeps no list has nothing to check against
@@ -447,6 +499,10 @@ async function startCheck() {
   for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
   if (!(await earlyDeletes(b.list))) return false;
   saveMeta();
+  olderHere.settings = mark.includes('settings') || mark.includes('vault');
+  olderHere.projects = mark.includes('projects') || mark.includes('vault');
+  try { if (meta.since && (olderHere.settings || olderHere.projects) && !(await fetchDocs())) return false; }
+  finally { olderHere.settings = olderHere.projects = false; }
   return true;
 }
 // A delete the person made before this device had ever checked (deleted() marks it -1 and keeps the signature of the
@@ -927,15 +983,22 @@ function deleted(ids) {
 // a chat being answered is not on the server yet either. Where sync stands comes from the state and from why the rounds
 // send nothing (halted). The titles of the chats behind the numbers are in names, for the detail.
 const LOCK_ASKS = { 'ask-on': 'ASK-ON', 'ask-changed': 'ASK-CHANGED', 'ask-both': 'ASK-CHANGED', 'ask-off': 'ASK-OFF' };
+// What is not on the server yet, as the next push would see it with no chat left out for being busy: the chats (sent,
+// fetched first, or held), the deletes and the settings and projects changed here (not while locked: they hold no
+// secrets and no projects then). With p1Push's answer, for the status line.
+function unsentNow() {
+  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now() });
+  const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : [])];
+  return { p, chats: new Set([...Object.keys(p.sigs), ...p.needIds, ...Object.keys(p.held)]), deletes: p.del.length, docs: docs.length, docNames: docs };
+}
 function status() {
   const tag = lockTag(S), names = { unsent: [], docs: [], tooBig: [], conflict: [], otherKey: [] };
   const title = id => { const c = app.chats.find(x => x.id === id); return c && typeof c.title === 'string' ? c.title : ''; };
-  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: tag, now: Date.now() });
+  const now = unsentNow(), p = now.p;
   const held = { tooBig: 0, otherKey: 0, conflict: 0 };
   for (const [id, why] of Object.entries(p.held)) { const k = why === 'too-big' ? 'tooBig' : 'conflict'; held[k]++; names[k].push(title(id)); }
   for (const id of [...Object.keys(p.sigs), ...p.needIds]) names.unsent.push(title(id));
-  // The settings and the projects of a locked device hold no secrets and no projects: nothing can be judged of them then.
-  if (!paused()) { if (setSig() !== meta.set) names.docs.push('settings'); if (projSig() !== meta.proj) names.docs.push('projects'); }
+  names.docs.push(...now.docNames);
   const unsent = { chats: names.unsent.length + held.tooBig + held.conflict, deletes: p.del.length, docs: names.docs.length };
   const N = unsent.chats + unsent.deletes + unsent.docs;
   const lock = paused() ? 'LOCKED' : halted && halted.why === 'lock' ? LOCK_ASKS[p1Lock(halted.fp, tag, !!app.vaultKey, meta)] : undefined;
@@ -944,9 +1007,10 @@ function status() {
   for (const id of sealedElsewhere) names.otherKey.push(title(id));
   return { phase: !ACCT || state === 'local' ? 'local' : 'signed-in', net, refused: net === 'offline' && problem ? problem.status : undefined, lock,
     busy: state === 'starting' || state === 'syncing', toFetch: fetching ? fetchable().length : 0, converting: 0,
-    // Browser storage that is full has its rows (4, 5): the notes marked stale say the chats here may be newer than
-    // what this browser could keep (core/local.js), so what is unsent is only in this tab.
-    quota: false, tabNewer: meta.stale && N ? Math.max(1, unsent.chats) : 0, room: 0, lostOnServer: 0,
+    // Browser storage that is full has its rows (4, 5): the storage refused the last write of a part of the copy in this
+    // browser (behind: what it keeps is older than the tab's, so what is unsent is only in this tab); and the notes marked
+    // stale say the chats here may be newer than what this browser could keep, until the start check has run.
+    quota: behind.size > 0, tabNewer: meta.stale && N ? Math.max(1, unsent.chats) : 0, room: 0, lostOnServer: 0,
     unsent, held, undecodable: sealedElsewhere.size, proposals: asking.size + legacy.held,
     lastOk, encrypted: !!S.lock, maxChatMB: maxChatMB(), oldSeen: seen, names };
 }
@@ -966,6 +1030,7 @@ function labelled(method, path, body, signal) {
 // answerOldDeletes: the person's answer to the question of an older page's deletes. proposals: what the last pull said of
 // older pages (waiting: how many proposals wait on the server, oldSeen: when an older page was last seen there) and how
 // many of them wait for a lock this device does not have (held). status: what the status line is made of (statusOf).
+// storeBehind: the storage of this browser refused the last write of a part of its copy (core/save.js says so).
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, on: () => on, state: () => state, account: () => ACCT,
-  api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes,
+  api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status };

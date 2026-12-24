@@ -20,7 +20,11 @@ let writing = Promise.resolve(), sealedWith = null;
 let asked = 0, written = 0, mine = '';
 const ivIn = raw => { try { return String((raw && JSON.parse(raw).iv) || ''); } catch { return ''; } };
 const stored = () => { try { return localStorage.getItem(LS_VAULT); } catch { return null; } };
-const FULL = 'Browser storage is full. Export and delete old chats to keep saving.';
+// How a write of the vault went is told as the other parts of the copy in this browser tell it (core/local.js):
+// 'local-store' with 'vault' and 'all', or 'none' when the storage refused it. The vault holds the chats, the projects
+// and the secrets, so a refused write leaves this browser with older ones: core/sync.js marks its notes stale, and
+// core/save.js says so.
+const kept = ok => emit('local-store', 'vault', ok ? 'all' : 'none');
 // What the vault holds: the chats (never a private one), the projects and the secrets of the settings.
 const contents = () => ({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) });
 // Seals what the app holds by then into the vault. One write at a time, in the order they were asked for: an older one
@@ -32,8 +36,8 @@ function writeVault() {
     if (!key) return;
     try {
       const sealed = JSON.stringify(await seal(contents(), key));
-      if (app.vaultKey === key) { localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); written = Math.max(written, upTo); }
-    } catch { emit('notice', FULL); }
+      if (app.vaultKey === key) { localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); written = Math.max(written, upTo); kept(true); }
+    } catch { kept(false); }
   });
 }
 // Writes the vault a moment later, so that changes in a row are sealed once. While locked there is no key, and
@@ -57,10 +61,10 @@ export async function lockVault() {
   const key = app.vaultKey, newest = asked > written || (!!mine && ivIn(stored()) === mine), what = key && newest ? contents() : null;
   forgetKey();
   if (!what) return;
-  try { const sealed = JSON.stringify(await seal(what, key)); localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); }
-  catch { emit('notice', FULL); }
+  try { const sealed = JSON.stringify(await seal(what, key)); localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); kept(true); }
+  catch { kept(false); }
 }
 // The key is forgotten: nothing more is sealed or opened with it, and a write of the vault that was waiting is not done.
 export function forgetKey() { app.vaultKey = null; clearTimeout(vaultTimer); sealedWith = null; written = asked; }
-// The vault this browser keeps is gone.
-export function removeVault() { try { localStorage.removeItem(LS_VAULT); } catch {} mine = ''; }
+// The vault this browser keeps is gone: nothing of it is older than the tab's any more.
+export function removeVault() { try { localStorage.removeItem(LS_VAULT); } catch {} mine = ''; emit('local-store', 'vault', 'gone'); }

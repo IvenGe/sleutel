@@ -178,7 +178,9 @@ test('the Encryption row of an open Settings follows the lock another device rem
   await pullUntil(ui, () => /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
 });
 
-// With encryption on and unlocked, as the test before leaves this device.
+// With encryption on and unlocked, as the test before leaves this device. With sync on the notice says that the latest
+// changes are only in this tab until they reach the server (core/save.js, SYNC-DESIGN 5.12); without sync it says what it
+// said before.
 test('a notice of the layers below is shown: the encrypted copy no longer fits in this browser', async () => {
   await ui.sl(() => {
     const set = Storage.prototype.setItem;
@@ -188,7 +190,7 @@ test('a notice of the layers below is shown: the encrypted copy no longer fits i
     };
     window.__sl.saveChats();
   });
-  await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Browser storage is full. Export and delete old chats to keep saving.', null, { timeout: 5000 });
+  await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Browser storage is full; your latest changes are only in this tab until they reach the server.', null, { timeout: 5000 });
 });
 
 test('the pages logged no errors', () => {
