@@ -1247,3 +1247,4 @@ Thu Dec  3 16:34:14 UTC 2026
 - Recheck open: N1 must (kept address glued to phone by . _ -), N2 should (other-capitals twice glued), nits a/b (cut too narrow/eager). Trial in ux/build/mask-after-3/close/recheck/trial.
 - Close round 2 launched: wf_8ba78c1f-3bf (task wh55me3fq): Fix -> Check -> Repair (if must). Then merge part 3 + applyC.py.
 - SYNC page B still running (wf_caa9714c-7c5 / wni78sg9f).
+- AT MERGE of part 3: extra commit replacing example texts that name the user: mask.js 'Iven\nNumonix\nProject Falcon' (2x) -> 'Jan Peeters\nAcme\nProject Falcon'; memory.js 'Iven runs servers with Pterodactyl and Cloudflare.' -> generic; test/unit/versions.test.js maskMap 'Iven' -> 'Jan'. No test asserts these placeholders.
