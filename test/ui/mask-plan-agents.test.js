@@ -278,7 +278,8 @@ test('a PDF is read on this device and sent as text with its private values repl
 
 test('with a local model connected, the names it finds in the message and in a file are masked too', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
-  app.model.script(r => kind(r) === 'names' ? { text: 'Here are the names: ["Sofie Janssens", "Bakkerij De Molen", "Piet Nowhere", "x"]' } : null);
+  // (a name the text does not write, made up by the local model, holds the message: test/ui/mask-reading.test.js)
+  app.model.script(r => kind(r) === 'names' ? { text: 'Here are the names: ["Sofie Janssens", "Bakkerij De Molen", "x"]' } : null);
   await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n'));
   await ui.say('say: Sofie Janssens works at Bakkerij De Molen.');
   assert.match(await ui.reply(/works at/), /Sofie Janssens works at Bakkerij De Molen\./);
@@ -287,7 +288,7 @@ test('with a local model connected, the names it finds in the message and in a f
   assert.deepEqual(names.map(r => [r.provider, r.stream]), [['local', false], ['local', false]]);
   assert.equal(names[0].said, 'say: Sofie Janssens works at Bakkerij De Molen.');
   assert.equal(names[1].said, '<file name="minutes.txt">\nMinutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n\n</file>');
-  // the cloud model gets placeholders for the names that are really there, and nothing for the one that is not
+  // the cloud model gets placeholders for the names the local model gave, and nothing for an item of one character
   const [r] = sent('chat');
   assert.equal(r.provider, 'anthropic');
   assert.equal(r.said, 'say: ⟦NAME-2⟧ works at ⟦NAME-1⟧.');
@@ -2101,7 +2102,7 @@ test('under the mask, a small local model that says in words that there are no n
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
   // a small local model: when there are no names it says so in a sentence, not with []
-  app.model.script(r => kind(r) === 'names' ? { text: 'There are no personal names in this text.' } : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
+  app.model.script(r => kind(r) === 'names' ? { text: 'There are no names in this text.' } : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
   for (const q of ['The hedge needs trimming.', 'The fence needs paint.']) { await ui.say(q); await ui.reply(/Noted\./); }
   await ui.use('anthropic', 'claude-sonnet-5');
   const asks = [];
@@ -2348,7 +2349,7 @@ test('under the mask, a work plan made while the local model did not look for na
 
 /* ---- how often the local model is asked ---- */
 // A small local model: when there are no names it says so in a sentence, not with []. That counts as read.
-const inWords = { text: 'There are no personal names in this text.' };
+const inWords = { text: 'There are no names in this text.' };
 // One turn on the service: how many requests for names it made, and how many of them were about texts that fit about.
 async function turn(q, about) {
   app.model.requests.length = 0;

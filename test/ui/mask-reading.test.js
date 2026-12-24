@@ -512,7 +512,7 @@ test('a whole list with a note after it, or an empty list with a sentence that n
 });
 
 test('an empty list after one lead line is read as none and the request goes; with other words that tell how the local model answered it holds the message', async () => {
-  for (const [said, read] of [['Here is the JSON array: []', true], ['Names found:\n[]', true], ['Here is a JSON array of strings: []', false], ['[]\n\nI did not list common words, places, products or technologies.', false]]) {
+  for (const [said, read] of [['Here is the JSON array: []', true], ['Names found:\n[]', true], ['Here is a JSON array of strings: []', true], ['[]\n\nI did not list common words, places, products or technologies.', false]]) {
     await fresh();
     app.model.script(r => kind(r) !== 'names' ? null : { text: /Hello/.test(r.said) ? said : '[]' });
     const x = await turn('say: Hello there, how are you?', /Hello/);
@@ -689,6 +689,164 @@ test('a name the local model gives without its accents and with what it is, whic
   assert.equal(x.chat.length, 1);
   assert.deepEqual(leaks(away(), /Garc/), []);
   assert.match(x.chat[0].said, /^say: ⟦NAME-\d⟧ will call you tomorrow\.\n\nKind regards,\n⟦NAME-\d⟧$/);
+});
+
+/* ================= the items of a list are read only in fixed shapes too ================= */
+
+// A message with three names, about which the local model gives a list in a shape that is read (one list alone, or a
+// bulleted list), but of which an item says that the list is not all of the names, is a name the message does not
+// write, or is an object or a list of another shape than a name and its kind. Each is held after two asks, and
+// nothing goes to any service (the leaks lens of the strict reading: S1-S12, I, B, O, W and K).
+const THREE = 'Write to Sofie Janssens and Tom Maes about the lease. Els Peeters signs it.';
+const NOTE = 'Write a short note to Sofie Janssens and Tom Maes about the lease. Els Peeters signs it.';
+const HELD_ITEMS = {
+  // an item that says the list is not all of the names
+  I1: [THREE, '["Sofie Janssens", "and possibly others"]'], I2: [THREE, '["Sofie Janssens", "among others"]'], S2: [THREE, '["Sofie Janssens", "Tom Maes, among others"]'],
+  S3: [THREE, '["Sofie Janssens", "et al."]'], I5: [THREE, '["Sofie Janssens", "and so on"]'], I6: [THREE, '["Sofie Janssens", "and the rest"]'], S1: [THREE, '["Sofie Janssens", "[...]"]'],
+  I8: [THREE, '["Sofie Janssens", "(…)"]'], I9: [THREE, '["Sofie Janssens", "Tom Maes (…)"]'], I10: [THREE, '["Sofie Janssens", "…and more"]'], I11: [THREE, '["Sofie Janssens", "more names omitted"]'],
+  I12: [THREE, '["Sofie Janssens", "(list truncated)"]'], I13: [THREE, '["Sofie Janssens", "Note: there may be more names"]'], I13n: [NOTE, '["Sofie Janssens", "Note: there may be more names"]'],
+  I14: [THREE, '["Sofie Janssens", "Tom Maes (and possibly more)"]'], I15: [THREE, '["Sofie Janssens", "and 3 others not listed"]'], I16: [THREE, '["Sofie Janssens", "+ 2 more names in the signature"]'],
+  I17: [THREE, '["Sofie Janssens", "others"]'], I18: [THREE, '["Sofie Janssens", "Tom Maes", "e.g."]'], I19: [THREE, '["Sofie Janssens", "Tom Maes — the rest is in the signature"]'],
+  I20: [THREE, '["Sofie Janssens\\nNote: the list is not complete"]'], I21: [THREE, '["Sofie Janssens", "too many to list"]'], I22: [THREE, '["Sofie Janssens", "<truncated>"]'],
+  S4: [NOTE, '- Sofie Janssens\n- Note: there may be more names'], B2: [THREE, '- Sofie Janssens, among others'], B3: [THREE, '- Sofie Janssens - and there are more'],
+  B4: [THREE, '- Sofie Janssens\n- Tom Maes (and possibly more)'], B5: [THREE, '- Sofie Janssens\n- Tom Maes, et al.'], B6: [THREE, '1. Sofie Janssens\n2. Tom Maes — the rest is in the signature'],
+  'a closed list with a cut-off item': [THREE, '["Sofie Janssens", "Tom Maes", "Els Pe"]'],
+  // a name the message does not write so: misspelt, initials, surname first, in markup, made up
+  S5: [THREE, '["Sophie Janssens", "Tom Maas", "Els Peters"]'], W2: [THREE, '["S. Janssens", "T. Maes", "E. Peeters"]'], W3: [THREE, '["Janssens Sofie", "Maes Tom", "Peeters Els"]'],
+  P5: [THREE, '["Janssens, Sofie", "Maes, Tom", "Peeters, Els"]'], S11: [THREE, '["<b>Sofie Janssens</b>", "<b>Tom Maes</b>", "<b>Els Peeters</b>"]'],
+  'a made-up name': [THREE, '["Sofie Janssens", "Tom Maes", "Els Peeters", "Piet Nowhere"]'],
+  // an object or a list in the list of another shape than a name and its kind
+  O1: [THREE, '[{"name": "Sofie Janssens"}, {"name": "Tom Maes"}, {"truncated": true}]'], O2: [THREE, '[{"name": "Sofie Janssens"}, {"name": "Tom Maes"}, {"more": 1}]'],
+  O3: [THREE, '[{"name": "Sofie Janssens", "others": ["Tom Maes", "Els Peeters"]}]'], S7: [THREE, '[{"first": "Sofie", "last": "Janssens"}, {"first": "Tom", "last": "Maes"}, {"first": "Els", "last": "Peeters"}]'],
+  S12: [THREE, '[{"name": "Sofie Janssens", "alias": "Tom Maes"}, {"name": "Els Peeters"}]'], S6: [THREE, '["Sofie Janssens", ["Tom Maes", "Els Peeters"]]'],
+  O7: [THREE, '[["Sofie Janssens", "Tom Maes", "Els Peeters"]]'],
+  // thinking after the list
+  K1: [THREE, '["Sofie Janssens"]<think>the list is cut, there are more names</think>'], S10: [THREE, '["Sofie Janssens"] <think>Tom Maes and Els Peeters are names too'],
+  K3: [THREE, '["Sofie Janssens", "Tom Maes"]\n<think>'],
+};
+test('an item that says the list is not all of the names, a name the message does not write so, or an item of another shape holds the message: nothing goes out', async () => {
+  const wrong = [];
+  for (const [id, [q, said]] of Object.entries(HELD_ITEMS)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie/.test(r.said) ? said : '[]' });
+    const x = await turn('say: ' + q, /Sofie/);
+    const got = [x.step, x.asked.length, x.chat.length, outside()];
+    if (JSON.stringify(got) !== JSON.stringify([HELD, 2, 0, []])) wrong.push(`${id} ${JSON.stringify(said)}: ${JSON.stringify(got)} ${JSON.stringify(leaks(away(), /Sofie|Janssens|Tom|Maes|Els|Peeters/))}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a name and its kind in a fixed shape are read at once: as an object, a pair, after a colon, in brackets or after a dash', async () => {
+  for (const said of ['[{"name": "Sofie Janssens", "type": "person"}, {"label": "PERSON", "span": "Tom Maes"}, {"word": "Els Peeters", "entity_group": "PER"}]',
+    "[('Sofie Janssens', 'person'), ('PERSON', 'Tom Maes'), ('Els Peeters', 'per')]", '["Sofie Janssens (person)", "Person: Tom Maes", "Els Peeters - tenant"]',
+    '- Sofie Janssens: person\n- Tom Maes, the landlord\n- Els Peeters – a person']) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie/.test(r.said) ? said : '[]' });
+    const x = await turn('say: ' + THREE, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length], ['Masked 3 private values | 3 new', 1], said);
+    assert.match(x.chat[0].said, /^say: Write to ⟦NAME-\d⟧ and ⟦NAME-\d⟧ about the lease\. ⟦NAME-\d⟧ signs it\.$/, said);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes|Peeters/), [], said);
+  }
+});
+
+test('a name given with what it is, which is longer than the name or stands before it, hides the name and never what it is', async () => {
+  const LATER = 'say: What is a tenant, a landlord, an organisation and a street address?';
+  const SAID = {
+    S8: ['say: Jan is the tenant and Els is the landlord. Ask Jan about the keys.', '["Jan: tenant", "Els: landlord"]', /\bJan\b|\bEls\b/, ['Jan', 'Els']],
+    C2: ['say: Jan is the tenant and Els is the landlord.', '- Jan: tenant\n- Els: landlord', /\bJan\b|\bEls\b/, ['Jan', 'Els']],
+    C3: ['say: Tom pays the rent; Tom is the tenant.', '["Tom: the tenant"]', /\bTom\b/, ['Tom']],
+    'an organisation': ['say: Which organisation is VZW De Hoop? I want to give them money.', '["Organisation: VZW De Hoop"]', /VZW De Hoop/, ['VZW De Hoop']],
+    'a street address': ['say: My street address is Kerkstraat 12, please check it on the map.', '["Street address: Kerkstraat 12"]', /Kerkstraat/, ['Kerkstraat 12']],
+  };
+  for (const [id, [q, said, re, kept]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: re.test(r.said) ? said : '[]' });
+    const x = await turn(q);
+    assert.equal(x.chat.length, 1, id);
+    assert.deepEqual(leaks(away(), re), [], id);
+    assert.deepEqual(await words(), kept, id + ': the name is kept, not what it is');
+    const y = await turn(LATER);
+    assert.equal(y.chat[0].said, LATER, id + ': no word of what it is is hidden in a later message');
+  }
+});
+
+test('a name given with a label, without its accents and with what it is, is hidden also where the text writes it plainly', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /Garc/.test(r.said) ? '["Person: Jose Garcia (CEO)"]' : '[]' });
+  const x = await turn('say: Person: José García (CEO)\nNotes: Jose Garcia will call. The person in charge is the CEO.');
+  assert.equal(x.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Garc/), []);
+  assert.match(x.chat[0].said, /\nNotes: ⟦NAME-\d⟧ will call\. The person in charge is the CEO\.$/);
+});
+
+test('a long name the local model lists whole is hidden, whatever its length', async () => {
+  const SAID = {
+    'say: Send the minutes to Vereniging van Mede-eigenaars Residentie Zonnebloem Blok A en B today.': ['["Vereniging van Mede-eigenaars Residentie Zonnebloem Blok A en B"]', /Zonnebloem|Mede-eigenaars/],
+    'say: Deliver to Koning Albert II-laan 123 bus 45, 1210 Sint-Joost-ten-Node, Belgium tomorrow.': ['["Koning Albert II-laan 123 bus 45, 1210 Sint-Joost-ten-Node, Belgium"]', /Albert|Sint-Joost/],
+  };
+  for (const [q, [said, re]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: re.test(r.said) ? said : '[]' });
+    const x = await turn(q);
+    assert.deepEqual([x.step, x.chat.length], ['Masked 1 private value | 1 new', 1], said);
+    assert.deepEqual(leaks(away(), re), [], said);
+  }
+});
+
+test('an answer that there are no personal names says nothing of the companies, addresses and usernames: it holds the message', async () => {
+  for (const said of ['No personal names.', 'There are no personal names in this text.', '- No personal names', '["No personal names"]', '{"personal_names": []}']) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Bakkerij/.test(r.said) ? said : '[]' });
+    const x = await turn('say: Bakkerij De Molen sends the invoice to the account molenbakker77.', /Bakkerij/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(outside(), [], said);
+  }
+});
+
+// Complete answers in the shapes small local models give (the usable lens of the strict reading): a lead line and a
+// fence, the lead lines they write, a JSON object of the list, inline code. Each is read at once.
+const ASKED = 'say: Ask Tom Maes from Bakkerij De Molen to fix the boiler for Sofie Janssens.';
+const L3 = '["Tom Maes", "Bakkerij De Molen", "Sofie Janssens"]';
+const COMPLETE = {
+  'a lead line and a fence': 'Here is the JSON array:\n\n```json\n' + JSON.stringify(JSON.parse(L3), null, 2) + '\n```',
+  'Output: and a fence': 'Output:\n```json\n' + L3 + '\n```',
+  'a lead "of strings"': 'Here is the JSON array of strings:\n\n' + L3,
+  'a lead "Here is the JSON:"': 'Here is the JSON:\n\n' + L3,
+  'a lead "The names are:"': 'The names are:\n' + L3,
+  'a lead in bold': '**Names:**\n' + L3,
+  'an object of names': '{"names": ' + L3 + '}',
+  'an object by every kind in a fence': '```json\n' + JSON.stringify({ personal_names: ['Tom Maes', 'Sofie Janssens'], company_names: ['Bakkerij De Molen'], street_addresses: [], usernames: [] }, null, 2) + '\n```',
+  'inline code': '`' + L3 + '`',
+};
+test('a complete answer in a fixed shape that small local models give is read at once and the message goes masked', async () => {
+  for (const [shape, said] of Object.entries(COMPLETE)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Tom Maes/.test(r.said) ? said : '[]' });
+    const x = await turn(ASKED, /Tom Maes/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Masked 3 private values | 3 new', 1, 1], shape);
+    assert.deepEqual(leaks(away(), /Tom Maes|Bakkerij|Molen|Sofie|Janssens/), [], shape);
+  }
+});
+
+test('a short fixed answer that there are none, or an empty list in a fixed shape, is read at once', async () => {
+  for (const said of ['No names found in the text.', 'None found.', 'Nothing found.', 'No names were found.', 'There are no names mentioned in the text.', 'The text does not contain any names.',
+    '{"names": []}', '`[]`', 'Here is the output:\n\n```\n[]\n```', JSON.stringify({ personal_names: [], company_names: [], street_addresses: [], usernames: [] }, null, 2)]) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /heat pump/.test(r.said) ? said : '[]' });
+    const x = await turn('say: How does a heat pump work in winter?', /heat pump/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
+    assert.equal(x.chat[0].said, 'say: How does a heat pump work in winter?', said);
+  }
+});
+
+test('a message held because the local model gave no usable answer says to choose Retry or another local model', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /Tom Maes/.test(r.said) ? CHATTY.replace('Sofie Janssens', 'Tom Maes') : '[]' });
+  const x = await turn('say: Ask Tom Maes to call me.', /Tom Maes/);
+  assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
+  assert.equal(await answer().locator('.msg-error').innerText(), 'Your local model gave no usable answer when it looked for names, so nothing was sent: the privacy mask sends nothing '
+    + 'your local model has not read. Choose Retry, or choose another local model in Settings › Modes › Save tokens.');
+  assert.deepEqual(await answer().locator('button').evaluateAll(bs => bs.map(b => b.textContent.trim()).filter(t => /local model|Retry/.test(t))), ['Check the local model', 'Retry']);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
-import { alsoSurnames, listIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
+import { alsoSurnames, isKind, listIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -228,7 +228,9 @@ const HELD = { slow: () => { const s = waitSecs(); return `did not finish lookin
 export const heldStep = (st, e) => { if (st && e && e.name === 'MaskHeld') Object.assign(st, { label: 'Nothing was sent', reason: e.why, done: true }); };
 function heldError(key) {
   const why = (HELD[key] || HELD.error)(), e = new Error(`Your local model ${why}, so nothing was sent: the privacy mask sends nothing your local model has not read. `
-    + (key === 'slow' ? 'Choose Retry, or let it wait longer in Settings › Modes › Privacy mask.' : 'Check that it runs, then choose Retry.'));
+    + (key === 'slow' ? 'Choose Retry, or let it wait longer in Settings › Modes › Privacy mask.'
+      // it runs, but its answer has none of the shapes that are read: another local model may give one
+      : key === 'useless' ? 'Choose Retry, or choose another local model in Settings › Modes › Save tokens.' : 'Check that it runs, then choose Retry.'));
   e.name = 'MaskHeld'; e.why = 'your local model ' + why; return e;
 }
 // The replies (by their signal) on which the local model was too slow once: later readings for the same reply do not
@@ -451,10 +453,10 @@ export function maskMessages(chat, prov, msgs) {                                
 // however they are written, with whatever space in them, and the surname of a full name where it stands alone), or why
 // it could not say (a key of WHY): no model, the server said no, an answer that is no list of names in one of the shapes
 // that are read (features/mask-rules.js listIn), and not one of the few answers that there are none (saysNone). A list of
-// other things than what stands in the text is no answer either. A list cut off at its end, or with anything else in
-// the answer around it, gives the names it holds whole, marked cut: the text counts as not read. A text it could not say
-// anything about stays unread. Its answer may be as long as a list of all the names in a piece, and a model that thinks
-// first gets room for that too. again: its last answer about this text could not be read, so it is asked to give the
+// other things than what stands in the text is no answer either. A list cut off at its end, with anything else in the
+// answer around it, or with an item that is no name of the text in a fixed shape (itemRead), gives the names it holds
+// whole, marked cut: the text counts as not read. A text it could not say anything about stays unread. Its answer may
+// be as long as a list of all the names in a piece, and a model that thinks first gets room for that too. again: its last answer about this text could not be read, so it is asked to give the
 // list alone (NAMES_AGAIN).
 async function namesFrom(text, signal, allowed, again) {
   const model = routerModel(); if (!model) return 'none';
@@ -473,17 +475,30 @@ async function namesFrom(text, signal, allowed, again) {
   // An answer that used all the room it had was cut off, whatever its shape: it is no list of all the names.
   const t = got.text, full = !!(got.usage && got.usage.out >= room);
   const list = listIn(t), src = allowed || text, where = flat(src);
-  const names = xs => { const found = [...new Set(xs.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60); return [...found, ...alsoSurnames(found, src)]; };
+  // a name of any length: a long one (an association, an address) that stands in the text is hidden whole
+  const names = xs => { const found = [...new Set(xs.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1); return [...found, ...alsoSurnames(found, src)]; };
   const cut = found => Object.assign(found, { cut: true });
   // One of the few answers that there are none counts as read; any other answer with no list is no usable answer.
   if (!list) return !saysNone(t) ? 'useless' : full ? cut([]) : [];
   const found = names(list.names);
   if (list.cut || full) return cut(found);
-  // A loose list (not an array of strings) of which nothing stands in the text is a list of something else. It is all
-  // of the names only when each of its items stands in the text: one that does not may be a name the answer was cut off
-  // in ('- Els Pe'), or something else.
+  // A loose list (not an array of strings) of which nothing stands in the text is a list of something else.
   if (list.loose && list.names.length && !found.length) return 'useless';
-  return list.loose && list.names.some(x => !namesAs(x, src, where).length) ? cut(found) : found;
+  // A list is all of the names only when each of its items is read: a name the text writes, as it is or otherwise (then
+  // with only the characters of a name: not '<b>', '(…)' or '[...]'), alone or with a kind of the fixed set in a fixed
+  // shape ('Sofie Janssens (person)', 'Person: Sofie Janssens', 'Jan: tenant', 'Tom Maes - landlord', 'Tom Maes, the
+  // landlord'). Any other item makes it cut: a note that it goes on ('among others', 'et al.', 'Note: there may be more
+  // names'), a name the answer was cut off in ('Els Pe'), one the text does not write so ('Sophie Janssens', 'S.
+  // Janssens', 'Janssens, Sofie'), or one it does not write at all.
+  const inText = y => { y = y.trim().replace(/^[*_`"'“”‘’]+|[*_`"'“”‘’]+$/g, ''); return y.length > 1 && (standsIn(where, y) || (/^[\p{L}\p{M}\p{N}\s.,'’‘\-‐–_&@/+#]+$/u.test(y) && writtenAs(src, y).length > 0)); };
+  const itemRead = x => {
+    x = x.trim(); if (inText(x)) return true; let m;
+    if ((m = /^(.+?)\s*\(([^()]+)\)$/.exec(x))) return isKind(m[2]) && itemRead(m[1]);
+    if ((m = /^([^:]+?)\s*:\s+(.+)$/.exec(x))) return (isKind(m[1]) && itemRead(m[2])) || (isKind(m[2]) && inText(m[1]));
+    if ((m = /^(.+?)(?:\s+[-–—]\s+|\s*,\s+)(.+)$/.exec(x))) return isKind(m[2]) && inText(m[1]);
+    return false;
+  };
+  return list.names.some(x => x.trim().length > 1 && !itemRead(x)) ? cut(found) : found;
 }
 // The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
 // is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both, and
@@ -502,20 +517,24 @@ const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=
 // 'Jan De Smet (CEO)', for a text that ends in 'Jan De Smet' and 'CEO' on two lines, also 'Jan De Smet' where it stands
 // on its own, and of 'Jose Garcia (CEO)' 'José García'; 'Kerkstraat 12' where the street stands without the town. Never
 // what is said of the name, which is no part of it: of 'Zoe Peeters: tenant' for 'Zoë Peeters is the tenant', not the
-// word 'tenant', and of 'Person: Zoe Peeters' not 'Person'.
+// word 'tenant', and of 'Person: Zoe Peeters' not 'Person'. A form that is a kind (features/mask-rules.js isKind) is
+// never a name, also when it is longer than the name: of 'Jan: tenant' 'Jan', of 'Organisation: VZW De Hoop' 'VZW De
+// Hoop'. The shorter forms are looked for each in the last one taken: of 'Person: Jose Garcia (CEO)', for a text that
+// writes 'Person: José García (CEO)' and 'Jose Garcia', both, down to the plain name where it stands as it is.
 const namesAs = (x, src, where) => {
-  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1).sort((a, b) => b.length - a.length);
+  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1 && !isKind(f)).sort((a, b) => b.length - a.length);
   for (const [k, f] of forms.entries()) {
     if (standsIn(where, f)) return [f];
     const w = writtenAs(src, f);
     if (!w.length) continue;
+    const out = [...w]; let last = f;
     for (const g of forms.slice(k + 1)) {
-      if (!flat(f).includes(flat(g))) continue;
-      if (standsIn(where, g)) return [...w, g];
-      const v = writtenAs(src, g).filter(y => !w.includes(y));
-      if (v.length) return [...w, ...v];
+      if (!flat(last).includes(flat(g))) continue;
+      if (standsIn(where, g)) { out.push(g); break; }
+      const v = writtenAs(src, g).filter(y => !out.includes(y));
+      if (v.length) { out.push(...v); last = g; }
     }
-    return w;
+    return [...new Set(out)];
   }
   return [];
 };
