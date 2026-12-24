@@ -4,8 +4,19 @@
 // This is the only file that knows the order. It does not know what any route does.
 const { send } = require('./http');
 
+// The caller as far as the server can tell, for naming the version an old page wrote (sync-rules writerTag): its browser
+// (the user agent) and its address. Behind Cloudflare the address is the one Cloudflare names (CF-Connecting-IP), else
+// the first one a proxy in front names (X-Forwarded-For), else the connection's. Only shown to the person: no rule
+// depends on it, so a header a caller made up harms nobody. What is no text counts as nothing; long values are cut.
+const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+function callerOf(req) {
+  const h = req.headers || {}, forwarded = text(h['x-forwarded-for'], 1000).split(',')[0];
+  return { ua: text(h['user-agent'], 512), addr: text(h['cf-connecting-ip'], 100) || text(forwarded, 100) || text(req.socket && req.socket.remoteAddress, 100) };
+}
+
 // whoIs(headers): the caller's e-mail address, or a failure that says why they are not signed in.
-// openAccount(email): the caller's records. readBody(req): the JSON a request carries.
+// openAccount(email): the caller's records. readBody(req, res): the JSON a request carries (its bytes count against the
+// budget of all bodies until res is finished: http.js createBodyReader).
 // findRoute(method, path): the handler that fits, with what its pattern matched; nothing when none fits.
 // publicPages: what is answered without signing in, each { under: start of the address, serve(res, pathname) }.
 // takesBytes(method, path): does the route that fits read raw bytes (router option {bytes: true})? A pure lookup, apart
@@ -35,8 +46,9 @@ module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, p
     const route = findRoute(req.method, p);
     // What a handler gets. It takes what it needs: who is calling, their records, the ?query, what the route's
     // pattern matched, the body (read only when asked for), a way to answer in JSON, for the few routes that answer
-    // with something else the answer itself, and for those that read raw bytes the request as a stream.
-    if (route) return route.handler({ email, account, query: url.searchParams, match: route.match, body: () => readBody(req), reply: (code, obj) => send(res, code, obj), res, req });
+    // with something else the answer itself, for those that read raw bytes the request as a stream, and the caller's
+    // browser and address (ua, addr: who wrote a version of an old page).
+    if (route) return route.handler({ email, account, query: url.searchParams, match: route.match, body: () => readBody(req, res), reply: (code, obj) => send(res, code, obj), res, req, ...callerOf(req) });
     return send(res, 404, { error: 'Not found' });
   };
 };

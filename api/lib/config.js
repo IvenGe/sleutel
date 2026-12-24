@@ -7,6 +7,15 @@ const MB = 1024 * 1024, DAY = 86400e3;
 // A whole number from a variable, kept between lo and hi; d when it is not set or no number.
 const whole = (v, d, lo, hi = Infinity) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
+// SYNC_OLD: what the server does with today's page, which sends no label (SYNC-DESIGN 3.5, 3.7): 'auto' serves it as
+// 3.5 says (its uploads become proposals); 'closed' answers it 401 everywhere. Any other value is a mistake that would
+// leave old pages served while their owner meant to close them: the server refuses to start.
+function syncOld(v) {
+  const word = String(v || 'auto').trim().toLowerCase();
+  if (word !== 'auto' && word !== 'closed') throw new Error(`SYNC_OLD is auto or closed, not "${v}".`);
+  return word;
+}
+
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
   // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
@@ -20,7 +29,10 @@ module.exports = function readConfig(env) {
     allowed: (env.ALLOWED_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     devEmail: (env.DEV_EMAIL || '').toLowerCase(),               // local testing only
     runnerUrl: (env.RUNNER_URL || '').replace(/\/+$/, ''), runnerToken: env.RUNNER_TOKEN || '',
-    maxBody: parseInt(env.MAX_BODY_MB || '100', 10) * 1024 * 1024,
+    // The most a request's body may hold (lib/http.js reads no more, and answers 413 once it ended): 40 MB, also for
+    // the route to Claude and the knowledge files. A chat is at most MAX_CHAT_MB (sync below), so a batch of chats is
+    // cut at this size (SYNC-DESIGN 3.3 Limits).
+    maxBody: parseInt(env.MAX_BODY_MB || '40', 10) * 1024 * 1024,
     // Where the model services are that scheduled tasks can use. One line here adds a service.
     bases: { anthropic: env.BASE_ANTHROPIC || 'https://api.anthropic.com/v1', openai: env.BASE_OPENAI || 'https://api.openai.com/v1', deepseek: env.BASE_DEEPSEEK || 'https://api.deepseek.com' },
     // Keys of the site itself: a scheduled task uses one when the user saved no key for that service.
@@ -30,6 +42,15 @@ module.exports = function readConfig(env) {
     scheduler: !env.NO_SCHEDULER,
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
+    // Sync (lib/storage.js, SYNC-DESIGN 3.7), in bytes: today's page served or closed (SYNC_OLD), the largest chat
+    // (MAX_CHAT_MB, at least 1), what the proposals of old pages may hold per account (PROPOSALS_MAX_MB, at least 1),
+    // and what one answer of a pull holds at most (PAGE_MB, at least 1; a record larger than that comes alone).
+    sync: { old: syncOld(env.SYNC_OLD), maxChat: whole(env.MAX_CHAT_MB, 32, 1) * MB, maxProposals: whole(env.PROPOSALS_MAX_MB, 256, 1) * MB,
+      page: whole(env.PAGE_MB, 16, 1) * MB },
+    // The trash of deleted chats (lib/trash.js, SYNC-DESIGN 3.4 Clean-up, 3.7): how many days an entry is kept
+    // (TRASH_DAYS, at least 1) and how much an account's trash keeps in bytes (TRASH_MAX_MB, at least 1); past that the
+    // oldest go first.
+    trash: { days: whole(env.TRASH_DAYS, 60, 1), maxBytes: whole(env.TRASH_MAX_MB, 1024, 1) * MB },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

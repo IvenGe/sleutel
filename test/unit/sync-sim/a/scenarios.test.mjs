@@ -3,10 +3,17 @@
 // test/unit/sync-sim in line with the specification in later steps (the page's rules in step 2, the real engine in
 // step 4); until then this shows what design A did, holes included (../probes says which).
 // The findings of the review, played on the model: each must end without loss.   node --test scenarios.test.mjs
-import test from 'node:test';
+// They run twice (SYNC-DESIGN 9.5): as this file, on the prototype's server, and imported as
+// scenarios.test.mjs?server=rules by ../server/a-on-rules.test.mjs, on a server whose every decision is a rule of
+// api/lib/sync-rules.js (../server/a-server.mjs), named "on the server rules: ...". Where the specification differs
+// from what the prototype's server did, the test says so (ON_RULES) and holds the specification there.
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import * as R from './rules.mjs';
-import { Server, Device, Tab, Disk } from './model.mjs';
+import { Server as Prototype, Device, Tab, Disk } from './model.mjs';
+const ON_RULES = new URL(import.meta.url).searchParams.get('server') === 'rules';
+const Server = ON_RULES ? (await import('../server/a-server.mjs')).Server : Prototype;
+const test = ON_RULES ? (name, ...rest) => nodeTest('on the server rules: ' + name, ...rest) : nodeTest;
 
 const chat = (id, texts, extra = {}) => ({ id, title: 'Trip', pinned: false, createdAt: 1, updatedAt: 1, messages: texts.map(t => ({ role: 'user', text: t })), ...extra });
 const say = (d, id, t) => { const c = d.chat(id); c.messages = [...c.messages, { role: 'user', text: t }]; c.updatedAt++; d.save(); };
@@ -82,7 +89,8 @@ test('the device that uploaded a chat does not download it again', () => {
   const { server, A } = setup();
   say(A, 'chat1', 'x'.repeat(5000)); A.round();
   const r = server.sync({ since: A.st.since - 3, dev: 'A' });
-  assert.deepEqual(r.chats, [{ id: 'chat1', rev: server.idx.chats.chat1, same: true }]);
+  // the server of Release 1 says same: 1 (3.3), the prototype's same: true
+  assert.deepEqual(r.chats, [{ id: 'chat1', rev: server.idx.chats.chat1, same: ON_RULES ? 1 : true }]);
   const before = A.chat('chat1'); A.round(); assert.equal(A.chat('chat1'), before);          // the same object: nothing on screen has to be drawn again
 });
 test('a reply is being written while the chat changes elsewhere: nothing is skipped for good', () => {

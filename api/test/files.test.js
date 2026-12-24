@@ -28,8 +28,24 @@ async function apiFor(t, { dir = tmpDir(t, 'data'), env = {}, clock } = {}) {
   return api;
 }
 const filesOf = (api, ...p) => path.join(api.user, 'files', ...p);
+// Since SYNC step 1 the server's own delete of a chat (POST /batch del) moves it to the trash, which keeps its files while
+// the chat can come back. This takes its trash entry away by hand, as the clean-up of the trash (TRASH_DAYS) or Delete for
+// good (POST /api/v2/trash/drop) will: from then on the chat counts as deleted at its tombstone, and the grace decides.
+const dropTrash = (api, chatId) => { for (const n of fs.readdirSync(path.join(api.user, 'trash'))) if (n.startsWith(chatId + '@')) fs.rmSync(path.join(api.user, 'trash', n)); };
 
-// The requests of the page.
+// The requests of the page. A batch of sync is sent labelled, as the page of Release 1 sends it (pv=1 and its tab): since
+// SYNC step 1 an unlabelled one (today's page) becomes a proposal and changes no chat (SYNC-DESIGN 3.5). Like that page,
+// it names as the base of each chat it puts or deletes the revision the API last gave it (3.3: a put or a delete on
+// another base is a conflict and changes nothing); a base the test gives goes first.
+const held = new WeakMap();      // api -> (chat id -> the revision of its last put or delete)
+async function batch(api, body) {
+  const revs = held.get(api) || new Map(), base = {};
+  held.set(api, revs);
+  for (const id of [...(body.put || []).map(c => c.id), ...(body.del || [])]) if (revs.has(id)) base[id] = revs.get(id);
+  const r = await call(api, 'POST', '/api/batch?pv=1&tab=tab-files', { ...body, base: { ...base, ...body.base } });
+  if (r.status === 200) for (const [id, rev] of Object.entries(r.json.revs || {})) revs.set(id, rev);
+  return r;
+}
 const create = (api, chatId, fid, size, part) => call(api, 'PUT', `/api/files/${chatId}/${fid}`, { size, part });
 async function sendPart(api, chatId, fid, n, buf, headers = {}) {
   const res = await fetch(`${api.url}/api/files/${chatId}/${fid}/${n}`, { method: 'PUT', body: buf, signal: AbortSignal.timeout(60000),
@@ -160,16 +176,21 @@ test('memory: a 64 MiB upload, four parts at once, is streamed to disk', async t
   t.diagnostic(`the API grew by ${(back.grew / MB).toFixed(1)} MiB during its download`);
 });
 
-test('the server\'s own delete (POST /batch del) with FILES_GRACE_DAYS=0: the file is gone right after', async t => {
+test('the server\'s own delete (POST /batch del) with FILES_GRACE_DAYS=0: the trash keeps the file, and once the trash entry is gone the file goes at once', async t => {
   const api = await apiFor(t, { env: { FILES_GRACE_DAYS: '0' } });
-  assert.equal((await call(api, 'POST', '/api/batch', { put: [chat('chat-del')] })).status, 200);
+  assert.equal((await batch(api, { put: [chat('chat-del')] })).status, 200);
   await upload(api, 'chat-del', FID, Buffer.alloc(1000, 7), K);
   assert.equal((await entry(api, 'chat-del', FID)).state, 'live');
-  assert.equal((await call(api, 'POST', '/api/batch', { del: ['chat-del'] })).status, 200);
-  assert.equal((await download(api, 'chat-del', FID)).status, 404);
+  assert.equal((await batch(api, { del: ['chat-del'] })).status, 200);
+  await sleep(200);      // the settle after the delete has run
+  assert.deepEqual(await entry(api, 'chat-del', FID).then(e => [e.state, e.due]), ['trash', null], 'a chat in the trash can come back, with its files');
+  assert.equal((await download(api, 'chat-del', FID)).status, 200);
+  dropTrash(api, 'chat-del'); await api.restart();      // the sweep at the start settles it
+  await until(async () => (await download(api, 'chat-del', FID)).status === 404, 'the file to go');
   assert.equal(fs.existsSync(filesOf(api, 'chat-del')), false);
-  assert.ok(api.log.join('').includes('chat-del'), 'the removal is logged, by folder hash and chat id');
-  assert.ok(!api.log.join('').includes(api.email) || api.log.join('').split(api.email).length === 2, 'the e-mail address only in the DEV MODE line');
+  const log = api.log.join('');
+  assert.ok(log.includes('chat-del'), 'the removal is logged, by folder hash and chat id');
+  assert.equal(log.split(api.email).length, log.split('DEV MODE').length, 'the e-mail address only in the DEV MODE line of each start');
 });
 
 // Loaded into an API (NODE_OPTIONS) to stop it the way kill -9 or a power cut does, in the middle of the first removal
@@ -192,9 +213,12 @@ test('an API stopped (kill -9) in the middle of a removal leaves nothing that th
   const dir = tmpDir(t, 'kill'), stop = path.join(tmpDir(t, 'preload'), 'stop-in-removal.js');
   fs.writeFileSync(stop, STOP_IN_REMOVAL);
   const api = await apiFor(t, { dir, env: { FILES_GRACE_DAYS: '0', NODE_OPTIONS: `--require ${stop}` } });
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-kill')] });
+  await batch(api, { put: [chat('chat-kill')] });
   await upload(api, 'chat-kill', FID, crypto.randomBytes(40 * K + 1), K);
-  await call(api, 'POST', '/api/batch', { del: ['chat-kill'] }).catch(() => {});      // the answer may be lost: the process stops right after it
+  // The person deletes the chat, as the page does: the delete (since SYNC step 1 it goes to the trash, which keeps the
+  // files), then the removal of its files.
+  assert.equal((await batch(api, { del: ['chat-kill'] })).status, 200);
+  await call(api, 'DELETE', '/api/files/chat-kill', {}).catch(() => {});      // the answer may be lost: the process stops in the middle
   await api.gone;
   assert.equal(api.child.signalCode, 'SIGKILL', 'the API stopped in the middle of the removal');
   const left = fs.readdirSync(filesOf(api, 'chat-kill'));
@@ -209,11 +233,13 @@ test('an API stopped (kill -9) in the middle of a removal leaves nothing that th
 
 test('with the default grace a deleted chat\'s files stay 7 days, and are gone after a restart with the clock 8 days on', async t => {
   const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock });
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-grace')] });
+  await batch(api, { put: [chat('chat-grace')] });
   await upload(api, 'chat-grace', FID, Buffer.alloc(1000, 7), K);
-  const d = (await call(api, 'POST', '/api/batch', { del: ['chat-grace'] })).json.revs['chat-grace'];
+  const d = (await batch(api, { del: ['chat-grace'] })).json.revs['chat-grace'];
+  assert.equal((await entry(api, 'chat-grace', FID)).state, 'trash', 'first the chat is in the trash');
+  dropTrash(api, 'chat-grace');
   const e = await entry(api, 'chat-grace', FID);
-  assert.equal(e.state, 'deleted'); assert.equal(e.due, d + 7 * DAY);
+  assert.equal(e.state, 'deleted'); assert.equal(e.due, d + 7 * DAY, 'the grace counts from the delete');
   assert.equal((await download(api, 'chat-grace', FID)).status, 200);
   clock.set(d + 7 * DAY - 60000); await api.restart();
   assert.equal((await download(api, 'chat-grace', FID)).status, 200, 'a minute before the grace is over');
@@ -224,18 +250,19 @@ test('with the default grace a deleted chat\'s files stay 7 days, and are gone a
 
 test('a branch keeps its files: a copy for the new chat shares the parts on the disk and outlives the chat it came from', async t => {
   const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock }), data = crypto.randomBytes(5 * K + 3);
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-source')] });
+  await batch(api, { put: [chat('chat-source')] });
   await upload(api, 'chat-source', FID, data, K);
   const c = await call(api, 'PUT', `/api/files/chat-branch/${FID2}`, { from: { chat: 'chat-source', fid: FID } });
   assert.equal(c.status, 201, c.text); assert.deepEqual(c.json.have, [0, 1, 2, 3, 4, 5]);
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-branch')] });
+  await batch(api, { put: [chat('chat-branch')] });
   for (let n = 0; n < 6; n++) {
     const copy = fs.statSync(filesOf(api, 'chat-branch', FID2, 'p' + n));
     assert.equal(copy.ino, fs.statSync(filesOf(api, 'chat-source', FID, 'p' + n)).ino, `p${n} is shared, not written again`); assert.equal(copy.mode & 0o777, 0o600);
   }
   const l = await listed(api);
   assert.equal(l.used, 2 * data.length, 'the quota counts the copy'); assert.equal(l.count, 2);
-  const d = (await call(api, 'POST', '/api/batch', { del: ['chat-source'] })).json.revs['chat-source'];
+  const d = (await batch(api, { del: ['chat-source'] })).json.revs['chat-source'];
+  dropTrash(api, 'chat-source');
   clock.set(d + 8 * DAY); await api.restart();
   assert.equal((await download(api, 'chat-source', FID)).status, 404, 'the file of the deleted chat is gone');
   const b = await download(api, 'chat-branch', FID2);
@@ -246,10 +273,10 @@ test('a branch keeps its files: a copy for the new chat shares the parts on the 
 
 test('a chat put again within the grace keeps its files', async t => {
   const clock = makeClock(tmpDir(t, 'clock')), api = await apiFor(t, { clock });
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-back')] });
+  await batch(api, { put: [chat('chat-back')] });
   await upload(api, 'chat-back', FID, Buffer.alloc(1000, 7), K);
-  const d = (await call(api, 'POST', '/api/batch', { del: ['chat-back'] })).json.revs['chat-back'];
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-back')] });      // a device that had not heard of the delete
+  const d = (await batch(api, { del: ['chat-back'] })).json.revs['chat-back'];
+  assert.ok((await batch(api, { put: [chat('chat-back')], base: { 'chat-back': d } })).json.revs['chat-back'] > d, 'put on the revision of its delete: a device that kept it on purpose (it had changed it since)');
   assert.equal((await entry(api, 'chat-back', FID)).state, 'live');
   clock.set(d + 30 * DAY); await api.restart();
   assert.equal((await download(api, 'chat-back', FID)).status, 200);
@@ -313,7 +340,7 @@ test('with FILES_QUOTA_MB=0 the store is off: every /files route is 404, and not
 
 test('on disk: folders 0700, files 0600, and nothing outside users/<hash>/files', async t => {
   const api = await apiFor(t), data = crypto.randomBytes(3 * K + 1);
-  await call(api, 'POST', '/api/batch', { put: [chat('chat-disk')] });
+  await batch(api, { put: [chat('chat-disk')] });
   await listed(api);
   const before = Object.keys(tree(api.dir)).filter(p => !p.startsWith(path.join('users', path.basename(api.user), 'files')));
   await upload(api, 'chat-disk', FID, data, K);
@@ -335,7 +362,7 @@ for (const ref of ['main', 'solid']) {
   test(`rollback: the API of ${ref} (${OLD[ref]}) serves a folder that holds files/ and leaves it as it is`, { skip: available(OLD[ref]) || false }, async t => {
     const dir = tmpDir(t, 'rollback'), data = crypto.randomBytes(2 * K + 3);
     let api = await apiFor(t, { dir });
-    await call(api, 'POST', '/api/batch', { put: [chat('chat-roll'), chat('chat-stays')] });
+    await batch(api, { put: [chat('chat-roll'), chat('chat-stays')] });
     await upload(api, 'chat-roll', FID, data, K);
     await create(api, 'chat-stays', FID, 2 * K, K); await sendPart(api, 'chat-stays', FID, 0, Buffer.alloc(K, 5));
     await api.stop();

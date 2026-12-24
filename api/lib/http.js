@@ -11,23 +11,81 @@ function send(res, code, obj) {
 // Gives the function that reads the JSON body of a request: an object, and no body at all counts as {}. Its
 // failures carry the HTTP status to answer with in their code: 413 for a body over the limit, 400 for one that is
 // not JSON or is JSON of another kind (null, a list, a text, a number), so that no route has to check that itself.
-function createBodyReader(maxBytes) {
-  return function readBody(req) {
+// The bodies of all requests share one budget (budget bytes, default maxBytes): the bytes a body has brought in count
+// from its first piece until it is read and handled (the turn after its end, by when a route that does not wait for
+// anything else has parsed it, decided and answered), or until its answer is finished or its caller left. A request
+// whose piece takes them past the budget while another one goes on is paused, and goes on, oldest first, once there is
+// room: a body near the limit takes several times its size while it is parsed and handled, so two or three of them at
+// once would take more memory than the API has. A request alone, or the only one that is not paused, never waits.
+// collect(): collects the garbage of the process, called when a body of at least collectFrom bytes is let go (a quarter
+// of the limit), before a paused one goes on: what that body left (its bytes, its text, what was parsed and written of
+// it) is then gone before the next one comes in, whatever the collector of garbage would have waited for by itself.
+function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, collect = null, collectFrom = Math.ceil(maxBytes / 4) } = {}) {
+  let held = 0;
+  const reading = new Set(), waiting = [];      // the bodies under way, and those paused, oldest first
+  const goes = e => !e.paused && e.mine > 0;
+  const room = () => {
+    while (waiting.length) {
+      if (held >= budget && [...reading].some(goes)) return;
+      const e = waiting.shift();
+      if (e.done) continue;
+      e.paused = false; e.req.resume();
+      return;
+    }
+  };
+  const reader = function readBody(req, res) {
+    const e = { req, mine: 0, paused: false, done: false };
+    reading.add(e);
+    const free = () => {
+      if (e.done) return;
+      e.done = true; reading.delete(e); held -= e.mine;
+      const large = e.mine >= collectFrom;
+      e.mine = 0;
+      if (large && collect) try { collect(); } catch { /* nothing collected by hand: the collector does it in its own time */ }
+      room();
+    };
+    if (res && typeof res.once === 'function') { res.once('finish', free); res.once('close', free); }
+    const hold = n => {
+      if (e.done) return;
+      e.mine += n; held += n;
+      if (!e.paused && held > budget && typeof req.pause === 'function' && [...reading].some(o => o !== e && goes(o))) { e.paused = true; req.pause(); waiting.push(e); }
+    };
     return new Promise((resolve, reject) => {
       let size = 0, chunks = [];
+      // A body whose length the request names (Content-Length, within the limit) is gathered into one buffer of that
+      // length as it comes: its pieces go as they are copied, so a body of 40 MB is not held as pieces and as their
+      // concatenation at once. A piece past that length (a caller that named too little) goes on in pieces.
+      const named = Number(req.headers && req.headers['content-length']);
+      let whole = Number.isSafeInteger(named) && named > 0 && named <= maxBytes ? Buffer.allocUnsafe(named) : null, filled = 0;
       // A body over the limit is read to its end without being kept. Cutting the connection there would be quicker,
       // but a caller that is still sending then sees a lost connection and never the answer that says why.
-      req.on('data', c => { size += c.length; if (size > maxBytes) chunks = null; else chunks.push(c); });
+      req.on('data', c => {
+        if (size < maxBytes) hold(Math.min(c.length, maxBytes - size));      // what is kept, or what came before the limit
+        size += c.length;
+        if (size > maxBytes) { chunks = null; whole = null; return; }
+        if (whole && filled + c.length <= whole.length) { c.copy(whole, filled); filled += c.length; return; }
+        if (whole) { chunks.push(whole.subarray(0, filled)); whole = null; }
+        chunks.push(c);
+      });
       req.on('end', () => {
+        later(free);
         if (!chunks) return reject(Object.assign(new Error('too large'), { code: 413 }));
         let body = {};
-        try { if (chunks.length) body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reject(Object.assign(new Error('bad json'), { code: 400 })); }
+        // the bytes go before the text is parsed: a body of 40 MB is not held three times while it is
+        const text = () => {      // the text of the body; its bytes are let go before it is parsed
+          const bytes = whole ? whole.subarray(0, filled) : chunks.length ? Buffer.concat(chunks) : null;
+          whole = null; chunks = [];
+          return bytes && bytes.length ? bytes.toString('utf8') : '';
+        };
+        try { const t = text(); if (t) body = JSON.parse(t); } catch { return reject(Object.assign(new Error('bad json'), { code: 400 })); }
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reject(Object.assign(new Error('The body has to be a JSON object.'), { code: 400 }));
         resolve(body);
       });
-      req.on('error', reject);
+      req.on('error', err => { free(); reject(err); });
     });
   };
+  reader.held = () => held;      // what the bodies under way hold now, in bytes (for the tests)
+  return reader;
 }
 
 // A table of routes: method + path -> handler. The path is the exact text or a pattern; with a pattern the handler

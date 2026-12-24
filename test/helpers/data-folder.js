@@ -38,7 +38,9 @@ function release1(dir, { email = EMAIL, chats = [], deleted = {}, settings, proj
   for (const c of chats) { put(path.join(user, 'chats', c.data.id + '.json'), head(c)); idx.chats[c.data.id] = c.rev; }
   if (settings) put(path.join(user, 'settings.json'), head(settings));
   if (projects) put(path.join(user, 'projects.json'), head(projects));
-  for (const t of trash) put(path.join(user, 'trash', `${t.id}@${t.rev}.json`), { at: t.at || t.rev, by: t.by || 'p1:tab-0', rec: head(t.rec || { rev: t.rev, data: t.data }) });
+  // a trash entry was deleted at `at`: now unless the test says (a revision is no moment, and the clean-up of the trash
+  // removes what was deleted TRASH_DAYS ago: SYNC-DESIGN 3.4)
+  for (const t of trash) put(path.join(user, 'trash', `${t.id}@${t.rev}.json`), { at: t.at ?? Date.now(), by: t.by || 'p1:tab-0', rec: head(t.rec || { rev: t.rev, data: t.data }) });
   for (const p of legacy) put(path.join(user, 'legacy', p.pid + '.json'), { pid: p.pid, kind: p.kind, id: p.id, by: p.by || 'p0:0123456789ab', at: p.at || 1, k: p.k || '', sha: p.kind === 'del' ? p.id : sha(p.data), size: p.kind === 'del' ? 0 : JSON.stringify(p.data).length, ...(p.kind === 'del' ? {} : { data: p.data }) });
   const revs = [...Object.values(idx.chats), ...Object.values(idx.deleted), settings ? settings.rev : 0, projects ? projects.rev : 0];
   idx.rev = Math.max(idx.rev, ...revs);

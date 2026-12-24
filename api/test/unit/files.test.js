@@ -300,3 +300,127 @@ test('revOf gives null when the first and last bytes cannot tell the revision: n
   fs.writeFileSync(f, '{"rev":123456789012,"data":{"x":"' + 'z'.repeat(100) + '"}}');
   assert.equal(files.revOf(f, 14), null, 'a number cut where the bytes end'); assert.equal(files.revOf(f), 123456789012);
 });
+
+// ---- trash entries (SYNC-DESIGN 3.1: trash/<id>@<rev>.json, {at, by, rec}) ----
+// An entry as lib/accounts.js writes it: the moment and who deleted the chat first, then the record file, text for text.
+const trashText = (at, by, recText) => `{"at":${JSON.stringify(at)},"by":${JSON.stringify(by)},"rec":${recText}}`;
+const bigChat = id => ({ id, messages: Array.from({ length: 3000 }, (_, i) => ({ role: 'user', content: [{ type: 'text', text: `message ${i} "rec": {"data": "at": 1,` + 'x'.repeat(1000) }] })) });
+
+test('readTrashHead reads who deleted a chat, when, and the head of its record from the first 16 KB of its trash entry, never the whole file; no data, and k only when the head holds it', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'trash', 'chat-big@1700000000100.json');
+  const rec = { rev: 1700000000100, by: 'p1:tab-"rec":', wid: 'w,"data":{', k: 'salt-1', hist: Array.from({ length: 32 }, (_, i) => [1700000000000 + i, 'dev-A.' + i]), shas: ['0123456789abcdef'], at: 1700000000099, data: bigChat('chat-big') };
+  files.writeTextDurable(f, trashText(1700000000200, 'p1:tab-1', JSON.stringify(rec)));
+  assert.ok(fs.statSync(f).size > 3e6);
+  const seen = readsDuring(t, () => files.readTrashHead(f));
+  assert.deepEqual(seen.result, { at: 1700000000200, by: 'p1:tab-1', rec: { rev: 1700000000100, by: 'p1:tab-"rec":', wid: 'w,"data":{', k: 'salt-1', hist: rec.hist, shas: rec.shas, at: 1700000000099 } });
+  assert.ok(seen.bytes <= 16384, 'bytes read: ' + seen.bytes); assert.deepEqual(seen.whole, []);
+  // a record of the version before ({rev, size, data}) has no k in its head: k is null here, and readTrash reads it
+  files.writeTextDurable(f, trashText(5, 'repair', JSON.stringify({ rev: 4, size: 9, data: { id: 'chat-big', updatedAt: 1, enc: 'c2VhbGVk', k: 'salt-2' } })));
+  assert.deepEqual(files.readTrashHead(f), { at: 5, by: 'repair', rec: { rev: 4, size: 9, by: 'p0:', wid: '', k: null, hist: [], shas: [] } }, 'what is missing filled in as 3.1 says, but k');
+  assert.equal(files.readTrash(f).rec.k, 'salt-2');
+  // white space between the parts, as a hand-made file may have it
+  fs.writeFileSync(f, ' {\n "at" : 7 ,\n "by" : "p0:0123" ,\n "rec" : { "rev" : 3 , "k" : "" , "data" : { "id" : "chat-big" } }\n}\n');
+  assert.deepEqual(files.readTrashHead(f), { at: 7, by: 'p0:0123', rec: { rev: 3, by: 'p0:', wid: '', k: '', hist: [], shas: [] } });
+});
+
+test('readTrashHead reads the whole entry when its first 16 KB cannot tell: a head longer than that, the record before the moment', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'trash', 'chat-1@3.json');
+  files.writeTextDurable(f, trashText(9, 'p1:tab-' + 'b'.repeat(20000), JSON.stringify({ rev: 3, k: '', data: { id: 'chat-1' } })));
+  const long = readsDuring(t, () => files.readTrashHead(f));
+  assert.deepEqual(long.result, { at: 9, by: 'p1:tab-' + 'b'.repeat(20000), rec: { rev: 3, by: 'p0:', wid: '', k: '', hist: [], shas: [] } });
+  assert.deepEqual(long.whole, [f], 'read whole once the first bytes did not tell');
+  fs.writeFileSync(f, '{"rec":{"rev":3,"k":"s","data":{"id":"chat-1"}},"by":"p1:tab-1","at":11}');
+  assert.deepEqual(files.readTrashHead(f), { at: 11, by: 'p1:tab-1', rec: { rev: 3, by: 'p0:', wid: '', k: 's', hist: [], shas: [] } }, 'in another order: read whole');
+});
+
+test('readTrash reads a trash entry whole: who deleted it, when, and the head of its record with its data as the text it is (never parsed); k as 3.1 says for a record of the version before', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'trash', 'chat-1@3.json');
+  const dataText = '{ "id" : "chat-1", "n": 1.50, "t": "h\\u00e9 € 🌍 \\"}\\" ]" }';
+  files.writeTextDurable(f, trashText(1700000000200, 'p1:tab-1', `{"rev":3,"by":"p1:tab-2","wid":"","k":"","hist":[[1,""]],"shas":["0123456789abcdef"],"at":2,"data":${dataText}}`));
+  assert.deepEqual(files.readTrash(f), { at: 1700000000200, by: 'p1:tab-1', rec: { rev: 3, by: 'p1:tab-2', wid: '', k: '', hist: [[1, '']], shas: ['0123456789abcdef'], at: 2, text: dataText } });
+  files.writeTextDurable(f, trashText(5, 'p1:tab-1', JSON.stringify({ rev: 3, data: { id: 'chat-1', updatedAt: 1, enc: 'c2VhbGVk' } })));
+  assert.deepEqual(files.readTrash(f).rec, { rev: 3, by: 'p0:', wid: '', k: '', hist: [], shas: [], text: '{"id":"chat-1","updatedAt":1,"enc":"c2VhbGVk"}' }, 'sealed by today\'s page without k: k is kOf(data, \'\')');
+});
+
+test('readTrash and readTrashHead give null for what is no trash entry: no file, no object, no record in it, a record without data, a file cut off (readTrash), text after it', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'trash', 'x@1.json');
+  assert.equal(files.readTrash(f), null); assert.equal(files.readTrashHead(f), null);
+  fs.mkdirSync(path.dirname(f));
+  for (const text of ['', 'null', '[1]', '{"at":1,"by":"x"}', '{"at":1,"by":"x","rec":5}', '{"at":1,"by":"x","rec":{"rev":1}}', '{"at":1,"by":"x","rec":{"rev":1,"data":{}}}x',
+    '{"at":1,"by":"x","rec":{"rev":1,"data":{"a":"b"', '{at:1,"rec":{"rev":1,"data":{}}}']) {
+    fs.writeFileSync(f, text);
+    assert.equal(files.readTrash(f), null, text);
+  }
+  for (const text of ['', 'null', '[1]', '{"at":1,"by":"x"}', '{"at":1,"by":"x","rec":5}', '{"at":1,"by":"x","rec":{"rev":1}}', '{at:1,"rec":{"rev":1,"data":{}}}']) {
+    fs.writeFileSync(f, text);
+    assert.equal(files.readTrashHead(f), null, text);
+  }
+  fs.writeFileSync(f, '{"at":"soon","by":7,"rec":{"rev":1,"k":"","data":{}}}');
+  assert.deepEqual(files.readTrashHead(f), { at: null, by: '', rec: { rev: 1, by: 'p0:', wid: '', k: '', hist: [], shas: [] } }, 'a moment that is no number and a by that is no text');
+});
+
+/* ---- a read the disk refuses for one moment (EMFILE, EIO, ENOMEM) is no file that is not there ---- */
+// Makes the next reads of file f (readFileSync, openSync, readdirSync) fail with code, as a disk that refuses for now.
+function refuseOnce(t, f, code, n = 1) {
+  const fail = () => Object.assign(new Error(`${code}: injected, ${f}`), { code });
+  for (const m of ['readFileSync', 'openSync', 'readdirSync']) {
+    const real = fs[m];
+    t.mock.method(fs, m, (p, ...a) => { if (n > 0 && String(p) === f) { n--; throw fail(); } return real.call(fs, p, ...a); });
+  }
+}
+
+test('the strict reads of the synced records: a file that is not there (or is no file) reads as not there, and a read the disk refuses throws, never null or empty', t => {
+  const { dir, files } = setup(t), rec = path.join(dir, 'chats', 'chat-1.json'), idx = path.join(dir, 'index.json');
+  files.writeJsonDurable(rec, { rev: 5, by: 'p1:tab-1', wid: '', k: '', hist: [], shas: ['0123456789abcdef'], at: 5, data: { id: 'chat-1' } });
+  files.writeJsonDurable(idx, { rev: 5, chats: { 'chat-1': 5 }, deleted: { 'chat-2': 4 } });
+  // not there, or no file: as before
+  assert.equal(files.readJsonIfThere(path.join(dir, 'none.json')), undefined);
+  assert.equal(files.readText(path.join(dir, 'none.json')), null); assert.equal(files.readText(dir), null, 'a folder is no record');
+  assert.equal(files.readHead(path.join(dir, 'none.json')), null); assert.equal(files.readHeadStart(path.join(dir, 'none.json')), null);
+  assert.deepEqual(files.namesStrict(path.join(dir, 'nothing-here')), []); assert.deepEqual(files.namesStrict(path.join(rec, 'x')), [], 'a path through a file holds nothing');
+  // a text that is no JSON is no index: readJsonIfThere throws a SyntaxError (accounts.js puts such an index aside)
+  fs.writeFileSync(path.join(dir, 'cut.json'), '{"rev":5,"chats":{');
+  assert.throws(() => files.readJsonIfThere(path.join(dir, 'cut.json')), SyntaxError);
+  // refused for one moment: thrown, and read once it lets go
+  for (const [what, fn, f] of [['readJsonIfThere', () => files.readJsonIfThere(idx), idx], ['readText', () => files.readText(rec), rec], ['readHead', () => files.readHead(rec), rec],
+    ['readHeadStart', () => files.readHeadStart(rec), rec], ['readTrashHead', () => files.readTrashHead(rec), rec], ['readProposalHead', () => files.readProposalHead(rec), rec],
+    ['namesStrict', () => files.namesStrict(path.join(dir, 'chats')), path.join(dir, 'chats')]]) {
+    for (const code of ['EMFILE', 'EIO', 'ENOMEM']) {
+      refuseOnce(t, f, code);
+      assert.throws(fn, e => e.code === code, `${what} on ${code}`);
+      t.mock.restoreAll();
+    }
+  }
+  assert.deepEqual(files.readJsonIfThere(idx).deleted, { 'chat-2': 4 });
+  assert.deepEqual(files.namesStrict(path.join(dir, 'chats')), ['chat-1.json']);
+  // the lenient ones stay as they were: what is no record of sync (meta, settings of tasks) is read as before
+  refuseOnce(t, idx, 'EIO'); assert.equal(files.readJson(idx, 'nothing'), 'nothing'); t.mock.restoreAll();
+  refuseOnce(t, path.join(dir, 'chats'), 'EIO'); assert.deepEqual(files.names(path.join(dir, 'chats')), []); t.mock.restoreAll();
+});
+
+test('readHeadStart reads the head of a record of Release 1 from its first 64 KB, without its data; a record of the version before (no shas or k in its head) or a head longer than that gives null', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'chat-big.json');
+  const head = { rev: 9, by: 'p1:tab-1', wid: 'w', k: 'salt-1', hist: [[8, '']], shas: ['0123456789abcdef', 'fedcba9876543210'], at: 9 };
+  files.writeTextDurable(f, JSON.stringify({ ...head, data: bigChat('chat-big') }));
+  const seen = readsDuring(t, () => files.readHeadStart(f));
+  assert.deepEqual(seen.result, head); assert.ok(seen.bytes <= 65536, 'bytes read: ' + seen.bytes); assert.deepEqual(seen.whole, []);
+  files.writeTextDurable(f, JSON.stringify({ rev: 4, size: 9, data: { id: 'chat-big' } }));
+  assert.equal(files.readHeadStart(f), null, 'today\'s format: its k is in its data');
+  files.writeTextDurable(f, JSON.stringify({ ...head, hist: Array.from({ length: 5000 }, (_, i) => [i, 'x'.repeat(20)]), data: {} }));
+  assert.equal(files.readHeadStart(f), null, 'a head longer than 64 KB');
+  files.writeTextDurable(f, JSON.stringify({ ...head, text: 'not the data', data: { id: 'x' } }));
+  assert.equal(files.readHeadStart(f).text, undefined, 'text is where the data goes: never a stored key');
+});
+
+test('readProposalHead reads a proposal\'s head from its first 16 KB, without its data; a delete (no data) is read whole; what is no object gives null', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'legacy', '0001700000000-000000.json');
+  const head = { pid: '0001700000000-000000', kind: 'chat', id: 'chat-big', by: 'p0:0123456789ab', at: 1, k: '', sha: '0123456789abcdef', size: 3e6 };
+  files.writeTextDurable(f, JSON.stringify({ ...head, data: bigChat('chat-big') }));
+  const seen = readsDuring(t, () => files.readProposalHead(f));
+  assert.deepEqual(seen.result, head); assert.ok(seen.bytes <= 16384, 'bytes read: ' + seen.bytes); assert.deepEqual(seen.whole, []);
+  const del = { pid: 'p', kind: 'del', id: 'chat-1', by: 'p0:x', at: 1, k: '', sha: 'chat-1', size: 0 };
+  files.writeTextDurable(f, JSON.stringify(del)); assert.deepEqual(files.readProposalHead(f), del);
+  files.writeTextDurable(f, '[1,2]'); assert.equal(files.readProposalHead(f), null);
+  files.writeTextDurable(f, '{"pid":'); assert.equal(files.readProposalHead(f), null);
+  assert.equal(files.readProposalHead(path.join(dir, 'none.json')), null);
+});
