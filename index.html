@@ -1308,6 +1308,19 @@ p.vm-key{line-height:1.45}
 /* The frame that Python runs in (features/python.js) shows nothing: what a run prints goes to the page by message. */
 .py-frame{display:none}
 
+/* ==== mask-after ==== */
+/* The panel of what the privacy mask hides in a chat (features/mask.js openMaskPanel): a row per value, the real value
+   above its placeholder. A value can be long (an address, a long e-mail address) and wraps, so that the panel is never
+   wider than a phone. A value sent as it is says so in the colour of a switch that is on. On a touch screen a row is
+   as high as its button, which is a 40px touch target there (--h-s), as is Also hide… (--h-m). */
+.mask-rows{margin:0 0 4px}
+.mask-row{align-items:center}
+.mask-row .pn-main b{font-weight:500;overflow-wrap:anywhere}
+.mask-row .pn-main .mask-ph{font-size:12.5px;color:var(--muted)}
+.mask-row .mask-kept{color:var(--accent)}
+.mask-row .pn-acts .btn{white-space:nowrap}
+@media (pointer:coarse){.mask-row{min-height:40px}}
+
 </style>
 </head>
 <body>

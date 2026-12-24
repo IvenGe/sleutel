@@ -559,3 +559,21 @@ export function maskWith(st, map, words, text, keep = NO_KEEP) {
   };
   return hidden(st, map, valuesIn(known(st, map, text), put), put);
 }
+
+/* ---- what a chat hides (features/mask.js openMaskPanel) ---- */
+// The kinds in the order its panel shows them: names and companies first, then the ways to reach someone, then the
+// numbers; a kind the page does not know yet comes after these, by its name.
+const KIND_ORDER = ['NAME', 'ORG', 'EMAIL', 'PHONE', 'IBAN', 'NUMBER', 'VAT', 'COMPANYNR', 'IP'];
+const rankOfKind = k => { const i = KIND_ORDER.indexOf(k); return i < 0 ? KIND_ORDER.length : i; };
+// The entries of a chat's map as the rows of its panel, { ph, kind, n, real, kept }: by kind, then by number (NAME-10
+// after NAME-2). kept: the chat sends the value as it is (keep, in small letters, as maskWith gets it). An entry that
+// hides nothing has no row: a placeholder that stands for itself (an export keeps one whose value the chat does not
+// name), an empty value, a key that is no placeholder.
+export function hiddenRows(map, keep = NO_KEEP) {
+  const rows = [];
+  for (const [ph, real] of Object.entries(map || {})) {
+    const m = PH_KEY.exec(ph);
+    if (m && typeof real === 'string' && real && !PH_WHOLE.test(real)) rows.push({ ph, kind: m[1], n: +m[2], real, kept: keep.has(real.toLowerCase()) });
+  }
+  return rows.sort((a, b) => rankOfKind(a.kind) - rankOfKind(b.kind) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.n - b.n);
+}

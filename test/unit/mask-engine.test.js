@@ -96,3 +96,36 @@ test('masking 200 messages with 300 known values takes time linear in their leng
   assert.ok(two < 1500, `200 messages took ${two.toFixed(0)} ms`);
   assert.ok(four < 3 * Math.max(two, 20), `400 messages took ${four.toFixed(0)} ms, 200 took ${two.toFixed(0)} ms`);
 });
+
+// What a chat sends as it is (its maskKeep, given as keep in small letters): a value the map knows, one the patterns
+// find and a word alike. Its placeholder stays in the map, so that the replies that used it still show the value, and
+// once it is no longer kept it is hidden again with that same placeholder.
+test('a value kept as it is is left in the text however it is found, and hidden again with its placeholder', async () => {
+  const { masker, maskWith } = await load();
+  const st = masker(), map = {}, words = ['Sofie Janssens', 'Numonix'];
+  assert.equal(maskWith(st, map, words, 'Sofie Janssens of Numonix, jan@x.be and els@x.be.'), '⟦NAME-1⟧ of ⟦NAME-2⟧, ⟦EMAIL-1⟧ and ⟦EMAIL-2⟧.');
+  const keep = new Set(['sofie janssens', 'jan@x.be']), was = { ...map };
+  assert.equal(maskWith(st, map, words, 'SOFIE JANSSENS of Numonix wrote from jan@x.be, also as JAN@X.BE, to els@x.be.', keep),
+    'SOFIE JANSSENS of ⟦NAME-2⟧ wrote from jan@x.be, also as JAN@X.BE, to ⟦EMAIL-2⟧.');
+  assert.deepEqual(map, was, 'a kept value gets no new placeholder and keeps the one it had');
+  // a known value that no word or pattern finds any more (a word that is gone) is kept too
+  assert.equal(maskWith(st, map, [], 'Sofie Janssens and Numonix.', keep), 'Sofie Janssens and ⟦NAME-2⟧.');
+  // no longer kept: hidden again, with the placeholder it had
+  assert.equal(maskWith(st, map, words, 'Sofie Janssens wrote from jan@x.be.'), '⟦NAME-1⟧ wrote from ⟦EMAIL-1⟧.');
+  assert.deepEqual(map, was);
+});
+
+// The rows of the panel of what a chat hides (features/mask.js openMaskPanel), from its map and what it keeps.
+test('the panel lists a row per value, by kind and then by number, and says which are sent as they are', async () => {
+  const { hiddenRows } = await load();
+  const map = { '⟦EMAIL-2⟧': 'els@x.be', '⟦NAME-10⟧': 'Tom Maes', '⟦PHONE-1⟧': '0475 12 34 56', '⟦NAME-2⟧': 'Sofie', '⟦EMAIL-1⟧': 'jan@x.be',
+    '⟦IBAN-1⟧': 'BE68 5390 0754 7034', '⟦NAME-3⟧': '⟦NAME-3⟧', '⟦ORG-1⟧': 'Acme NV', '⟦ZIP-1⟧': '1000', '⟦IP-1⟧': '10.0.0.1',
+    '⟦NAME-4⟧': '', odd: 'x' };
+  assert.deepEqual(hiddenRows(map, new Set(['sofie', 'jan@x.be'])).map(r => [r.ph, r.real, r.kept]), [
+    ['⟦NAME-2⟧', 'Sofie', true], ['⟦NAME-10⟧', 'Tom Maes', false], ['⟦ORG-1⟧', 'Acme NV', false],
+    ['⟦EMAIL-1⟧', 'jan@x.be', true], ['⟦EMAIL-2⟧', 'els@x.be', false], ['⟦PHONE-1⟧', '0475 12 34 56', false],
+    ['⟦IBAN-1⟧', 'BE68 5390 0754 7034', false], ['⟦IP-1⟧', '10.0.0.1', false], ['⟦ZIP-1⟧', '1000', false]]);
+  // a placeholder that stands for itself (an export keeps one whose value the chat does not name) hides nothing
+  assert.deepEqual(hiddenRows({ '⟦NAME-1⟧': '⟦NAME-1⟧' }), []);
+  assert.deepEqual(hiddenRows(undefined), []);
+});
