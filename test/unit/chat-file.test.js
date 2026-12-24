@@ -229,6 +229,15 @@ test('chatForFile keeps the hidden names as they are when the mask read texts fo
   assert.deepStrictEqual(chatForFile(chat('c-seen-none', [user('hi')], { ...mask, namesSeen: [] })).maskWords, []);
 });
 
+// What a chat sends as it is (maskKeep, features/mask.js) is a list of real values, as maskWords is: an export keeps of
+// it what occurs in the chat, and its values do not count as text of the chat, or the name of an own text that went
+// out in this chat would stay in its map.
+test('chatForFile keeps of maskKeep only what occurs in the chat, and a kept value does not make its placeholder stay', async () => {
+  const { chatForFile } = await load();
+  const out = chatForFile(chat('c-keep', [user('Mail jan@x.be today')], { maskMap: { '⟦EMAIL-1⟧': 'jan@x.be', '⟦NAME-1⟧': 'Els Peeters' }, maskKeep: ['jan@x.be', 'Els Peeters'] }));
+  assert.deepStrictEqual([out.maskKeep, out.maskMap], [['jan@x.be'], { '⟦EMAIL-1⟧': 'jan@x.be', '⟦NAME-1⟧': '⟦NAME-1⟧' }]);
+});
+
 test('chatForFile gives a chat without hidden names none, and keeps empty ones', async () => {
   const { chatForFile } = await load();
   const plain = chat('c-plain', [user('hi')]);

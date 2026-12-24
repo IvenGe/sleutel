@@ -103,7 +103,7 @@ export function readChatsFile(json, haveId = () => false) {
 
 /* ---- what goes out ---- */
 // The hidden names of the privacy mask (features/mask.js) in a chat: maskWords, the names it hides, and maskMap, each
-// placeholder with the value it stands for. A name found in your own texts (what is remembered, your instructions)
+// placeholder with the value it stands for, and maskKeep, the values it sends as they are. A name found in your own texts (what is remembered, your instructions)
 // goes into those of every chat they are sent with, also of a chat that never names it, and an export is a plain file.
 // So an export keeps of them what occurs in the chat itself. Both fields stay: a reply that came back under the mask
 // (masked) holds its names put back and is not read for names again, after an import too.
@@ -112,7 +112,7 @@ export function readChatsFile(json, haveId = () => false) {
 // Peeters' across a line break too), but not in the bytes of a file or a chart: in a picture of a megabyte of base64
 // almost any short name occurs by chance.
 const isBytes = s => s.length >= 100 && (/^data:[^,]*;base64,/.test(s) || /^[A-Za-z0-9+/=_-]+$/.test(s));
-const OWN = new Set(['maskWords', 'maskMap', 'namesSeen', '_slim']);
+const OWN = new Set(['maskWords', 'maskMap', 'maskKeep', 'namesSeen', '_slim']);
 const textOf = (v, out) => {
   if (isText(v)) { if (!isBytes(v)) out.push(v); }
   else if (Array.isArray(v)) v.forEach(x => textOf(x, out));
@@ -141,13 +141,14 @@ const textHere = b => isObj(b.stored) ? b.stored.kind === 'image' || b.stored.ki
 // name masked after an import gets the next number (maskText counts them), so no number stands for two names.
 export function chatForFile(chat) {
   const { _slim, ...c } = chat;
-  const words = Array.isArray(c.maskWords), map = isObj(c.maskMap);
-  if (!words && !map) return c;
+  const words = Array.isArray(c.maskWords), map = isObj(c.maskMap), keep = Array.isArray(c.maskKeep);
+  if (!words && !map && !keep) return c;
   const seen = c.namesSeen != null && !(Array.isArray(c.namesSeen) && !c.namesSeen.length);
   if (seen || ![...blocksOf(c)].every(textHere)) return c;
   const t = flat(textOf(Object.entries(c).filter(([k]) => !OWN.has(k)).map(([, v]) => v), []).join('\n'));
   const occurs = s => isText(s) && !!flat(s) && t.includes(flat(s));
   if (words) c.maskWords = c.maskWords.filter(occurs);
+  if (keep) c.maskKeep = c.maskKeep.filter(occurs);
   if (map) c.maskMap = Object.fromEntries(Object.entries(c.maskMap).map(([ph, v]) => [ph, occurs(v) || occurs(ph) ? v : ph]));
   return c;
 }
