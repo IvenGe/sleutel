@@ -165,7 +165,13 @@ const ownSeen = () => { if (S.mask.seen) { S.maskSeen = { ...S.mask.seen, ...(S.
 // reading given your own texts (mine) sets them anew; maskText masks them as words. A chat saved before keeps the names
 // its words already hold.
 const ownNames = new Map();
-const ownWords = chat => { const m = chat && ownNames.get(chat.id); return m ? [...m.values()].flat() : []; };
+// A chat that no reading given your own texts has set in this page (one whose agents are asked while the local model
+// does not look for names, a reply written on this computer) masks the names of all your own texts read before, as
+// the settings hold them (read only: moving them out of S.mask.seen is left to a reading, which saves the settings).
+const ownWords = chat => { const m = chat && ownNames.get(chat.id); return m ? [...m.values()].flat() : [S.maskSeen, S.mask.seen].flatMap(o => Object.values(o || {})).filter(Array.isArray).flat(); };
+// When each of your own texts was last forgotten (by a count of forgettings): a reading that was under way then does
+// not write back what it found in that text, which forgetSeen has just taken out of the settings.
+let forgets = 0; const forgotAt = new Map();
 const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
 // A name as it stands in a text, whatever space is in it: a line break, a non-breaking space.
 const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
@@ -239,6 +245,14 @@ function foundIn(chat, part, got) {
   keepNames(chat, got.filter(n => !mine.some(b => has(b, n)) || part.bits.some(b => !b.th.found && has(b, n))));
   mine.forEach(b => { const n = got.filter(x => has(b, x)); if (!n.length) return; b.th.found.push(...n); if (here) here.set(b.th.mark, [...new Set(b.th.found)]); });
 }
+// The names the chat knows that a text read now writes in another form, which the local model did not list for it:
+// the surname on its own of a name it found before (features/mask-rules.js alsoSurnames), or a name without the marks
+// on its letters, with a dash or an underscore in it (writtenAs). Only in what is read, so that a word does not become
+// hidden everywhere.
+function carried(chat, text) {
+  const found = [...(chat.maskWords || []), ...ownWords(chat)], all = [...(S.mask.words || []), ...found], have = new Set(all.map(flat));
+  return [...new Set([...alsoSurnames(found, text), ...all.flatMap(w => writtenAs(text, w))])].filter(n => !have.has(flat(n)));
+}
 // What the step about the mask says first: how many values it masked.
 export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : 'Nothing private found to mask';
 // Has the local model read what goes to a service and was not read yet. msgs: messages; the newest message of the user
@@ -256,7 +270,7 @@ export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'
 // other for one chat, as each command of a reply has, give the same names and ask nothing twice.
 export async function readForNames(chat, signal, { msgs = [], mine = null, texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true, hold = true } = {}) {
   if (!chat) return '';
-  const own = [...new Set((mine || []).filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
+  const own = [...new Set((mine || []).filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen(), since = forgets;
   if (mine) ownNames.set(chat.id, new Map(own.flatMap(p => { const n = had[textMark(p)]; return Array.isArray(n) && n.length ? [[textMark(p), n.slice()]] : []; })));
   // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
   if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
@@ -272,7 +286,7 @@ export async function readForNames(chat, signal, { msgs = [], mine = null, texts
   const other = [...new Set(texts.filter(t => t && t.trim()).flatMap(pieces))], known = new Set(chat.namesSeen || []), now = new Set(other.map(textMark)), fresh = [];
   const otherThings = other.filter(p => !known.has(textMark(p))).map(p => { const mark = textMark(p); return { text: p, mark, done: () => fresh.push(mark) }; });
   const groups = [unread.includes(newest) ? [message(newest)] : [], ownThings, otherThings, unread.filter(m => m !== newest).reverse().map(message)];
-  const parts = groups.flatMap(partsOf);
+  const parts = groups.flatMap(partsOf), read = [];
   if (tooSlow.has(signal)) { if (!parts.length) return ''; missed.add(signal); if (hold) throw heldError('slow'); return noteOf(WHY.slow, 0); }
   if (parts.length) {
     if (say) say(reading);
@@ -290,17 +304,21 @@ export async function readForNames(chat, signal, { msgs = [], mine = null, texts
         if (tells(tally, got)) break;
         continue;
       }
-      tally.read++; foundIn(chat, part, got);
+      tally.read++; foundIn(chat, part, got); read.push(part);
       part.bits.forEach(b => { if (--b.th.left === 0) b.th.done(); });
     }
+    // once all is read, the names known by then in the other forms in which what was read writes them
+    read.forEach(part => { const more = carried(chat, part.text); if (more.length) foundIn(chat, part, more); });
   }
   if (files && !tally.gone && !(hold && tally.slow)) await readFiles(chat, signal, tally, say);
   if (tally.slow) tooSlow.add(signal);
   if (tally.why) missed.add(signal);
   if (keep) {
     if (other.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !now.has(x)), ...[...now].filter(x => known.has(x) || fresh.includes(x))], SEEN, now);
-    if (ownRead.length) {
-      const all = { ...ownSeen() }; ownRead.forEach(th => { delete all[th.mark]; all[th.mark] = [...new Set(th.found)]; });
+    // a text of your own forgotten while it was read keeps no names in the settings; this chat masks them for this reply
+    const kept = ownRead.filter(th => !((forgotAt.get(th.mark) || 0) > since));
+    if (kept.length) {
+      const all = { ...ownSeen() }; kept.forEach(th => { delete all[th.mark]; all[th.mark] = [...new Set(th.found)]; });
       S.maskSeen = Object.fromEntries(trim(Object.keys(all), MINE, ownNow).map(k => [k, all[k]])); saveSettings();
     }
   }
@@ -321,6 +339,7 @@ export const markRead = m => { m.namesRead = textMark(namesText(m)); return m; }
 // stands in another of your own texts as well stays with that one.
 export function forgetSeen(texts) {
   const had = ownSeen(), marks = new Set(texts.filter(t => t && String(t).trim()).flatMap(t => pieces(String(t))).map(textMark));
+  marks.forEach(k => forgotAt.set(k, ++forgets));
   ownNames.forEach(m => marks.forEach(k => m.delete(k)));
   if (!Object.keys(had).some(k => marks.has(k))) return false;
   S.maskSeen = Object.fromEntries(Object.entries(had).filter(([k]) => !marks.has(k)));
@@ -396,7 +415,7 @@ async function readFiles(chat, signal, tally, say) {
           if (tells(tally, got)) return;
           break;
         }
-        keepNames(chat, got); tally.read++; mark.set('namesUpTo', i + 1);
+        keepNames(chat, got); if (!batch) keepNames(chat, carried(chat, todo[i])); tally.read++; mark.set('namesUpTo', i + 1);
       }
       if ((mark.get('namesUpTo') || 0) >= todo.length) { mark.set('namesRead', true); mark.set('namesUpTo', undefined); mark.set('namesTried', undefined); }
     }
@@ -406,7 +425,9 @@ const maskMap = chat => (chat.maskMap = chat.maskMap || {});
 export function maskText(chat, text) {
   if (!text) return text;
   const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
-  const next = kind => `⟦${kind}-${Object.keys(map).filter(k => k.startsWith('⟦' + kind + '-')).length + 1}⟧`;
+  // the number after the highest one in use: an entry left out of the map (an export, a merge) leaves a gap, and a
+  // count of the entries would give a new value the placeholder of another
+  const next = kind => { const re = new RegExp(`^⟦${kind}-(\\d+)⟧$`); return `⟦${kind}-${Math.max(0, ...Object.keys(map).map(k => +(re.exec(k) || [0, 0])[1])) + 1}⟧`; };
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
   const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);

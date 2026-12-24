@@ -207,6 +207,29 @@ test('removing an agent or changing its role takes the names found in it along',
   assert.doesNotMatch(await here(), /Jan Vermeulen|Mia Claes/);
 });
 
+test('a project deleted while the local model reads it leaves no names in the settings, here or on the server', async () => {
+  await fresh();
+  app.model.script(finds('Jan Vermeulen'));
+  // the local model's answer about the project is held back until the project is gone
+  const LOCAL_DONE = url => /\/local\/v1\/chat\/completions$/.test(url.pathname);
+  let hold = true; const held = [];
+  const holdIt = route => { if (hold && /Jan Vermeulen/.test(route.request().postData() || '')) held.push(route); else route.fallback(); };
+  await ui.page.route(LOCAL_DONE, holdIt);
+  try {
+    await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'pd', name: 'Divorce file', instructions: 'Write every letter on behalf of Jan Vermeulen.' }); sl.saveProjects(); sl.app.draftProject = 'pd'; sl.renderAll(); });
+    await ui.say('say: Hello there.');
+    await until(() => held.length > 0, 'the local model to read the project', 20000);
+    await sideMenu('Divorce file', 'Delete project');
+    await ui.page.waitForSelector('#confirm[open]'); await noToast(); await ui.page.click('#cfYes'); await toast('Project deleted');
+    hold = false; held.forEach(r => r.fallback());
+    await ui.reply();
+    assert.deepEqual(leaks(away(), /Vermeulen/), []);
+    assert.deepEqual(await seen(), [], 'the reading wrote the names of the deleted project back');
+    assert.doesNotMatch(await here(), /Jan Vermeulen/);
+    await onServer(/Jan Vermeulen/, false);
+  } finally { await ui.page.unroute(LOCAL_DONE, holdIt).catch(() => {}); }
+});
+
 /* ================= your own texts and the words of a chat ================= */
 
 test("a name found in what is remembered is masked in every chat but kept in no chat's words", async () => {
@@ -251,6 +274,39 @@ test('what a command prints is masked with the names of your own texts too', asy
   });
   assert.deepEqual(got, { note: '', out: 'Deed signed by ⟦NAME-1⟧, notary.' });
   assert.equal(sent('names').filter(r => /TOM MAES/.test(r.said)).length, 1, 'what the command printed was read');
+});
+
+test('an agent on a service masks the names of your own texts read before, also with name spotting off and the reply on this computer', async () => {
+  await fresh({ set: { memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } } });
+  app.model.script(finds('Els Peeters'));
+  await turn('say: Hello there.');
+  assert.deepEqual(await seen(), ['Els Peeters']);
+  // the reply on this computer, the Critic on Anthropic, and the local model does not look for names
+  await ui.sl(() => { const S = window.__sl.S; S.council.on = true; S.council.rounds = 1; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; S.mask.detect = false; window.__sl.saveSettings(); window.__sl.renderModes(); });
+  await ui.use('local', 'local-test-model');
+  await ui.page.click('#newChat');
+  app.model.requests.length = 0;
+  await ui.say('say: What should I bring my sister?'); await ui.reply();
+  assert.ok(sent('agent').some(r => r.provider === 'anthropic'), 'the Critic asked Anthropic');
+  assert.deepEqual(leaks(away(), /Peeters/), []);
+});
+
+test('the surname of a name found in what is remembered is hidden where a message writes it alone', async () => {
+  await fresh({ set: { memory: { on: true, items: [{ id: 'm1', text: 'My sister is Els Peeters.', at: 1 }] } } });
+  app.model.script(finds('Els Peeters'));
+  const x = await turn('say: Is Peeters coming to the party?');
+  assert.match(x.chat[0].said, /^say: Is ⟦NAME-\d⟧ coming to the party\?$/);
+  assert.deepEqual(leaks(away(), /Peeters/), []);
+});
+
+test('a surname that is a common word, found in a text of your own, is not hidden as a word in other chats', async () => {
+  await fresh({ set: { system: 'My manager is Tom Price. Price talks with him are hard.' } });
+  app.model.script(finds('Tom Price'));
+  await turn('say: Hello there.');
+  assert.deepEqual(await seen(), ['Tom Price']);
+  await ui.page.click('#newChat');
+  const x = await turn('say: What is the price of a ticket?');
+  assert.equal(x.chat[0].said, 'say: What is the price of a ticket?');
 });
 
 // Settings › Security, and a button of its Encryption row.

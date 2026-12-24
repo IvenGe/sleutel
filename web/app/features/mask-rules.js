@@ -185,16 +185,22 @@ const FORMS = new Set(['bv', 'nv', 'bvba', 'commv', 'vzw', 'vof', 'srl', 'sa', '
   'plc', 'corp', 'co', 'spa', 'oy', 'ab', 'as', 'holding', 'group', 'company']);
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The surnames that stand alone in the text next to a full name the local model found ('Sofie Janssens moved in.
-// Janssens has a dog.'), when it did not list them itself: the last word of a name of two or more words, as the text
-// writes it where it stands as a whole word outside that name, capitalised and of three letters or more. Not a company
-// form, and not one that is listed already.
+// Ask Janssens about the dog.'), when it did not list them itself: the last word of a name of two or more words, as the
+// text writes it where it stands as a whole word outside that name, capitalised and of three letters or more. Not a
+// company form, and not one that is listed already. Not where it starts a sentence ('Long story short', 'Price: 30
+// euro'), and not a word the text also writes in small letters ('how long'): there it may be a word, which the mask
+// would hide in any case and in every chat, also from a text of your own. Such a surname is left to the local model,
+// which is asked for a surname on its own.
+const STARTS = /(?:^|[.!?:;\n])\s*$/;
 export function alsoSurnames(found, text) {
   const have = new Set(found.map(n => n.toLowerCase())), out = [];
   for (const name of found) {
     const words = name.trim().split(/\s+/), lastWord = words[words.length - 1];
     if (words.length < 2 || lastWord.length < 3 || FORMS.has(lastWord.toLowerCase()) || have.has(lastWord.toLowerCase())) continue;
     const rest = String(text).replace(new RegExp(words.map(esc).join('\\s+'), 'giu'), ' ');
-    const as = [...rest.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${esc(lastWord)}(?![\\p{L}\\p{N}])`, 'giu'))].map(m => m[0]).find(w => /^\p{Lu}\p{Ll}{2,}$/u.test(w));
+    const lone = [...rest.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${esc(lastWord)}(?![\\p{L}\\p{N}])`, 'giu'))];
+    if (lone.some(m => m[0] === m[0].toLowerCase())) continue;
+    const as = lone.filter(m => !STARTS.test(rest.slice(Math.max(0, m.index - 200), m.index))).map(m => m[0]).find(w => /^\p{Lu}\p{Ll}{2,}$/u.test(w));
     if (as) { out.push(as); have.add(as.toLowerCase()); }
   }
   return out;

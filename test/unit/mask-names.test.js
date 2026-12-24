@@ -171,10 +171,22 @@ test('a name is found with other characters between its letters, as round 3 foun
 
 test('the surname of a full name is hidden too where it stands alone', async () => {
   const { alsoSurnames } = await load();
-  assert.deepEqual(alsoSurnames(['Sofie Janssens'], 'Sofie Janssens moved in next door. Janssens has a dog.'), ['Janssens']);
+  assert.deepEqual(alsoSurnames(['Sofie Janssens'], 'Sofie Janssens moved in next door. Ask Janssens about the dog.'), ['Janssens']);
   // the local model gave the name in small letters: the surname as the text writes it
-  assert.deepEqual(alsoSurnames(['sofie janssens'], 'Sofie Janssens moved in next door. Janssens has a dog.'), ['Janssens']);
+  assert.deepEqual(alsoSurnames(['sofie janssens'], 'Sofie Janssens moved in next door. Ask Janssens about the dog.'), ['Janssens']);
   assert.deepEqual(alsoSurnames(['Jan De Smet'], 'Jan De Smet chairs. Ask Smet first.'), ['Smet']);
+  assert.deepEqual(alsoSurnames(['Sofie Janssens'], 'Dear Sofie Janssens,\nthe dog of (Janssens) barked.'), ['Janssens']);
+});
+
+test('a surname that is a common word is not hidden on its own: not where a sentence starts, and not when the text also writes it small', async () => {
+  const { alsoSurnames } = await load();
+  assert.deepEqual(alsoSurnames(['Sofie Long'], 'Sofie Long called. Long story short: how long is the lease?'), []);
+  assert.deepEqual(alsoSurnames(['Tom Price'], 'My manager is Tom Price. Price talks with him are hard.'), []);
+  assert.deepEqual(alsoSurnames(['Anna Green'], 'Anna Green said hi.\nGreen tea is her favourite.'), []);
+  assert.deepEqual(alsoSurnames(['Tom Price'], 'Price: 30 euro, said Tom Price.'), []);
+  assert.deepEqual(alsoSurnames(['Sofie Long'], 'Sofie Long called. Ask Long how long it takes.'), []);
+  // where a sentence starts it is left to the local model, which is asked for a surname on its own
+  assert.deepEqual(alsoSurnames(['Sofie Janssens'], 'Sofie Janssens moved in next door. Janssens has a dog.'), []);
 });
 
 test('no surname is added for a company form, a short or small word, or one that stands only in the full name', async () => {

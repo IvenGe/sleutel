@@ -295,9 +295,19 @@ test('a surname that stands alone is hidden with the full name', async () => {
   await fresh();
   // the local model lists the full name, not the surname on its own
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Bobby')(r) : null);
-  const x = await turn('say: Sofie Janssens moved in next door. Janssens has a dog called Bobby.');
+  const x = await turn('say: Sofie Janssens moved in next door. Ask Janssens about the dog called Bobby.');
   assert.deepEqual(leaks(away(), /Janssens/), []);
-  assert.match(x.chat[0].said, /^say: ⟦NAME-\d⟧ moved in next door\. ⟦NAME-\d⟧ has a dog called ⟦NAME-\d⟧\.$/);
+  assert.match(x.chat[0].said, /^say: ⟦NAME-\d⟧ moved in next door\. Ask ⟦NAME-\d⟧ about the dog called ⟦NAME-\d⟧\.$/);
+});
+
+test('a surname that is also a common word does not become a placeholder in every later message', async () => {
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? finds('Sofie Long')(r) : null);
+  await turn('Sofie Long called. Long story short: how long is the lease?');
+  assert.deepEqual(leaks(away(), /Sofie/), []);
+  const next = await turn('say: How long until the deadline? Long ago we agreed.');
+  assert.equal(next.chat[0].said, 'say: How long until the deadline? Long ago we agreed.');
+  assert.deepEqual(await words(), ['Sofie Long']);
 });
 
 /* ================= a list that leaves names out ================= */
@@ -423,6 +433,29 @@ test('an answer in words that there are no names, which mentions a place, masks 
   const x = await turn('say: Book a flight to New York for next week.');
   assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Book a flight to New York for next week.']);
   assert.deepEqual(await words(), []);
+});
+
+/* ================= a name the chat knows, in a later text ================= */
+
+test('a name the chat knows is hidden in a later message also as its surname alone or without its accents', async () => {
+  await fresh();
+  // the local model lists a name only as the message writes it in full, with its accents
+  app.model.script(r => kind(r) !== 'names' ? null : { text: JSON.stringify(['Sofie Janssens', 'Zoë Lefèvre'].filter(n => r.said.includes(n))) });
+  await turn('say: Write to Sofie Janssens and Zoë Lefèvre about the lease.');
+  const x = await turn('say: Did Janssens answer yet? Also cc Zoe Lefevre, please.');
+  assert.match(x.chat[0].said, /^say: Did ⟦NAME-\d⟧ answer yet\? Also cc ⟦NAME-\d⟧, please\.$/);
+  assert.deepEqual(leaks(away(), /Janssens|Lef.vre/), []);
+});
+
+test('a new name after a map with a gap gets a placeholder of its own', async () => {
+  await fresh();
+  const got = await ui.sl(async () => {
+    const { maskText } = await import('/app/features/mask.js');
+    // an entry was left out (an export that keeps only what stands in the chat, a merge of two copies)
+    const chat = { id: 'gap', messages: [], maskMap: { '⟦NAME-1⟧': 'Anna Claes', '⟦NAME-3⟧': 'Bert Smet' }, maskWords: ['Carl Wouters', 'Bert Smet'] };
+    return { out: maskText(chat, 'Write to Carl Wouters and Bert Smet.'), map: chat.maskMap };
+  });
+  assert.deepEqual(got, { out: 'Write to ⟦NAME-4⟧ and ⟦NAME-3⟧.', map: { '⟦NAME-1⟧': 'Anna Claes', '⟦NAME-3⟧': 'Bert Smet', '⟦NAME-4⟧': 'Carl Wouters' } });
 });
 
 test('an answer in words that gives a name and then says there are no other names is not taken for none', async () => {
