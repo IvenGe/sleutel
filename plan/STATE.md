@@ -1252,3 +1252,9 @@ Thu Dec  3 16:34:14 UTC 2026
 ## 2026-12-24 SYNC page B done, C launched
 - Run B (wf_caa9714c-7c5) built 7 commits on pkg-sync-page: 4fb2870 69e4501 0e49edc 8640c47 83913e5 b9814bb f94255e (HEAD f94255e). Pushed claude/wip-sync-page. Results saved in sync-page-plan/B-built.json (notDone list there: 413/507/boot browser tests later steps; server-files-move 155 trash vs 7-day row is B1's; security.test.js cleanup via sl.sync.deleted; asides not sealed (linesForMerge 1, core/secrets.js); modelmenu fallback line (linesForMerge 2); vault write order risk (E5/L2)).
 - Run C launched: wf_30f72a16-15b (task wenkzlviq): e5-local-store e6-slim-fetch l1-lock-route l2-lock-sizes-words l3a-lock-follow l3b-lock-handoffs (steps 15-20 of 27).
+
+## 2026-12-24 MASK-AFTER 3 merged into solid, full check running
+- Close round 2 (wf_8ba78c1f-3bf): 3454711 + aa3d6a8 on pkg-mask-after-3 (checker: only nits, no privacy effect; repaired).
+- solid: 9b10b6b merge part 3, 5110dbf lines C (chat-file maskKeep, test failed before), f5c4c32 example texts without the user's name.
+- Full check with ui+install running: check-logs/mask-after-3-merge.log. Then scan 5734192..HEAD, push main/eloquent/claude/wip-mask-after-3.
+- Lines A, B, D, E of MASK-AFTER-3 still wait for SYNC page merge.
