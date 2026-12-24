@@ -234,7 +234,9 @@ export async function kbAdd(pr, files) {
   let added = 0;
   for (const f of files) {
     toast(`Reading ${f.name}…`);
-    let text = ''; try { text = await fileText(f); } catch {}
+    let text = '';
+    // 'load': the tool that reads such a file (the PDF reader, the zip tool) did not load, which says nothing of its text.
+    try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, 3e6) };
     if (!(await kbUpload(doc)) && SYNC.on()) doc.unsynced = true;

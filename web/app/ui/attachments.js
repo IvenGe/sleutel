@@ -35,7 +35,7 @@ const xmlDecode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&q
 const xmlText = s => xmlDecode(s.replace(/<(w|a):tab\/>|<text:tab\/>/g, '\t').replace(/<w:br\/>|<a:br\/>|<text:line-break\/>/g, '\n')
   .replace(/<\/w:p>|<\/a:p>|<\/text:p>|<\/text:h>|<text:p[^>]*\/>/g, '\n').replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n').trim();
 export async function officeText(f, ext) {
-  if (!window.JSZip) throw new Error('unzip library missing');
+  if (!window.JSZip) throw new Error('load');           // the zip tool did not load (refused by its hash, or not reached)
   const zip = await JSZip.loadAsync(f), get = n => zip.file(n) ? zip.file(n).async('string') : Promise.resolve('');
   const num = n => +(n.match(/(\d+)\.xml$/) || [0, 0])[1];
   if (ext === 'docx' || ext === 'docm' || ext === 'dotx') return xmlText(await get('word/document.xml'));
@@ -128,7 +128,10 @@ export async function addFiles(fileList) {
       }
       let txt = null, how = '';
       if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|odt|ods|odp|zip|jar|epub)$/.test(ext)) {
-        try { txt = await officeText(f, ext === 'epub' || ext === 'jar' ? 'zip' : ext); how = ' (text taken from the file)'; } catch { txt = null; }
+        let missing = false;
+        try { txt = await officeText(f, ext === 'epub' || ext === 'jar' ? 'zip' : ext); how = ' (text taken from the file)'; } catch (e) { txt = null; missing = !!e && e.message === 'load'; }
+        // Not sent as a file the services cannot read: its text is what was wanted, and a try later can read it.
+        if (missing) { toast(`The zip tool did not load, so the text of ${name} could not be read. Check the connection and try again.`); continue; }
       }
       if (txt == null && f.size <= MAX_TEXT) {
         const t = await readAs(f, 'readAsText');
