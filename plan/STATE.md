@@ -1150,3 +1150,7 @@ Thu Dec  3 16:34:14 UTC 2026
   failed before). Not done (notDone): export filter for chats with namesSeen/PDF without text/server file keeps all
   names; imported labels/canvas/steps/maskWords taken as they are (7f80a12 covers labels, canvas, steps shapes).
   Merged into solid: 1961376. Full check running -> $S/check-logs/sr2b-full.log (task bi65rb3rg).
+- 2026-12-24 ~08:30 UTC: PART 2b ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-security-render-2b = 1961376.
+  Full check: lint 0e/4w, arch 10, unit 383 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123,
+  ui 1159 pass / 0 fail / 1 skip / 0 todo. Scan clean. SECURITY-RENDER (batch item 4) is DONE.
+  Next: MASK-AFTER part 1 (round 2/3 workflow wf_2dc27e87-5f9 still running), then merge it on top of 1961376.
