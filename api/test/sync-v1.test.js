@@ -12,7 +12,9 @@
 // sent), and test/helpers/p0-today.mjs, the page of bae6b0b (solid: what a browser loads today; its unit test,
 // test/unit/p0-today.test.js, holds it to that page). Each test of today's page runs once with each model, the page
 // in its name ([page ed2a796], [page bae6b0b]); where the two decide differently, the test says what each does. The
-// page of Release 1 is written here as the requests it sends (p1() below); its rules come with step 2.
+// page of Release 1 comes twice: as the requests it sends (p1() below), for the tests of each route, and as a model,
+// test/helpers/p1-model.mjs (5.12 and 6.6, with stand-in merges until the page part hands in its own rules), for the
+// tests that run it next to today's page.
 //
 // How the file is laid out:
 //   1. Today's answers. They passed before step 1. Step 1 of the specification changes each of them on purpose; the
@@ -21,6 +23,8 @@
 //      Release 1's answers to today's page (P0) and the twins that read a labelled pull, todo until it comes.
 //   2. Release 1, marked todo: what step 1 builds. Each test switches on by itself: take out its { todo } and run
 //      node --test --test-name-pattern '<a word of its name>' api/test/sync-v1.test.js
+//   Then Release 1 and today's pages together: the model of the page of Release 1 and today's page (each model), a
+//      scheduled task, a restart, two tabs, on one account.
 //   3. Rollback: the API of the version before on a Release 1 data folder (test/helpers/old-server.js).
 //   4. The helpers: what this file counts on in test/helpers/.
 //
@@ -62,6 +66,12 @@
 // removed, and three tests are new (turning the lock on removes the plain trash entries, a lock set with a secret
 // readable gets 409 lock, projects under a lock come sealed under it). 69 tests, 67 pass, 2 todo (the rollback of a
 // Release 1 folder, the next part's), 0 fail, and node exits 0; on the code before this part, the 8 fail.
+// Step 1, its gate (the model of the page of Release 1, test/helpers/p1-model.mjs), 24 December 2026: the part
+// 'Release 1 and today's pages together' is new (9 tests with both pages), and so is a test of the model's merges;
+// the rollback of a folder that Release 1 wrote switches on (main and solid), written through the model and an old
+// page, back to the version before, which writes and deletes in it, and forward again through the repair. 79 tests,
+// 79 pass, 0 todo, 0 fail, and node exits 0. Without p1-model.mjs the 12 new or switched-on tests fail; on the code
+// of 1961376 (before step 1) the two rollback tests fail (the folder is not in the layout of Release 1).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), crypto = require('crypto');
@@ -72,7 +82,6 @@ const folder = require('../../test/helpers/data-folder');
 const mock = require('../../test/mock/server');
 
 const MB = 1024 * 1024;
-const STEP1 = 'step 1 of the specification';
 // The pages of today that the API of Release 1 must serve, each as a model of its core/sync.js (ES modules, loaded
 // before the tests): the page of ed2a796 (the base of the sync package; it stands for main's page and for tabs left
 // open since then), and the page of bae6b0b (solid, the page a browser loads today). Every test of today's page and
@@ -96,6 +105,13 @@ function pages(name, opts, fn) {
   for (const m of MODELS) test(`${typeof name === 'function' ? name(m) : name} [page ${m.page}]`, opts, t => fn(t, m.M, m));
 }
 after(() => { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
+// The page of Release 1 as a model (test/helpers/p1-model.mjs: 5.12 and 6.6, with stand-in merges until the page part
+// hands in its own), loaded by each test that drives it, so that only those fail without it.
+let P1M;
+const p1Model = async () => P1M || (P1M = await import(pathToFileURL(path.join(__dirname, '..', '..', 'test', 'helpers', 'p1-model.mjs')).href));
+// The page of Release 1 (model P) in a browser that holds the data of this account, on this API. at: the API, or anything
+// with its url (an API that restarts gets another port, and the page asks for the address each time).
+const newer = (P, at, more = {}) => new P.P1Device({ url: () => at.url, account: EMAIL, ...more });
 
 /* ---------------- an API, and the two pages that talk to it ---------------- */
 // An API of its own for one test, on a new data folder unless dir is given; stopped when the test ends.
@@ -984,6 +1000,183 @@ test('Release 1: the first request of an account after a start repairs what a cr
 });
 
 /* ======================================================================================================== */
+/* Release 1 and today's pages together: the page of Release 1 as a model (test/helpers/p1-model.mjs)       */
+/* ======================================================================================================== */
+// The page of Release 1 is driven as a client of 5.12 and 6.6 (its rounds, its start check, its proposals, its lock),
+// with the stand-in merges of p1-model.mjs, next to today's page (each model) or a scheduled task, on one account.
+const batchesOf = dev => dev.log.filter(l => l.path === '/batch');
+
+pages('Release 1 and today\'s pages together: an old page and the page of Release 1 change one account: after a round of the newer page the record holds both, and the proposals are named done in the batch after the one that carried their merge (3.5, 5.12 p1Legacy)', async (t, M) => {
+  const P = await p1Model(), api = await apiFor(t), A = newer(P, api);
+  await A.init();
+  A.addChat(chat('chat-1', ['q', 'a'])); await A.flush();
+  const r = disk(api).index.chats['chat-1'];
+  const B = device(M, api, { store: storeOf(M, [chat('chat-1', ['q', 'a'])], r) });      // today's page, which synced chat-1 as the server has it
+  await B.init();
+  B.say('chat-1', 'from the old page'); B.addChat(chat('chat-of-the-old-page', ['made on the old page'])); await B.flush();
+  assert.equal(B.state, 'ok');
+  const pids = disk(api).legacy.map(p => p.pid);
+  assert.deepEqual(disk(api).legacy.map(p => [p.kind, p.id]).sort(), [['chat', 'chat-1'], ['chat', 'chat-of-the-old-page']]);
+  A.say('chat-1', 'from the new page'); await A.flush();                                  // one round: the pull, the proposals, the push
+  assert.equal(texts(disk(api).chats['chat-1'].data), 'q / a / from the new page / from the old page', 'the record holds both');
+  assert.equal(texts(disk(api).chats['chat-of-the-old-page'].data), 'made on the old page');
+  assert.deepEqual(batchesOf(A).at(-1).put.sort(), ['chat-1', 'chat-of-the-old-page']);
+  assert.deepEqual(batchesOf(A).at(-1).done, [], 'the batch that carries the merge names no proposal done');
+  assert.deepEqual(disk(api).legacy.map(p => p.pid), pids, 'so both still wait');
+  await A.round();
+  assert.deepEqual([...batchesOf(A).at(-1).done].sort(), [...pids].sort(), 'the next batch names them done');
+  assert.deepEqual(batchesOf(A).at(-1).put, []);
+  assert.deepEqual(disk(api).legacy, []);
+  assert.deepEqual(A.chats.map(c => [c.id, texts(c)]).sort(), [['chat-1', 'q / a / from the new page / from the old page'], ['chat-of-the-old-page', 'made on the old page']]);
+  await B.round();
+  assert.equal(B.state, 'ok'); assert.equal(texts(B.chat('chat-1')), 'q / a / from the old page', 'the old page hears "nothing new" and keeps its copy');
+});
+
+pages('Release 1 and today\'s pages together: a page of today whose store lost chats deletes them and sends an old copy: nothing is deleted, and its deletes reach the page of Release 1 as one question, never as a delete; only Delete them here too deletes them, on their bases (3.5, 5.4 planLegacy, H1)', async (t, M) => {
+  const P = await p1Model(), api = await apiFor(t), A = newer(P, api), ids = ['chat-new-1', 'chat-new-2', 'chat-new-3'];
+  await A.init();
+  A.addChat(chat('chat-old', ['q', 'a'])); await A.flush();
+  A.say('chat-old', 'continued'); for (const id of ids) A.addChat(chat(id, ['a new chat'])); await A.flush();
+  const synced = ['chat-old', ...ids].map(id => JSON.parse(JSON.stringify(A.chat(id)))), before = records(api), cursor = disk(api).index.rev;
+  // today's page whose store kept only the old copy of chat-old, while its notes know all four as synced
+  const frozen = () => device(M, api, { store: storeOf(M, synced, cursor, [chat('chat-old', ['q', 'a'])]) });
+  const B = frozen(); await B.init(); await B.flush();
+  assert.deepEqual(disk(api).legacy.map(p => [p.kind, p.id]).sort(), ids.map(id => ['del', id]), 'its old copy was a version the record had');
+  await A.round(); await A.round();
+  assert.deepEqual(records(api), before, 'nothing is deleted');
+  assert.ok(batchesOf(A).every(l => l.del.length === 0), 'and the page of Release 1 sent no delete');
+  const asked = A.questions.filter(q => q.kind === 'deletes');
+  assert.equal(asked.length, 1, 'one question for that old page, asked once');
+  assert.deepEqual([...asked[0].ids].sort(), ids); assert.deepEqual([...asked[0].titles].sort(), ids.map(id => 'Chat ' + id));
+  assert.deepEqual(A.chats.map(c => c.id).sort(), [...ids, 'chat-old']);
+  A.answer(asked[0], 'keep'); await A.flush();
+  assert.deepEqual(disk(api).legacy, [], 'Keep them: the proposals are done'); assert.deepEqual(records(api), before);
+  const C = frozen(); await C.init(); await C.flush();                                    // another such page: asked again
+  await A.round();
+  const again = A.questions.find(q => q.kind === 'deletes');
+  assert.deepEqual([...again.ids].sort(), ids);
+  const revs = Object.fromEntries(ids.map(id => [id, disk(api).index.chats[id]]));
+  A.answer(again, 'delete'); await A.flush();
+  assert.deepEqual(Object.keys(disk(api).index.deleted).sort(), ids, 'Delete them here too: deleted, on their bases');
+  assert.deepEqual(disk(api).trash, ids.map(id => `${id}@${revs[id]}.json`).sort());
+  assert.deepEqual(disk(api).legacy, []);
+  assert.deepEqual(A.chats.map(c => c.id), ['chat-old']); assert.equal(texts(disk(api).chats['chat-old'].data), 'q / a / continued');
+});
+
+pages('Release 1 and today\'s pages together: the page of Release 1 turns encryption on while an old page is about: 409 old-pages, and only after Continue anyway it goes again with force, merges what the old page sent first, and is taken; another tab of Release 1 then asks for the passphrase before it sends anything, and the old page gets 401 everywhere, says the session ended and keeps every chat (3.3 lockGuardP1, 6.6 p1Lock, 7.3; lock-dropped-by-stale-device)', async (t, M, m) => {
+  const P = await p1Model(), api = await apiFor(t), questions = [];
+  const A = newer(P, api, { ask: async (kind, answer) => { questions.push([kind, answer.error]); return kind === 'old-pages'; } });
+  await A.init();
+  A.addChat(chat('chat-1')); A.addChat(chat('chat-2')); await A.flush();
+  const A2 = newer(P, api); await A2.init();                                              // another tab of Release 1, before the lock
+  const B = device(M, api, { store: storeOf(M, [chat('chat-1'), chat('chat-2')], disk(api).index.rev) });
+  await B.init();
+  B.say('chat-1', 'from the old page'); await B.flush();                                  // a proposal with content
+  assert.equal(B.state, 'ok');
+  assert.equal(await A.lockOn(PASS), true);
+  assert.deepEqual(questions, [['old-pages', 'old-pages']], 'the person was asked first');
+  const tries = A.log.filter(l => l.path === '/settings' && l.lock === 'on').map(l => [l.status, l.force, l.answer && l.answer.error]);
+  assert.deepEqual(tries, [[409, false, 'old-pages'], [409, true, 'proposals'], [200, true, undefined]]);
+  const fp = A.S.lock.salt;
+  assert.equal((await ok(call(api, 'GET', '/api/me'))).lock, fp); assert.equal(disk(api).index.p0, 'closed');
+  await A.flush();                                                                         // every chat goes up again sealed, on its base
+  assert.deepEqual(disk(api).legacy, [], 'the proposal was merged before the lock went on');
+  for (const id of ['chat-1', 'chat-2']) { const h = disk(api).chats[id]; assert.equal(h.k, fp, id); assert.deepEqual(Object.keys(h.data), ['id', 'updatedAt', 'enc', 'k'], id); }
+  assert.equal(texts(await P.unseal(disk(api).chats['chat-1'].data.enc, A.vaultKey)), 'Hello / Hi there / from the old page');
+  assert.equal(disk(api).projects.k, fp, 'the projects go up sealed too');
+  assert.ok(!JSON.stringify(disk(api).chats).includes('Hi there'), 'no chat is readable on the server');
+  // the other tab of Release 1, changed after the lock went on elsewhere: p1Lock before anything (ASK-ON)
+  A2.say('chat-2', 'written in the other tab'); const sent = batchesOf(A2).length; await A2.flush();
+  assert.equal(A2.state, 'ask'); assert.deepEqual(A2.questions, [{ kind: 'ask-on', fp }]);
+  assert.equal(batchesOf(A2).length, sent, 'it sends nothing while it asks'); assert.equal(A2.lockState(), 'off');
+  assert.equal(texts(A2.chat('chat-2')), 'Hello / Hi there / written in the other tab', 'and keeps its change');
+  await A2.unlockAs(PASS);
+  assert.equal(A2.lockState(), 'on'); assert.equal(A2.store.getItem(`sleutel.u.${EMAIL}.chats.v1`), null, 'no readable copy stays in its store');
+  const two = disk(api).chats['chat-2'];
+  assert.equal(two.k, fp); assert.equal(texts(await P.unseal(two.data.enc, A.vaultKey)), 'Hello / Hi there / written in the other tab', 'its change went up sealed');
+  assert.equal(texts(A2.chat('chat-1')), 'Hello / Hi there / from the old page');
+  // the old page
+  B.say('chat-2', 'still writing in the old tab'); await B.flush();
+  assert.equal(B.state, 'expired'); assert.equal(B.due, null);
+  await B.round(); assert.equal(B.state, 'expired');
+  if (m.page === 'bae6b0b') assert.equal(B.shown(), 'Your session ended. Reload the page to sign in again.');
+  assert.deepEqual(B.chats.map(c => [c.id, texts(c)]).sort(), [['chat-1', 'Hello / Hi there / from the old page'], ['chat-2', 'Hello / Hi there / still writing in the old tab']], 'it keeps every chat');
+  assert.equal(texts(await P.unseal(disk(api).chats['chat-2'].data.enc, A.vaultKey)), 'Hello / Hi there / written in the other tab', 'and changes nothing on the server');
+  assert.deepEqual(JSON.parse(B.store.getItem(`sleutel.u.${EMAIL}.chats.v1`)).map(c => c.id).sort(), ['chat-1', 'chat-2'], 'in its store as well');
+  for (const [what, req] of [['pull', p0(api).pull(0)], ['batch', p0(api).batch({ put: [chat('chat-3')] })], ['settings', p0(api).settings({ theme: 'light' })], ['projects', p0(api).projects([])]])
+    assert.equal((await req).status, 401, what);
+  assert.deepEqual(disk(api).legacy, [], 'nothing of it is kept');
+});
+
+test('Release 1 and today\'s pages together: a scheduled task writes while a round of the page of Release 1 uploads the same chat: the upload gets a conflict, the page merges, and the record keeps the task\'s answer and the page\'s message (3.6, 5.12 p1AfterPush; task-result-lost-while-chat-answers)', async t => {
+  const P = await p1Model(), { api, run } = await withTask(t);
+  let hold = null;      // run before the next upload goes: the task writes after the round's pull and before its push
+  const A = newer(P, api, { fetch: async (url, o) => { if (hold && o.method === 'POST' && url.endsWith('/api/batch')) { const h = hold; hold = null; await h(); } return fetch(url, o); } });
+  await A.init();
+  A.addChat(chat('chat-task', ['q', 'a'])); await A.flush();
+  hold = run;
+  A.say('chat-task', 'a follow-up from the phone'); await A.flush();
+  const first = batchesOf(A).at(-1);
+  assert.deepEqual(first.put, ['chat-task']); assert.equal(first.answer.conflicts.length, 1);
+  const taskRev = first.answer.conflicts[0].rev;
+  assert.equal(disk(api).chats['chat-task'].by, 'task:task-0001', 'the task\'s answer stands');
+  assert.ok(texts(A.chat('chat-task')).includes('the answer of the task') && texts(A.chat('chat-task')).includes('a follow-up from the phone'), 'merged here');
+  await A.flush();                                                                         // the next round sends the merge on the task's revision
+  const head = disk(api).chats['chat-task'], text = texts(head.data);
+  assert.ok(text.includes('the answer of the task'), text); assert.ok(text.endsWith('a follow-up from the phone'), text);
+  assert.equal(head.by, 'p1:' + A.tab); assert.deepEqual(head.hist[0], [taskRev, '']);
+  assert.equal(batchesOf(A).at(-1).answer.conflicts.length, 0);
+});
+
+test('Release 1 and today\'s pages together: when the API starts again its boot changes and the page of Release 1 runs its start check; after a backup was put back, what the server lost goes up again from the page, on the revisions the server has (5.12 p1Start, README)', async t => {
+  const P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-')), api = await apiFor(t, { dir }), A = newer(P, api);
+  await A.init();
+  A.addChat(chat('chat-1', ['q'])); await A.flush();
+  const boot = A.meta.boot, checks = () => A.log.filter(l => l.path === '/sync' && /(^|&)list=1/.test(l.query)).length, n = checks();
+  assert.ok(boot > 0); assert.equal(n, 1, 'the first round ran the start check');
+  await api.restart();
+  const sent = batchesOf(A).length;
+  await A.round();
+  assert.notEqual(A.meta.boot, boot); assert.equal(checks(), n + 1, 'a start check after the restart');
+  assert.equal(batchesOf(A).length, sent, 'and nothing to send: the server has what this page has');
+  // a backup taken with the API stopped, more written, and the backup put back with the API stopped (README)
+  const backup = fs.mkdtempSync(path.join(tmp, 'backup-'));
+  await api.stop(); fs.cpSync(dir, backup, { recursive: true }); await api.start();
+  A.say('chat-1', 'after the backup'); A.addChat(chat('chat-2')); await A.flush();
+  await api.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.cpSync(backup, dir, { recursive: true }); await api.start();
+  assert.deepEqual(Object.keys(disk(api).chats), ['chat-1']); assert.equal(texts(disk(api).chats['chat-1'].data), 'q');
+  const c = checks();
+  await A.round();
+  assert.equal(checks(), c + 1, 'the start check of the new boot');
+  assert.deepEqual(A.notices.filter(x => x.code === 'restored-to-server').map(x => x.ids.sort()), [['chat-1', 'chat-2']]);
+  assert.equal(texts(disk(api).chats['chat-1'].data), 'q / after the backup'); assert.equal(texts(disk(api).chats['chat-2'].data), 'Hello / Hi there');
+  assert.deepEqual(batchesOf(A).at(-1).answer.conflicts, []);
+  await A.round();
+  assert.deepEqual(A.chats.map(c => [c.id, texts(c)]).sort(), [['chat-1', 'q / after the backup'], ['chat-2', 'Hello / Hi there']]);
+});
+
+test('Release 1 and today\'s pages together: two tabs of the page of Release 1: a pull sends each tab its own writes as same, which it takes without drawing anything again, and the other tab gets the data (3.3, 5.12 p1Incoming; own-push-echo, sync-echo-redraw)', async t => {
+  const P = await p1Model(), api = await apiFor(t), A = newer(P, api), B = newer(P, api);
+  assert.notEqual(A.tab, B.tab);
+  await A.init(); await B.init();
+  A.addChat(chat('chat-1')); await A.flush();
+  const rev = disk(api).index.chats['chat-1'], mine = A.chat('chat-1'), drawn = A.renders;
+  await A.round();
+  assert.deepEqual(A.lastPull.chats, [{ id: 'chat-1', rev, same: 1 }], 'its own write, without the data');
+  assert.equal(A.chat('chat-1'), mine, 'its copy stays the object it is'); assert.equal(A.renders, drawn, 'and nothing is drawn again');
+  const seen = B.renders;
+  await B.round();
+  assert.deepEqual(B.lastPull.chats.map(c => [c.id, c.rev, !!c.data, c.same]), [['chat-1', rev, true, undefined]], 'the other tab gets the data');
+  assert.equal(B.renders, seen + 1); assert.deepEqual(B.chats.map(texts), ['Hello / Hi there']);
+  B.say('chat-1', 'from the other tab'); await B.flush();
+  const later = disk(api).index.chats['chat-1'];
+  await B.round(); assert.deepEqual(B.lastPull.chats, [{ id: 'chat-1', rev: later, same: 1 }]);
+  await A.round();
+  assert.equal(texts(A.chat('chat-1')), 'Hello / Hi there / from the other tab');
+  assert.deepEqual(A.lastPull.chats.map(c => [c.id, c.rev, !!c.data]), [['chat-1', later, true]]);
+});
+
+/* ======================================================================================================== */
 /* 3. Rollback: the version before on a Release 1 data folder (7.7)                                        */
 /* ======================================================================================================== */
 
@@ -1023,27 +1216,67 @@ for (const [name, ref, page] of [['main as it runs today', OLD.main, 'ed2a796'],
   });
 }
 
-for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.solid, 'bae6b0b']]) test(`rollback: a folder that Release 1 wrote is served by the version before (${name}, ${ref}), and Release 1 takes it back with what the old API wrote (7.7) [page ${page}]`, { skip: available(ref) || false, todo: STEP1 + ': today the folder is in the layout of the version before' }, async t => {
-  const dir = fs.mkdtempSync(path.join(tmp, 'data-'));
-  let api = await apiFor(t, { dir }); const tab = p1(api);
-  const r = await p1put(tab, chat('chat-live', ['q', 'a']));
-  await p1put(tab, chat('chat-live', ['q', 'a', 'more']), r);
-  const g = await p1put(tab, chat('chat-gone'));
-  await ok(tab.batch({ del: ['chat-gone'], base: { 'chat-gone': g } }));
-  await ok(p0(api).batch({ put: [chat('chat-live', ['q', 'a', 'from an old page'])] }));
-  const cursor = (await ok(tab.pull(0))).now;
+// A folder that Release 1 wrote, through the page of Release 1 (model P1) and an old page: heads with their history,
+// trash/, legacy/, the account's counter, p0 closed (SYNC_OLD=closed, then a change), oldSeen. It goes back to the
+// version before, which serves it and writes and deletes in it with today's page, and then forward to Release 1 again,
+// whose first request repairs it (the counter above everything the old API wrote, with the clock of the server behind).
+for (const [name, ref, page] of [['main', OLD.main, 'ed2a796'], ['solid', OLD.solid, 'bae6b0b']]) test(`rollback: a folder that Release 1 wrote (heads, trash/, legacy/, idx.rev, p0, oldSeen) is served by the version before (${name}, ${ref}) with every chat's rev and data; after the old API wrote and deleted in it, Release 1 takes it back through its repair, and loses no chat and no proposal (7.7) [page ${page}]`, { skip: available(ref) || false }, async t => {
+  const P = await p1Model(), dir = fs.mkdtempSync(path.join(tmp, 'data-'));
+  let api = await apiFor(t, { dir });
+  const at = { get url() { return api.url; } }, A = newer(P, at);
+  await A.init();
+  A.addChat(chat('chat-live', ['q', 'a'])); A.addChat(chat('chat-gone')); A.addChat(chat('chat-kept'));
+  A.changeSettings(S => { S.theme = 'light'; }); A.changeProjects(p => p.push({ id: 'proj-1', name: 'Garden' }));
+  await A.flush();
+  A.say('chat-live', 'more'); A.remove('chat-gone'); await A.flush();
+  await ok(p0(api).batch({ put: [chat('chat-kept', ['Hello', 'Hi there', 'from an old page'])] }));      // a proposal of an old page, and oldSeen
+  const other = await p1put(p1(api, 'tab-other'), chat('chat-other'));                 // another tab: the index write that carries oldSeen
   await api.stop();
-  assert.ok(fs.existsSync(path.join(api.user, 'trash')) && fs.existsSync(path.join(api.user, 'legacy')), 'the folder is in the layout of Release 1');
+  api = await apiFor(t, { dir, env: { SYNC_OLD: 'closed' } });
+  await p1put(p1(api, 'tab-other'), chat('chat-other', ['Hello', 'Hi there', 'changed in the other tab']), other);      // a change with SYNC_OLD=closed closes the old pages for good
+  await api.stop();
+  const R1 = folder.read(api.user);
+  assert.ok(R1.index.rev > 0); assert.equal(R1.index.p0, 'closed'); assert.ok(R1.index.oldSeen > 0, 'oldSeen');
+  assert.equal(R1.trash.length, 1); assert.match(R1.trash[0], /^chat-gone@\d+\.json$/);
+  assert.equal(R1.legacy.length, 1);
+  for (const h of [...Object.values(R1.chats), R1.settings, R1.projects]) assert.deepEqual(Object.keys(h), ['rev', 'by', 'wid', 'k', 'hist', 'shas', 'at', 'data']);
+  assert.deepEqual(R1.chats['chat-live'].hist.length, 1, 'a head with its history');
+  // the version before serves it: every chat with its rev and data, the tombstone, the settings and the projects
   const old = await startOld({ ref, dir }); t.after(() => old.stop());
+  const s = await ok(call(old, 'GET', '/api/sync?since=0'));
+  assert.deepEqual(s.chats.map(c => [c.data.id, c.rev, c.data]).sort(), Object.entries(R1.chats).map(([id, h]) => [id, h.rev, h.data]).sort());
+  for (const [id, rev] of Object.entries(R1.index.chats)) assert.equal(R1.chats[id].rev, rev, id);
+  assert.deepEqual(s.deleted, ['chat-gone']);
+  assert.deepEqual([s.settings.rev, s.settings.data, s.projects.rev, s.projects.data], [R1.settings.rev, R1.settings.data, R1.projects.rev, R1.projects.data]);
+  // today's page on it: it reads every chat, writes one, changes one and deletes one
   const dev = new (pageOf(page).P0Device)({ url: old.url, account: EMAIL });
   await dev.init();
-  assert.deepEqual(dev.chats.map(c => texts(c)), ['q / a / more']);
-  dev.addChat(chat('chat-during-rollback')); await dev.flush();
+  assert.deepEqual(dev.chats.map(c => [c.id, texts(c)]).sort(), [['chat-kept', 'Hello / Hi there'], ['chat-live', 'q / a / more'], ['chat-other', 'Hello / Hi there / changed in the other tab']]);
+  assert.equal(dev.S.theme, 'light'); assert.deepEqual(dev.projects, [{ id: 'proj-1', name: 'Garden' }]);
+  dev.addChat(chat('chat-during-rollback')); dev.say('chat-live', 'during the rollback'); dev.remove('chat-other'); await dev.flush();
+  assert.equal(dev.state, 'ok');
   await old.stop();
-  api = await apiFor(t, { dir });
-  const back = await ok(p1(api, 'tab-2').pull(cursor));
-  assert.deepEqual(back.chats.map(c => c.id), ['chat-during-rollback'], 'what the old API wrote comes after the cursor');
-  assert.equal((await ok(p1(api, 'tab-2').pull(0))).legacy, 1, 'the proposal waits for the next merge');
+  const O = folder.read(api.user), wrote = Math.max(...Object.values(O.index.chats), ...Object.values(O.index.deleted));
+  assert.deepEqual([O.trash, O.legacy, O.index.p0, O.index.oldSeen, O.index.rev], [R1.trash, R1.legacy, 'closed', R1.index.oldSeen, R1.index.rev], 'the old API left trash/, legacy/ and the fields of Release 1 alone');
+  assert.ok(wrote > R1.index.rev, 'and wrote above the counter of Release 1');
+  // Release 1 again, with the clock of the server a day behind: only the repair can put the counter above what the old API wrote
+  const clock = makeClock(fs.mkdtempSync(path.join(tmp, 'clock-'))); clock.set(Date.now() - 86400000);
+  api = await apiFor(t, { dir, clock });
+  await A.round();                                                                         // its start check (another boot), the pull, the proposal merged
+  const d = disk(api);
+  assert.ok(d.index.rev >= wrote, `the repair lifted the counter (${d.index.rev}) to what the old API wrote (${wrote})`);
+  assert.doesNotMatch(api.log.join(''), /lost /);
+  assert.deepEqual(A.chats.map(c => [c.id, texts(c)]).sort(), [['chat-during-rollback', 'Hello / Hi there'], ['chat-kept', 'Hello / Hi there / from an old page'], ['chat-live', 'q / a / more / during the rollback']]);
+  await A.round();                                                                         // the batch after names the proposal done
+  const e = disk(api);
+  assert.deepEqual(e.legacy, [], 'the proposal reached the record before it went');
+  assert.deepEqual(Object.keys(e.chats).sort(), ['chat-during-rollback', 'chat-kept', 'chat-live'], 'no chat is lost');
+  assert.equal(texts(e.chats['chat-kept'].data), 'Hello / Hi there / from an old page'); assert.equal(texts(e.chats['chat-live'].data), 'q / a / more / during the rollback');
+  assert.deepEqual(Object.keys(e.index.deleted).sort(), ['chat-gone', 'chat-other']); assert.deepEqual(e.trash, R1.trash);
+  assert.ok(e.index.chats['chat-kept'] > wrote, 'a write after the return comes after what the old API wrote');
+  // the old pages it served are closed again: today's page says the session ended and keeps its work
+  const back = dev.reload(); back.url = api.url; await back.init();
+  assert.equal(back.state, 'expired'); assert.deepEqual(back.chats.map(c => c.id).sort(), ['chat-during-rollback', 'chat-kept', 'chat-live']);
 });
 
 /* ======================================================================================================== */
@@ -1055,4 +1288,20 @@ test('an API of these tests reads no setting from the shell that runs them: ever
   readConfig(new Proxy({ DEV_EMAIL: EMAIL }, { get(env, name) { seen.add(name); return env[name]; } }));
   assert.ok(seen.size > 10, 'config.js was read');
   assert.deepEqual([...seen].filter(name => !(name in BLANK) && !['PORT', 'DATA_DIR'].includes(name)), [], 'not blanked in test/helpers/api-proc.js');
+});
+
+test('the model of the page of Release 1 (test/helpers/p1-model.mjs) merges with what it is handed: its stand-ins by default, the rules of the page part when given (5.2, 5.3, 5.12)', async () => {
+  const P = await p1Model(), calls = [];
+  const dev = new P.P1Device({ url: 'http://127.0.0.1:9', account: EMAIL }), other = new P.P1Device({ url: 'http://127.0.0.1:9', account: EMAIL });
+  assert.equal(dev.mergeChat, P.standInMergeChat); assert.equal(dev.merge3, P.standInMerge3);
+  assert.match(dev.tab, /^[A-Za-z0-9_-]{1,64}$/); assert.notEqual(dev.tab, other.tab, 'one tab id per page load');
+  const mergeChat = (...a) => { calls.push(a); return { kind: 'merged', chat: { ...a[2], title: 'merged by the page part' }, asides: [], notes: [] }; };
+  const handed = new P.P1Device({ url: 'http://127.0.0.1:9', account: EMAIL, mergeChat });
+  assert.equal(handed.mergeChat, mergeChat); assert.equal(handed.reload().mergeChat, mergeChat, 'and the next page load keeps it');
+  const mine = chat('chat-1', ['q', 'mine']), theirs = chat('chat-1', ['q', 'theirs']), sigOf = c => P.legacyHash(JSON.stringify(c));
+  const got = P.p1Incoming(mine, { id: 'chat-1', rev: 5, hist: [], data: theirs }, { busy: false, forced: false, sig: 'changed here', rev: 3, sigOf, mergeChat });
+  assert.equal(got.action, 'merge'); assert.equal(got.chat.title, 'merged by the page part'); assert.deepEqual(calls, [[P.UNKNOWN, mine, theirs]]);
+  // the stand-ins: the messages of both sides; the server's values, and a value only this side has
+  assert.deepEqual(P.standInMergeChat(P.UNKNOWN, mine, theirs).chat.messages.map(m => m.content[0].text), ['q', 'theirs', 'mine']);
+  assert.deepEqual(P.standInMerge3(P.UNKNOWN, { theme: 'light', name: 'Ann' }, { theme: 'dark' }), { value: { theme: 'dark', name: 'Ann' }, asides: [{ path: 'theme', value: 'light' }] });
 });
