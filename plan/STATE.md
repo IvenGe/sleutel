@@ -1116,3 +1116,10 @@ Thu Dec  3 16:34:14 UTC 2026
   answers, own-texts; lenses leaks + state; 1 repair round + recheck (7 agents). Script $S/wf-pkg-mask-after-1-a.js.
   Run wf_603043a1-ab6 (task wxkuhe2s6). Runs beside part 2a (wf_5f921ac9-54e). Part 2 later: sandbox-command,
   sandbox-files, step-texts (lens sandbox); part 3: linear, panel, as-sent (lens panel-texts-speed).
+- 2026-12-24 ~03:40 UTC: PART 2a DONE (wf_5f921ac9-54e): 76e97eb python-frame, 55742ea python-order, repairs 2255e35
+  (frame per chat), 0183f3d (bounded output/charts), 5647bcd (box per message). Open should (files budget + runs adding
+  up past storage) cured by main session a6655ef: charts and files share 2 MB of base64 per run (charts first), and
+  core/local.js withoutFiles also slims m.runs (imgs [], files without b64, slim: true; box says 'Its charts and files
+  were not kept, as this browser's storage was full. Run the code again to see them.'). python-frame 20/20 (2 new
+  tests failed before), preview-safety 14/14, attached-bytes 6/6, lint 0e/4w. Merged into solid: f64465a (includes
+  contrast fix 33b4fde). Full check running -> $S/check-logs/sr2a.log. Then push main + eloquent + wip-security-render-2.
