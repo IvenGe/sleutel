@@ -22,6 +22,46 @@ test('a list in single quotes, as Python writes one, is read', async () => {
   assert.deepEqual(listIn("['Sofie Janssens', \"Sinéad O'Brien\", 'Tom Maes',]").names, ['Sofie Janssens', "Sinéad O'Brien", 'Tom Maes']);
 });
 
+test("a name with an apostrophe in a list in single quotes stays whole, and so do the names after it", async () => {
+  const { listIn } = await load();
+  assert.deepEqual(listIn("['Tom Maes', 'Jan D'Hondt', 'Els Peeters']"), { names: ['Tom Maes', "Jan D'Hondt", 'Els Peeters'], cut: false, loose: false });
+  assert.deepEqual(listIn("['Sofie O'Brien']").names, ["Sofie O'Brien"]);
+  assert.deepEqual(listIn("[{'name': 'Jan D'Hondt', 'type': 'person'}]").names, ["Jan D'Hondt"]);
+  // cut off inside such a name: the names before it are whole, the rest is not read
+  assert.deepEqual(listIn("['Tom Maes', 'Jan D'Hon"), { names: ['Tom Maes'], cut: true, loose: false });
+});
+
+test('a list that says it is not all of it, or that the model would not give the rest, counts as cut', async () => {
+  const { listIn } = await load();
+  const two = ['Sofie Janssens', 'Tom Maes'];
+  for (const said of ['["Sofie Janssens", "Tom Maes", ...]', '["Sofie Janssens", "Tom Maes", …]', '["Sofie Janssens", "Tom Maes", etc.]', '["Sofie Janssens", "Tom Maes", "..."]',
+    '["Sofie Janssens", "Tom Maes", and 2 more]', '[\n  "Sofie Janssens",\n  "Tom Maes",\n  // and more names\n]', '[Sofie Janssens, Tom Maes, ...]',
+    '- Sofie Janssens\n- Tom Maes\n- ...', '- Sofie Janssens\n- Tom Maes\n(and others)', '["Sofie Janssens", "Tom Maes"]\nI cannot list the other people in this text.',
+    '- Sofie Janssens\n- Tom Maes\nSorry, I cannot list the other people.']) {
+    const got = listIn(said);
+    assert.deepEqual([got && got.names, got && got.cut], [two, true], said);
+  }
+  // a refusal with an empty list in it is no answer that there are none
+  assert.deepEqual(listIn("I'm sorry, I can't help with listing personal data about people. []"), { names: [], cut: true, loose: false });
+  // a [...] that is no list even after its quotes are mended: its texts count, the rest is not read
+  assert.deepEqual(listIn('["Sofie Janssens" "Tom Maes"]'), { names: two, cut: true, loose: true });
+  // what stands inside a name is no sign that the list goes on
+  assert.deepEqual(listIn('["Sofie Janssens", "https://example.com/tom", "Etcetera NV"]'), { names: ['Sofie Janssens', 'https://example.com/tom', 'Etcetera NV'], cut: false, loose: false });
+});
+
+test('an empty list is none, unless what stands around it repeats the request', async () => {
+  const { listIn } = await load();
+  assert.deepEqual(listIn('[]'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('```json\n[]\n```'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('There are no names in this text: []'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('Sure, here you go: []'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('[]\nNo names, companies, addresses etc. were found...'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('[...]'), { names: [], cut: true, loose: true });
+  // the model said back what it was asked: no answer
+  assert.equal(listIn('Reply [] when there are none.'), null);
+  assert.equal(listIn('Reply with a JSON array of strings, nothing else: []'), null);
+});
+
 test('an array of objects is read by the name, value, text or entity of each', async () => {
   const { listIn } = await load();
   assert.deepEqual(listIn('[{"name": "Sofie Janssens", "type": "person"}]'), { names: ['Sofie Janssens'], cut: false, loose: true });
@@ -51,6 +91,10 @@ test('without any [...], the lines of a bulleted or numbered list are read, but 
   assert.equal(listIn('None.'), null);
   assert.equal(listIn('- None\n- n/a'), null);
   assert.equal(listIn('1. No names'), null);
+  // a line that says in a sentence that there are none names no one
+  assert.equal(listIn('- There are no names in this text.'), null);
+  assert.equal(listIn('* The text contains no personal names.'), null);
+  assert.deepEqual(listIn('- Sofie Janssens\n- There are no other names in this text.'), { names: ['Sofie Janssens'], cut: false, loose: true });
 });
 
 test('a list in the thinking before the answer is not read, only the one after it', async () => {
@@ -77,6 +121,23 @@ test('an answer in words that there are no names says none, unless it names some
   assert.deepEqual(phrasesIn('The names are: Sofie Janssens. There are no other names.'), ['Sofie Janssens']);
   assert.deepEqual(phrasesIn('There are no personal names in this text.'), []);
   assert.deepEqual(phrasesIn('No names here, I only see Bakkerij De Molen and JSON.'), ['Bakkerij De Molen']);
+});
+
+test('an answer in words gives a name of one word, and a name in capitals, but not the word a sentence starts with', async () => {
+  const { phrasesIn } = await load();
+  assert.deepEqual(phrasesIn('The only name here is Sofie. There are no other names.'), ['Sofie']);
+  assert.deepEqual(phrasesIn('Names: SOFIE JANSSENS, TOM MAES. No other names.'), ['SOFIE JANSSENS', 'TOM MAES']);
+  // a word of a longer name is not given again on its own
+  assert.deepEqual(phrasesIn('I see Sofie Janssens, and Tom.'), ['Sofie Janssens', 'Tom']);
+  assert.deepEqual(phrasesIn('None. Nothing. There are none.'), []);
+});
+
+test('an answer in words does not give what it calls a place, a product or a technology', async () => {
+  const { phrasesIn } = await load();
+  assert.deepEqual(phrasesIn('There are no names in this text. It only mentions the city of New York.'), []);
+  assert.deepEqual(phrasesIn('No personal names. The text is about the programming language Python and the country Belgium.'), []);
+  // a name next to them still counts
+  assert.deepEqual(phrasesIn('The only person is Sofie Janssens, who lives in the city of Gent.'), ['Sofie Janssens']);
 });
 
 /* ---- a name as the text writes it ---- */

@@ -1,5 +1,5 @@
-// What the privacy mask reads in an answer of the local model (its list of names, in every shape it gives one), and
-// where a name stands in a text however the text writes it. No imports and no page: test/unit/mask-names.test.js runs it.
+// What the privacy mask asks the local model and reads in its answer (its list of names, in every shape it gives one),
+// and where a name stands in a text however the text writes it. No imports and no page: test/unit/mask-names.test.js runs it.
 
 // The answer without the thinking a model may do first: what it thinks is no answer, also when it was cut off there.
 const thoughtOut = answer => String(answer || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ');
@@ -16,7 +16,10 @@ const nameOf = x => typeof x === 'string' ? x : Array.isArray(x) ? x.find(text1)
 // quotes, and a comma right before a closing bracket goes. Gives the JSON; whether the answer ended inside it (cut),
 // and then where each complete item of the outer list ended in the JSON, the brackets still open, and whether it ended
 // inside a text; and where in the answer it ended. A quote is a single one only where a value starts: the apostrophe of
-// "it's" is none.
+// "it's" is none. One ends a text in single quotes only before a comma, a closing bracket, a colon or the end of the
+// answer: the apostrophe in a name (D'Hondt, O'Brien) ends nothing.
+const ENDS_QUOTE = /\s*(?:[,\]}:]|$)/y;
+const endsQuote = (s, j) => { ENDS_QUOTE.lastIndex = j; return ENDS_QUOTE.test(s); };
 function bracketAt(s, i) {
   let out = '', str = null, quote = '', prev = '';
   const open = [], ends = [];
@@ -24,7 +27,7 @@ function bracketAt(s, i) {
     const c = s[j];
     if (str !== null) {
       if (c === '\\' && j + 1 < s.length) { const n = s[++j]; if (n === 'u' && /^[0-9a-f]{4}$/i.test(s.slice(j + 1, j + 5))) { str += String.fromCharCode(parseInt(s.slice(j + 1, j + 5), 16)); j += 4; } else str += ESC[n] || n; continue; }
-      if (c === quote) { out += JSON.stringify(str); str = null; prev = '"'; continue; }
+      if (c === quote && (quote === '"' || endsQuote(s, j + 1))) { out += JSON.stringify(str); str = null; prev = '"'; continue; }
       str += c; continue;
     }
     if (c === '"' || (c === "'" && '[{,:'.includes(prev))) { str = ''; quote = c; continue; }
@@ -49,20 +52,42 @@ function valueOf(b) {
   return { value: [] };
 }
 
+// What the local model is asked when it reads a text for names (features/mask.js namesFrom).
+export const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.';
+
+// A list that says it is not all of it: '...', '…', 'etc.', 'and 2 more', 'and others', a comment, or the model saying
+// that it will not give the rest ('I cannot list the other people'). Looked for outside the texts in quotes, so that a
+// name or an address with such a mark in it does not count. An item that is only such a mark ('...', 'etc.') is no name,
+// and one that ends in one ('Els Pe...') is a name left unfinished.
+const QUOTED = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'(?=\s*[,\]}:])/g;
+const ELIDE = /^(?:\.{2,}|…|etc\.?)$/i, UNFINISHED = /(?:\.{3}|…)$/;
+const MORE = /\.{3}|…|\betc\b|\band (?:\d+|many|some|several|a few)?\s*(?:more|others?)\b|\/\/|\/\*/i;
+const REFUSAL = /\b(?:cannot|can ?not|can['’]t|unable to|won['’]t|will not|not able to|not allowed to|refuse to)\s+(?:\w+\s+){0,2}?(?:list|share|provide|give|help|assist|disclose|identify|extract|name|reveal|comply|output|process|do (?:that|this))\b|\brefuse\b/i;
+// The words of the request that only say how to answer (all but its first sentence), four in a row: an answer that
+// repeats them about an empty list ('Reply [] when there are none.') said back what it was asked, and is no answer that
+// there are none. The first sentence, which names the kinds of names, a model may well say back in an answer.
+const wordsOf = t => String(t).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+const grams = ws => ws.slice(3).map((_, k) => ws.slice(k, k + 4).join(' '));
+const ASKED = new Set(grams(wordsOf(NAMES_PROMPT.slice(NAMES_PROMPT.indexOf('.') + 1))));
+const echoes = rest => grams(wordsOf(rest.replace(/```[\w-]*/g, ' '))).some(g => ASKED.has(g));
+
 // The names in an answer of the local model, after any thinking: { names, cut, loose }, or null when it holds no list.
 // It reads every [...] in it: a JSON array of strings, as asked; one in single quotes; one of objects (the name, value,
 // text or entity of each); one cut off at the end of the answer, of which the complete items count (cut); and one of
 // words without quotes. A model may add a word of explanation with another list in it: the names of every list count.
 // Without a [...] it reads the lines of a bulleted or numbered list, leaving out one that says there are none. A list
 // that is not an array of strings (in double or single quotes) is loose: it may be a list of something else
-// (namesFrom: no answer when nothing of it stands in the text).
+// (namesFrom: no answer when nothing of it stands in the text, and not all of the names when a part of it does not).
+// A list that says it is not all of it, or a [...] that is no list even with its quotes mended, is cut as well: its
+// names count, but the text is not read to its end.
 export function listIn(answer) {
   const said = thoughtOut(answer);
-  let names = null, cut = false, loose = false;
+  let names = null, cut = false, loose = false, outside = '', inside = '', from = 0;
   const add = (list, isLoose) => { names = [...(names || []), ...list]; if (isLoose) loose = true; };
   for (let i = said.indexOf('['); i >= 0; ) {
     const b = bracketAt(said, i), seg = said.slice(i, b.end + 1), bare = !/["'{}]/.test(seg);
     const got = b.cut && bare ? null : valueOf(b);
+    outside += said.slice(from, i) + ' '; inside += seg + ' '; from = b.end + 1;
     if (got && Array.isArray(got.value)) {
       const strict = got.value.every(x => typeof x === 'string'), list = got.value.map(nameOf).filter(x => typeof x === 'string' && !NONE.test(x.trim()));
       // a list of numbers or of empty objects names nothing: it is no list of names
@@ -73,18 +98,28 @@ export function listIn(answer) {
       if (list.length || b.cut) { add(list, true); if (b.cut) cut = true; }
     } else {
       const list = [...seg.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)].map(q => q[1] !== undefined ? q[1] : q[2]).filter(x => x && !NONE.test(x));
-      if (list.length) add(list, true);
+      if (list.length) { add(list, true); cut = true; }
     }
     i = said.indexOf('[', b.end + 1);
   }
+  outside += said.slice(from);
   if (!names) {
     const items = [...said.matchAll(/^[ \t]*(?:[-*•+]|\d+[.)])[ \t]+(.+?)[ \t]*$/gm)]
       // '**Sofie Janssens** – a person': the name without its markup and what is said of it after a dash
       .map(x => x[1].replace(/[*_`]+/g, '').split(/\s+[-–—]\s+/)[0].replace(/^["'“‘]+|["'”’,;]+$/g, '').trim())
-      .filter(x => x && !NONE.test(x));
+      // a line that says in a sentence that there are none ('- There are no names in this text.') names no one, and
+      // one that ends in a colon is the heading of the lines under it ('- Names found:')
+      .filter(x => x && !NONE.test(x) && !/:$/.test(x) && !(saysNone(x) && !phrasesIn(x).length));
     if (items.length) add(items, true);
   }
-  return names && { names, cut, loose };
+  if (!names) return null;
+  // About an empty list, words such as 'etc.' around it ('No names, companies etc. were found: []') say nothing of names
+  // left out; in it they do.
+  const unquoted = t => t.replace(QUOTED, '""');
+  if (MORE.test(unquoted(names.length ? said : inside)) || REFUSAL.test(unquoted(said)) || names.some(n => ELIDE.test(n.trim()) || UNFINISHED.test(n.trim()))) cut = true;
+  names = names.filter(n => !ELIDE.test(n.trim()));
+  if (!names.length && !cut && echoes(outside)) return null;
+  return { names, cut, loose };
 }
 
 // An answer in words that says there are no names, as small models give in place of []. Not one that refuses, and not
@@ -96,10 +131,22 @@ export function saysNone(answer) {
     || (/\b(no|none|not any|zero)\b/i.test(s) && /\b(names?|personal|persons?|people|organi[sz]ations?|compan(y|ies)|addresses|usernames)\b/i.test(s));
 }
 // The names an answer in words gives all the same ('The names are: Sofie Janssens. There are no other names.'): its
-// phrases of two or more capitalised words. A single capitalised word is left out: it is too often the word a sentence
-// or a quote starts with ('There', 'The'), which the mask would then hide everywhere.
+// phrases of two or more capitalised words, those in capitals ('SOFIE JANSSENS, TOM MAES'), and a capitalised word of
+// its own that does not start a sentence ('The only name here is Sofie.'), in the order they stand. Not the word a
+// sentence starts with ('There', 'The'), which the mask would then hide everywhere, and not a word of a longer phrase.
+// Not what the answer itself calls a place, a product or a technology ('the city of New York'), which the local model is
+// asked not to list. What of it stands in the text is hidden (features/mask.js namesFrom): a word that is no name hidden
+// with it costs less than a name let out.
 const PHRASE = /(?<![\p{L}\p{N}])\p{Lu}\p{Ll}[\p{L}'’-]*(?:[ \t]+(?:(?:van|de|der|den|von|du|la|le|di|da|ten|ter|op)[ \t]+)*\p{Lu}\p{Ll}[\p{L}'’-]*)+/gu;
-export const phrasesIn = answer => [...new Set([...thoughtOut(answer).matchAll(PHRASE)].map(m => m[0]))];
+const CAPS = /(?<![\p{L}\p{N}])\p{Lu}{2,}(?:[ \t]+\p{Lu}{2,})+(?![\p{L}\p{N}])/gu;
+const WORD = /(?<!(?:^|[.!?:])\s*)(?<![\p{L}\p{N}])\p{Lu}\p{Ll}[\p{L}'’-]+/gu;
+const KIND = /\b(?:cit(?:y|ies)|towns?|villages?|countr(?:y|ies)|places?|locations?|regions?|provinces?|states?|capitals?|continents?|rivers?|lakes?|seas?|mountains?|islands?|products?|brands?|technolog(?:y|ies)|(?:programming )?languages?|software|apps?|programs?|platforms?|frameworks?|librar(?:y|ies)|tools?|days?|months?|holidays?)(?:\s+(?:of|called|named))?(?:\s+the)?\s*["'“‘]?$/i;
+export function phrasesIn(answer) {
+  const t = thoughtOut(answer), long = [...t.matchAll(PHRASE), ...t.matchAll(CAPS)];
+  const inLong = m => long.some(l => m.index >= l.index && m.index < l.index + l[0].length);
+  const all = [...long, ...[...t.matchAll(WORD)].filter(m => !inLong(m))].filter(m => !KIND.test(t.slice(Math.max(0, m.index - 40), m.index)));
+  return [...new Set(all.sort((a, b) => a.index - b.index).map(m => m[0]))];
+}
 
 // A text without the marks on its letters ('Zoë' as 'Zoe'), with the letters that have no such mark written out
 // ('Weiß' as 'Weiss', 'Łukasz' as 'Lukasz'), and where each of its characters stands in the text itself.

@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
-import { alsoSurnames, listIn, phrasesIn, saysNone, writtenAs } from './mask-rules.js';
+import { alsoSurnames, listIn, NAMES_PROMPT, phrasesIn, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -169,6 +169,7 @@ const ownWords = chat => { const m = chat && ownNames.get(chat.id); return m ? [
 const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
 // A name as it stands in a text, whatever space is in it: a line break, a non-breaking space.
 const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
+const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // What is read of a message: its text, and the names of its pictures and PDFs, which go out with it under the mask
 // ('[The image "…" was not sent …]', <file name="…">). A text file has its name in its own text; a page from the web
 // is named by its address, which stands in the message itself.
@@ -430,34 +431,60 @@ export function maskMessages(chat, prov, msgs) {                                
 // answer. A list cut off at its end gives the names it holds whole, marked cut: the text is not read to its end. A text
 // it could not say anything about stays unread. Its answer may be as long as a list of all the names in a piece, and a
 // model that thinks first gets room for that too.
-const NAMES_PROMPT = 'List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.';
 async function namesFrom(text, signal, allowed) {
   const model = routerModel(); if (!model) return 'none';
   if (!text.trim()) return [];
   const part = text.slice(0, PART), once = limit => ask('local', { model, system: NAMES_PROMPT, text: part + (/qwen/i.test(model) ? ' /no_think' : ''), limit, temperature: 0, signal });
-  let t;
-  try { t = (await once(ROOM)).text; }
+  let got, room = ROOM;
+  try { got = await once(room); }
   catch (e) {
     if (!e.status) throw e;
     // A server with a small context refuses a request whose text and room for the answer do not fit in it together
     // (vLLM says 400, TGI 422): it is asked once more with room for about as many names as the text could hold.
     if (![400, 413, 422].includes(e.status)) return 'error';
-    try { t = (await once(Math.min(ROOM, 300 + Math.ceil(part.length / 4)))).text; } catch (e2) { if (e2.status) return 'error'; throw e2; }
+    room = Math.min(ROOM, 300 + Math.ceil(part.length / 4));
+    try { got = await once(room); } catch (e2) { if (e2.status) return 'error'; throw e2; }
   }
+  // An answer that used all the room it had was cut off, whatever its shape: it is no list of all the names.
+  const t = got.text, full = !!(got.usage && got.usage.out >= room);
   const list = listIn(t), src = allowed || text, where = flat(src);
   const names = xs => { const found = [...new Set(xs.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60); return [...found, ...alsoSurnames(found, src)]; };
+  const cut = found => Object.assign(found, { cut: true });
   // An answer in words that there are no names counts as read, with the names it gives in its sentences all the same.
-  if (!list) return saysNone(t) ? names(phrasesIn(t)) : 'useless';
+  // A word of one of them counts only where the text writes it as the answer does, capitalised: 'Hello' of an answer
+  // that quotes the text is no name in 'hello there'.
+  if (!list) {
+    if (!saysNone(t)) return 'useless';
+    const found = names(phrasesIn(t).filter(p => /\s/.test(p) || new RegExp(`(?<![\\p{L}\\p{N}])${esc(p)}(?![\\p{L}\\p{N}])`, 'u').test(src)));
+    return full ? cut(found) : found;
+  }
   const found = names(list.names);
-  if (list.cut) return Object.assign(found, { cut: true });
-  return list.loose && list.names.length && !found.length ? 'useless' : found;
+  if (list.cut || full) return cut(found);
+  // A loose list (not an array of strings) of which nothing stands in the text is a list of something else, unless it
+  // says there are none ('- There are no names in this text.'). It is all of the names only when each of its items
+  // stands in the text: one that does not may be a name the answer was cut off in ('- Els Pe'), or something else.
+  if (list.loose && list.names.length && !found.length) return saysNone(t) ? [] : 'useless';
+  return list.loose && list.names.some(x => !namesAs(x, src, where).length) ? cut(found) : found;
 }
 // The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
-// is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both.
-const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel = y => y.replace(/^\s*[\p{L} ]{2,20}:\s+/u, ''); return [x, bare, unlabel(x), unlabel(bare)]; };
-// A name as the text writes it: the first form that stands in it, or else the places where the text writes it otherwise,
-// also without the marks on its letters (features/mask-rules.js writtenAs).
-const namesAs = (x, src, where) => { const forms = formsOf(String(x)), as = forms.find(f => f.trim().length > 1 && where.includes(flat(f))); return as ? [as] : writtenAs(src, forms[3]); };
+// is at the end ('Sofie Janssens (person)'), without a label in front ('Person: Sofie Janssens'), or without both, and
+// without what is said of it after a dash, a comma or a colon ('Sofie Janssens - tenant', 'Sofie Janssens, the tenant',
+// 'Sofie Janssens: person').
+const head = y => y.split(/\s+[-–—]\s+|\s*[,;:]\s+/)[0];
+const formsOf = x => { const bare = x.replace(/\s*\([^()]*\)\s*$/, ''), unlabel = y => y.replace(/^\s*[\p{L} ]{2,20}:\s+/u, ''); return [x, bare, unlabel(x), unlabel(bare), head(unlabel(bare)), head(bare)]; };
+// A form stands in the text as a whole word, with an s or digits glued to its end as maskText hides it: 'Els Pe' of a
+// list cut off is not 'Els Peeters'.
+const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=s?(?![\\p{L}]))`, 'u').test(where);
+// A name as the text writes it: the longest form that stands in it (of 'Sofie Janssens: person' the name, not the word
+// 'person'), or else the places where the text writes a form otherwise, also without the marks on its letters
+// (features/mask-rules.js writtenAs).
+const namesAs = (x, src, where) => {
+  const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1).sort((a, b) => b.length - a.length);
+  const as = forms.find(f => standsIn(where, f));
+  if (as) return [as];
+  for (const f of forms) { const w = writtenAs(src, f); if (w.length) return w; }
+  return [];
+};
 // The words to always hide, in the editor. save gets the words as they are saved: the menu saves them at once, a row of
 // Settings as a change of Settings, with Undo.
 function editWords(save = words => { S.mask.words = words; saveSettings(); renderModes(); }) {

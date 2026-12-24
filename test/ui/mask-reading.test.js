@@ -300,6 +300,131 @@ test('a surname that stands alone is hidden with the full name', async () => {
   assert.match(x.chat[0].said, /^say: ⟦NAME-\d⟧ moved in next door\. ⟦NAME-\d⟧ has a dog called ⟦NAME-\d⟧\.$/);
 });
 
+/* ================= a list that leaves names out ================= */
+
+// Four names in one message; the local model lists two of them and says, in one way or another, that there are more,
+// or its answer is cut off in the third. Nothing goes out: the names it gave are kept, the message is read again.
+const FOUR = 'Invite Sofie Janssens, Tom Maes, Els Peeters and Jan De Smet to the meeting.';
+const ELIDED = {
+  dots: '["Sofie Janssens", "Tom Maes", ...]', ellipsis: '["Sofie Janssens", "Tom Maes", …]', etc: '["Sofie Janssens", "Tom Maes", etc.]',
+  more: '["Sofie Janssens", "Tom Maes", and 2 more]', comment: '[\n  "Sofie Janssens",\n  "Tom Maes",\n  // and more names\n]',
+  'quoted dots': '["Sofie Janssens", "Tom Maes", "..."]', 'words and dots': '[Sofie Janssens, Tom Maes, ...]',
+  'a list and dots': '- Sofie Janssens\n- Tom Maes\n- ...', 'a list and others': '- Sofie Janssens\n- Tom Maes\n(and others)',
+  'a list cut off': '- Sofie Janssens\n- Tom Maes\n- Els Pe', 'a numbered list cut off': '1. Sofie Janssens\n2. Tom Maes\n3. Els Pe',
+  'single quotes cut off': "['Sofie Janssens', 'Tom Maes', 'Els Pe",
+  'a refusal after a list': '["Sofie Janssens", "Tom Maes"]\nI cannot list the other people in this text.',
+  'a refusal after bullets': '- Sofie Janssens\n- Tom Maes\nSorry, I cannot list the other people.',
+};
+test('a list that says it leaves names out, or that is cut off, holds the message whatever its shape', async () => {
+  for (const [shape, said] of Object.entries(ELIDED)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
+    const x = await turn('say: ' + FOUR, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], shape);
+    assert.deepEqual(leaks(away(), /Peeters|Smet/), [], shape);
+    assert.deepEqual(await words(), ['Sofie Janssens', 'Tom Maes'], shape + ': the names given whole are kept, and no part of one');
+    assert.equal(await ui.sl(() => window.__sl.current().messages[0].namesRead || null), null, shape + ': the message is not marked as read');
+  }
+});
+
+test('an answer that used all the room it had is not taken for all the names, whatever its shape', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : r.said.includes('Sofie') ? { text: '["Sofie Janssens", "Tom Maes"]', usage: { out: 3000 } } : { text: '[]' });
+  const x = await turn('say: ' + FOUR, /Sofie/);
+  assert.deepEqual([x.step, x.chat.length], [HELD, 0]);
+  assert.deepEqual(await words(), ['Sofie Janssens', 'Tom Maes']);
+});
+
+test('your instructions answered about with a list that leaves the rest out are held, also in a new chat', async () => {
+  await fresh({ set: { system: 'Sign as Sofie Janssens. My assistant is Tom Maes. My partner is Els Peeters.' } });
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? '- Sofie Janssens\n- Tom Maes\n- ...' : '[]' });
+  const one = await turn('say: Hello.', /Sofie/);
+  assert.deepEqual([one.step, one.chat.length], [HELD, 0]);
+  assert.deepEqual(await ui.sl(() => window.__sl.S.maskSeen || {}), {}, 'your instructions count as read');
+  await ui.use('openai', 'gpt-6-sol');
+  await ui.page.click('#newChat');
+  const two = await turn('say: A new chat on OpenAI.', /Sofie/);
+  assert.deepEqual([two.step, two.chat.length], [HELD, 0]);
+  assert.deepEqual(leaks(away(), /Janssens|Maes|Peeters/), []);
+});
+
+/* ================= notes, refusals and echoes in a list ================= */
+
+const TWO = 'Write to Sofie Janssens and Tom Maes about the lease.';
+test('a name with a note after it in a list is hidden', async () => {
+  const NOTED = { dash: '["Sofie Janssens - tenant", "Tom Maes - landlord"]', comma: '["Sofie Janssens, the tenant", "Tom Maes, the landlord"]',
+    colon: '["Sofie Janssens: person", "Tom Maes: person"]', 'one of two': '["Sofie Janssens", "Tom Maes - landlord"]' };
+  for (const [shape, said] of Object.entries(NOTED)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
+    const x = await turn('say: ' + TWO);
+    assert.equal(x.step, 'Masked 2 private values | 2 new', shape);
+    assert.match(x.chat[0].said, /^say: Write to ⟦NAME-\d⟧ and ⟦NAME-\d⟧ about the lease\.$/, shape);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), [], shape);
+  }
+});
+
+test('a refusal with an empty list, and an answer that says the request back, are no answer that there are none', async () => {
+  for (const said of ["I'm sorry, I can't help with listing personal data about people. []", 'Reply [] when there are none.']) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
+    const x = await turn('say: ' + TWO, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), [], said);
+  }
+});
+
+test('a large file whose candidate names the local model answers with a note after each is masked', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : /Candidate words/.test(r.said) ? { text: JSON.stringify(['Sofie Janssens', 'Tom Maes'].filter(n => r.said.includes(n)).map(n => n + ' - person')) } : { text: '[]' });
+  const filler = Array.from({ length: 400 }, (_, i) => `Line ${i + 1}: the rent was paid on time.`).join('\n');
+  await attach('big.txt', 'text/plain', Buffer.from(`Tenant Sofie Janssens.\n${filler}\nLandlord Tom Maes.\n`));
+  const x = await turn('say: Summarise the file.');
+  assert.equal(x.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Janssens|Maes/), []);
+});
+
+test("a name with an apostrophe in a list in single quotes is hidden whole, and so are the names after it", async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /Els Peeters/.test(r.said) ? "['Tom Maes', 'Jan D'Hondt', 'Els Peeters']" : '[]' });
+  const x = await turn("say: Invite Tom Maes, Jan D'Hondt and Els Peeters to the meeting.");
+  assert.equal(x.step, 'Masked 3 private values | 3 new');
+  assert.match(x.chat[0].said, /^say: Invite ⟦NAME-\d⟧, ⟦NAME-\d⟧ and ⟦NAME-\d⟧ to the meeting\.$/);
+  assert.deepEqual(leaks(away(), /Hondt|Maes|Peeters/), []);
+});
+
+test('a local model that says in a line of a list that there are no names is taken at its word', async () => {
+  for (const said of ['- There are no names in this text.', '1. No names are mentioned.', '* The text contains no personal names.']) {
+    await fresh();
+    app.model.script(r => kind(r) === 'names' ? { text: said } : null);
+    const x = await turn('say: Hello there.', /Hello/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
+  }
+});
+
+/* ================= answers in words ================= */
+
+test('an answer in words that gives a name of one word, or names in capitals, is not taken for none', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? 'The only name here is Sofie. There are no other names.' : 'There are no names in this text.' });
+  const one = await turn('say: Ask Sofie whether the keys are back.');
+  assert.equal(one.step, 'Masked 1 private value | 1 new');
+  assert.equal(one.chat[0].said, 'say: Ask ⟦NAME-1⟧ whether the keys are back.');
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? 'Names: SOFIE JANSSENS, TOM MAES. No other names.' : 'There are no names in this text.' });
+  const two = await turn('say: ' + TWO);
+  assert.equal(two.step, 'Masked 2 private values | 2 new');
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+});
+
+test('an answer in words that there are no names, which mentions a place, masks nothing', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /New York/.test(r.said) ? 'There are no names in this text. It only mentions the city of New York.' : '[]' });
+  const x = await turn('say: Book a flight to New York for next week.');
+  assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Book a flight to New York for next week.']);
+  assert.deepEqual(await words(), []);
+});
+
 test('an answer in words that gives a name and then says there are no other names is not taken for none', async () => {
   await fresh();
   app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie Janssens') ? 'The names are: Sofie Janssens. There are no other names.' : 'There are no names in this text.' });
