@@ -166,6 +166,225 @@ export function changedChats(chats, sigs, ids) {
   return out;
 }
 
+/* ---- Release 1: two copies of one chat as one (SYNC-DESIGN 5.2) ---- */
+
+// "No base": what the two copies grew from is not known (P1 keeps no base; the import and proposals have none).
+// mergeChat also takes null or undefined for it.
+export const UNKNOWN = Symbol('no base');
+const knownBase = base => !!base && base !== UNKNOWN && typeof base === 'object' && !!base.f && typeof base.f === 'object';
+const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+const sameValue = (a, b) => canon(a) === canon(b);
+const sig36 = text => cyrb53(text).toString(36);                  // sigOf of the value whose canon text this is
+// A key set as a plain property, also one named __proto__ (a chat from the server is data).
+const put = (o, k, v) => Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+
+// The canon text of each message of a list, so that two lists are compared reading each message once, and the canon
+// text of a chat from those of its messages (the same text as canon(chat)).
+const textsOf = list => list.map(m => canon(m) ?? 'null');
+const listText = texts => '[' + texts.join(',') + ']';
+function chatText(w, texts) {
+  const parts = [];
+  for (const k of Object.keys(w).sort()) {
+    const t = k === 'messages' && Array.isArray(w.messages) ? listText(texts) : canon(w[k]);
+    if (t !== undefined) parts.push(JSON.stringify(k) + ':' + t);
+  }
+  return '{' + parts.join(',') + '}';
+}
+const lcpOf = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+const startsWith = (long, short) => Array.isArray(long) && Array.isArray(short) && short.length <= long.length && short.every((m, k) => canon(m) === canon(long[k]));
+
+// Versions in the shape of chat/versions.js: a message with versions carries `versions`, one tail of the conversation
+// per version (its first message without versions and vi), and `vi`, the one that is shown; the shown tail is the
+// messages from there on, and the page brings versions[vi] up to date only when the person switches away from it.
+const stripV = ({ versions: _v, vi: _i, ...rest }) => rest;
+const tailAt = (msgs, i) => msgs.slice(i).map((m, k) => (k === 0 ? stripV(m) : m));
+function versionsAt(msgs, i) {
+  const m = msgs[i];
+  if (!isObj(m) || !Array.isArray(m.versions) || !m.versions.length) return { list: [tailAt(msgs, i)], vi: 0 };
+  const vi = Number.isInteger(m.vi) && m.vi >= 0 && m.vi < m.versions.length ? m.vi : m.versions.length - 1;
+  const list = m.versions.slice(); list[vi] = tailAt(msgs, i);
+  return { list, vi };
+}
+
+// Two lists of messages that went different ways from message p on (both are longer than p and agree before it):
+// both ways become versions of message p, what the page makes when a question is edited or an answer retried (design
+// C's fork). Theirs come first, so the numbers other devices know stay what they were; the version shown is the one
+// this device showed; a tail that is the start of another is not added twice (the longer one stays); versions either
+// side already had are kept.
+export function fork(M, T, p) {
+  const t = versionsAt(T, p), m = versionsAt(M, p), list = t.list.slice();
+  let shown = t.vi;
+  m.list.forEach((tail, k) => {
+    let at = list.findIndex(x => startsWith(x, tail));
+    if (at < 0) { at = list.findIndex(x => startsWith(tail, x)); if (at >= 0) list[at] = tail; else at = list.push(tail) - 1; }
+    if (k === m.vi) shown = at;
+  });
+  const head = T.slice(0, p), tail = list[shown];
+  if (list.length === 1) return [...head, ...tail];
+  return [...head, { ...tail[0], versions: list, vi: shown }, ...tail.slice(1)];
+}
+
+// A field kept aside: mine, when theirs stands where both changed it (or without a base). Its id comes from its content,
+// so the same merge made again, here or on another device, gives the same aside, never a second one.
+const asideOf = (key, value, at, dev, why) => ({ id: sigOf([key, value]), at, dev, path: key, value, why });
+const asideKey = x => isObj(x) && typeof x.id === 'string' ? 'i:' + x.id : 'c:' + canon(x);
+const dismissed = x => isObj(x) && own(x, 'dismissed');
+// The asides of both copies and the new ones as one list, one entry per id: the first one met, unless another with that
+// id was dismissed (Dismiss puts {id, dismissed: at} in its place), so that a copy still holding the value does not
+// bring it back. Of two dismissals the earlier stays, whichever side it came from.
+function unionAsides(...lists) {
+  const at = new Map(), out = [];
+  for (const list of lists) for (const x of Array.isArray(list) ? list : []) {
+    const k = asideKey(x), i = at.get(k);
+    if (i === undefined) { at.set(k, out.length); out.push(x); continue; }
+    if (dismissed(x) && (!dismissed(out[i]) || x.dismissed < out[i].dismissed)) out[i] = x;
+  }
+  return out;
+}
+
+// A map (maskMap: placeholder → the hidden text) key by key, each value a choice: what one side changed stands, a
+// change beats a removal, without a base nothing counts as removed, and where both set a key to different values
+// theirs stands. That last one is only noted, not kept aside: it is a pairing the mask made, which it makes again for
+// the other text the next time it is needed, and no value a person would want to put back.
+function mergeMap(path, b, m, t, hasBase, notes) {
+  const B = hasBase ? (isObj(b) ? b : {}) : null, Mo = isObj(m) ? m : {}, To = isObj(t) ? t : {}, out = [];
+  for (const k of new Set([...Object.keys(To), ...Object.keys(Mo), ...(B ? Object.keys(B) : [])])) {
+    const mv = own(Mo, k) ? Mo[k] : undefined, tv = own(To, k) ? To[k] : undefined, bv = B && own(B, k) ? B[k] : undefined;
+    let v;
+    if (sameValue(mv, tv) || (B && sameValue(mv, bv))) v = tv;
+    else if (B && sameValue(tv, bv)) v = mv;
+    else if (mv === undefined || tv === undefined) v = mv === undefined ? tv : mv;
+    else { v = tv; notes.push({ code: 'kept-theirs', path: path + '.' + k }); }
+    if (v !== undefined) out.push([k, v]);
+  }
+  return Object.fromEntries(out);
+}
+
+// labels has no key when it holds none (ui/search.js deletes it): with a base, a copy without the key removed them all.
+// For the other sets a missing key is a copy that never had one (an older page's), which adds and removes nothing.
+const NO_KEY_IS_EMPTY = new Set(['labels']);
+function mergeSetField(key, b, m, t, hasBase) {
+  const empty = NO_KEY_IS_EMPTY.has(key);
+  if (empty && hasBase && Array.isArray(b)) { if (m === undefined) m = []; if (t === undefined) t = []; }
+  const v = mergeSet(b, m, t);
+  return empty && Array.isArray(v) && !v.length ? undefined : v;
+}
+
+// Two copies of one chat as one (5.2). base: baseOf of what both grew from, or UNKNOWN. mine: the copy here. theirs:
+// the copy from the server, a proposal or another tab. ctx {now, dev}: the time and this device, written into an
+// aside; without them an aside has at 0 and dev ''. Nothing here reads the clock, and nothing given is changed.
+// Gives {kind, chat, asides, notes}: one chat, as it travels (without local marks and pending), never a second copy:
+//   kind    'same' (both copies travel the same), 'theirs' or 'mine' (the result is that copy), else 'merged'
+//   asides  the asides this merge added to chat.asides (not those either copy had already)
+//   notes   {code: 'forked', at}: messages became versions from message at on;
+//           {code: 'kept-theirs', path}: a value of a map that both set differently, theirs kept
+// Messages: the longer when one holds all of the other, a scheduled task's results added after this device's messages,
+// else versions (fork). Every other field by its kind (fieldKind): numbers and flags by max, min and or, sets by
+// mergeSet, maps key by key, asides by id; a text, a choice or an unknown key keeps theirs and puts mine aside (why:
+// 'both-changed', or 'no-base' when it cannot be known who changed it). envId follows the merged computers when some
+// are switched on (MULTI-COMPUTER 2.5), with no aside. A chat's updatedAt is the larger of the two, never the time of
+// the merge: switching a computer on or off does not move a chat up the list.
+export function mergeChat(base, mine, theirs, ctx) {
+  const at = ctx && Number.isFinite(ctx.now) ? ctx.now : 0, dev = ctx && typeof ctx.dev === 'string' ? ctx.dev : '';
+  const wm = wire(mine), wt = wire(theirs);
+  if (!isObj(wt)) return { kind: 'mine', chat: wm, asides: [], notes: [] };
+  if (!isObj(wm)) return { kind: 'theirs', chat: wt, asides: [], notes: [] };
+  const b = knownBase(base) ? base : null, f = b ? b.f : null;
+  const M = Array.isArray(wm.messages) ? wm.messages : [], T = Array.isArray(wt.messages) ? wt.messages : [];
+  const mt = textsOf(M), tt = textsOf(T), mText = chatText(wm, mt), tText = chatText(wt, tt);
+  if (mText === tText) return { kind: 'same', chat: wt, asides: [], notes: [] };
+  if (b && sig36(mText) === b.sig) return { kind: 'theirs', chat: wt, asides: [], notes: [] };
+  if (b && sig36(tText) === b.sig) return { kind: 'mine', chat: wm, asides: [], notes: [] };
+
+  // The messages (5.2 step 3).
+  const notes = [], B = f && own(f, 'messages') ? f.messages : undefined, p = lcpOf(mt, tt);
+  let messages;
+  if (p === mt.length && p === tt.length) messages = T;
+  else if (b && sig36(listText(mt)) === B) messages = T;              // only they changed the conversation
+  else if (b && sig36(listText(tt)) === B) messages = M;              // only this device did
+  else if (p === mt.length) messages = T;                             // theirs holds all of mine and more
+  else if (p === tt.length) messages = M;
+  else if (T.slice(p).every(x => isObj(x) && !!x.task)) {
+    // The server added a scheduled task's question and result (api/lib/tasks.js) to the copy it had: they go after
+    // this device's messages. One that is here already (this copy was merged before, without a base) is not added again.
+    const here = new Set(mt), added = T.slice(p).filter((x, k) => !here.has(tt[p + k]));
+    messages = added.length ? [...M, ...added] : M;
+  } else { messages = fork(M, T, p); notes.push({ code: 'forked', at: p }); }
+
+  // Every other field (5.2 step 4), envId after computers, which it follows.
+  const value = new Map(), made = [];
+  const baseHas = (k, v) => !own(f, k) ? v === undefined : keptWhole(k) ? canon(v) === canon(f[k]) : sigOf(v) === f[k];
+  const settled = (k, m, t) => sameValue(m, t) || (b && baseHas(k, m)) ? [t] : b && baseHas(k, t) ? [m] : null;
+  const setAside = (k, m) => { if (m !== undefined) made.push(asideOf(k, m, at, dev, b ? 'both-changed' : 'no-base')); };
+  const keys = new Set([...Object.keys(wt), ...Object.keys(wm), ...(f ? Object.keys(f) : [])]);
+  for (const k of keys) {
+    const kind = fieldKind(k);
+    if (kind === 'id' || kind === 'messages' || kind === 'asides' || kind === 'local' || kind === 'derived') continue;
+    const m = wm[k], t = wt[k], done = settled(k, m, t);
+    let v;
+    if (done) [v] = done;
+    else if (kind === 'max') v = m === undefined ? t : t === undefined ? m : m > t ? m : t;
+    else if (kind === 'min') v = m === undefined ? t : t === undefined ? m : m < t ? m : t;
+    else if (kind === 'or') v = m || t;
+    else if (kind === 'set') v = mergeSetField(k, f && own(f, k) ? f[k] : undefined, m, t, !!b);
+    else if (kind === 'map') v = mergeMap(k, f && own(f, k) ? f[k] : undefined, m, t, !!b, notes);
+    else { v = t; setAside(k, m); }                                    // text, choice, unknown
+    value.set(k, v);
+  }
+  for (const k of keys) {
+    if (fieldKind(k) !== 'derived') continue;
+    const m = wm[k], t = wt[k], done = settled(k, m, t), main = derivedEnvId(value.get('computers'));
+    let v;
+    if (done) [v] = done;
+    else if (main !== undefined) v = main;                             // the main one of the computers switched on
+    else { v = t; setAside(k, m); }                                    // none switched on: a choice, as before
+    value.set(k, v);
+  }
+
+  // The chat (5.2 step 5): theirs, with the values above, the messages and the asides of both and of this merge.
+  const chat = { ...wt };
+  for (const [k, v] of value) { if (v === undefined) delete chat[k]; else put(chat, k, v); }
+  if (Array.isArray(wt.messages) || Array.isArray(wm.messages)) chat.messages = messages;
+  const asides = unionAsides(wt.asides, wm.asides, made);
+  if (asides.length) chat.asides = asides; else if (own(wt, 'asides')) chat.asides = wt.asides; else delete chat.asides;
+  const had = new Set([...(Array.isArray(wt.asides) ? wt.asides : []), ...(Array.isArray(wm.asides) ? wm.asides : [])].map(asideKey));
+  const fresh = made.filter(x => !had.has(asideKey(x)));
+  const text = chatText(chat, messages === T ? tt : messages === M ? mt : textsOf(Array.isArray(chat.messages) ? chat.messages : []));
+  if (text === tText) return { kind: 'theirs', chat: wt, asides: fresh, notes };
+  if (text === mText) return { kind: 'mine', chat: wm, asides: fresh, notes };
+  return { kind: 'merged', chat, asides: fresh, notes };
+}
+
+// A run of Python output as core/local.js keeps it in a shortened copy (runsWithout): no charts, no bytes of its files.
+const runShort = r => isObj(r) && ((Array.isArray(r.imgs) && r.imgs.length) || (Array.isArray(r.files) && r.files.some(x => isObj(x) && x.b64)))
+  ? { ...r, imgs: [], files: r.files.map(x => { if (!isObj(x)) return x; const { b64: _b, ...rest } = x; return rest; }), slim: true } : r;
+// An attached file (an image or a PDF): a block that carries its bytes (source) or the reference to them on the
+// Sleutel server (stored, core/stored-rules.js).
+const attached = b => isObj(b) && b.type !== 'text' && (isObj(b.source) || isObj(b.stored));
+// Is m the shortened copy core/local.js made of t (withoutFiles)? Every attached file of t is in m a line of text with
+// its file name, marked dropped, at the same place; every other block is the same; its runs are the same or shortened;
+// and nothing else of the message differs.
+function shortOf(m, t) {
+  if (!isObj(m) || !isObj(t) || !Array.isArray(m.content) || !Array.isArray(t.content) || m.content.length !== t.content.length) return false;
+  const blocks = m.content.every((x, k) => { const y = t.content[k];
+    return isObj(x) && x.dropped === true ? attached(y) && y.fileName === x.fileName : canon(x) === canon(y); });
+  const { content: _mc, runs: mr, ...mRest } = m, { content: _tc, runs: tr, ...tRest } = t;
+  if (!blocks || canon(mRest) !== canon(tRest)) return false;
+  if (sameValue(mr, tr)) return true;
+  if (!isObj(mr) || !isObj(tr) || Object.keys(mr).length !== Object.keys(tr).length) return false;
+  return Object.keys(mr).every(k => own(tr, k) && (sameValue(mr[k], tr[k]) || sameValue(mr[k], runShort(tr[k]))));
+}
+// A copy that today's code stored without its attachments (_slim, core/local.js) gets them back from the server's copy
+// (design C's unslim): each message that is the shortened copy of the message at the same place on the server becomes
+// that message again, attachments, file names and runs as they were. A message changed here keeps its placeholders, a
+// message added here stays. The result is no longer marked _slim. A chat that is not slim is given back as it is.
+export function unslim(local, server) {
+  if (!isObj(local) || !local._slim) return local;
+  const { _slim: _s, ...rest } = local, T = isObj(server) && Array.isArray(server.messages) ? server.messages : [];
+  if (!Array.isArray(local.messages)) return rest;
+  return { ...rest, messages: local.messages.map((m, i) => (shortOf(m, T[i]) ? T[i] : m)) };
+}
+
 /* ---- The settings ---- */
 
 // What to do with the settings the server sent. dirty: the settings were changed here since the last sync.
