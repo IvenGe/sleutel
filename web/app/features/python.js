@@ -105,6 +105,9 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const doneOf = x => { const o = x && typeof x === 'object' ? x : {};
   return { shown: isText(o.shown) ? o.shown : '', imgs: Array.isArray(o.imgs) ? o.imgs.filter(b => isText(b) && BASE64.test(b)) : [],
     files: Array.isArray(o.files) ? o.files.filter(f => f && isText(f.name) && f.name && f.bytes instanceof Uint8Array).map(f => ({ name: f.name, bytes: f.bytes })) : [] }; };
+// RUN_EL: chat id + ':' + codeHash -> [{ chat, m, box }], the boxes of the blocks of a chat that hold this code, as
+// drawn last: a reply often gives the code of an earlier reply again, whole. Each shows the result kept in its own
+// message; a run of the code goes on under each of them (RUNS, one for each chat and code).
 const RUNS = new Map(), RUN_EL = new Map(), RUN_FILES = new Map(), RUN_MAX = 20e6;
 // What a box shows of a run's output, the last 20,000 characters, is all that is held of it, while it runs and in the
 // message, and the charts of a run are kept up to 2 MB of base64 in all: a block that prints 50 MB or makes a chart
@@ -215,8 +218,12 @@ export function runUi(chat, m, code, tools, wrap) {
   const key = codeHash(code), id = chat.id + ':' + key;
   const b = el('button', 'code-copy', I.play + '<span>Run</span>'); b.type = 'button'; b.title = 'Run this Python code in your browser';
   b.addEventListener('click', () => runPython(chat, m, key, code)); tools.prepend(b);
-  const out = el('div', 'run-out'); out.hidden = true; wrap.appendChild(out); RUN_EL.set(id, out);
-  paintRun(chat, m, key, code);
+  const out = el('div', 'run-out'); out.hidden = true; wrap.appendChild(out);
+  // The boxes of an earlier draw are let go: they are out of the page, and not in the message this one is drawn in (a
+  // message is put in the thread once it is drawn whole, ui/thread.js, so a reply that holds the code twice keeps both).
+  const root = out.getRootNode(), boxes = (RUN_EL.get(id) || []).filter(x => x.box.isConnected || x.box.getRootNode() === root);
+  const at = { chat, m, box: out }; boxes.push(at); RUN_EL.set(id, boxes);
+  paintBox(at, key, code);
 }
 // For the list of block kinds that main.js gives to ui/markdown.js: a finished block of Python in a message can be run.
 export const pythonBlock = {
@@ -224,18 +231,21 @@ export const pythonBlock = {
   buttons: () => [],       // runUi puts the Run button in front of the others itself
   extend: (b, frame) => runUi(b.ctx.chat, b.ctx.m, b.raw, frame.tools, frame.wrap),
 };
-// A run's news is painted at most once a frame, into the box of each run that has some.
+// A run's news is painted at most once a frame, into the boxes of each run that has some.
 const PAINTS = new Map(); let runRaf = 0;
-function paintSoon(chat, m, key, code) {
-  PAINTS.set(chat.id + ':' + key, [chat, m, key, code]);
+function paintSoon(id, key, code) {
+  PAINTS.set(id, [id, key, code]);
   if (!runRaf) runRaf = requestAnimationFrame(() => { runRaf = 0; const all = [...PAINTS.values()]; PAINTS.clear(); all.forEach(a => paintRun(...a)); });
 }
-// Paints the box of a block: the run going on, or the result kept in the message. RUN_EL holds the box drawn last for
-// the block, which is painted also while it is not in the page yet: a message is put in the thread once it is drawn
-// whole (ui/thread.js), so a kept result shows after every redraw, chat switch and reload.
-function paintRun(chat, m, key, code) {
-  const id = chat.id + ':' + key, box = RUN_EL.get(id); if (!box) return;
-  const live = RUNS.get(id), r = m.runs && m.runs[key];
+// Paints every box of the code in a chat (RUN_EL). shown: { m, r }, the result r under the boxes of message m.
+function paintRun(id, key, code, shown = null) {
+  for (const at of RUN_EL.get(id) || []) paintBox(at, key, code, shown && shown.m === at.m ? shown.r : undefined);
+}
+// Paints one box: the run going on, or the result kept in its message. A box is painted also while it is not in the
+// page yet: a message is put in the thread once it is drawn whole (ui/thread.js), so a kept result shows after every
+// redraw, chat switch and reload.
+function paintBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
+  const id = chat.id + ':' + key, live = RUNS.get(id);
   box.textContent = ''; box.hidden = !live && !r; if (box.hidden) return;
   if (live) {
     const st = el('div', 'run-status'); st.innerHTML = '<span class="live-dot"></span>'; const t = el('span'); t.textContent = live.status; st.append(t, pbtn('Stop', () => live.stop && live.stop(), 'btn')); box.appendChild(st);
@@ -266,8 +276,8 @@ function sendRun(chat, r) {
 }
 async function runPython(chat, m, key, code) {
   const id = chat.id + ':' + key; if (RUNS.has(id)) return;
-  const live = { status: 'Starting Python…', out: '', err: '' }; RUNS.set(id, live); paintRun(chat, m, key, code);
-  const repaint = () => paintSoon(chat, m, key, code);
+  const live = { status: 'Starting Python…', out: '', err: '' }; RUNS.set(id, live); paintRun(id, key, code);
+  const repaint = () => paintSoon(id, key, code);
   const t0 = Date.now();
   // The files of the chat; those kept on the Sleutel server are fetched first (at most 20 MB each, as the computer takes
   // them). A file whose contents this browser no longer has, one that could not be fetched and one that is larger are not
@@ -331,5 +341,7 @@ async function runPython(chat, m, key, code) {
   // lost. Of a chat that is gone the result is only shown.
   const at = whereNow(chat, m, key), into = at ? at.m : m;
   into.runs = into.runs || {}; into.runs[key] = r; if (at) saveChats();
-  paintRun(at ? at.chat : chat, into, key, code);
+  // Each box shows its own message's result again. The new one goes under the boxes of the message it was kept in, or,
+  // while that message is not drawn (a pull put a new copy of the chat in place), under those of the block it ran from.
+  paintRun(id, key, code, { m: (RUN_EL.get(id) || []).some(x => x.m === into) ? into : m, r });
 }

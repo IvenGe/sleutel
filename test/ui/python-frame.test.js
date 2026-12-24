@@ -1,11 +1,12 @@
 'use strict';
 // Python in a reply runs in this browser (web/app/features/python.js), in a hidden frame of its own: sandbox
 // allow-scripts alone, so the code has an origin of its own ('null'), with no storage, no cookie and no way to
-// Sleutel's API, under the frame's own policy, which lets it reach only Pyodide's folder on the CDN. The frame passes
-// what the code gives back to Sleutel, which checks it before it shows or keeps it. Runs go one at a time, each result
-// under its own block and into the chat as it is kept when the result comes, and a kept result is shown every time
-// the chat is drawn. Pyodide is stood in for by test/ui/fake-pyodide.js; the last run uses the real one when the CDN
-// can be reached (cdn() of lib.js keeps its files).
+// Sleutel's API, under the frame's own policy, which lets it reach only Pyodide's folder on the CDN. A frame serves one
+// chat, so what a run leaves in it never reaches the runs of another. The frame passes what the code gives back to
+// Sleutel, which checks it before it shows or keeps it, and keeps no more of it than the box shows. Runs go one at a
+// time, each result under its own block and into the chat as it is kept when the result comes, and a kept result is
+// shown every time the chat is drawn. Pyodide is stood in for by test/ui/fake-pyodide.js; the last run uses the real
+// one when the CDN can be reached (cdn() of lib.js keeps its files).
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/python-frame.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -262,6 +263,28 @@ test('a result whose reply moved in the chat while the code ran is kept with the
   assert.deepEqual(await runs(), [[], [], [], ['moved\n']]);
   await ui.reload();
   assert.deepEqual(await runs(), [[], [], [], ['moved\n']], 'and it was saved');
+});
+
+test('the same block in two replies: the run shows under both while it goes, and its result under the reply it was run from', async () => {
+  // A reply often gives the code of an earlier reply again, whole.
+  const block = FENCE + 'python\n#sleep 1500\nprint("ran")\n' + FENCE;
+  const id = await ui.sl(block => { const sl = window.__sl, at = Date.now(), id = 'same' + at.toString(36), reply = text => ({ role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' });
+    sl.chats.push({ id, title: 'Python ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Work it out.' }] }, reply('First.\n\n' + block),
+      { role: 'user', content: [{ type: 'text', text: 'Again.' }] }, reply('The same code again.\n\n' + block)] });
+    sl.saveChats(); sl.openChat(id); return id; }, block);
+  await page.waitForFunction(t => document.querySelectorAll(`#thread button[title="${t}"]`).length === 2, RUN);
+  await run(0); await status(0, 'Running…'); await status(1, 'Running…');
+  await ui.sl(() => window.__sl.renderAll());
+  await status(0, 'Running…'); await status(1, 'Running…');
+  await page.waitForFunction(id => !!window.__sl.chats.find(c => c.id === id).messages[1].runs, id, { timeout: 15000 });
+  const kept = { hidden: false, status: '', out: 'ran\n', meta: 'Ran in your browser' }, none = { hidden: true, status: '', out: '', meta: '' };
+  assert.deepEqual([await shown(0), await shown(1)], [kept, none], 'the result is under the first reply, and nothing runs any more');
+  assert.deepEqual(await ui.sl(id => window.__sl.chats.find(c => c.id === id).messages.map(m => Object.keys(m.runs || {}).length), id), [0, 1, 0, 0]);
+  await ui.sl(() => window.__sl.renderAll());
+  assert.deepEqual([await shown(0), await shown(1)], [kept, none], 'and so after a redraw');
+  // A reply that holds the code twice shows its result under both.
+  await put(ui, 'print("twice")', 'print("twice")'); await run(0);
+  assert.deepEqual([(await result(0)).out, (await result(1)).out], ['twice\n', 'twice\n']);
 });
 
 test('the result of a chat deleted while its code ran is only shown, and does not bring the chat back', async () => {
