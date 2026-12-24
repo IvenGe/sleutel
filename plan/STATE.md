@@ -1159,3 +1159,13 @@ Thu Dec  3 16:34:14 UTC 2026
   1961376, new baselines incl. sync-v1 74/32 pass/42 todo and sync-sim 94/81/13 todo, MOVED note: read files at HEAD,
   bae6b0b lines are hints) -> $S/wf-pkg-sync-B2.js, steps s1d s1e s1f s1f2 s1g, no lenses (C has them). Run
   wf_61892fc9-a7f (task wo0oaja74). NOT to be merged alone: from s1e on today's page breaks; ships with C + the page.
+- 2026-12-24 ~09:00 UTC: MASK-AFTER part 1 round 2+3 workflow done (wf_2dc27e87-5f9): 97c8280 (six shoulds), fc45371
+  (repair 3: notes A, AND_MORE, refusals B, changed echoes C, first names D, namesAs E, COMMON F, script keys G). Recheck 3
+  still open: 2 musts (NOT_LISTED exemption lets 'there may be more names' notes through; refusals with other reasons
+  read as none), shoulds (echo without an order, namesAs shorter form = kind 'tenant' R5, accent variant R4, quoteStart
+  R6 decision), nit DATES possessive. DECISION (main session): denylists over prose do not converge -> ALLOWLIST policy:
+  an answer is read only as (1) one [...] list with at most a fixed lead line, (2) a bullet list with at most a fixed
+  heading, (3) a fixed 'none' set; else a list counts as cut and no list as useless -> asked once more with a stricter
+  system sentence, then held. Remove NOT_LISTED/noteMore/FINDS_NONE/SORRY/echoes/phrasesIn & co. Plus namesAs fixes R4/R5.
+  Workflow wf_6c44da8f-8f1 (task wrd8hkbh0): build -> check leaks -> check usable (sequential) -> repair -> recheck.
+  Reports under $S/ux/build/mask-after-1/strict/. Runs beside SYNC B (wf_61892fc9-a7f): 2 agents at once.
