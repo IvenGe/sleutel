@@ -258,7 +258,7 @@ function editMemory(id) {
   const x = id ? byId(id) : null;
   if (id && !x) { tell('warn', GONE); if (memBox()) drawAgain(memBox(), fillMemory, null, () => $('memAdd')); return; }
   openEditor({ title: x ? 'Edit memory' : 'Add to memory', saveLabel: 'Save', values: x ? { text: x.text } : {},
-    fields: [{ id: 'text', label: 'What Sleutel should remember', type: 'textarea', placeholder: 'For example: Iven runs servers with Pterodactyl and Cloudflare.' }],
+    fields: [{ id: 'text', label: 'What Sleutel should remember', type: 'textarea', placeholder: 'For example: I prefer short answers and work mostly in Python.' }],
     onDelete: x ? async () => {
       if (!await confirmDialog('Delete this memory?', (byId(id) || x).text, 'Delete', { danger: true })) return false;
       drop(id); toast('Forgotten'); tell('ok', 'Forgotten'); redrawBox();

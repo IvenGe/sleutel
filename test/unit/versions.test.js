@@ -137,7 +137,7 @@ test('a branch of a chat: the messages up to i as shown, without versions, Compa
   const { branchOf, setBranchFields } = await load();
   setBranchFields(MAIN_FIELDS);
   const chat = {
-    id: 'c1', title: 'Trip', pinned: true, archived: true, createdAt: 1, updatedAt: 2, projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Iven' }, canvas: { title: 'x' },
+    id: 'c1', title: 'Trip', pinned: true, archived: true, createdAt: 1, updatedAt: 2, projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Jan' }, canvas: { title: 'x' },
     messages: [user('q1'), reply('a1', { versions: [[reply('a1')], [reply('other')]], vi: 0, compare: [{ model: 'm', text: 't' }], usage: { in: 1, out: 1 } }), user('q2'), reply('', { pending: true })],
   };
   const before = copy(chat);
@@ -145,7 +145,7 @@ test('a branch of a chat: the messages up to i as shown, without versions, Compa
   assert.deepStrictEqual(chat, before, 'the chat itself is not touched');
   assert.deepStrictEqual(nc, {
     id: 'new-id', title: 'Branch of Trip', pinned: false, createdAt: 1234, updatedAt: 1234,
-    messages: [user('q1'), reply('a1', { usage: { in: 1, out: 1 } }), user('q2')], branchOf: 'c1', projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Iven' },
+    messages: [user('q1'), reply('a1', { usage: { in: 1, out: 1 } }), user('q2')], branchOf: 'c1', projectId: 'p1', private: false, labels: ['a', 'b'], maskMap: { '⟦NAME-1⟧': 'Jan' },
   });
   assert.deepStrictEqual(Object.keys(nc), ['id', 'title', 'pinned', 'createdAt', 'updatedAt', 'messages', 'branchOf', 'projectId', 'private', 'labels', 'maskMap'], 'stored in this order');
   assert.notStrictEqual(nc.messages[0], chat.messages[0]);

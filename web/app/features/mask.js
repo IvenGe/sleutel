@@ -635,7 +635,7 @@ const namesAs = (x, src, where, others = []) => {
 // Settings as a change of Settings, with Undo.
 function editWords(save = words => { S.mask.words = words; saveSettings(); renderModes(); }) {
   openEditor({ title: 'Words to always hide', saveLabel: 'Save', values: { words: S.mask.words.join('\n') },
-    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Iven\nNumonix\nProject Falcon', help: 'These are replaced by ⟦NAME-n⟧ in everything sent to a cloud model, and put back in the answers you see.' }],
+    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Jan Peeters\nAcme\nProject Falcon', help: 'These are replaced by ⟦NAME-n⟧ in everything sent to a cloud model, and put back in the answers you see.' }],
     onSave: v => save(v.words.split('\n').map(x => x.trim()).filter(Boolean)) });
 }
 // Its menu: the mask and the reading for names are switches; without a local model that line leads to connecting one.
@@ -783,7 +783,7 @@ const setKeep = (c, list) => { if (list.length) c.maskKeep = list; else delete c
 // is hidden again.
 function alsoHide(chat) {
   openEditor({ title: 'Also hide in this chat', saveLabel: 'Hide', values: { words: '' },
-    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Iven\nNumonix\nProject Falcon',
+    fields: [{ id: 'words', label: 'One per line', type: 'textarea', placeholder: 'Jan Peeters\nAcme\nProject Falcon',
       help: 'These are replaced by ⟦NAME-n⟧ in what this chat sends to a cloud model, from the next message on.' }],
     onSave: v => {
       const words = v.words.split('\n').map(x => x.trim()).filter(Boolean);
