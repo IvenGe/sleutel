@@ -51,16 +51,24 @@ if (typeof meta.lockSeen !== 'string') meta.lockSeen = lockTag(S);
 // the next start checks it against the server first (p1Start: a copy that differs is fetched and merged, a chat that is
 // not here comes back, nothing older goes up over the server's). The tab itself goes on syncing as ever: what it holds
 // is the newest. The mark goes once every part is written again.
+// The same holds while a write of the vault waits (vaultPending: core/vault.js writes it a moment after a save, the notes
+// are written at once): a tab closed meanwhile leaves an older vault with newer notes, so the notes written meanwhile are
+// marked too, and written again without the mark once the vault is (staleWritten). That is no full storage: the status
+// line and the notices know only of behind.
 const behind = new Set();
-let behindSince = 0;
-const staleMark = () => (behind.size ? { at: behindSince, parts: [...behind].sort() } : undefined);
+let behindSince = 0, vaultPending = false, pendingSince = 0, staleWritten = false;
+function staleMark() {
+  const parts = new Set(behind);
+  if (vaultPending) parts.add('vault');
+  return parts.size ? { at: behind.size ? behindSince : pendingSince, parts: [...parts].sort() } : undefined;
+}
 function saveMeta() {
   const mark = staleMark(), notes = mark ? { ...meta, stale: mark } : meta;
-  try { localStorage.setItem(LS_SYNC, JSON.stringify(notes)); return; } catch {}
+  try { localStorage.setItem(LS_SYNC, JSON.stringify(notes)); staleWritten = !!mark; return; } catch {}
   // The notes do not fit either: the mark goes at least into the notes this browser has, which are no newer than what it
   // keeps (a few bytes more).
   if (!mark) return;
-  try { const kept = read(LS_SYNC, null); if (isObj(kept)) localStorage.setItem(LS_SYNC, JSON.stringify({ ...kept, stale: mark })); } catch {}
+  try { const kept = read(LS_SYNC, null); if (isObj(kept)) { localStorage.setItem(LS_SYNC, JSON.stringify({ ...kept, stale: mark })); staleWritten = true; } } catch {}
 }
 // shortened: the chats whose copy in this browser is the shortened one of the last write ('slim': a picture, a file or a
 // long text left out), what they lost being only in the tab until it reaches the server.
@@ -68,6 +76,8 @@ let shortened = new Set();
 listen('local-store', (part, kept, ids) => {
   const was = behind.size;
   if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(ids) ? ids : []);
+  if (part === 'vault' && kept === 'pending') { if (!vaultPending) pendingSince = Date.now(); vaultPending = true; return; }
+  if (part === 'vault') vaultPending = false;
   if (kept === 'none') { if (!was) behindSince = Date.now(); behind.add(part); }
   else {
     behind.delete(part);
@@ -75,6 +85,7 @@ listen('local-store', (part, kept, ids) => {
     if (part === 'vault' && kept === 'all') { behind.delete('chats'); behind.delete('projects'); shortened = new Set(); }
   }
   if (behind.size !== was) { saveMeta(); emit('sync-counts-changed'); }
+  else if (staleWritten && !staleMark()) saveMeta();             // the notes say stale, and are no longer
 });
 // The tab warns before it is closed while closing it would lose something (5.12, p1WriteLocal): what this browser keeps
 // is behind and something of what the tab holds is not on the server yet, or a chat that is shortened here is not on the

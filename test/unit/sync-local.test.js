@@ -281,6 +281,40 @@ test('the next start on notes marked stale for the settings takes the server\'s 
   assert.equal(unmarked.serverName, 'Ada Old');
 });
 
+test('a reload while the vault is still being written starts with the check: the older copy it opens is merged, not sent over the newer one', LIMIT, () => {
+  // With encryption on the chats are written to the vault a moment after a save (core/vault.js saveVault), while the notes
+  // are written at once: a page closed in between opens an older vault with newer notes. Here another device's newer copy
+  // comes with a pull, and the tab is closed before the vault holds it.
+  const first = page(`
+    await SYNC.init(); await SYNC.push();
+    const key = await lockOn(); out.salt = S.lock.salt;
+    app.chats = [${JSON.stringify(chat('chat-sealed', 'First.'))}]; saveChats(); await settled(); await SYNC.push(); await settled();
+    const theirs = JSON.parse(JSON.stringify(app.chats[0])); theirs.messages.push({ role: 'user', content: [{ type: 'text', text: 'FROM THE PHONE' }] });
+    server.chats['chat-sealed'] = { rev: ++server.rev, data: { k: S.lock.salt, enc: await seal.seal(theirs, key) } };
+    await SYNC.pull();
+    out.closed = Object.fromEntries(store);                     // what the browser holds when the tab is closed now
+    out.stale = notes().stale;
+    await settled(); out.after = notes().stale;
+    out.server = JSON.parse(JSON.stringify(server));
+  `, { preload: ACCOUNT });
+  assert.deepEqual(first.stale && first.stale.parts, ['vault'], 'the notes say the vault may be older while its write waits');
+  assert.equal(first.after, undefined, 'and no longer once it is written');
+  const next = page(`
+    // Unlocked as ui/lock.js unlocks: the key from the passphrase, the chats from the vault.
+    const key = await seal.deriveKey('a made-up passphrase', ${JSON.stringify(first.salt)});
+    const raw = store.get(LS_VAULT), data = await seal.unseal(JSON.parse(raw), key);
+    app.vaultKey = key; app.chats = data.chats;
+    out.opened = JSON.stringify(app.chats).includes('FROM THE PHONE');
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const there = await seal.unseal(server.chats['chat-sealed'].data.enc, key);
+    out.server = JSON.stringify(there).includes('FROM THE PHONE');
+    out.here = JSON.stringify(app.chats).includes('FROM THE PHONE');
+  `, { preload: first.closed, server: first.server });
+  assert.equal(next.opened, false, 'the vault this browser kept is the older one');
+  assert.equal(next.server, true, 'the older copy did not go up over the newer one');
+  assert.equal(next.here, true, 'the newer copy is here again');
+});
+
 test('the tab warns before it is closed only while its store is behind and something is not on the server', LIMIT, () => {
   const out = page(`
     await SYNC.init(); await SYNC.push();
