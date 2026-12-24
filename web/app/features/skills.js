@@ -5,6 +5,7 @@ import { ACCT } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
+import { forgetSeen } from './mask.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -22,6 +23,9 @@ const BOX = 'setSkills';
 // What a skill shows in a row of Settings: the first line of what it tells the model, cut to one line.
 const firstLine = text => { const t = (String(text || '').split('\n').find(l => l.trim()) || '').replace(/\s+/g, ' ').trim(); return t.length > 90 ? t.slice(0, 89).trimEnd() + '…' : t; };
 const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
+// A skill as it goes along with a message, one of your own texts (chat/system.js ownTexts). When it changes or goes, the
+// names the privacy mask found in it go too (features/mask.js forgetSeen); changed() saves the settings that keep them.
+const skillText = k => `${k.name}\n${k.instructions}`;
 
 // After a skill was made, changed or deleted. In Settings, as in every list there, that is saved as it is, without Undo,
 // and an Undo still offered for an earlier change goes (it may be about this skill); the list is drawn anew.
@@ -39,7 +43,7 @@ function editSkill(k) {
     onSave: v => {
       if (!v.name) return 'Give the skill a name.'; if (!v.instructions) return 'Describe what the skill should do.';
       const now = k && find(k); if (k && !now) return GONE;
-      if (now) Object.assign(now, v); else S.skills.push({ id: uid(), on: true, ...v });
+      if (now) { const was = skillText(now); Object.assign(now, v); if (skillText(now) !== was) forgetSeen([was]); } else S.skills.push({ id: uid(), on: true, ...v });
       changed(); toast('Skill saved');
     } });
 }
@@ -49,7 +53,7 @@ async function deleteSkill(k) {
   const x = find(k); if (!x) { refreshPart(BOX); return GONE; }
   if (!(await confirmDialog('Delete this skill?', `“${x.name}” and its instructions are deleted${everywhere()}.`, 'Delete skill'))) return false;
   const at = S.skills.findIndex(same(k)); if (at < 0) return GONE;
-  S.skills.splice(at, 1);
+  S.skills.splice(at, 1); forgetSeen([skillText(x)]);
   if ($('settings').open) keepFocus(homeOf(S.skills[at] || S.skills[at - 1]));
   changed(); toast('Skill deleted');
 }

@@ -13,7 +13,7 @@ import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
 import { ownTexts, systemText } from '../chat/system.js';
-import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
+import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -221,8 +221,12 @@ const byId = id => S.council.agents.find(x => x.id === id);
 const menuId = id => 'councilMenu-' + id;
 // Writes the agents. In Settings, as in every list there, an agent added, edited or removed is saved as it is, without
 // Undo, and an Undo still offered for an earlier change goes (it may be about this agent). The part is then drawn anew;
-// focus: the agent whose ⋯ gets the focus that went with the old part.
+// focus: the agent whose ⋯ gets the focus that went with the old part. An agent that is removed, or whose name or role
+// changed, takes the names the privacy mask found in what it was along (features/mask.js forgetSeen); one that comes
+// back is read again.
 function setAgents(list, inSettings, focus) {
+  const text = a => `${a.name}\n${a.role}`, now = new Set(list.map(text));
+  forgetSeen(S.council.agents.map(text).filter(t => !now.has(t)));
   S.council.agents = list; renderModes();
   if (!inSettings) { saveSettings(); return; }
   dropUndo(); noteKept(saveSettings());

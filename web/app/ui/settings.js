@@ -192,7 +192,8 @@ export async function repaintModels(instead) {
 // The fields of the dialog that stand for one setting each save themselves (ui/settings-save.js).
 export function bindStaticFields() {
   bindField($('fName'), { label: 'Your name', get: () => S.name, set: v => { S.name = v; paintUser(); }, parse: v => v.trim() });
-  bindField($('fSystem'), { label: 'Instructions for every chat', get: () => S.system, set: v => { S.system = v; } });
+  // Instructions that change take the names the privacy mask found in them along (features/mask.js hears it).
+  bindField($('fSystem'), { label: 'Instructions for every chat', get: () => S.system, set: v => { if (v !== S.system) emit('own-text-gone', S.system); S.system = v; } });
   bindField($('fMax'), { label: 'Longest Claude reply', get: () => S.maxTokens, set: v => { S.maxTokens = v; }, min: 256, max: 64000, step: 256 });
   bindField($('fTitles'), { label: 'Name chats automatically', get: () => S.autoTitle, set: v => { S.autoTitle = v; } });
   bindField($('fFiles'), { label: 'Ask models to name the files they write', get: () => S.fileHint, set: v => { S.fileHint = v; } });

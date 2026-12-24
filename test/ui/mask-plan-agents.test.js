@@ -278,7 +278,8 @@ test('a PDF is read on this device and sent as text with its private values repl
 
 test('with a local model connected, the names it finds in the message and in a file are masked too', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
-  app.model.script(r => kind(r) === 'names' ? { text: 'Sure: ["Sofie Janssens", "Bakkerij De Molen", "Piet Nowhere", "x"]' } : null);
+  // (a name the text does not write, made up by the local model, holds the message: test/ui/mask-reading.test.js)
+  app.model.script(r => kind(r) === 'names' ? { text: 'Here are the names: ["Sofie Janssens", "Bakkerij De Molen", "x"]' } : null);
   await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n'));
   await ui.say('say: Sofie Janssens works at Bakkerij De Molen.');
   assert.match(await ui.reply(/works at/), /Sofie Janssens works at Bakkerij De Molen\./);
@@ -287,7 +288,7 @@ test('with a local model connected, the names it finds in the message and in a f
   assert.deepEqual(names.map(r => [r.provider, r.stream]), [['local', false], ['local', false]]);
   assert.equal(names[0].said, 'say: Sofie Janssens works at Bakkerij De Molen.');
   assert.equal(names[1].said, '<file name="minutes.txt">\nMinutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n\n</file>');
-  // the cloud model gets placeholders for the names that are really there, and nothing for the one that is not
+  // the cloud model gets placeholders for the names the local model gave, and nothing for an item of one character
   const [r] = sent('chat');
   assert.equal(r.provider, 'anthropic');
   assert.equal(r.said, 'say: ⟦NAME-2⟧ works at ⟦NAME-1⟧.');
@@ -1758,8 +1759,10 @@ test('under the mask, a message the local server will not read holds the reply, 
   assert.equal(sent('chat')[0].said, 'say: ⟦NAME-1⟧ grows tulips.');
 });
 
-for (const [what, bad] of [['refuses in words', 'Sorry, I cannot help with listing personal data.'], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma'],
-  ['answers with something else than a list of names', '[{"name": "Sofie Janssens", "type": "person"}]']]) {
+// A list cut off at its limit gives the names it holds whole, and they are kept; the rest of the text is not read, so
+// nothing is sent still. (Before MASK-AFTER step 2 a cut-off list kept no names. A list of objects, each with a name,
+// was no usable answer here too; it is a list of names now, read at once: test/ui/mask-reading.test.js.)
+for (const [what, bad, kept] of [['refuses in words', 'Sorry, I cannot help with listing personal data.', []], ['is cut off at its limit', '["Sofie Janssens", "Tom Ma', ['Sofie Janssens']]]) {
   test(`under the mask, nothing is sent when the local model ${what}, also when it is asked once more`, async () => {
     await fresh({ local: true, set: { mask: { on: true } } });
     let broken = true;
@@ -1769,6 +1772,7 @@ for (const [what, bad] of [['refuses in words', 'Sorry, I cannot help with listi
     assert.deepEqual(sent('names').map(r => r.said).filter(s => /moved in/.test(s)), ['say: Sofie Janssens moved in.', 'say: Sofie Janssens moved in.'], 'asked once more at once');
     assert.deepEqual(sent('chat'), []);
     assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names']);
+    assert.deepEqual(await ui.sl(() => window.__sl.current().maskWords || []), kept, 'the names it gave whole are kept');
     broken = false;
   await answer().hover(); await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
     await ui.reply(/moved in/);
@@ -2055,12 +2059,15 @@ test('under the mask, a name in small letters in a long file with capitals elsew
   assert.deepEqual(leaks(sent('chat'), /sofie|janssens|maes/i), []);
 });
 
-test('under the mask, a list of names followed by a word of explanation with another list in it hides the names of both', async () => {
+test('under the mask, a list of names followed by a word of explanation with another list in it holds the message, and keeps the names of both', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   app.model.script(r => kind(r) === 'names' ? { text: r.said.includes('Sofie Janssens') ? '["Sofie Janssens"]\n\nI left out ["Brussels"], because it is a place.' : '[]' } : null);
   await ui.say('say: Please write to Sofie Janssens in Brussels about the party.');
-  await ui.reply(/about the party/);
-  assert.equal(sent('chat')[0].said, 'say: Please write to ⟦NAME-1⟧ in ⟦NAME-2⟧ about the party.');
+  await ui.reply();
+  assert.equal(sent('names').filter(r => r.said.includes('Sofie Janssens')).length, 2, 'asked once more at once');
+  assert.deepEqual(sent('chat'), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names']);
+  assert.deepEqual(await ui.sl(() => window.__sl.current().maskWords || []), ['Sofie Janssens', 'Brussels']);
 });
 
 test('under the mask, a name with a non-breaking space in it is hidden too', async () => {
@@ -2091,23 +2098,23 @@ test('under the mask, a name that a PDF breaks over two lines is hidden too', as
   assert.deepEqual(leaks(sent('chat'), /Sofie|Janssens|Maes/), []);
 });
 
-test('under the mask, a small local model that says in words that there are no names is taken at its word', async () => {
+test('under the mask, a small local model that says in words that there are no names is not taken at its word: it is asked once more, and nothing is sent', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
-  // a small local model: when there are no names it says so in a sentence, not with []
-  app.model.script(r => kind(r) === 'names' ? { text: 'There are no personal names in this text.' } : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
+  // a small local model: when there are no names it says so in a sentence, not with []. That says nothing of the street
+  // addresses and usernames it is asked for as well.
+  app.model.script(r => kind(r) === 'names' ? { text: 'There are no names in this text.' } : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
   for (const q of ['The hedge needs trimming.', 'The fence needs paint.']) { await ui.say(q); await ui.reply(/Noted\./); }
   await ui.use('anthropic', 'claude-sonnet-5');
-  const asks = [];
-  for (const q of ['What first?', 'And then?', 'Anything else?']) {
+  for (const q of ['What first?', 'And then?']) {
     app.model.requests.length = 0;
     await ui.say('say: ' + q);
-    await ui.reply(new RegExp(esc(q)));
-    asks.push(sent('names').filter(r => /hedge|fence/.test(r.said)).length);
+    await ui.reply();
+    assert.equal(sent('names').filter(r => r.said === 'say: ' + q).length, 2, q + ': asked once more at once');
+    assert.ok(sent('names').some(r => /hedge|fence/.test(r.said)), q + ': the turns that stayed on this computer are asked about, and stay unread');
+    assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local').map(r => kind(r)), [], q + ': nothing went to the service');
+    assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names'], q);
   }
-  assert.ok(asks[0] > 0, 'the turns that stayed on this computer are asked about');
-  assert.deepEqual(asks.slice(1), [0, 0], 'and then not again: they were read');
-  assert.deepEqual(await steps(), ['Nothing private found to mask']);
 });
 
 test('under the mask, messages that the local server will not read together are read one by one', async () => {
@@ -2341,8 +2348,8 @@ test('under the mask, a work plan made while the local model did not look for na
 });
 
 /* ---- how often the local model is asked ---- */
-// A small local model: when there are no names it says so in a sentence, not with []. That counts as read.
-const inWords = { text: 'There are no personal names in this text.' };
+// A local model that finds no names: the empty list, which counts as read.
+const noNames = { text: '[]' };
 // One turn on the service: how many requests for names it made, and how many of them were about texts that fit about.
 async function turn(q, about) {
   app.model.requests.length = 0;
@@ -2351,10 +2358,10 @@ async function turn(q, about) {
   return [sent('names').length, sent('names').filter(r => about.test(r.said)).length];
 }
 
-test('under the mask, earlier texts about which the local model says in words that there are no names are asked about together, once, also after the page is loaded again', async () => {
+test('under the mask, earlier texts in which the local model finds no names are asked about together, once, also after the page is loaded again', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   await ui.use('local', 'local-test-model');
-  app.model.script(r => kind(r) === 'names' ? inWords : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
+  app.model.script(r => kind(r) === 'names' ? noNames : r.stream && r.provider === 'local' ? { text: 'Noted.' } : null);
   for (let i = 1; i <= 6; i++) { await ui.say(`Garden note ${i}: the hedge by the shed needs trimming.`); await ui.reply(/Noted\./); }
   await ui.use('anthropic', 'claude-sonnet-5');
   const turns = [await turn('What first?', /Garden note/), await turn('And then?', /Garden note/), await turn('Anything else?', /Garden note/)];
@@ -2366,10 +2373,10 @@ test('under the mask, earlier texts about which the local model says in words th
   assert.deepEqual(turns, [[2, 1], [1, 0], [1, 0], [1, 0]]);
 });
 
-test('under the mask, what is remembered about which the local model says in words that there are no names is not asked about again in every new chat', async () => {
+test('under the mask, what is remembered in which the local model finds no names is not asked about again in every new chat', async () => {
   const facts = Array.from({ length: 8 }, (_, i) => ({ id: 'f' + i, text: `The user waters raised bed number ${i} on Mondays.`, at: 1 }));
   await fresh({ local: true, set: { mask: { on: true }, memory: { on: true, items: facts } } });
-  app.model.script(r => kind(r) === 'names' ? inWords : null);
+  app.model.script(r => kind(r) === 'names' ? noNames : null);
   const asked = [];
   for (const q of ['Hello.', 'Good morning.', 'Hi there.']) {
     await ui.page.click('#newChat');
@@ -2394,9 +2401,9 @@ test('under the mask, a local server that gives an error holds every turn, and i
   assert.deepEqual(asked, [1, 2, 2, 2]);
 });
 
-test('under the mask, a file about which the local model says in words that there are no names is read once', async () => {
+test('under the mask, a file in which the local model finds no names is read once', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
-  app.model.script(r => kind(r) === 'names' ? inWords : null);
+  app.model.script(r => kind(r) === 'names' ? noNames : null);
   const weeks = Array.from({ length: 40 }, (_, i) => `Week ${i + 1}: the hedge was trimmed, the roses got water and the fence got a new coat of paint.`).join('\n');
   await attach('garden.txt', 'text/plain', Buffer.from(weeks));
   const reads = [];
