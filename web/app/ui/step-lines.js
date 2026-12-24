@@ -20,9 +20,10 @@ const unlessDone = text => st => st.done ? '' : text;
 
 /* ---- the steps of the route: the router, the privacy mask, what was remembered ---- */
 // Why the local model did not read all that went out under the privacy mask, as the step about the mask says it
-// (features/mask.js): 'your local model was too slow, so only the built-in patterns were used'. The line says it too,
-// as it is all that shows of the steps while they are folded; otherwise it would read as if all was well.
-const UNREAD = /your local model [^,]+(?=, so )/;
+// (features/mask.js): 'your local model was too slow, so only the built-in patterns were used', or that none looks
+// for names: 'no local model looks for names, so only the built-in patterns and your own words were used'. The line
+// says it too, as it is all that shows of the steps while they are folded; otherwise it would read as if all was well.
+const UNREAD = /(?:your|no) local model [^,]+(?=, so )/;
 // Which model was chosen says little once agents discussed.
 function routeSum(mine, all) {
   const first = mine[0].done && !all.some(x => x.t === 'agent') ? mine[0].label : '';

@@ -163,7 +163,7 @@ test('addresses, numbers and company names leave the page as placeholders and co
   assert.ok(text.includes(real), text);
   assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /⟦/);
   assert.match(text, /^Masked 7 private values/);
-  assert.deepEqual(await steps(), ['Masked 7 private values | 7 new']);
+  assert.deepEqual(await steps(), ['Masked 7 private values | 7 new, no local model looks for names, so only the built-in patterns and your own words were used']);
   assert.equal(await ui.sl(() => window.__sl.current().messages[1].content[0].text), real);
   const theirs = await stored(c => c.messages.length === 2);
   assert.equal(theirs.messages[1].content[0].text, real);
@@ -179,7 +179,7 @@ test('a value keeps its placeholder through the conversation, and earlier messag
   const r = sent('chat')[1];
   assert.deepEqual(r.body.messages.map(m => textOf(m.content)), ['say: Ask ⟦EMAIL-1⟧.', 'Ask ⟦EMAIL-1⟧.', 'say: Now ask ⟦EMAIL-1⟧ and ⟦EMAIL-2⟧.']);
   assert.deepEqual(leaks(r, /voorbeeld/), []);
-  assert.deepEqual(await steps(), ['Masked 2 private values | 1 new']);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 1 new, no local model looks for names, so only the built-in patterns and your own words were used']);
 });
 
 test('words to always hide are typed in once and masked however they are written', async () => {
@@ -197,7 +197,7 @@ test('words to always hide are typed in once and masked however they are written
   assert.equal(r.said, 'say: The ⟦NAME-2⟧ team shows ⟦NAME-1⟧ to ⟦NAME-2⟧.');
   assert.deepEqual(leaks(r, /numonix|falcon/i), []);
   assert.match(text, /team shows Project Falcon to Numonix\./);
-  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new']);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, no local model looks for names, so only the built-in patterns and your own words were used']);
 });
 
 test('the mask also covers your instructions and what Sleutel remembers about you', async () => {
@@ -219,7 +219,7 @@ test('an attached text file is sent with its private values replaced', async () 
   assert.match(file, /^<file name="notes\.txt">\nMeeting notes of project ⟦NAME-1⟧\.\nContact: ⟦EMAIL-1⟧, phone ⟦PHONE-1⟧\.\s*<\/file>$/);
   assert.equal(said, 'say: Summarise the notes for ⟦EMAIL-1⟧.');
   assert.deepEqual(leaks(r, /Falcon|voorbeeld|0475/), []);
-  assert.deepEqual(await steps(), ['Masked 3 private values | 3 new']);
+  assert.deepEqual(await steps(), ['Masked 3 private values | 3 new, no local model looks for names, so only the built-in patterns and your own words were used']);
   assert.deepEqual(await ui.page.locator('.msg-user .msg-files .chip').allInnerTexts(), ['notes.txt']);
 });
 
@@ -272,7 +272,7 @@ test('a PDF is read on this device and sent as text with its private values repl
     '[The PDF "scan.pdf" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]',
     'say: Summarise the contract.']);
   assert.deepEqual(leaks(r, /"type":"document"|base64|Acme|voorbeeld/), []);
-  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, PDFs read on your device, 1 file not sent']);
+  assert.deepEqual(await steps(), ['Masked 2 private values | 2 new, PDFs read on your device, 1 file not sent, no local model looks for names, so only the built-in patterns and your own words were used']);
   assert.deepEqual(await ui.page.locator('.msg-user .msg-files .chip').allInnerTexts(), ['contract.pdf', 'scan.pdf']);       // the files themselves stay in the chat
 });
 
@@ -354,8 +354,8 @@ test('the thinking and the reply show the real values, also while the reply is b
   await fresh({ set: { mask: { on: true } } });
   app.model.script(r => /^Write/.test(r.said) ? { think: 'The user wants a mail to ⟦EMAIL-1⟧.', text: 'I wrote to ⟦EMAIL-1⟧.' } : null);
   await ui.say('Write to jan@voorbeeld.be.');
-  assert.match(await ui.reply(/I wrote to/), /^Masked 1 private value, thought it through\n\nI wrote to jan@voorbeeld\.be\./);
-  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new', 'The user wants a mail to jan@voorbeeld.be.']);
+  assert.match(await ui.reply(/I wrote to/), /^Masked 1 private value \(no local model looks for names\), thought it through\n\nI wrote to jan@voorbeeld\.be\./);
+  assert.deepEqual(await steps(), ['Masked 1 private value | 1 new, no local model looks for names, so only the built-in patterns and your own words were used', 'The user wants a mail to jan@voorbeeld.be.']);
   // a slow reply, stopped halfway: what is on the screen by then, and what is kept of it
   await ui.say('slow: Then also tell jan@voorbeeld.be that ' + Array.from({ length: 40 }, (_, i) => 'word' + i).join(' '));
   await ui.page.waitForFunction(() => /word3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
@@ -1533,7 +1533,7 @@ test('under the mask the local model reads the real text, and its notes are mask
   const cloud = sent('chat')[1];
   assert.deepEqual([textOf(cloud.body.messages[0].content), cloud.said], ['Notes on our conversation so far (shortened to save tokens):\nNOTES: a long text about tulips, with greetings to ⟦EMAIL-1⟧.', 'say: Write to ⟦EMAIL-2⟧ about roses.']);
   assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /voorbeeld/), []);
-  assert.deepEqual((await steps()).slice(1), ['Shortened the conversation on your computer | ' + (await steps())[1].split(' | ')[1], 'Masked 2 private values | 1 new']);
+  assert.deepEqual((await steps()).slice(1), ['Shortened the conversation on your computer | ' + (await steps())[1].split(' | ')[1], 'Masked 2 private values | 1 new, no local model looks for names, so only the built-in patterns and your own words were used']);
   // a question the router keeps on this computer is answered there, with the real text
   await ui.say('say: Stay local for an@voorbeeld.be.');
   assert.match(await ui.reply(/Stay local/), /^Answered by your local model\n\nStay local for an@voorbeeld\.be\./);
@@ -1978,7 +1978,7 @@ test('under the mask, the step says that what your connectors return is not mask
   await fresh({ set: { mask: { on: true }, connectors: [{ id: 'c1', name: 'Files', url: 'https://mcp.example.com/sse', on: true }] } });
   await ui.say('say: Hello.');
   await ui.reply(/Hello\./);
-  assert.deepEqual(await steps(), ['Nothing private found to mask | what your connectors return is not masked']);
+  assert.deepEqual(await steps(), ['Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used, what your connectors return is not masked']);
 });
 
 test('under the mask, the step says that a dictated message went to a speech service as sound', async () => {
@@ -1990,10 +1990,10 @@ test('under the mask, the step says that a dictated message went to a speech ser
     await until(async () => (await ui.page.inputValue('#input')) === 'say: Hello from my voice.', 'the dictated text in the message box');
     await ui.page.click('#send');
     await ui.reply(/Hello from my voice\./);
-    assert.deepEqual(await steps(), ["Nothing private found to mask | what you dictated went to your browser's speech service as sound and was not masked"]);
+    assert.deepEqual(await steps(), ["Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used, what you dictated went to your browser's speech service as sound and was not masked"]);
     await ui.say('say: Typed this time.');
     await ui.reply(/Typed this time\./);
-    assert.deepEqual(await steps(), ['Nothing private found to mask']);
+    assert.deepEqual(await steps(), ['Nothing private found to mask | no local model looks for names, so only the built-in patterns and your own words were used']);
   } finally { await ui.sl(() => { delete window.SpeechRecognition; }); }
 });
 

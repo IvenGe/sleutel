@@ -56,8 +56,9 @@ const tinyOr = (...names) => r => kind(r) !== 'names' ? null : r.body.model !== 
 const HELD = 'Nothing was sent | your local model gave no usable answer when it looked for names';
 
 // Every test starts from the same place: nothing running, the settings of a new account with Claude Sonnet 5 as the
-// chat model, a local model connected, an empty new chat, and no requests remembered. set: settings on top of that.
-async function fresh({ set = {} } = {}) {
+// chat model, a local model connected (unless local is false), an empty new chat, and no requests remembered. set:
+// settings on top of that.
+async function fresh({ set = {}, local = true } = {}) {
   await ui.page.unroute(LOCAL_MODELS, twoModels).catch(() => {});
   app.model.script(null);
   await ui.page.keyboard.press('Escape');
@@ -68,7 +69,7 @@ async function fresh({ set = {} } = {}) {
     for (const [k, v] of Object.entries(more)) S[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...S[k], ...v } : v;
     window.__sl.saveSettings();
   }, [start, { mask: { on: true }, ...set }]);
-  await ui.use('local', 'local-test-model');
+  if (local) await ui.use('local', 'local-test-model');
   await ui.use('anthropic', 'claude-sonnet-5');
   await ui.page.click('#newChat');
   app.model.requests.length = 0;
@@ -1119,6 +1120,154 @@ test('the answers the closing recheck found to let a name out hold the message, 
     if (!ok) wrong.push(`${id}: ${JSON.stringify([x.step, x.asked.length, x.chat.length, out])}`);
   }
   assert.deepEqual(wrong, []);
+});
+
+/* ================= the step says when no names were looked for, and why a PDF was held back ================= */
+
+// Without a local model that looks for names (none is set up, or spotting names is switched off) only the built-in
+// patterns and your own words mask: the step says so, so that it does not read as if the names were checked. The reply
+// is saved as not masked, and is read for names once a local model looks.
+const OFF = 'no local model looks for names, so only the built-in patterns and your own words were used';
+const reasonOf = step => (step || '').split(' | ').slice(1).join(' | ');
+const folded = () => answer().locator('.steps-head .step-label').innerText();
+const lastMasked = () => ui.sl(() => window.__sl.current().messages.slice(-1)[0].masked);
+// The label of the main mask step comes from chat/send.js, and that of a work plan from features/plan.js: SYNC's files
+// in phase 1, which pass the note to maskLabel through the lines MASK-AFTER hands to the merge.
+const NEEDS_SEND = 'needs the send.js line of linesForMerge (maskLabel(now, note))';
+const NEEDS_PLAN = 'needs the plan.js line of linesForMerge (maskLabel(now, note))';
+const planDone = () => ui.page.waitForFunction(() => { const p = document.querySelector('#planPanel'); return p && !p.hidden && /not started$/.test((p.querySelector('.plan-sub') || {}).textContent || ''); }, null, { timeout: 20000 });
+const PLAN = { text: '{"title":"Two mails","steps":[{"title":"Write the first mail"},{"title":"Write the second mail"}]}' };
+
+test('without a local model the step says that names were not checked', async () => {
+  await fresh({ local: false });
+  const x = await turn('say: Write to Sofie Janssens about the lease.');
+  assert.equal(reasonOf(x.step), OFF);
+  assert.deepEqual(sent('names'), [], 'no local model was asked');
+  assert.equal(x.chat.length, 1, 'the message goes, as it always did without a local model');
+  assert.match(await folded(), /\(no local model looks for names\)$/, 'the folded line says it too');
+  assert.equal(await lastMasked(), false, 'the reply is read for names once a local model looks');
+});
+
+test('with spotting names switched off the step says so too', async () => {
+  await fresh({ set: { mask: { on: true, detect: false } } });
+  const x = await turn('say: Write to Sofie Janssens about the lease.');
+  assert.equal(reasonOf(x.step), OFF);
+  assert.deepEqual(sent('names'), [], 'the local model was not asked');
+  assert.match(await folded(), /\(no local model looks for names\)$/);
+  assert.equal(await lastMasked(), false);
+});
+
+test('a work plan made without a local model says in its step that names were not checked', async () => {
+  await fresh({ local: false, set: { planMode: true, planReview: true } });
+  app.model.script(r => kind(r) === 'plan' ? PLAN : null);
+  await ui.say('Write two mails for Sofie Janssens.');
+  await planDone();
+  assert.equal(reasonOf((await steps())[0]), OFF);
+});
+
+test("without a local model the step's label is Names not checked", { todo: NEEDS_SEND }, async () => {
+  await fresh({ local: false });
+  const x = await turn('say: Write to Sofie Janssens about the lease.');
+  assert.equal(x.step, 'Names not checked | ' + OFF);
+  assert.equal(await folded(), 'Names not checked (no local model looks for names)');
+  // a value the built-in patterns find is masked all the same, and the label says how many
+  const y = await turn('say: Mail jan@voorbeeld.be about it.');
+  assert.equal(y.step, 'Masked 1 private value | 1 new, ' + OFF);
+});
+
+test("without a local model the label of a work plan's step is Names not checked", { todo: NEEDS_PLAN }, async () => {
+  await fresh({ local: false, set: { planMode: true, planReview: true } });
+  app.model.script(r => kind(r) === 'plan' ? PLAN : null);
+  await ui.say('Write two mails for Sofie Janssens.');
+  await planDone();
+  assert.equal((await steps())[0], 'Names not checked | ' + OFF);
+});
+
+// The label every mask step gets (features/mask.js maskLabel), with the note of its reading: 'Names not checked' when
+// it masked nothing and no name was looked for or read, as 'Nothing private found to mask' would not be true then. The
+// agents' mask step (features/council.js hideNames) gets it the same way.
+test('the label of a mask step says Names not checked when nothing was read for names', async () => {
+  const got = await ui.sl(async () => {
+    const m = await import('/app/features/mask.js');
+    const unread = 'your local model gave an error, so only the built-in patterns were used', part = 'your local model gave an error, so the built-in patterns covered the rest';
+    const old = label => m.cameMasked({ role: 'assistant', provider: 'anthropic', steps: [{ t: 'route', label, reason: 'what your connectors return is not masked' }] });
+    return [m.NO_NAMES, m.maskLabel(0, m.NO_NAMES), m.maskLabel(0, unread), m.maskLabel(0, part), m.maskLabel(0), m.maskLabel(0, ''), m.maskLabel(3, m.NO_NAMES), m.maskLabel(1, unread),
+      old('Names not checked'), old('Nothing private found to mask'), old('Looked for names in what was said')];
+  });
+  assert.deepEqual(got, [OFF, 'Names not checked', 'Names not checked', 'Nothing private found to mask', 'Nothing private found to mask', 'Nothing private found to mask',
+    'Masked 3 private values', 'Masked 1 private value',
+    true, true, false], 'a reply saved before replies were marked, under a step with that label, came back under the mask');
+});
+
+// Under the mask nothing goes out that the local model was to read and did not: a turn on which it could read nothing
+// holds the message, in the chat and for the agents. That step says so, never that nothing private was found, nor that
+// names were not checked as if the message went.
+test('when the local model could read nothing, the step says that nothing was sent, in the chat and for the agents', async () => {
+  const ERROR = 'Nothing was sent | your local model gave an error while it looked for names';
+  await fresh();
+  app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'The local server failed.' } } : null);
+  const x = await turn('say: Write to Sofie Janssens about the lease.');
+  assert.deepEqual([x.step, x.chat.length, outside()], [ERROR, 0, []]);
+  // the chat model on this computer, an agent on a service: the discussion looks for names itself (features/council.js)
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await ui.use('local', 'local-test-model');
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[1].model = 'anthropic::claude-haiku-5-5'; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'names' ? { error: { status: 500, message: 'The local server failed.' } } : null);
+  await turn('say: Write to Sofie Janssens about the lease.');
+  assert.deepEqual([(await steps()).filter(s => /^(?:Nothing|Names|Masked)/.test(s)), outside()], [[ERROR], []]);
+});
+
+// A PDF under the mask goes as the text read from it on this device. When that cannot be done, what goes in its place
+// says why: the PDF reader could not be loaded, its text could not be read, or it has none (a scan).
+// A PDF of one page with these lines of text (as in mask-plan-agents.test.js).
+function pdfOf(lines) {
+  const stream = 'BT /F1 12 Tf 50 750 Td 14 TL ' + lines.map(l => `(${l.replace(/[\\()]/g, '\\$&')}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n'; const at = [];
+  objs.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+test('a blocked PDF reader gives its own text', async () => {
+  await ui.reload();                                        // a page that has read no PDF yet: it fetches its PDF reader the first time
+  await fresh();
+  const reader = /\/pdf\.js\//, block = route => route.abort();
+  await ui.page.route(reader, block);
+  try {
+    await attach('contract.pdf', 'application/pdf', pdfOf(['Contract between Acme Holding NV and Jan.']));
+    await turn('say: Summarise the contract.');
+  } finally { await ui.page.unroute(reader, block); }
+  const [r] = sent('chat');
+  assert.equal(r.body.messages[0].content[0].text, '[The PDF "contract.pdf" was not sent: the privacy mask is on and the PDF reader could not be loaded, so its text could not be read on this device.]');
+  assert.deepEqual(leaks(r, /"type":"document"|base64|Acme/), []);
+  assert.match((await steps())[0], /1 file not sent/);
+});
+
+test('a file that is not a PDF inside gives its own text', async t => {
+  await fresh();
+  await attach('x.pdf', 'application/pdf', Buffer.from('This is a plain text file with the name of a PDF.\n'));
+  await turn('say: Summarise the file.');
+  if (!(await ui.sl(() => !!window.pdfjsLib))) return t.skip('the PDF reader could not be loaded here');
+  const [r] = sent('chat');
+  assert.equal(r.body.messages[0].content[0].text, '[The PDF "x.pdf" was not sent: the privacy mask is on and its text could not be read on this device.]');
+  assert.deepEqual(leaks(r, /"type":"document"|base64|plain text file/), []);
+});
+
+// What a command printed is read for names like a message (sandbox/tool.js masked()). Without a local model, the step
+// of the turn about the mask says once that no names were looked for; each command's step does not say it again.
+const RUNNER = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
+test("a command's step under the mask without a local model does not repeat the off note", { skip: RUNNER }, async () => {
+  await fresh({ local: false, set: { sandbox: { on: true, approve: 'never' } } });
+  await ui.sl(() => window.__sl.renderModes());
+  app.model.requests.length = 0;
+  await ui.say('run: echo plain');
+  await ui.reply(/Result:/, 90000);
+  const notes = await answer().locator('.cmd-note').allTextContents();
+  assert.deepEqual(notes.filter(n => /local model/.test(n)), [], 'the step of the command says nothing of the local model');
+  assert.ok((await steps()).filter(s => s.includes('no local model looks for names')).length <= 1, 'said once, by the step about the mask');
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
