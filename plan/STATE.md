@@ -1212,3 +1212,21 @@ Thu Dec  3 16:34:14 UTC 2026
   helper hunks allowed except MASK-AFTER-2 files, busy rule as designed, forgetKept in L2). Part A run wf_30ff9e27-ac8
   (task wlcutbd9e). For later parts: earlier.json from journals with sync-server-plan/earlier-from.js.
   At the final merge: install.sh API memory line (see 12:30 entry).
+- 2026-12-24 ~15:30 UTC: MASK-AFTER PART 2 workflow done (wf_696a547f-1dd): 238ea8f sandbox-command, 9c2a61e
+  sandbox-files, 30e0f3a step-texts, repair e8bc9de 6ad3e02 a2eb5a7 d7838d7 5e5b3b7. Open should (name in capitals
+  hidden inside WARNING/STRING) fixed by the main session test-first in 8711368, together with ALL its linesForMerge:
+  send.js sandboxHint(chat, prov) + maskLabel(now, note) + hadFiles only for read PDFs; plan.js maskLabel(now, note);
+  python.js runFiles f.raw; mask.js pdf worker through checkedText. RAW/NEEDS_SEND/NEEDS_PLAN todos switched on,
+  3 mask-plan-agents expectations 'Names not checked |'. Browser files: sandbox-mask 19, mask-reading 73,
+  mask-plan-agents 146, mask-leaks 21, sandbox-chat 83+1 skip, mask-forget 13, vault-use 17, server-files 19,
+  requests 54, all 0 todo. Merged into solid as 5734192 (--no-ff); scan clean; full check with ui running
+  ($S/check-logs/mask-after-2-merge.log). SYNC page note: send.js/plan.js/python.js got these small lines on main, so
+  the SYNC page merge must take them along (conflicts at most one line each).
+  Left for later (not done, older than this package): first-pass words rule after an escape for a name not yet known;
+  a hidden word that is a placeholder kind word (Phone) breaks a placeholder; Janssenslaan stays unmasked (price of
+  January); 'eva' inside Geneva (fix-caps2.diff, not taken: it would miss '\neva'); agents with spotting names off show
+  no 'Names not checked' step; visuals.js ignores readForNames' note.
+- ~16:30 UTC: MASK-AFTER PART 2 ON MAIN: main = eloquent = claude/wip-mask-after-2 = 5734192. Full check with ui:
+  lint 0e/4w, arch 10, unit 426 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1258 pass 2 fail
+  1 skip; the 2 fails (vault.test.js two-device pulls) were load (UI_CONC=2 + the SYNC page agent): vault.test.js
+  alone 10/10. Next: MASK-AFTER part 3 (linear, panel, as-sent; lens panel-texts-speed) beside SYNC page A.
