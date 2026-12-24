@@ -468,13 +468,16 @@ export function maskText(chat, text) {
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
   const words = hiddenWords(chat);
-  // Already known values first. A value made of letters (a name) is replaced where it stands as a word, as the rule for
-  // names below finds it, not inside a longer word: with Jan known, January stays (also in a file the sandbox gets).
-  // Any other value (an address, a number) is replaced wherever it stands, as it always was. A value the text does not
-  // hold is passed over first: a pattern made for each value of each text would make a long request slow.
+  // Already known values first, wherever they stand. A value made of letters (a name) is not replaced where a lowercase
+  // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
+  // gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
+  // escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
+  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. Any other value (an
+  // address, a number) is replaced wherever it stands, as it always was. A value the text does not hold is passed over
+  // first: a pattern made for each value of each text would make a long request slow.
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
     if (!out.includes(real)) return;
-    out = WORDLIKE.test(real) ? out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?![\\p{L}]))`, 'gu'), () => ph) : out.split(real).join(ph);
+    out = WORDLIKE.test(real) ? out.replace(new RegExp(`${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), () => ph) : out.split(real).join(ph);
   });
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to

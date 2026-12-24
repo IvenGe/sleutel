@@ -325,6 +325,26 @@ test('with the mask on, a file named with an e-mail address keeps its extension 
   } finally { await maskOff(); }
 });
 
+// A known name glued to the words around it, as file names and codes write it (OfferteJanssens, JanssensBV), is hidden
+// too: the file is in the sandbox under its placeholder, what it holds is masked the same way, and nothing the service
+// gets back from a command on it holds the name.
+test('with the mask on, a file named with a known name glued to other words is there under its placeholder', { skip }, async () => {
+  await page.click('#newChat');
+  await hide(['Janssens']);
+  await maskOn();
+  try {
+    await page.setInputFiles('#file', [{ name: 'OfferteJanssens.txt', mimeType: 'text/plain', buffer: Buffer.from('Offer for Janssens.\nsee OfferteJanssens2024 and JanssensBV\n') }]);
+    await chips(1);
+    const n = sent().length;
+    await ask('run: LC_ALL=C ls /workspace/data; cat /workspace/data/*');
+    assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['Offerte_NAME-1_.txt', 'Offer for ⟦NAME-1⟧.\nsee Offerte⟦NAME-1⟧2024 and ⟦NAME-1⟧BV\n']]);
+    assert.deepEqual(results(), ['Note: because of the privacy mask, Offerte⟦NAME-1⟧.txt is in /workspace/data as Offerte_NAME-1_.txt.\n'
+      + ok('Offerte_NAME-1_.txt\nOffer for ⟦NAME-1⟧.\nsee Offerte⟦NAME-1⟧2024 and ⟦NAME-1⟧BV\n')]);
+    assert.deepEqual(JSON.stringify(sent().slice(n).map(r => r.body)).match(/.{0,30}Janssens.{0,10}/g), null);
+    assert.deepEqual(await notes(), ['In the sandbox as Offerte_NAME-1_.txt: OfferteJanssens.txt']);
+  } finally { await maskOff(); await hide([]); }
+});
+
 // The names and contents of the files in a tar archive, as tar reads them: a header of 512 bytes (the name at 0, the
 // size in octal at 124), then the contents in blocks of 512.
 function tarFiles(buf) {
@@ -341,17 +361,19 @@ function tarFiles(buf) {
 }
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 // A tar of text files is valid UTF-8 (its headers are ASCII, its padding NUL bytes): putting the real values into it
-// would make its sizes no longer fit. A file with a NUL byte is no text, so it downloads as the sandbox has it.
+// would make its sizes no longer fit. A file with a NUL byte is no text, so it downloads as the sandbox has it. The name
+// glued to the escape \0 in the command is hidden as well: the file holds its placeholder.
 test('under the mask, a tar of text files and a file with a NUL byte download byte for byte', { skip }, async () => {
   await page.click('#newChat');
   await hide(['Sofie Janssens']);
   await maskOn();
   try {
-    await ask('run: mkdir -p /workspace/out && cd /workspace/out && printf "Dear Sofie Janssens\\n" > a.txt && printf "second file\\n" > b.txt && tar cf pack.tar a.txt b.txt && rm a.txt b.txt && printf "a\\0 Sofie Janssens" > nul.dat && sha256sum pack.tar nul.dat');
+    await ask('run: mkdir -p /workspace/out && cd /workspace/out && printf "Dear Sofie Janssens\\n" > a.txt && printf "second file\\n" > b.txt && tar cf pack.tar a.txt b.txt && rm a.txt b.txt && printf "a\\0Sofie Janssens" > nul.dat && sha256sum pack.tar nul.dat');
+    assert.ok(runs.pop().command.includes('printf "a\\0⟦NAME-1⟧" > nul.dat'), 'the name after the escape runs as its placeholder');
     const [hashes] = (await shownSteps()).map(s => s.output);
     const tar = await download('pack.tar'), nul = await download('nul.dat');
     assert.deepEqual(tarFiles(tar.bytes), [['a.txt', 'Dear ⟦NAME-1⟧\n'], ['b.txt', 'second file\n']]);
-    assert.deepEqual(nul.bytes, Buffer.concat([Buffer.from('a\0 '), Buffer.from('⟦NAME-1⟧')]));
+    assert.deepEqual(nul.bytes, Buffer.concat([Buffer.from('a\0'), Buffer.from('⟦NAME-1⟧')]));
     assert.equal(hashes, `${sha(tar.bytes)}  pack.tar\n${sha(nul.bytes)}  nul.dat\n`, 'both files are as the sandbox has them');
   } finally { await maskOff(); await hide([]); }
 });
@@ -454,9 +476,10 @@ test('under the mask, a text file that is too large for the sandbox only once ma
   }
 });
 
-// A value the mask knows is hidden where it stands as a word, as the rule for names finds it, not inside a longer word:
-// with Jan hidden, January stays, so a command on the file in /workspace/data still finds the month.
-test('under the mask, a known value is hidden as a word, not inside a longer word', { skip }, async () => {
+// A value the mask knows is not hidden where a lowercase letter follows it, as inside a longer word: with Jan hidden,
+// January stays, so a command on the file in /workspace/data still finds the month. Anywhere else it is hidden, also
+// glued to what stands before it (a letter, a digit, an escape such as \n in JSON or code) or before a capital.
+test('under the mask, a known value is hidden also glued to other text, but not inside a longer word', { skip }, async () => {
   await page.click('#newChat');
   await hide(['Jan']);
   await maskOn();
@@ -466,9 +489,21 @@ test('under the mask, a known value is hidden as a word, not inside a longer wor
     await ask('run: cat /workspace/data/months.csv; grep -c January /workspace/data/months.csv');
     assert.deepEqual(runs.pop().files.map(f => [f.name, text(f)]), [['months.csv', 'who,month\n⟦NAME-1⟧,January\nPiet,June\n']]);
     assert.deepEqual(results(), [ok('who,month\n⟦NAME-1⟧,January\nPiet,June\n1\n')]);
-    // As the rule for names: with an s or digits glued to its end, and next to signs; not inside a word.
+    // With an s or digits glued to its end, next to signs, and after a capital; not before a lowercase letter.
     const out = await ui.sl(async () => { const { maskText } = await import('/app/features/mask.js'); return maskText(window.__sl.current(), 'Jan, January, Jans, Jan2024, (Jan), Janet, DeJan and _Jan_.'); });
-    assert.equal(out, '⟦NAME-1⟧, January, ⟦NAME-1⟧s, ⟦NAME-1⟧2024, (⟦NAME-1⟧), Janet, DeJan and _⟦NAME-1⟧_.');
+    assert.equal(out, '⟦NAME-1⟧, January, ⟦NAME-1⟧s, ⟦NAME-1⟧2024, (⟦NAME-1⟧), Janet, De⟦NAME-1⟧ and _⟦NAME-1⟧_.');
+    // A chat that knows Sofie Janssens, Janssens and Jan: each is hidden after an escape (\n, \t), a letter or a digit,
+    // and before a capital. Only a lowercase letter after it (Janssenslaan, January) keeps it as it is.
+    const glued = await ui.sl(async () => {
+      const { maskText } = await import('/app/features/mask.js');
+      const c = { id: 'glued', messages: [], maskWords: ['Sofie Janssens', 'Janssens'] };
+      maskText(c, 'Sofie Janssens, Janssens and Jan.');
+      return { map: c.maskMap, out: ['{"note": "Call\\nSofie Janssens"}', 'printf "Hi\\tJanssens"', 'OfferteJanssens.pdf', 'sofieJanssens', '2024Sofie Janssens', 'JanssensBV',
+        'Janssenslaan 5', 'January', 'Jans', 'DeJan', 'Sofie Janssens', 'Jan2024'].map(t => maskText(c, t)) };
+    });
+    assert.deepEqual(glued.map, { '⟦NAME-1⟧': 'Sofie Janssens', '⟦NAME-2⟧': 'Janssens', '⟦NAME-3⟧': 'Jan' });
+    assert.deepEqual(glued.out, ['{"note": "Call\\n⟦NAME-1⟧"}', 'printf "Hi\\t⟦NAME-2⟧"', 'Offerte⟦NAME-2⟧.pdf', 'sofie⟦NAME-2⟧', '2024⟦NAME-1⟧', '⟦NAME-2⟧BV',
+      'Janssenslaan 5', 'January', '⟦NAME-3⟧s', 'De⟦NAME-3⟧', '⟦NAME-1⟧', '⟦NAME-3⟧2024']);
   } finally { await maskOff(); await hide([]); }
 });
 

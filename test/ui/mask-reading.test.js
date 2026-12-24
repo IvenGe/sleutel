@@ -449,6 +449,20 @@ test('a name the chat knows is hidden in a later message also as its surname alo
   assert.deepEqual(leaks(away(), /Janssens|Lef.vre/), []);
 });
 
+// JSON and code write a line break as \n and a tab as \t: a name the chat knows, glued to such an escape, to a word
+// before it or to a capital after it, is hidden too, in a file attached later as in a later message. (The file also
+// writes the name on its own, where the local model's answer finds it as a name of the text.)
+test('a name the chat knows is hidden in a later file also where it stands glued to an escape, a word or a capital', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : finds('Sofie Janssens')(r));
+  await turn('say: Write to Sofie Janssens about the offer.');
+  await attach('notes.json', 'application/json', Buffer.from('{"to": "Sofie Janssens", "notes": "Meeting with\\nSofie Janssens about the offer", "tab": "x\\tSofie Janssens", "file": "OfferteSofie Janssens.pdf", "firm": "Sofie JanssensBV"}\n'));
+  const x = await turn('say: What does notes.json say about her?');
+  assert.equal(x.chat.length, 1, 'the message went');
+  assert.match(raw(x.chat[0]), /Meeting with\\\\n⟦NAME-1⟧ about the offer/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
+});
+
 test('a new name after a map with a gap gets a placeholder of its own', async () => {
   await fresh();
   const got = await ui.sl(async () => {
