@@ -29,13 +29,22 @@ export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) del
 // A value as one text: JSON with the keys of every object sorted (as texts) and what is undefined left out (in a list
 // it is null, as JSON writes it), so that two equal values give the same text whatever order their keys came in.
 // undefined itself has no text: canon(undefined) is undefined.
-export function canon(v) {
+export function canon(v) { return canonText(v, null); }
+// seen (a WeakMap, or null): the texts of the objects already met, for a caller that compares the same parts many times
+// over (merge3, while what it was given does not change).
+function canonText(v, seen) {
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
-  if (typeof v.toJSON === 'function') return canon(v.toJSON());
-  if (Array.isArray(v)) return '[' + v.map(x => canon(x) ?? 'null').join(',') + ']';
-  const parts = [];
-  for (const k of Object.keys(v).sort()) { const t = canon(v[k]); if (t !== undefined) parts.push(JSON.stringify(k) + ':' + t); }
-  return '{' + parts.join(',') + '}';
+  if (seen && seen.has(v)) return seen.get(v);
+  let out;
+  if (typeof v.toJSON === 'function') out = canonText(v.toJSON(), seen);
+  else if (Array.isArray(v)) out = '[' + v.map(x => canonText(x, seen) ?? 'null').join(',') + ']';
+  else {
+    const parts = [];
+    for (const k of Object.keys(v).sort()) { const t = canonText(v[k], seen); if (t !== undefined) parts.push(JSON.stringify(k) + ':' + t); }
+    out = '{' + parts.join(',') + '}';
+  }
+  if (seen) seen.set(v, out);
+  return out;
 }
 // cyrb53 (seed 0) of a text: 53 bits, the same function as the server's (api/lib/sync-rules.js).
 function cyrb53(str, seed = 0) {
@@ -383,6 +392,283 @@ export function unslim(local, server) {
   const { _slim: _s, ...rest } = local, T = isObj(server) && Array.isArray(server.messages) ? server.messages : [];
   if (!Array.isArray(local.messages)) return rest;
   return { ...rest, messages: local.messages.map((m, i) => (shortOf(m, T[i]) ? T[i] : m)) };
+}
+
+/* ---- Release 1: the settings and the projects, path by path (SYNC-DESIGN 5.3) ---- */
+
+// A path as its parts: {k} a key of an object, {i} the id of an item of a list. 'skills#abc.name' is [{k: 'skills'},
+// {i: 'abc'}, {k: 'name'}]. A path given as text is read this way; merge3 carries the parts as they are, so a key with
+// a dot in it (a model id such as gpt-5.6 under spend.days) stays one part. As text again for asides and notes.
+function partsOf(path) {
+  const out = [];
+  if (typeof path !== 'string' || path === '') return out;
+  let item = false, cur = '';
+  const push = () => { if (item || cur !== '' || out.length) out.push(item ? { i: cur } : { k: cur }); };
+  for (const ch of path) { if (ch === '.' || ch === '#') { push(); item = ch === '#'; cur = ''; } else cur += ch; }
+  push();
+  return out;
+}
+const textOf = parts => parts.map((p, n) => ('i' in p ? '#' + p.i : (n ? '.' : '') + p.k)).join('');
+const partMatches = (pat, part) => ('i' in pat) === ('i' in part) && ((pat.i ?? pat.k) === '*' || (pat.i ?? pat.k) === (part.i ?? part.k));
+// A schema from its rows [pattern, kind], the first row that matches deciding: * stands for any key or any id. It is a
+// function (path as text, and its parts when merge3 has them) → kind, and 'unknown' for a path no row names. strip
+// takes parts off the front first (PROJECTS_SCHEMA reads 'projects#p1.name' as '#p1.name').
+function schemaOf(rows, strip = p => p) {
+  const table = rows.map(([pattern, kind]) => [partsOf(pattern), kind]);
+  return Object.freeze((path, parts) => {
+    const p = strip(Array.isArray(parts) ? parts : partsOf(path));
+    for (const [pat, kind] of table) if (pat.length === p.length && pat.every((x, n) => partMatches(x, p[n]))) return kind;
+    return 'unknown';
+  });
+}
+
+// The kind of every setting the code uses (S in core/settings.js; test/unit/sync-merge3.test.js lists them, and fails on
+// one that is not here). What each kind does is merge3's, below:
+//   device     what a device fetches or decides for itself: its model lists, the image models it was given, the effort
+//              each model took (chat/send.js learns it), its sidebar, and the model it falls back to on its own (_auto,
+//              5.10). Never sent, never taken.
+//   lock       the lock, and the sealed vault that travels with the settings while encryption is on: they move only
+//              with the lock's own steps (6.3), and the vault is opened and merged as the secrets it holds, not here.
+//   passwords  the saved passwords, item by item with their own deletions (mergePasswords).
+//   asides     what a merge kept aside (S.asides), a union by id; gone the removals of list items (_gone), by list.
+//   text       what a person wrote: theirs stands, mine is kept aside. A key and an address count as written.
+//   value      a switch or a pick: theirs stands. object: key by key. list: items by id. set: mergeSet. counter: added.
+// A path no row names is merged by what it holds: a string as a text, two objects key by key, two lists of items with an
+// id by id, anything else as a value.
+const SETTINGS_ROWS = [
+  ['sideClosed', 'device'], ['models', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
+  ['lock', 'lock'], ['vault', 'lock'], ['passwords', 'passwords'], ['asides', 'asides'], ['_gone', 'gone'],
+  ['name', 'text'], ['system', 'text'], ['localUrl', 'text'], ['localKey', 'text'], ['prices', 'text'],
+  ['apiKey', 'text'],                                         // the key of the first version (core/settings.js moves it)
+  ['keys', 'object'], ['keys.*', 'text'],
+  ['skills', 'list'], ['skills#*', 'object'], ['skills#*.on', 'value'], ['skills#*.name', 'text'], ['skills#*.instructions', 'text'],
+  ['connectors', 'list'], ['connectors#*', 'object'], ['connectors#*.on', 'value'],
+  ['prompts', 'list'], ['prompts#*', 'object'],
+  ['services', 'list'], ['services#*', 'object'],
+  ['memory', 'object'], ['memory.on', 'value'], ['memory.items', 'list'], ['memory.items#*', 'object'], ['memory.items#*.text', 'text'], ['memory.items#*.at', 'value'],
+  ['maskSeen', 'object'], ['maskSeen.*', 'set'],              // by the mark of a text, the names found in it
+  ['mask', 'object'], ['mask.words', 'set'], ['mask.seen', 'object'], ['mask.seen.*', 'set'], ['mask.*', 'value'],
+  ['compare', 'object'], ['compare.models', 'set'], ['compare.*', 'value'],
+  ['council', 'object'], ['council.agents', 'list'], ['council.agents#*', 'object'], ['council.agents#*.name', 'text'], ['council.agents#*.role', 'text'],
+  ['council.agents#*.model', 'value'], ['council.svcs', 'set'], ['council.svcModel', 'object'], ['council.svcModel.*', 'value'], ['council.*', 'value'],
+  ['sandbox', 'object'], ['sandbox.envs', 'list'], ['sandbox.envs#*', 'object'], ['sandbox.seeded', 'object'], ['sandbox.seeded.*', 'value'], ['sandbox.*', 'value'],
+  ['voice', 'object'], ['voice.*', 'value'], ['look', 'object'], ['look.*', 'value'], ['vaultOpts', 'object'], ['vaultOpts.*', 'value'],
+  ['tierModels', 'object'], ['tierModels.*', 'value'],
+  ['spend', 'object'], ['spend.days', 'object'], ['spend.days.*', 'object'], ['spend.days.*.*', 'object'],
+  ['spend.days.*.*.in', 'counter'], ['spend.days.*.*.out', 'counter'], ['spend.days.*.*.n', 'counter'], ['spend.budget', 'value'], ['spend.warned', 'value'],
+  ['saved', 'object'], ['saved.*', 'counter'],
+  ['allowed', 'set'],                                         // the models Save tokens may use
+  ...['theme', 'effort', 'provider', 'model', 'imageModel', 'modelPicked', 'maxTokens', 'autoTitle', 'fileHint', 'saveWeb', 'readLinks', 'webSearch',
+    'research', 'saveTokens', 'saveExtreme', 'saveLocal', 'planMode', 'planReview', 'allModels'].map(k => [k, 'value']),
+];
+export const SETTINGS_SCHEMA = schemaOf(SETTINGS_ROWS);
+// The projects (features/projects.js, features/kb.js): a list of {id, name, instructions, kb: [{id, name, size, at}]}.
+// Either the list itself or {projects, _gone, asides}, so that the removals of projects can travel beside them.
+export const PROJECTS_SCHEMA = schemaOf([
+  ['', 'list'], ['#*', 'object'], ['#*.name', 'text'], ['#*.instructions', 'text'], ['#*.files', 'list'], ['#*.files#*', 'object'],
+  ['#*.kb', 'list'], ['#*.kb#*', 'object'], ['#*.kb#*.name', 'text'], ['#*.color', 'value'], ['#*.icon', 'value'], ['#*.envId', 'value'],
+  ['asides', 'asides'], ['_gone', 'gone'],
+], p => (p.length && p[0].k === 'projects' ? p.slice(1) : p));
+
+// The id of a list item, as text; an item without one is known by its value.
+const idOf = x => (isObj(x) && (typeof x.id === 'string' || Number.isFinite(x.id)) ? String(x.id) : undefined);
+const keyOfItem = x => { const id = idOf(x); return id !== undefined ? 'i:' + id : 'c:' + canon(x); };
+const byKey = list => { const map = new Map(); for (const x of Array.isArray(list) ? list : []) { const k = keyOfItem(x); if (!map.has(k)) map.set(k, x); } return map; };
+const own2 = (o, k) => (isObj(o) && own(o, k) ? o[k] : undefined);
+// A kind that does not fit what both sides hold (an older or broken copy) gives way to what they hold.
+const FITS = { object: isObj, gone: isObj, list: Array.isArray, set: Array.isArray, asides: Array.isArray };
+function inferred(m, t) {
+  const vs = [m, t].filter(v => v !== undefined);
+  if (vs.some(v => typeof v === 'string')) return 'text';
+  if (vs.length && vs.every(isObj)) return 'object';
+  if (vs.length && vs.every(Array.isArray) && vs.some(a => a.length) && vs.every(a => a.every(x => idOf(x) !== undefined))) return 'list';
+  return 'value';
+}
+function kindAt(st, parts, m, t) {
+  const kind = st.kindOf(textOf(parts), parts), fit = FITS[kind];
+  return kind && kind !== 'unknown' && (!fit || [m, t].every(v => v === undefined || fit(v))) ? kind : inferred(m, t);
+}
+// Is there a counter at or below this path in v? Then equal copies with a base still add (rule 6 does not apply).
+function counterIn(st, parts, v) {
+  if (st.kindOf(textOf(parts), parts) === 'counter') return true;
+  if (isObj(v)) return Object.keys(v).some(k => counterIn(st, [...parts, { k }], v[k]));
+  return Array.isArray(v) && v.some(x => idOf(x) !== undefined && counterIn(st, [...parts, { i: idOf(x) }], x));
+}
+const num = x => (Number.isFinite(x) ? x : 0);
+// The kinds that are decided by their own rule wherever they are, also inside a value taken whole from one side.
+function special(st, kind, m, t) {
+  if (kind === 'device') return m;
+  if (kind === 'lock') return t;
+  return m === undefined && t === undefined ? undefined : mergePasswords(m, t, st.now).passwords;
+}
+const SPECIAL = new Set(['device', 'lock', 'passwords']);
+// v, a value taken whole from one side (rules 3, 4, 6 and 7), with what is below it of those kinds put right: the
+// device keys mine, the lock theirs, the saved passwords merged.
+function whole(st, parts, v, m, t) {
+  if (!isObj(v)) return v;
+  let out = null;
+  for (const k of new Set([...Object.keys(v), ...(isObj(m) ? Object.keys(m) : []), ...(isObj(t) ? Object.keys(t) : [])])) {
+    const p = [...parts, { k }], kind = st.kindOf(textOf(p), p), had = own(v, k) ? v[k] : undefined;
+    const x = SPECIAL.has(kind) ? special(st, kind, own2(m, k), own2(t, k)) : isObj(had) ? whole(st, p, had, own2(m, k), own2(t, k)) : had;
+    if (x === had) continue;
+    out = out || { ...v };
+    if (x === undefined) delete out[k]; else put(out, k, x);
+  }
+  return out || v;
+}
+// The removals of the list items at the top: {listPath: [ids]}, each device adding an id at the end when the person
+// removes the item. As one: the rows 3, 4, 6 and 7 as for any value, else the union of both, by list.
+function goneOf(st, hasBase, b, m, t) {
+  const g = x => (isObj(x) ? x : undefined), B = g(b), M = g(m), T = g(t);
+  if (hasBase && st.same(M, B)) return T;
+  if (hasBase && st.same(T, B)) return M;
+  if (st.same(M, T) || !M || !T) return T || M;
+  const out = {};
+  for (const lp of new Set([...Object.keys(T), ...Object.keys(M)])) put(out, lp, [...(Array.isArray(T[lp]) ? T[lp] : []), ...(Array.isArray(M[lp]) ? M[lp] : [])]);
+  return out;
+}
+// One list of removals: without the ids of items that stayed (a change beats a removal), each id once, at most 1000.
+// Over 1000 the oldest go: an id counts as new as its newest place from the end of the lists it came from.
+const GONE_MAX = 1000;
+function goneList(ids, kept, sides) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).filter(x => typeof x === 'string' || Number.isFinite(x)).map(String))].filter(id => !kept.has(id));
+  if (list.length <= GONE_MAX) return list;
+  const age = new Map();
+  for (const side of sides) { const s = [...new Set((Array.isArray(side) ? side : []).map(String))]; s.forEach((id, n) => { const a = s.length - 1 - n; if (!age.has(id) || a < age.get(id)) age.set(id, a); }); }
+  const keep = new Set(list.map((id, n) => [id, age.has(id) ? age.get(id) : Infinity, n]).sort((x, y) => x[1] - y[1] || x[2] - y[2]).slice(0, GONE_MAX).map(x => x[0]));
+  return list.filter(id => keep.has(id));
+}
+
+// One path of the settings or the projects: the first rule of 5.3 that applies.
+function node(st, parts, b, m, t, hasBase) {
+  const kind = kindAt(st, parts, m, t);
+  if (SPECIAL.has(kind)) return special(st, kind, m, t);                                  // rule 1, rule 2, the passwords
+  if (kind === 'asides') return unionAsides(t, m);                                         // an aside is never merged away
+  if (hasBase && st.same(m, b)) return whole(st, parts, t, m, t);                         // rule 3
+  if (hasBase && st.same(t, b)) return whole(st, parts, m, m, t);                         // rule 4
+  if (kind === 'counter') return hasBase ? Math.max(0, num(t) + (num(m) - num(b))) : Math.max(num(m), num(t));   // rule 5
+  if (st.same(m, t) && !(hasBase && counterIn(st, parts, m))) return whole(st, parts, t, m, t);                 // rule 6
+  if (m === undefined || t === undefined) return whole(st, parts, m === undefined ? t : m, m, t);               // rule 7
+  if (kind === 'object') return object(st, parts, b, m, t, hasBase);                       // rule 8
+  if (kind === 'list') return list(st, parts, b, m, t, hasBase);                           // rule 9
+  if (kind === 'set') return mergeSet(hasBase ? b : undefined, m, t);                      // rule 10
+  const path = textOf(parts);
+  if (kind === 'text' && m !== '') st.asides.push(asideOf(path, m, st.at, st.dev, hasBase ? 'both-changed' : 'no-base'));   // rule 12
+  else if (kind !== 'text') st.notes.push({ code: 'kept-theirs', path });                  // rule 11 (and gone below the top)
+  return t;
+}
+// Rule 8: key by key, in theirs' order and then mine's. At the top the removals (_gone) are merged first, so that the
+// lists below know them, and written last, without the ids of the items that stayed; the asides come last as well,
+// with the ones this merge made.
+function object(st, parts, b, m, t, hasBase) {
+  const out = {}, top = parts.length === st.top, late = [];
+  for (const k of new Set([...Object.keys(t), ...Object.keys(m), ...(top ? ['_gone', 'asides'] : [])])) {
+    const p = [...parts, { k }], kind = st.kindOf(textOf(p), p);
+    if (top && (kind === 'gone' || kind === 'asides')) { late.push([k, kind]); continue; }
+    const v = node(st, p, hasBase ? own2(b, k) : undefined, own2(m, k), own2(t, k), hasBase);
+    if (v !== undefined) put(out, k, v);
+  }
+  for (const [k, kind] of late) {
+    if (kind === 'asides') { const v = unionAsides(own2(t, k), own2(m, k), st.asides); if (v.length || own(t, k) || own(m, k)) put(out, k, v); continue; }
+    if (!st.gone) continue;
+    const g = {};
+    for (const lp of Object.keys(st.gone)) { const ids = goneList(st.gone[lp], st.kept.get(lp) || new Set(), [own2(own2(t, k), lp), own2(own2(m, k), lp)]); if (ids.length) put(g, lp, ids); }
+    put(out, k, g);
+  }
+  return out;
+}
+// Rule 9: the items by id, theirs' order and then mine's new ones, each merged with its base item. An id among the
+// removals (_gone) is left out, unless, with a base, the side that still has the item changed it since: then the item
+// stays and its id leaves the removals. Without a base what is left out is kept aside (why: 'removed-elsewhere'), so a
+// merge without a base can bring back nothing that was removed and lose no edit either.
+function list(st, parts, b, m, t, hasBase) {
+  const lp = textOf(parts), gone = new Set(st.gone && Array.isArray(st.gone[lp]) ? st.gone[lp].map(String) : []);
+  const B = hasBase ? byKey(b) : null, M = byKey(m), T = byKey(t), out = [];
+  for (const key of [...T.keys(), ...[...M.keys()].filter(k => !T.has(k))]) {
+    const mi = M.get(key), ti = T.get(key), bi = B ? B.get(key) : undefined, id = key.startsWith('i:') ? key.slice(2) : undefined;
+    const p = [...parts, { i: id !== undefined ? id : key.slice(2) }];
+    if (id !== undefined && gone.has(id)) {
+      if (hasBase && [mi, ti].some(x => x !== undefined && !st.same(x, bi))) { if (!st.kept.has(lp)) st.kept.set(lp, new Set()); st.kept.get(lp).add(id); }
+      else {
+        if (!hasBase) for (const x of mi !== undefined && ti !== undefined && st.same(mi, ti) ? [ti] : [mi, ti]) if (x !== undefined) st.asides.push(asideOf(textOf(p), x, st.at, st.dev, 'removed-elsewhere'));
+        continue;
+      }
+    }
+    const v = node(st, p, bi, mi, ti, hasBase);
+    if (v !== undefined) out.push(v);
+  }
+  return out;
+}
+
+// The settings (or the projects) of this device and of the other side as one (5.3). base: what both grew from, or
+// UNKNOWN (null and undefined count as none). schema: SETTINGS_SCHEMA, PROJECTS_SCHEMA, their names 'settings' and
+// 'projects', or any function path → kind. path: where the values are, written before every path of an aside or a
+// note ('' for the whole settings). ctx {now, dev}: the time and this device, for an aside and for the saved passwords
+// (a deletion older than 90 days is forgotten); without them an aside has at 0 and dev '', and nothing is forgotten.
+// Nothing here reads the clock, and nothing given is changed (the result may share parts with what was given).
+// Gives {value, asides, notes}:
+//   value   the merged value. At the top of the settings it holds the asides of both and the new ones (S.asides), and
+//           the removals (_gone) as merged.
+//   asides  the asides this merge made: {id, at, dev, path, value, why}, why 'both-changed', 'no-base' or
+//           'removed-elsewhere'. Their id comes from their content: the same merge made twice gives one aside.
+//   notes   {code: 'kept-theirs', path}: a switch or a pick both changed, where theirs stands (a stated limit, 11.2)
+export function merge3(base, mine, theirs, schema, path = '', ctx) {
+  const kindOf = typeof schema === 'function' ? schema : schema === 'settings' ? SETTINGS_SCHEMA : schema === 'projects' ? PROJECTS_SCHEMA : () => 'unknown';
+  const hasBase = base !== UNKNOWN && base != null, parts = partsOf(path);
+  const seen = new WeakMap(), same = (a, b) => canonText(a, seen) === canonText(b, seen);
+  const st = { kindOf, same, top: parts.length, asides: [], notes: [], kept: new Map(), gone: null,
+    at: ctx && Number.isFinite(ctx.now) ? ctx.now : 0, now: ctx && Number.isFinite(ctx.now) ? ctx.now : 0, dev: ctx && typeof ctx.dev === 'string' ? ctx.dev : '' };
+  const goneKey = [...parts, { k: '_gone' }];
+  if (isObj(mine) && isObj(theirs) && kindOf(textOf(goneKey), goneKey) === 'gone') st.gone = goneOf(st, hasBase, own2(base, '_gone'), own2(mine, '_gone'), own2(theirs, '_gone')) || null;
+  const value = node(st, parts, hasBase ? base : undefined, mine, theirs, hasBase);
+  return { value, asides: st.asides, notes: st.notes };
+}
+
+/* ---- Release 1: what a person changed in a form, and the model choice (SYNC-DESIGN 5.3, 5.10) ---- */
+
+// The paths the person changed in a form (5.3). filled: what each field held when the form was filled; current: what
+// it holds at Done. Objects are followed key by key ('keys.openai'); anything else counts as one value. A field changed
+// and changed back is no change. Only these paths go into the settings, so a form filled before a pull cannot write its
+// old values over what the pull brought (settings-form-overwrites-synced).
+export function formChanges(filled, current) {
+  const out = [];
+  const walk = (at, f, c) => {
+    if ((isObj(f) || isObj(c)) && (f === undefined || isObj(f)) && (c === undefined || isObj(c))) {
+      for (const k of new Set([...Object.keys(c || {}), ...Object.keys(f || {})])) walk(at ? at + '.' + k : k, own2(f, k), own2(c, k));
+    } else if (!sameValue(f, c)) out.push(at);
+  };
+  walk('', filled, current);
+  return out;
+}
+
+// Which service and model a chat goes to (5.10), from stored, the choice in the settings ({provider, model}); lists,
+// the models of each service (by service, or a function of it; models as {id} or ids), the one the caller would pick
+// first at the front; locked: encryption is on and the vault is not open; loaded: the settings and the lists are there
+// to judge by; ready: whether a service can be used (a function, or the list of ready services in their order). The
+// first ready service is the first in that list, else in the order of lists. picked: what the person chose just now.
+// Gives {provider, model, auto, save}:
+//   locked or not loaded           the stored choice as it is
+//   a ready service, model listed  the stored choice (also when its list is not known yet: it cannot be judged)
+//   a ready service, model not     that service and the first of its list, auto
+//   a service that is not ready    the first ready service and its first model, auto (none ready: the stored choice)
+// auto: a fallback this device uses for now; it goes to the device's own S._auto, never into the stored choice. save is
+// true only for picked, the person's choice: nothing else ever changes the stored choice (lock-resets-model).
+export function chooseModel({ stored, lists, locked, loaded, ready, picked } = {}) {
+  if (isObj(picked)) return { provider: picked.provider, model: picked.model, auto: false, save: true };
+  const s = isObj(stored) ? stored : {}, keep = { provider: s.provider, model: s.model, auto: false, save: false };
+  if (locked || !loaded) return keep;
+  const listOf = p => {
+    const l = typeof lists === 'function' ? lists(p) : own2(lists, p);
+    return (Array.isArray(l) ? l : []).map(x => (isObj(x) ? x.id : x)).filter(id => typeof id === 'string' && id);
+  };
+  const order = Array.isArray(ready) ? ready : ready instanceof Set ? [...ready] : isObj(lists) ? Object.keys(lists) : [];
+  const isReady = typeof ready === 'function' ? p => typeof p === 'string' && !!ready(p) : Array.isArray(ready) || ready instanceof Set ? p => order.includes(p) : () => false;
+  if (isReady(s.provider)) {
+    const l = listOf(s.provider);
+    return !l.length || l.includes(s.model) ? keep : { provider: s.provider, model: l[0], auto: true, save: false };
+  }
+  const p = order.find(x => x !== s.provider && isReady(x));
+  return p === undefined ? keep : { provider: p, model: listOf(p)[0] || '', auto: true, save: false };
 }
 
 /* ---- The settings ---- */
