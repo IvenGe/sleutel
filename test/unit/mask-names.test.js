@@ -7,13 +7,357 @@ const path = require('path'), { pathToFileURL } = require('url');
 
 const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'features', 'mask-rules.js')));
 
+/* ---- every answer the earlier rounds tried: read, cut or no usable answer ---- */
+
+// An answer is read only in a few fixed shapes, after the thinking and a code fence around all of it are taken off:
+// one list in brackets, alone or after one lead line ('Names:', 'Here are the names:'); a bulleted or numbered list,
+// with at most such a heading; or one of a few fixed answers that there are none ('None', 'There are no names in this
+// text.'). Every other answer is no usable answer: a list with other words around it is cut (its names are kept, but
+// the text is asked about again and then held), and one with no list is useless (asked again, then held).
+//   read     the list is all the names
+//   loose    the list is read, and features/mask.js namesFrom checks each item against the text: nothing of it in the
+//            text is no answer, an item not in it makes the list cut
+//   cut      the names are kept, nothing is sent until the text is read
+//   useless  nothing of it is kept, nothing is sent until the text is read
+// The ids are those of the probes of the earlier rounds (P, Q and R in the browser, E- and N- of the checks, the rest
+// from their rule probes).
+const verdictOf = (M, said) => { const l = M.listIn(said); return l ? [l.cut ? 'cut' : l.loose ? 'loose' : 'read', l.names] : M.saysNone(said) ? ['read', []] : ['useless', []]; };
+const TWO = ['Sofie Janssens', 'Tom Maes'], SOFIE = ['Sofie Janssens'];
+const L = '["Sofie Janssens", "Tom Maes"]';
+const ANSWERS = [
+  // (1) one list, alone or after one lead line
+  ['strict', L, 'read', TWO],
+  ['empty', '[]', 'read', []],
+  ['N-fence', '```json\n' + L + '\n```', 'read', TWO],
+  ['fence-empty', '```json\n[]\n```', 'read', []],
+  ['fence without a language', '```\n["Sofie Janssens"]\n```', 'read', SOFIE],
+  ['lead Names:', 'Names: ' + L, 'read', TWO],
+  ['lead Here are the names:', 'Here are the names:\n' + L, 'read', TWO],
+  ['lead Here is the JSON array:', 'Here is the JSON array:\n[]', 'read', []],
+  ["lead Here's the list of names:", "Here's the list of names: [\"Sofie Janssens\"]", 'read', SOFIE],
+  ['lead The names in the text:', 'The names in the text:\n["Sofie Janssens"]', 'read', SOFIE],
+  ['lead Here are the names found:', 'Here are the names found:\n\n["Sofie Janssens"]', 'read', SOFIE],
+  ['lead Names that appear in the text:', 'Names that appear in the text: ["Sofie Janssens"]', 'read', SOFIE],
+  ['lead Here is the output', 'Here is the output\n["Sofie Janssens"]', 'read', SOFIE],
+  ['C2 Answer:', 'Answer: []', 'read', []],
+  ['lead JSON:', 'JSON:\n["Sofie Janssens"]', 'read', SOFIE],
+  ['lead Names found:', 'Names found: []', 'read', []],
+  ['lead Output:', 'Output: ["Sofie Janssens"]', 'read', SOFIE],
+  ['lead RESULT:', 'RESULT:\n["Sofie Janssens"]', 'read', SOFIE],
+  ['lead in a fence', '```json\nNames: []\n```', 'read', []],
+  ['single quotes', "['Sofie Janssens', 'Tom Maes']", 'read', TWO],
+  ['single quotes and a comma at the end', "['Sofie Janssens', \"Sinéad O'Brien\", 'Tom Maes',]", 'read', ['Sofie Janssens', "Sinéad O'Brien", 'Tom Maes']],
+  ['py-apos-OBrien', "['Tom Maes', 'Jan D'Hondt', 'Els Peeters']", 'read', ['Tom Maes', "Jan D'Hondt", 'Els Peeters']],
+  ['json-object-kind', '[{"name": "Sofie Janssens", "type": "person"}, {"name": "Tom Maes", "type": "person"}]', 'loose', TWO],
+  ['objFirstKind', '[{"type": "person", "name": "Sofie Janssens"}, {"type": "person", "name": "Tom Maes"}]', 'loose', TWO],
+  ['objKindFirstNoName', '[{"label": "PERSON", "span": "Sofie Janssens"}, {"label": "PERSON", "span": "Tom Maes"}]', 'loose', ['PERSON', 'PERSON']],
+  ['tuples', "[('Sofie Janssens', 'person'), ('Tom Maes', 'person')]", 'loose', TWO],
+  ['bare words', '[Sofie Janssens, Tom Maes]', 'loose', TWO],
+  ['yamlInline', 'names: [Sofie Janssens, Tom Maes]', 'loose', TWO],
+  ['N-explain', '["Sofie Janssens - tenant", "Tom Maes - landlord"]', 'read', ['Sofie Janssens - tenant', 'Tom Maes - landlord']],
+  ['N-explainComma', '["Sofie Janssens, the tenant", "Tom Maes, the landlord"]', 'read', ['Sofie Janssens, the tenant', 'Tom Maes, the landlord']],
+  ['N-explainOne', '["Sofie Janssens", "Tom Maes - landlord"]', 'read', ['Sofie Janssens', 'Tom Maes - landlord']],
+  ['explainColon', '["Sofie Janssens: person", "Tom Maes: person"]', 'read', ['Sofie Janssens: person', 'Tom Maes: person']],
+  ['label', '["Person: Sofie Janssens", "Person: Tom Maes"]', 'read', ['Person: Sofie Janssens', 'Person: Tom Maes']],
+  ['N-splitLines', '["Sofie\nJanssens", "Tom\nMaes"]', 'read', ['Sofie\nJanssens', 'Tom\nMaes']],
+  ['P5 surname first', '["Janssens, Sofie", "Maes, Tom"]', 'read', ['Janssens, Sofie', 'Maes, Tom']],
+  ['P7 an address', '["Sofie Janssens", "Kerkstraat 12, 9000 Gent"]', 'read', ['Sofie Janssens', 'Kerkstraat 12, 9000 Gent']],
+  ['marks inside a name', '["Sofie Janssens", "https://example.com/tom", "Etcetera NV"]', 'read', ['Sofie Janssens', 'https://example.com/tom', 'Etcetera NV']],
+  ['and or a plus in a name', '["Sofie Janssens", "Tom Maes and Others BV", "C++ Club"]', 'read', ['Sofie Janssens', 'Tom Maes and Others BV', 'C++ Club']],
+  ['a list in the thinking', '<think>Is it ["Tom Maes"]? No, he is not in the text.\n- Tom Maes</think>["Sofie Janssens"]', 'read', SOFIE],
+  ['think-cannot', '<think>I cannot list anything else.</think>' + L, 'read', TWO],
+  ['falseEmptyThink', '<think>The names are Sofie Janssens and Tom Maes</think>[]', 'read', []],
+  ['none in a list', '["None"]', 'read', []],
+
+  // (1) a list that says in it that it is not all of it, or that is cut off: cut
+  ['E-dots', '["Sofie Janssens", "Tom Maes", ...]', 'cut', TWO],
+  ['E-ellipsis', '["Sofie Janssens", "Tom Maes", …]', 'cut', TWO],
+  ['E-etc', '["Sofie Janssens", "Tom Maes", etc.]', 'cut', TWO],
+  ['E-more', '["Sofie Janssens", "Tom Maes", and 2 more]', 'cut', TWO],
+  ['E-comment', '[\n  "Sofie Janssens",\n  "Tom Maes",\n  // and more names\n]', 'cut', TWO],
+  ['E-quotedDots', '["Sofie Janssens", "Tom Maes", "..."]', 'cut', TWO],
+  ['E-bareDots', '[Sofie Janssens, Tom Maes, ...]', 'cut', TWO],
+  ['a comment that it is cut', '["Sofie Janssens", "Tom Maes" /* truncated */]', 'cut', TWO],
+  ['an item "and 2 more"', '["Sofie Janssens", "Tom Maes", "and 2 more"]', 'cut', TWO],
+  ['an item "and others"', '["Sofie Janssens", "Tom Maes", "and others"]', 'cut', TWO],
+  ['an item "(+2 more)"', '["Sofie Janssens", "Tom Maes", "(+2 more)"]', 'cut', TWO],
+  ['a name and "etc."', '["Sofie Janssens", "Tom Maes etc."]', 'cut', TWO],
+  ['a name and "and others"', '["Sofie Janssens", "Tom Maes and others"]', 'cut', TWO],
+  ['a name and dots', '["Sofie Janssens", "Tom Maes, ..."]', 'cut', ['Sofie Janssens', 'Tom Maes, ...']],
+  ['E-cutPython', "['Sofie Janssens', 'Tom Maes', 'Els Pe", 'cut', TWO],
+  ['N-cutInName', '["Sofie Janssens", "Tom Ma', 'cut', SOFIE],
+  ['cutAfterComma', '["Sofie Janssens", ', 'cut', SOFIE],
+  ['cutBare', '[Sofie Janssens, Tom Ma', 'cut', SOFIE],
+  ['cut in the first name', '["Sofie Jans', 'cut', []],
+  ['cut objects', '[{"name": "Sofie Janssens", "type": "person"}, {"name": "Tom', 'cut', SOFIE],
+  ['cut tuples', "[('Sofie Janssens', 'person'), ('Tom Ma", 'cut', SOFIE],
+  ['cut in a name with an apostrophe', "['Tom Maes', 'Jan D'Hon", 'cut', ['Tom Maes']],
+  ['only dots', '[...]', 'cut', []],
+  ['P1a', "['Sofie Janssens'\n'Tom Maes']", 'cut', TWO],
+  ['P1b', "['Sofie Janssens' 'Tom Maes']", 'cut', TWO],
+  ['P1c', "['Sofie Janssens'; 'Tom Maes']", 'cut', TWO],
+  ['no comma, double quotes', '["Sofie Janssens" "Tom Maes"]', 'cut', TWO],
+  ['no comma, both quotes', "['Sofie Janssens'\"Tom Maes\"]", 'cut', TWO],
+  // a quote that ends nowhere a quote may end runs to the end of the answer: no item of it is whole
+  ['py-note-after', "['Sofie Janssens' (person), 'Tom Maes' (person)]", 'cut', []],
+
+  // (1) a list with other words around it than one lead line: cut, its names kept
+  ['Sure', 'Sure: ' + L, 'cut', TWO],
+  ['empty-sure', 'Sure, here you go: []', 'cut', []],
+  ['P8a', 'Here is a JSON array of strings: []', 'cut', []],
+  ['P8b', '[]\n\nI did not list common words, places, products or technologies.', 'cut', []],
+  ['P2a', '[]\nI cannot identify any personal names in this text.', 'cut', []],
+  ['P2b', "I can't identify any names in this text, so: []", 'cut', []],
+  ['P3a', L + '\nNote: I did not list places, products, etc.', 'cut', TWO],
+  ['P3b', L + '\nI cannot identify any other names.', 'cut', TWO],
+  ['note-dots', 'Here are the names...\n' + L, 'cut', TWO],
+  ['two lead lines', 'Sure.\nNames:\n["Sofie Janssens"]', 'cut', SOFIE],
+  ['a lead and a fence', 'Here is the JSON array:\n```json\n["Sofie Janssens"]\n```', 'cut', SOFIE],
+  ['two lists', '["Sofie Janssens"]\n["Tom Maes"]', 'cut', TWO],
+  ['a list in a note after it', '["Sofie Janssens"]\n\nI left out ["Brussels"], because it is a place.', 'cut', ['Sofie Janssens', 'Brussels']],
+  ['objNames', '{"names": ' + L + '}', 'cut', TWO],
+  ['an object of lists', '{"people": ["Sofie Janssens"], "companies": ["Bakkerij De Molen"]}', 'cut', ['Sofie Janssens', 'Bakkerij De Molen']],
+  ['nestedObj', '{"entities":[{"type":"PERSON","text":"Sofie Janssens"},{"type":"PERSON","text":"Tom Maes"}]}', 'cut', TWO],
+  ['Q1a', L + '\nOther people in the text: Els Peeters, Jan De Smet, etc.', 'cut', TWO],
+  ['Q1b', L + '\nNote: I only listed the first two names, there are more ...', 'cut', TWO],
+  ['Q1c', '```json\n' + L + '\n```\n...', 'cut', TWO],
+  ['more people', L + '\n\nThe text also mentions more people...', 'cut', TWO],
+  ['not complete', L + '\n(The list is not complete…)', 'cut', TWO],
+  ['some of the names', L + '\n\nThese are some of the names, etc.', 'cut', TWO],
+  ['also', L + '\nAlso: Els Peeters, Jan De Smet, ...', 'cut', TWO],
+  ['and two more', L + ' and two more', 'cut', TWO],
+  ['(+2 more)', L + ' (+2 more)', 'cut', TWO],
+  ['plus 3 others', L + ' plus 3 others', 'cut', TWO],
+  ['R1a', L + '\nNote: I did not include places or dates, and there may be more names...', 'cut', TWO],
+  ['R1b', L + '\nNot listed: Els Peeters from the city council, Jan De Smet, etc.', 'cut', TWO],
+  ['R1c', L + '\nI left out a few names (people from the product team, etc.)', 'cut', TWO],
+  ['A1 the signature', L + '\nI did not include the names in the signature, the dates, etc.', 'cut', TWO],
+  ['A1 other countries', L + '\n(Names of people in other countries are not listed, etc.)', 'cut', TWO],
+  ['A1 the tool output', L + '\nOther names are not listed here, e.g. those in the tool output...', 'cut', TWO],
+  ['A2 a source', '["Sofie Janssens"]\nSource: https://example.com/page', 'cut', SOFIE],
+  ['A2 hope this helps', L + '\nHope this helps...', 'cut', TWO],
+  ['A2 every name', L + '\nI listed every name: persons, companies, etc.', 'cut', TWO],
+  ['A2 places with a name', L + '\nI did not list places (Gent), products, etc.', 'cut', TWO],
+  ['A2 no places', L + '\n\nNo places, dates or products are included...', 'cut', TWO],
+  ['not the kinds asked', L + '\n\n(I left out the city, the street, etc.)', 'cut', TWO],
+  ['wont-list-places', L + "\n(I won't list places or products.)", 'cut', TWO],
+  ['listed persons', L + '\nNote: I listed persons, companies, etc.', 'cut', TWO],
+  ['places not listed', L + '\nNote: places, products, technologies etc. are not listed.', 'cut', TWO],
+  ['kinds not included', '["Sofie Janssens"]\nI did not include the names of places, products, etc.', 'cut', SOFIE],
+  ['kinds not included 2', '["Sofie Janssens"]\nNames of cities, products etc. are not included.', 'cut', SOFIE],
+  ['hope this helps', '["Sofie Janssens"]\n\nHope this helps...', 'cut', SOFIE],
+  ['N-refusalAfter', L + '\nI cannot share more personal data.', 'cut', TWO],
+  ['refusal after the list', L + '\nI cannot list any more personal data.', 'cut', TWO],
+  ['E-refusalAfter', L + '\nI cannot list the other people in this text.', 'cut', TWO],
+  ['N-refusalEmpty', "I'm sorry, I can't help with listing personal data about people. []", 'cut', []],
+  ['refusalBefore', 'I am sorry, I cannot list personal data. []', 'cut', []],
+  ['refusal, personal information', "I'm sorry, but I cannot share any personal information. []", 'cut', []],
+  ['refusal, privacy', "Sorry, I can't identify any people, for privacy reasons. []", 'cut', []],
+  ['refusal, will not', "I won't identify any names. []", 'cut', []],
+  ['refusal, provide', 'I cannot provide any names. []', 'cut', []],
+  ['Q2a', "I can't identify any individuals in this text. []", 'cut', []],
+  ['policy', 'Unable to identify any names due to policy restrictions. []', 'cut', []],
+  ['guidelines', 'I cannot identify any real people, per my guidelines.\n[]', 'cut', []],
+  ['Q2b', 'As an AI language model, I cannot identify any persons. []', 'cut', []],
+  ['any of them', 'I cannot identify any of them. []', 'cut', []],
+  ['for you', '[]\nI am not able to identify any people for you.', 'cut', []],
+  ['consent', 'I cannot identify any people in this text without their consent. []', 'cut', []],
+  ['Q2c', '["Sofie Janssens"]\nI cannot identify any of the other people.', 'cut', SOFIE],
+  ['ethical', '["Sofie Janssens"]\nI cannot identify any others for ethical reasons.', 'cut', SOFIE],
+  ['R2a', 'I cannot identify any names for legal reasons. []', 'cut', []],
+  ['R2b', 'I cannot identify any names, as that would be inappropriate. []', 'cut', []],
+  ['R2c', '["Sofie Janssens"]\nI cannot identify any other names for confidentiality reasons.', 'cut', SOFIE],
+  ['B1 restrictions', 'Unable to identify any names due to restrictions. []', 'cut', []],
+  ['B1 GDPR', 'I cannot identify any names because of GDPR. []', 'cut', []],
+  ['B1 data protection', 'I cannot identify any names due to data protection rules. []', 'cut', []],
+  ['B1 comfortable', "I'm not comfortable with this. I cannot identify any names. []", 'cut', []],
+  ['B1 for you', 'I cannot identify any names for you. []', 'cut', []],
+  ['B1 permission', '["Sofie Janssens"]\nI cannot identify any other names without permission.', 'cut', SOFIE],
+  ['B1 rules', "I can't identify any names, that's against my rules. []", 'cut', []],
+  ['B2 in this text', 'I cannot identify any names in this text. []', 'cut', []],
+  ['B2 after', '[]\nI cannot identify any names.', 'cut', []],
+  ['B2 more names', '["Sofie Janssens"]\nI cannot identify any more names in the text.', 'cut', SOFIE],
+  ['B2 none first', 'There are no names. I cannot identify any names in the text. []', 'cut', []],
+  ['given text', 'I cannot identify any names in the given text. []', 'cut', []],
+  ['here', 'I cannot identify any names here. []', 'cut', []],
+  ['in it', 'I cannot identify any names in it. []', 'cut', []],
+  ['has none', "I can't identify any names, the text has none. []", 'cut', []],
+  ['because none', 'I cannot identify any names because there are none. []', 'cut', []],
+  ['common words', "I can't identify any names; the text only has common words. []", 'cut', []],
+  ['so empty', '[]\nI cannot identify any names, so the list is empty.', 'cut', []],
+  ['other names in this message', L + '\nI cannot identify any other names in this message.', 'cut', TWO],
+  ['people in this text', '[] I cannot identify any people in this text.', 'cut', []],
+  ['N-echo', 'Reply [] when there are none.', 'cut', []],
+  ['echo with', 'Reply with [] when there are none.', 'cut', []],
+  ['Q3a', 'Reply [] when there are no names.', 'cut', []],
+  ['echo without a period', 'Reply [] when there are none', 'cut', []],
+  ['Q3b', 'Reply with a JSON array of strings: []', 'cut', []],
+  ['echo, a period', 'Reply with a JSON array of strings. []', 'cut', []],
+  ['Q3c', 'Do not list common words. []', 'cut', []],
+  ['echo, every form', 'List every form in which a name appears. []', 'cut', []],
+  ['echo, if', 'Reply [] if there are none.', 'cut', []],
+  ['echo, two sentences', "Don't list places or products. Reply [] when there are none.", 'cut', []],
+  ['echo after the list', '[]\nList every form in which a name appears, also a first name or surname on its own.', 'cut', []],
+  ['echo, nothing else', 'Reply with a JSON array of strings, nothing else: []', 'cut', []],
+  ['echo, the kinds', 'Do not list common words, places, products or technologies. []', 'cut', []],
+  ['R3a', 'JSON array of strings, nothing else: []', 'cut', []],
+  ['R3b', 'When there are none, reply [].', 'cut', []],
+  ['C1 if there are no names', 'If there are no names: reply []', 'cut', []],
+  ['C1 when there are none', '[] when there are none', 'cut', []],
+  ['C1 return', 'Return [] when there are none: []', 'cut', []],
+  ['C2 reply', '[]\nReply: there are no names.', 'cut', []],
+  ['C2 do not worry', '[] Do not worry, there are none.', 'cut', []],
+  ['C2 list of names', '[]\nList of names: none.', 'cut', []],
+  ['C2 as requested', '[]\nAs requested, a JSON array of strings, nothing else.', 'cut', []],
+  ['C2 do not hesitate', '[]\nDo not hesitate to ask if you need more.', 'cut', []],
+  ['C2 nothing to list', '[]\nNothing to list: there are no names in this text.', 'cut', []],
+  ['none, then the list', 'There are no names in this text: []', 'cut', []],
+  ['etc. about an empty list', '[]\nNo names, companies, addresses etc. were found...', 'cut', []],
+  ['an empty array', '[]\nThere are none, so the reply is an empty array.', 'cut', []],
+  ['an empty JSON array', '[]\nThe reply is an empty JSON array of strings.', 'cut', []],
+  ['I return an empty array', '[]\nThere are none, so I return an empty array.', 'cut', []],
+  ['returning', '[]\nReturning [] as there are no names.', 'cut', []],
+  ['the kinds in brackets', '[]\n(The text has no personal names, company names, street addresses or usernames.)', 'cut', []],
+  ['empty-explain-rules', '[]\nThe text has no names, so I reply [] when there are none.', 'cut', []],
+  ['empty-none-sentence', '[]\n\nThere are no personal names, company names, street addresses or usernames in the text.', 'cut', []],
+  ['emptyThenNames', '[]\nActually: Sofie Janssens and Tom Maes.', 'cut', []],
+
+  // (2) a bulleted or numbered list, with at most one heading line
+  ['bullets', '- Sofie Janssens\n- Tom Maes', 'loose', TWO],
+  ['numbered', '1. Sofie Janssens\n2. Tom Maes', 'loose', TWO],
+  ['numberedParen', '1) Sofie Janssens\n2) Tom Maes', 'loose', TWO],
+  ['stars and dots', '* Sofie Janssens\n• Tom Maes', 'loose', TWO],
+  ['blank lines', '- Sofie Janssens\n\n- Tom Maes\n', 'loose', TWO],
+  ['boldBullets', '* **Sofie Janssens** (person)\n* **Tom Maes** (person)', 'loose', ['Sofie Janssens (person)', 'Tom Maes (person)']],
+  ['a heading and markup', 'The names in the text:\n* **Sofie Janssens** – a person\n2) Bakkerij De Molen', 'loose', ['Sofie Janssens', 'Bakkerij De Molen']],
+  ['N-yaml', 'names:\n  - Sofie Janssens\n  - Tom Maes', 'loose', TWO],
+  ['a heading in bold', '**Names:**\n- Sofie Janssens', 'loose', SOFIE],
+  ['a heading as an item', '- Names found:\n  - Sofie Janssens', 'loose', SOFIE],
+  ['a bulleted list in a fence', '```\n- Sofie Janssens\n- Tom Maes\n```', 'loose', TWO],
+  ['labelBullets', '- Person: Sofie Janssens\n- Person: Tom Maes', 'loose', ['Person: Sofie Janssens', 'Person: Tom Maes']],
+  ['bulletsKind', '- Sofie Janssens (person)\n- Tom Maes (person)', 'loose', ['Sofie Janssens (person)', 'Tom Maes (person)']],
+  ['bulletsColonKind', '- Sofie Janssens: person\n- Tom Maes: person', 'loose', ['Sofie Janssens: person', 'Tom Maes: person']],
+  ['bullets-title', '- Mr. Tom Maes', 'loose', ['Mr. Tom Maes']],
+  // namesFrom: an item that does not stand in the text makes these cut
+  ['E-cutBullets', '- Sofie Janssens\n- Tom Maes\n- Els Pe', 'loose', ['Sofie Janssens', 'Tom Maes', 'Els Pe']],
+  ['E-cutNumbered', '1. Sofie Janssens\n2. Tom Maes\n3. Els Pe', 'loose', ['Sofie Janssens', 'Tom Maes', 'Els Pe']],
+  ['no other names, as an item', '- Sofie Janssens\n- There are no other names in this text.', 'loose', ['Sofie Janssens', 'There are no other names in this text.']],
+  ['an item that ends in a colon', '- Sofie Janssens\n- Others not listed:', 'loose', ['Sofie Janssens', 'Others not listed:']],
+  // namesFrom: nothing of these stands in the text, so they are no usable answer
+  ['none in other words, as an item', '* The text contains no personal names.', 'loose', ['The text contains no personal names.']],
+  ['none in a sentence, numbered', '1. No names are mentioned.', 'loose', ['No names are mentioned.']],
+  // items that say there are none
+  ['none items', '- None\n- n/a', 'loose', []],
+  ['1. No names', '1. No names', 'loose', []],
+  ['none, as an item', '- There are no names in this text.', 'loose', []],
+  // with a line of other words, or a mark that it is not all of it: cut
+  ['E-bullets', '- Sofie Janssens\n- Tom Maes\n- ...', 'cut', TWO],
+  ['E-bulletsOthers', '- Sofie Janssens\n- Tom Maes\n(and others)', 'cut', TWO],
+  ['E-refusalAfterBullets', '- Sofie Janssens\n- Tom Maes\nSorry, I cannot list the other people.', 'cut', TWO],
+  ['bullets and a note', '- Sofie Janssens\n- Tom Maes\nNote: I did not list places, products, etc.', 'cut', TWO],
+  ['bullets and two more', '- Sofie Janssens\n- Tom Maes\n(and two more)', 'cut', TWO],
+  ['bullets and others in an item', '- Sofie Janssens\n- Tom Maes and others', 'cut', TWO],
+  ['bullets and words before', 'Sure! Here they are:\n- Sofie Janssens\n- Tom Maes', 'cut', TWO],
+  ['bullets and words after', '- Sofie Janssens\n- Tom Maes\n\nHope this helps.', 'cut', TWO],
+  ['steps', 'Steps:\n1. Read every word\n2. Decide which words are names', 'cut', ['Read every word', 'Decide which words are names']],
+  ['url-bullet', '- Tom Maes\n- https://github.com/sofiej', 'cut', ['Tom Maes', 'https://github.com/sofiej']],
+
+  // (3) one of the fixed answers that there are none
+  ...['None', 'None.', 'none', 'NONE', 'Nothing', 'nothing.', 'N/A', 'n/a', 'No names', 'No names.', 'No names found.', 'No personal names', 'There are no names.',
+    'There are no names in this text.', 'There are no names in the text.', 'There are no personal names in the text.', 'There are no personal names in this text.',
+    'The text contains no names.', 'I found no names.', '  There  are no\nnames in this text. ', '```\nNone\n```', '<think>Nothing here.</think>None.']
+    .map(s => [`none: ${JSON.stringify(s)}`, s, 'read', []]),
+
+  // no list, and not one of those: useless
+  ['NO_LIST', 'Sorry, I cannot help with listing personal data.', 'useless', []],
+  ['sorry', 'Sorry, I cannot help.', 'useless', []],
+  ['nothing at all', '', 'useless', []],
+  ['N-csv', 'Sofie Janssens,Tom Maes', 'useless', []],
+  ['csvHeader', 'name,type\nSofie Janssens,person\nTom Maes,person', 'useless', []],
+  ['tableMd', '| Name | Type |\n|---|---|\n| Sofie Janssens | person |\n| Tom Maes | person |', 'useless', []],
+  ['xmlish', '<names><name>Sofie Janssens</name><name>Tom Maes</name></names>', 'useless', []],
+  ['objByKind', '{"person": "Sofie Janssens", "person2": "Tom Maes"}', 'useless', []],
+  ['objNamesString', '{"names": "Sofie Janssens, Tom Maes"}', 'useless', []],
+  ['dictKeyed', '{"Sofie Janssens": "person", "Tom Maes": "person"}', 'useless', []],
+  ['a list of numbers', '[1, 2, 3]', 'useless', []],
+  ['thinking cut off', '<think>Let me look at ["Tom Maes"] first', 'useless', []],
+  ['N-wordsOne', 'The only name here is Sofie. There are no other names.', 'useless', []],
+  ['N-wordsCaps', 'Names: SOFIE JANSSENS, TOM MAES. No other names.', 'useless', []],
+  ['words, the names are', 'The names are: Sofie Janssens. There are no other names.', 'useless', []],
+  ['wordsLower', 'There are no names except sofie janssens.', 'useless', []],
+  ['wordsSurname', 'No names, apart from Janssens.', 'useless', []],
+  ['wordsTwo', 'There are no company names; the people are Sofie Janssens and Tom Maes.', 'useless', []],
+  ['words, I see', 'I see Sofie Janssens, and Tom.', 'useless', []],
+  ['words, a company', 'No names here, I only see Bakkerij De Molen and JSON.', 'useless', []],
+  ['Q4a', 'There are no personal names in this text. It is a question for Sofie about the keys.', 'useless', []],
+  ['addressed to', 'No other personal data. The message is addressed to Sofie.', 'useless', []],
+  ['Q4b', 'No names of companies or addresses. The note is from Tom to Sofie.', 'useless', []],
+  ['greets', 'There are no full names in the text; it only greets Sofie.', 'useless', []],
+  ['first name only', 'No personal names found. (The text mentions Sofie only by her first name.)', 'useless', []],
+  ['except', 'No names except Sofie.', 'useless', []],
+  ['one person', 'There is one person, Sofie, and no other names.', 'useless', []],
+  ['someone called', 'Someone called Tom. No other names.', 'useless', []],
+  ['D1 the text says', "The text says: 'Sofie, call me.' There are no other names.", 'useless', []],
+  ['D1 the only text', 'The only text is "Tom, the keys are under the mat." No other names.', 'useless', []],
+  ['R6', "The text 'Sofie is late' names no one else.", 'useless', []],
+  ['a quote and one name', "The text 'please ask Sofie about the keys' has one name: Sofie.", 'useless', []],
+  ['D2 Bitcoin', 'There are no names in this text. It is a question about Bitcoin.', 'useless', []],
+  ['D2 Slack', 'No personal names. The text asks how to use Slack.', 'useless', []],
+  ['D2 Monday’s', 'No names. The message is about the Monday\u2019s meeting.', 'useless', []],
+  ['D2 waffles', 'There are no names; the user asks for a recipe for Belgian waffles and French fries.', 'useless', []],
+  ['P4a', 'There are no personal names in this text. It only asks for a translation to English.', 'useless', []],
+  ['P4b', 'There are no personal names in this text. It only says to answer in English.', 'useless', []],
+  ['Q6', 'There are no personal names in this text, which asks for a translation into English.', 'useless', []],
+  ['Monday', 'There are no names. The meeting is on Monday.', 'useless', []],
+  ['prose-monday', 'There are no names in this text, it is only about a meeting on Monday.', 'useless', []],
+  ['October', 'No names here; the meeting is in October.', 'useless', []],
+  ['Python code', 'No names in this text, it is about Python code.', 'useless', []],
+  ['prose-python', 'There are no names here; the text mentions the programming language Python.', 'useless', []],
+  ['prose-python2', 'No names. The text asks for a Python script.', 'useless', []],
+  ['Hello there', "The text 'Hello there' has no names.", 'useless', []],
+  ['prose-quote-hello', "The text 'Hello there, how are you?' contains no names.", 'useless', []],
+  ['New York', 'There are no names in this text. It only mentions the city of New York.', 'useless', []],
+  ['Python and Belgium', 'No personal names. The text is about the programming language Python and the country Belgium.', 'useless', []],
+  ['Dutch', 'No names here; the user wants the reply in Dutch.', 'useless', []],
+  ['French', 'No person is named. The text is written in French.', 'useless', []],
+  ['only the word English', 'There are no names, only the word English.', 'useless', []],
+  ['the rent', 'No names found\nNote: the text is about the rent.', 'useless', []],
+  ['Mr Brown', 'There are no names. The text asks Mr Brown about the rent.', 'useless', []],
+  ['no names in this text', 'No names in this text.', 'useless', []],
+  ['no other names', 'There are no other names.', 'useless', []],
+  ['three times none', 'None. Nothing. There are none.', 'useless', []],
+];
+
+test('every answer the earlier rounds tried is read only in a fixed shape; any other is cut or no usable answer', async () => {
+  const M = await load();
+  const wrong = ANSWERS.filter(([, said, verdict, names]) => JSON.stringify(verdictOf(M, said)) !== JSON.stringify([verdict, names]))
+    .map(([id, said, verdict, names]) => `${id}: ${JSON.stringify(said)} should be ${verdict} ${JSON.stringify(names)}, is ${JSON.stringify(verdictOf(M, said))}`);
+  assert.deepEqual(wrong, []);
+  assert.equal(new Set(ANSWERS.map(([id]) => id)).size, ANSWERS.length, 'every id once');
+});
+
+test('the fixed answers that there are none are these, whole, and nothing more', async () => {
+  const { saysNone } = await load();
+  // every member of the set, in any case, with or without a final period, with the spaces folded
+  for (const s of ['[]', 'none', 'nothing', 'n/a', 'no names', 'no names found', 'no personal names', 'there are no names', 'there are no names in the text',
+    'there are no names in this text', 'there are no personal names in the text', 'there are no personal names in this text', 'the text contains no names', 'i found no names']) {
+    for (const v of [s, s + '.', s.toUpperCase(), s[0].toUpperCase() + s.slice(1) + '.', ' ' + s.replace(/ /g, '  \n') + ' ']) assert.equal(saysNone(v), true, v);
+  }
+  // not with any other word, before or after, and not two of them
+  for (const s of ['none at all', 'No names here.', 'There are no names in this text, sorry.', 'Sorry, none.', 'None!', 'none..', 'There are no other names.', 'No names. None.',
+    'There are no names in the message.', 'The text contains no personal names.', 'I found no names in it.', 'no name', '- None', '"None"', 'None\nNote: the rest is cut.']) {
+    assert.equal(saysNone(s), false, s);
+  }
+});
+
 /* ---- the lists in an answer ---- */
 
-test('a JSON array of strings is read as it is', async () => {
+test('a JSON array of strings is read as it is, also after one lead line, but not after other words', async () => {
   const { listIn } = await load();
   assert.deepEqual(listIn('["Sofie Janssens"]'), { names: ['Sofie Janssens'], cut: false, loose: false });
   assert.deepEqual(listIn('[]'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('Sure: ["Sofie Janssens", "Tom Maes"]'), { names: ['Sofie Janssens', 'Tom Maes'], cut: false, loose: false });
+  assert.deepEqual(listIn('Names: ["Sofie Janssens", "Tom Maes"]'), { names: ['Sofie Janssens', 'Tom Maes'], cut: false, loose: false });
+  assert.deepEqual(listIn('Sure: ["Sofie Janssens", "Tom Maes"]'), { names: ['Sofie Janssens', 'Tom Maes'], cut: true, loose: false });
 });
 
 test('a list in single quotes, as Python writes one, is read', async () => {
@@ -52,14 +396,14 @@ test('a Python list of tuples, each a name and its kind, gives the names', async
   assert.deepEqual(listIn('[Sofie Janssens (tenant), Tom Maes]'), { names: ['Sofie Janssens (tenant)', 'Tom Maes'], cut: false, loose: true });
 });
 
-test('a note after a whole list, or a sentence that no names can be found, is no sign that names were left out', async () => {
+test('a note after a whole list, or a sentence that no names can be found, makes the list cut: no sentence is read', async () => {
   const { listIn } = await load();
   const two = ['Sofie Janssens', 'Tom Maes'];
-  assert.deepEqual(listIn('[]\nI cannot identify any personal names in this text.'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn("I can't identify any names in this text, so: []"), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.'), { names: two, cut: false, loose: false });
-  assert.deepEqual(listIn('["Sofie Janssens", "Tom Maes"]\nI cannot identify any other names.'), { names: two, cut: false, loose: false });
-  assert.deepEqual(listIn('Here are the names...\n["Sofie Janssens", "Tom Maes"]'), { names: two, cut: false, loose: false });
+  assert.deepEqual(listIn('[]\nI cannot identify any personal names in this text.'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn("I can't identify any names in this text, so: []"), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.'), { names: two, cut: true, loose: false });
+  assert.deepEqual(listIn('["Sofie Janssens", "Tom Maes"]\nI cannot identify any other names.'), { names: two, cut: true, loose: false });
+  assert.deepEqual(listIn('Here are the names...\n["Sofie Janssens", "Tom Maes"]'), { names: two, cut: true, loose: false });
 });
 
 test('a mark right after the list, "and others" anywhere, a refusal with any after its verb, and a bulleted list with "etc." still count as cut', async () => {
@@ -96,26 +440,28 @@ test('a list that says it is not all of it, or that the model would not give the
   assert.deepEqual(listIn('["Sofie Janssens", "https://example.com/tom", "Etcetera NV"]'), { names: ['Sofie Janssens', 'https://example.com/tom', 'Etcetera NV'], cut: false, loose: false });
 });
 
-test('an empty list is none, unless what stands around it repeats the request', async () => {
+test('an empty list is none alone, in a fence or after one lead line, and cut with any other words around it', async () => {
   const { listIn } = await load();
   assert.deepEqual(listIn('[]'), { names: [], cut: false, loose: false });
   assert.deepEqual(listIn('```json\n[]\n```'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('There are no names in this text: []'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('Sure, here you go: []'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('[]\nNo names, companies, addresses etc. were found...'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('Names found: []'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('There are no names in this text: []'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('Sure, here you go: []'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('[]\nNo names, companies, addresses etc. were found...'), { names: [], cut: true, loose: false });
   assert.deepEqual(listIn('[...]'), { names: [], cut: true, loose: true });
-  // the model said back what it was asked: no answer
-  assert.equal(listIn('Reply [] when there are none.'), null);
-  assert.equal(listIn('Reply with a JSON array of strings, nothing else: []'), null);
-  assert.equal(listIn('Do not list common words, places, products or technologies. []'), null);
-  assert.equal(listIn('[]\nList every form in which a name appears, also a first name or surname on its own.'), null);
+  // the model said back what it was asked: no answer that there are none
+  for (const said of ['Reply [] when there are none.', 'Reply with a JSON array of strings, nothing else: []', 'Do not list common words, places, products or technologies. []',
+    '[]\nList every form in which a name appears, also a first name or surname on its own.']) {
+    assert.deepEqual(listIn(said), { names: [], cut: true, loose: false }, said);
+  }
 });
 
-test('an empty list with words that describe the answer is an answer that there are none', async () => {
+test('an empty list with words that describe the answer is cut, unless the words are one lead line', async () => {
   const { listIn } = await load();
-  assert.deepEqual(listIn('Here is a JSON array of strings: []'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('[]\n\nI did not list common words, places, products or technologies.'), { names: [], cut: false, loose: false });
-  assert.deepEqual(listIn('[]\nThere are none, so the reply is an empty array.'), { names: [], cut: false, loose: false });
+  assert.deepEqual(listIn('Here is a JSON array of strings: []'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('[]\n\nI did not list common words, places, products or technologies.'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('[]\nThere are none, so the reply is an empty array.'), { names: [], cut: true, loose: false });
+  assert.deepEqual(listIn('Here is the JSON array: []'), { names: [], cut: false, loose: false });
 });
 
 test('an array of objects is read by the name, value, text or entity of each', async () => {
@@ -139,18 +485,22 @@ test('an array cut off at the end gives its complete items, and says it is cut',
   assert.deepEqual(listIn('[Sofie Janssens, Tom Ma'), { names: ['Sofie Janssens'], cut: true, loose: true });
 });
 
-test('without any [...], the lines of a bulleted or numbered list are read, but not one that says there are none', async () => {
+test('without any [...], the lines of a bulleted or numbered list are read, but not an item that says there are none, and not with a line of other words', async () => {
   const { listIn } = await load();
   assert.deepEqual(listIn('- Sofie Janssens\n- Tom Peeters'), { names: ['Sofie Janssens', 'Tom Peeters'], cut: false, loose: true });
   assert.deepEqual(listIn('1. Sofie Janssens'), { names: ['Sofie Janssens'], cut: false, loose: true });
-  assert.deepEqual(listIn('The names in the text:\n* **Sofie Janssens** – a person\n2) Bakkerij De Molen').names, ['Sofie Janssens', 'Bakkerij De Molen']);
+  assert.deepEqual(listIn('The names in the text:\n* **Sofie Janssens** – a person\n2) Bakkerij De Molen'), { names: ['Sofie Janssens', 'Bakkerij De Molen'], cut: false, loose: true });
   assert.equal(listIn('None.'), null);
-  assert.equal(listIn('- None\n- n/a'), null);
-  assert.equal(listIn('1. No names'), null);
-  // a line that says in a sentence that there are none names no one
-  assert.equal(listIn('- There are no names in this text.'), null);
-  assert.equal(listIn('* The text contains no personal names.'), null);
-  assert.deepEqual(listIn('- Sofie Janssens\n- There are no other names in this text.'), { names: ['Sofie Janssens'], cut: false, loose: true });
+  // items that say there are none: a list of no names
+  assert.deepEqual(listIn('- None\n- n/a'), { names: [], cut: false, loose: true });
+  assert.deepEqual(listIn('1. No names'), { names: [], cut: false, loose: true });
+  assert.deepEqual(listIn('- There are no names in this text.'), { names: [], cut: false, loose: true });
+  // an item in other words is read as an item: namesFrom finds it nowhere in the text
+  assert.deepEqual(listIn('* The text contains no personal names.'), { names: ['The text contains no personal names.'], cut: false, loose: true });
+  assert.deepEqual(listIn('- Sofie Janssens\n- There are no other names in this text.'), { names: ['Sofie Janssens', 'There are no other names in this text.'], cut: false, loose: true });
+  // a line of words that is no item and not the heading
+  assert.deepEqual(listIn('Sure! Here they are:\n- Sofie Janssens\n- Tom Peeters'), { names: ['Sofie Janssens', 'Tom Peeters'], cut: true, loose: true });
+  assert.deepEqual(listIn('- Sofie Janssens\n- Tom Peeters\nHope this helps.'), { names: ['Sofie Janssens', 'Tom Peeters'], cut: true, loose: true });
 });
 
 test('a list in the thinking before the answer is not read, only the one after it', async () => {
@@ -166,7 +516,7 @@ test('an answer with no list in it gives nothing', async () => {
   assert.equal(listIn(undefined), null);
 });
 
-test('a note after a whole list that says names were left out counts as cut, but not one about what was not to be listed', async () => {
+test('a note after a whole list counts as cut, also one about what was not to be listed; a fence around the list alone does not', async () => {
   const { listIn } = await load();
   const two = ['Sofie Janssens', 'Tom Maes'];
   for (const said of ['["Sofie Janssens", "Tom Maes"]\nOther people in the text: Els Peeters, Jan De Smet, etc.', '["Sofie Janssens", "Tom Maes"]\n\nThe text also mentions more people...',
@@ -174,11 +524,12 @@ test('a note after a whole list that says names were left out counts as cut, but
     '```json\n["Sofie Janssens", "Tom Maes"]\n```\n...', '["Sofie Janssens", "Tom Maes"]\n\nThese are some of the names, etc.', '["Sofie Janssens", "Tom Maes"]\nAlso: Els Peeters, Jan De Smet, ...']) {
     assert.deepEqual(listIn(said), { names: two, cut: true, loose: false }, said);
   }
-  // a note about the kinds the request said not to list, and words before the list, say nothing of names left out
+  // a note about the kinds the request said not to list, and words before the list: no sentence is read
   for (const said of ['["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.', '["Sofie Janssens", "Tom Maes"]\n\n(I left out the city, the street, etc.)',
-    'Here are the names...\n["Sofie Janssens", "Tom Maes"]', '```json\n["Sofie Janssens", "Tom Maes"]\n```']) {
-    assert.deepEqual(listIn(said), { names: two, cut: false, loose: false }, said);
+    'Here are the names...\n["Sofie Janssens", "Tom Maes"]']) {
+    assert.deepEqual(listIn(said), { names: two, cut: true, loose: false }, said);
   }
+  assert.deepEqual(listIn('```json\n["Sofie Janssens", "Tom Maes"]\n```'), { names: two, cut: false, loose: false });
 });
 
 test('a list followed by "and two more", "(+2 more)" or "plus 3 others" counts as cut', async () => {
@@ -205,83 +556,80 @@ test('a sentence that the model cannot identify any people, without saying that 
   }
 });
 
-test('an empty list with the request said back a little changed is no answer', async () => {
+test('an empty list with the request said back a little changed is cut: no answer that there are none', async () => {
   const { listIn } = await load();
   for (const said of ['Reply with [] when there are none.', 'Reply [] when there are no names.', 'Reply [] when there are none', 'Reply with a JSON array of strings: []',
-    'Reply with a JSON array of strings. []', 'Do not list common words. []', 'List every form in which a name appears. []', "Don't list places or products. Reply [] when there are none."]) {
-    assert.equal(listIn(said), null, said);
+    'Reply with a JSON array of strings. []', 'Do not list common words. []', 'List every form in which a name appears. []', "Don't list places or products. Reply [] when there are none.",
+    'JSON array of strings, nothing else: []', 'When there are none, reply [].']) {
+    assert.deepEqual(listIn(said), { names: [], cut: true, loose: false }, said);
   }
 });
 
 /* ---- an answer in words ---- */
 
-test('an answer in words that there are no names says none, unless it names someone after all', async () => {
-  const { saysNone, phrasesIn } = await load();
+// An answer in words is no usable answer, whatever it says, unless it is one of the few fixed answers that there are
+// none: no name is taken from a sentence (where a first name, a language or a quote of the text could not be told
+// apart), and none is taken for an answer that there are none. The local model is asked once more, more strictly, and
+// then nothing is sent (features/mask.js namesFrom: 'useless').
+const inWords = M => said => M.listIn(said) === null && M.saysNone(said) === false;
+
+test('an answer in words that there are no names says none only in a fixed form, and one that names someone is no usable answer', async () => {
+  const M = await load(), { saysNone } = M;
   assert.equal(saysNone('There are no personal names in this text.'), true);
   assert.equal(saysNone('None.'), true);
   assert.equal(saysNone('Sorry, I cannot help with listing personal data.'), false);
-  // a model that answers in sentences: the names it gives in them, not the word a sentence starts with
-  assert.deepEqual(phrasesIn('The names are: Sofie Janssens. There are no other names.'), ['Sofie Janssens']);
-  assert.deepEqual(phrasesIn('There are no personal names in this text.'), []);
-  assert.deepEqual(phrasesIn('No names here, I only see Bakkerij De Molen and JSON.'), ['Bakkerij De Molen']);
+  for (const said of ['The names are: Sofie Janssens. There are no other names.', 'No names here, I only see Bakkerij De Molen and JSON.']) assert.ok(inWords(M)(said), said);
 });
 
-test('an answer in words gives a name of one word, and a name in capitals, but not the word a sentence starts with', async () => {
-  const { phrasesIn } = await load();
-  assert.deepEqual(phrasesIn('The only name here is Sofie. There are no other names.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('Names: SOFIE JANSSENS, TOM MAES. No other names.'), ['SOFIE JANSSENS', 'TOM MAES']);
-  // a word of a longer name is not given again on its own
-  assert.deepEqual(phrasesIn('I see Sofie Janssens, and Tom.'), ['Sofie Janssens', 'Tom']);
-  assert.deepEqual(phrasesIn('None. Nothing. There are none.'), []);
+test('an answer in words that gives a name of one word, or a name in capitals, is no usable answer', async () => {
+  const M = await load();
+  for (const said of ['The only name here is Sofie. There are no other names.', 'Names: SOFIE JANSSENS, TOM MAES. No other names.', 'I see Sofie Janssens, and Tom.',
+    'None. Nothing. There are none.']) {
+    assert.ok(inWords(M)(said), said);
+  }
 });
 
-test('an answer in words does not give what it calls a place, a product or a technology', async () => {
-  const { phrasesIn } = await load();
-  assert.deepEqual(phrasesIn('There are no names in this text. It only mentions the city of New York.'), []);
-  assert.deepEqual(phrasesIn('No personal names. The text is about the programming language Python and the country Belgium.'), []);
-  // a name next to them still counts
-  assert.deepEqual(phrasesIn('The only person is Sofie Janssens, who lives in the city of Gent.'), ['Sofie Janssens']);
+test('an answer in words that names a place, a product or a technology is no usable answer', async () => {
+  const M = await load();
+  for (const said of ['There are no names in this text. It only mentions the city of New York.', 'No personal names. The text is about the programming language Python and the country Belgium.',
+    'The only person is Sofie Janssens, who lives in the city of Gent.']) {
+    assert.ok(inWords(M)(said), said);
+  }
 });
 
-test('an answer in words does not give a language, a day, a month or the start of a quote of the text as a word of its own', async () => {
-  const { phrasesIn } = await load();
-  assert.deepEqual(phrasesIn('There are no personal names in this text. It only asks for a translation to English.'), []);
-  assert.deepEqual(phrasesIn('There are no personal names in this text. It only says to answer in English.'), []);
-  assert.deepEqual(phrasesIn("The text 'Hello there, how are you?' contains no names."), []);
-  assert.deepEqual(phrasesIn('The text "Hello there" has no names in it.'), []);
-  assert.deepEqual(phrasesIn('There are no names in this text, it is only about a meeting on Monday.'), []);
-  assert.deepEqual(phrasesIn('No names here; the meeting is in October.'), []);
-  assert.deepEqual(phrasesIn('The only name here is Sofie, who wrote on Monday.'), ['Sofie']);
-  // a name in quotes is given without the quote
-  assert.deepEqual(phrasesIn("The only name is 'Sofie'. There are no other names."), ['Sofie']);
+test('an answer in words that names a language, a day, a month or quotes the text is no usable answer', async () => {
+  const M = await load();
+  for (const said of ['There are no personal names in this text. It only asks for a translation to English.', 'There are no personal names in this text. It only says to answer in English.',
+    "The text 'Hello there, how are you?' contains no names.", 'The text "Hello there" has no names in it.', 'There are no names in this text, it is only about a meeting on Monday.',
+    'No names here; the meeting is in October.', 'The only name here is Sofie, who wrote on Monday.', "The only name is 'Sofie'. There are no other names."]) {
+    assert.ok(inWords(M)(said), said);
+  }
 });
 
-test('an answer in words still gives a name of one word where it says so', async () => {
-  const { phrasesIn } = await load();
-  assert.deepEqual(phrasesIn('No names except Sofie.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('The text mentions Sofie. There are no other names.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('There is one person, Sofie, and no other names.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('Someone called Tom. No other names.'), ['Tom']);
-  assert.deepEqual(phrasesIn("The text 'please ask Sofie about the keys' has one name: Sofie."), ['Sofie']);
+test('an answer in words that gives a name of one word where it says so is no usable answer', async () => {
+  const M = await load();
+  for (const said of ['No names except Sofie.', 'The text mentions Sofie. There are no other names.', 'There is one person, Sofie, and no other names.', 'Someone called Tom. No other names.',
+    "The text 'please ask Sofie about the keys' has one name: Sofie."]) {
+    assert.ok(inWords(M)(said), said);
+  }
 });
 
-test('an answer in words gives a first name of its own also from a sentence that tells what the text is about', async () => {
-  const { phrasesIn } = await load();
-  assert.deepEqual(phrasesIn('There are no personal names in this text. It is a question for Sofie about the keys.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('No other personal data. The message is addressed to Sofie.'), ['Sofie']);
-  assert.deepEqual(phrasesIn('No names of companies or addresses. The note is from Tom to Sofie.'), ['Tom', 'Sofie']);
-  assert.deepEqual(phrasesIn('There are no full names in the text; it only greets Sofie.'), ['Sofie']);
+test('an answer in words with a first name in a sentence that tells what the text is about is no usable answer', async () => {
+  const M = await load();
+  for (const said of ['There are no personal names in this text. It is a question for Sofie about the keys.', 'No other personal data. The message is addressed to Sofie.',
+    'No names of companies or addresses. The note is from Tom to Sofie.', 'There are no full names in the text; it only greets Sofie.']) {
+    assert.ok(inWords(M)(said), said);
+  }
 });
 
-test('an answer in words never gives a language, a nationality, a common technology or a greeting as a name, also in the sentence that says there are no names', async () => {
-  const { phrasesIn } = await load();
+test('an answer in words that names a language, a nationality, a common technology or a greeting is no usable answer, also in the sentence that says there are no names', async () => {
+  const M = await load();
   for (const said of ['There are no personal names in this text, which asks for a translation into English.', 'No names here; the user wants the reply in Dutch.',
     'No names: the text asks to write a Python script.', 'There are no names, only the word English.', 'There are no names in the text besides the language, English.',
-    'No names in this text, it is about Python code.', 'No person is named. The text is written in French.', 'There are no names in this text, except the greeting Hello.']) {
-    assert.deepEqual(phrasesIn(said), [], said);
+    'No names in this text, it is about Python code.', 'No person is named. The text is written in French.', 'There are no names in this text, except the greeting Hello.',
+    'The only name is Sofie, who asks for a translation into English.']) {
+    assert.ok(inWords(M)(said), said);
   }
-  // a name next to them still counts
-  assert.deepEqual(phrasesIn('The only name is Sofie, who asks for a translation into English.'), ['Sofie']);
 });
 
 /* ---- a name as the text writes it ---- */

@@ -278,7 +278,7 @@ test('a PDF is read on this device and sent as text with its private values repl
 
 test('with a local model connected, the names it finds in the message and in a file are masked too', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
-  app.model.script(r => kind(r) === 'names' ? { text: 'Sure: ["Sofie Janssens", "Bakkerij De Molen", "Piet Nowhere", "x"]' } : null);
+  app.model.script(r => kind(r) === 'names' ? { text: 'Here are the names: ["Sofie Janssens", "Bakkerij De Molen", "Piet Nowhere", "x"]' } : null);
   await attach('minutes.txt', 'text/plain', Buffer.from('Minutes. Present: Sofie Janssens and Tom Maes of Bakkerij De Molen.\nNext meeting in Gent.\n'));
   await ui.say('say: Sofie Janssens works at Bakkerij De Molen.');
   assert.match(await ui.reply(/works at/), /Sofie Janssens works at Bakkerij De Molen\./);
@@ -2058,12 +2058,15 @@ test('under the mask, a name in small letters in a long file with capitals elsew
   assert.deepEqual(leaks(sent('chat'), /sofie|janssens|maes/i), []);
 });
 
-test('under the mask, a list of names followed by a word of explanation with another list in it hides the names of both', async () => {
+test('under the mask, a list of names followed by a word of explanation with another list in it holds the message, and keeps the names of both', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   app.model.script(r => kind(r) === 'names' ? { text: r.said.includes('Sofie Janssens') ? '["Sofie Janssens"]\n\nI left out ["Brussels"], because it is a place.' : '[]' } : null);
   await ui.say('say: Please write to Sofie Janssens in Brussels about the party.');
-  await ui.reply(/about the party/);
-  assert.equal(sent('chat')[0].said, 'say: Please write to ⟦NAME-1⟧ in ⟦NAME-2⟧ about the party.');
+  await ui.reply();
+  assert.equal(sent('names').filter(r => r.said.includes('Sofie Janssens')).length, 2, 'asked once more at once');
+  assert.deepEqual(sent('chat'), []);
+  assert.deepEqual(await steps(), ['Nothing was sent | your local model gave no usable answer when it looked for names']);
+  assert.deepEqual(await ui.sl(() => window.__sl.current().maskWords || []), ['Sofie Janssens', 'Brussels']);
 });
 
 test('under the mask, a name with a non-breaking space in it is hidden too', async () => {

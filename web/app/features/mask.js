@@ -9,7 +9,7 @@ import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
 import { loadScript } from '../files/libs.js';
-import { alsoSurnames, listIn, NAMES_PROMPT, phrasesIn, saysNone, writtenAs } from './mask-rules.js';
+import { alsoSurnames, listIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
 import { selectEl, settingRow, switchEl } from '../ui/controls.js';
@@ -219,8 +219,8 @@ const WHY = { slow: 'was too slow', away: 'could not be reached', none: 'is not 
 const STOPS = new Set(['slow', 'away', 'none']);
 const noteOf = (why, read) => why ? `your local model ${why}, so ${read ? 'the built-in patterns covered the rest' : 'only the built-in patterns were used'}` : '';
 // Under the mask nothing goes to a service that the local model was to read and did not: the request is held, and the
-// error says why (MaskHeld), with Retry. An answer that says in words that there are no names counts (saysNone). The names it
-// found before it stopped are kept, so that Retry does not ask for them again.
+// error says why (MaskHeld), with Retry. Only an answer in a few fixed shapes counts (features/mask-rules.js listIn,
+// saysNone). The names it found before it stopped are kept, so that Retry does not ask for them again.
 const HELD = { slow: () => { const s = waitSecs(); return `did not finish looking for names within ${(WAITS.find(([v]) => v === s) || [0, s + ' seconds'])[1]}`; },
   away: () => 'could not be reached to look for names', none: () => 'is not loaded, so it could not look for names',
   error: () => 'gave an error while it looked for names', useless: () => 'gave no usable answer when it looked for names' };
@@ -292,14 +292,15 @@ export async function readForNames(chat, signal, { msgs = [], mine = null, texts
     if (say) say(reading);
     const limit = limitSignal(signal, waitSecs() * 1000);
     for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]; let got = await attempt(part.text, limit, signal);
+      const part = parts[i]; let got = await attempt(part.text, limit, signal, undefined, part.again);
       // A list cut off at its end: the names it gives whole are kept, but the rest of the part is not read. It counts as
       // no usable answer, so that the part is asked about again and nothing goes out until it is read.
       if (got.cut) { foundIn(chat, part, got); got = 'useless'; }
       if (typeof got === 'string') {
         if (part.bits.length > 1 && !STOPS.has(got) && !tally.alone.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
         if (part.bits.length === 1) tally.alone.add(got);
-        // An answer that is not a list of names is asked for once more at once: a model may do better the second time.
+        // An answer that is not a list of names is asked for once more at once, and more strictly (NAMES_AGAIN): a model
+        // may do better the second time.
         if (got === 'useless' && !part.again) { part.again = true; i--; continue; }
         if (tells(tally, got)) break;
         continue;
@@ -359,9 +360,10 @@ function tells(tally, why) {
   if (why === 'slow') tally.slow = true; else if (STOPS.has(why)) tally.gone = true;
   return STOPS.has(why);
 }
-// One request to the local model: the names it found, or why it did not read the text (a key of WHY).
-async function attempt(text, limit, signal, allowed) {
-  try { return await namesFrom(text, limit, allowed); }
+// One request to the local model: the names it found, or why it did not read the text (a key of WHY). again: it is
+// asked once more, as its last answer could not be read.
+async function attempt(text, limit, signal, allowed, again) {
+  try { return await namesFrom(text, limit, allowed, again); }
   catch (e) { if (signal.aborted) throw e; return limit.aborted || e.name === 'TimeoutError' ? 'slow' : e.name === 'TypeError' ? 'away' : 'error'; }
 }
 // Finding names in a file: a short one is read as it is, like a message. In a long one the capitalised words and
@@ -405,8 +407,8 @@ async function readFiles(chat, signal, tally, say) {
         const batch = Array.isArray(todo[i]), now = batch ? `your local model checks ${cands.length} possible names in ${name}` : `your local model reads ${name} for names`;
         if (say && now !== was) say(was = now);
         // a name in the answer about a batch counts where it really occurs in the file
-        let got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '');
-        // A piece the local model gave no list of names for is asked for once more at once, as a message is
+        let got = await attempt(batch ? `Candidate words and phrases found in a document, one per line:\n${todo[i].join('\n')}` : todo[i], limit, signal, batch ? t : '', again === i);
+        // A piece the local model gave no list of names for is asked for once more at once, and more strictly, as a message is
         // (readForNames). One it still could not read stays unread, to be read once it works again. A list cut off at its
         // end is no list of all the names, but those it gives whole are kept.
         if (got.cut) { keepNames(chat, got); got = 'useless'; }
@@ -447,15 +449,17 @@ export function maskMessages(chat, prov, msgs) {                                
 }
 // Asks the local model which names appear in text: the names it found (where they occur in allowed, or else in text,
 // however they are written, with whatever space in them, and the surname of a full name where it stands alone), or why
-// it could not say (a key of WHY): no model, the server said no, an answer with no list of names in it. Its list is read
-// in every shape it gives one (features/mask-rules.js listIn); one of other things than what stands in the text is no
-// answer. A list cut off at its end gives the names it holds whole, marked cut: the text is not read to its end. A text
-// it could not say anything about stays unread. Its answer may be as long as a list of all the names in a piece, and a
-// model that thinks first gets room for that too.
-async function namesFrom(text, signal, allowed) {
+// it could not say (a key of WHY): no model, the server said no, an answer that is no list of names in one of the shapes
+// that are read (features/mask-rules.js listIn), and not one of the few answers that there are none (saysNone). A list of
+// other things than what stands in the text is no answer either. A list cut off at its end, or with anything else in
+// the answer around it, gives the names it holds whole, marked cut: the text counts as not read. A text it could not say
+// anything about stays unread. Its answer may be as long as a list of all the names in a piece, and a model that thinks
+// first gets room for that too. again: its last answer about this text could not be read, so it is asked to give the
+// list alone (NAMES_AGAIN).
+async function namesFrom(text, signal, allowed, again) {
   const model = routerModel(); if (!model) return 'none';
   if (!text.trim()) return [];
-  const part = text.slice(0, PART), once = limit => ask('local', { model, system: NAMES_PROMPT, text: part + (/qwen/i.test(model) ? ' /no_think' : ''), limit, temperature: 0, signal });
+  const part = text.slice(0, PART), once = limit => ask('local', { model, system: again ? NAMES_AGAIN : NAMES_PROMPT, text: part + (/qwen/i.test(model) ? ' /no_think' : ''), limit, temperature: 0, signal });
   let got, room = ROOM;
   try { got = await once(room); }
   catch (e) {
@@ -471,20 +475,14 @@ async function namesFrom(text, signal, allowed) {
   const list = listIn(t), src = allowed || text, where = flat(src);
   const names = xs => { const found = [...new Set(xs.flatMap(x => namesAs(x, src, where)))].filter(x => x.trim().length > 1 && x.length < 60); return [...found, ...alsoSurnames(found, src)]; };
   const cut = found => Object.assign(found, { cut: true });
-  // An answer in words that there are no names counts as read, with the names it gives in its sentences all the same.
-  // A word of one of them counts only where the text writes it as the answer does, capitalised: 'Hello' of an answer
-  // that quotes the text is no name in 'hello there'.
-  if (!list) {
-    if (!saysNone(t)) return 'useless';
-    const found = names(phrasesIn(t).filter(p => /\s/.test(p) || new RegExp(`(?<![\\p{L}\\p{N}])${esc(p)}(?![\\p{L}\\p{N}])`, 'u').test(src)));
-    return full ? cut(found) : found;
-  }
+  // One of the few answers that there are none counts as read; any other answer with no list is no usable answer.
+  if (!list) return !saysNone(t) ? 'useless' : full ? cut([]) : [];
   const found = names(list.names);
   if (list.cut || full) return cut(found);
-  // A loose list (not an array of strings) of which nothing stands in the text is a list of something else, unless it
-  // says there are none ('- There are no names in this text.'). It is all of the names only when each of its items
-  // stands in the text: one that does not may be a name the answer was cut off in ('- Els Pe'), or something else.
-  if (list.loose && list.names.length && !found.length) return saysNone(t) ? [] : 'useless';
+  // A loose list (not an array of strings) of which nothing stands in the text is a list of something else. It is all
+  // of the names only when each of its items stands in the text: one that does not may be a name the answer was cut off
+  // in ('- Els Pe'), or something else.
+  if (list.loose && list.names.length && !found.length) return 'useless';
   return list.loose && list.names.some(x => !namesAs(x, src, where).length) ? cut(found) : found;
 }
 // The forms of a name the local model gave in which it may stand in the text: as it gave it, without a note of what it
@@ -500,15 +498,24 @@ const standsIn = (where, f) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(flat(f))}(?=
 // without the marks on its letters (features/mask-rules.js writtenAs). Of 'Sofie Janssens: person' the name, not the
 // word 'person'; of 'Kerkstraat 12, 9000 Gent' the whole address where the text writes it on two lines, not the part
 // before the comma that stands in it as it is. With a form the text writes otherwise also the longest shorter form that
-// stands in it as it is, which the text may write alone as well: of 'Jan De Smet (CEO)', for a text that ends in 'Jan
-// De Smet' and 'CEO' on two lines, also 'Jan De Smet' where it stands on its own; and 'Kerkstraat 12' where the street
-// stands without the town.
+// is a part of it and that stands in the text, as it is or written otherwise, which the text may write alone as well: of
+// 'Jan De Smet (CEO)', for a text that ends in 'Jan De Smet' and 'CEO' on two lines, also 'Jan De Smet' where it stands
+// on its own, and of 'Jose Garcia (CEO)' 'José García'; 'Kerkstraat 12' where the street stands without the town. Never
+// what is said of the name, which is no part of it: of 'Zoe Peeters: tenant' for 'Zoë Peeters is the tenant', not the
+// word 'tenant', and of 'Person: Zoe Peeters' not 'Person'.
 const namesAs = (x, src, where) => {
   const forms = [...new Set(formsOf(String(x)))].filter(f => f.trim().length > 1).sort((a, b) => b.length - a.length);
   for (const [k, f] of forms.entries()) {
     if (standsIn(where, f)) return [f];
     const w = writtenAs(src, f);
-    if (w.length) { const as = forms.slice(k + 1).find(g => standsIn(where, g)); return as ? [...w, as] : w; }
+    if (!w.length) continue;
+    for (const g of forms.slice(k + 1)) {
+      if (!flat(f).includes(flat(g))) continue;
+      if (standsIn(where, g)) return [...w, g];
+      const v = writtenAs(src, g).filter(y => !w.includes(y));
+      if (v.length) return [...w, ...v];
+    }
+    return w;
   }
   return [];
 };

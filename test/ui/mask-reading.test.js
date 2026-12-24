@@ -29,6 +29,8 @@ const raw = r => JSON.stringify(r.body);
 const away = () => app.model.requests.filter(r => r.provider !== 'local');
 // Where in these requests something shows that should not be in them, with a little of what is around it.
 const leaks = (reqs, re) => [].concat(reqs).flatMap(r => { const m = new RegExp('.{0,40}(?:' + re.source + ').{0,40}', re.flags).exec(raw(r)); return m ? [`${r.provider}, ${kind(r)}: ${m[0]}`] : []; });
+// What went to a service at all: under the mask, a held message sends nothing anywhere but to the local model.
+const outside = () => away().map(r => `${r.provider}, ${kind(r)}`);
 
 /* ---- the screen ---- */
 const answer = () => ui.page.locator('.msg-assistant').last();
@@ -403,35 +405,33 @@ test("a name with an apostrophe in a list in single quotes is hidden whole, and 
   assert.deepEqual(leaks(away(), /Hondt|Maes|Peeters/), []);
 });
 
-test('a local model that says in a line of a list that there are no names is taken at its word', async () => {
-  for (const said of ['- There are no names in this text.', '1. No names are mentioned.', '* The text contains no personal names.']) {
+test('a local model that says in a line of a list, in one of the fixed words, that there are no names is taken at its word; in other words it holds the message', async () => {
+  for (const [said, read] of [['- There are no names in this text.', true], ['1. No names', true], ['1. No names are mentioned.', false], ['* The text contains no personal names.', false]]) {
     await fresh();
     app.model.script(r => kind(r) === 'names' ? { text: said } : null);
     const x = await turn('say: Hello there.', /Hello/);
-    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], read ? ['Nothing private found to mask', 1, 1] : [HELD, 2, 0], said);
   }
 });
 
 /* ================= answers in words ================= */
 
-test('an answer in words that gives a name of one word, or names in capitals, is not taken for none', async () => {
-  await fresh();
-  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? 'The only name here is Sofie. There are no other names.' : 'There are no names in this text.' });
-  const one = await turn('say: Ask Sofie whether the keys are back.');
-  assert.equal(one.step, 'Masked 1 private value | 1 new');
-  assert.equal(one.chat[0].said, 'say: Ask ⟦NAME-1⟧ whether the keys are back.');
-  await fresh();
-  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? 'Names: SOFIE JANSSENS, TOM MAES. No other names.' : 'There are no names in this text.' });
-  const two = await turn('say: ' + TWO);
-  assert.equal(two.step, 'Masked 2 private values | 2 new');
-  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+test('an answer in words that gives a name of one word, or names in capitals, holds the message: nothing goes out', async () => {
+  for (const [q, said] of [['say: Ask Sofie whether the keys are back.', 'The only name here is Sofie. There are no other names.'], ['say: ' + TWO, 'Names: SOFIE JANSSENS, TOM MAES. No other names.']]) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : 'There are no names in this text.' });
+    const x = await turn(q, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(outside(), [], said);
+  }
 });
 
-test('an answer in words that there are no names, which mentions a place, masks nothing', async () => {
+test('an answer in words that there are no names, which mentions a place, holds the message and masks nothing', async () => {
   await fresh();
   app.model.script(r => kind(r) !== 'names' ? null : { text: /New York/.test(r.said) ? 'There are no names in this text. It only mentions the city of New York.' : '[]' });
-  const x = await turn('say: Book a flight to New York for next week.');
-  assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Book a flight to New York for next week.']);
+  const x = await turn('say: Book a flight to New York for next week.', /New York/);
+  assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
+  assert.deepEqual(outside(), []);
   assert.deepEqual(await words(), []);
 });
 
@@ -458,12 +458,12 @@ test('a new name after a map with a gap gets a placeholder of its own', async ()
   assert.deepEqual(got, { out: 'Write to ⟦NAME-4⟧ and ⟦NAME-3⟧.', map: { '⟦NAME-1⟧': 'Anna Claes', '⟦NAME-3⟧': 'Bert Smet', '⟦NAME-4⟧': 'Carl Wouters' } });
 });
 
-test('an answer in words that gives a name and then says there are no other names is not taken for none', async () => {
+test('an answer in words that gives a name and then says there are no other names holds the message: nothing goes out', async () => {
   await fresh();
   app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie Janssens') ? 'The names are: Sofie Janssens. There are no other names.' : 'There are no names in this text.' });
-  const x = await turn('say: Sofie Janssens moved in.');
-  assert.equal(x.step, 'Masked 1 private value | 1 new');
-  assert.equal(x.chat[0].said, 'say: ⟦NAME-1⟧ moved in.');
+  const x = await turn('say: Sofie Janssens moved in.', /moved in/);
+  assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
+  assert.deepEqual(outside(), []);
 });
 
 /* ================= shapes, notes and words read otherwise in the second repair ================= */
@@ -494,44 +494,47 @@ test('an address the local model gives on one line with a comma, which the messa
   assert.deepEqual(await words(), ['Sofie Janssens', 'Kerkstraat 12\n9000 Gent', 'Kerkstraat 12']);
 });
 
-test('a whole list with a note after it, or an empty list with a sentence that no names can be found, is read: the request goes', async () => {
+test('a whole list with a note after it, or an empty list with a sentence that no names can be found, holds the message, and keeps the names of the list', async () => {
   const SAID = {
-    'no names can be identified': ['Hello there, how are you?', '[]\nI cannot identify any personal names in this text.', 'Nothing private found to mask'],
-    'that sentence before the list': ['Hello there, how are you?', "I can't identify any names in this text, so: []", 'Nothing private found to mask'],
-    'a note with etc.': [TWO, '["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.', 'Masked 2 private values | 2 new'],
-    'no other names': [TWO, '["Sofie Janssens", "Tom Maes"]\nI cannot identify any other names.', 'Masked 2 private values | 2 new'],
+    'no names can be identified': ['Hello there, how are you?', '[]\nI cannot identify any personal names in this text.', []],
+    'that sentence before the list': ['Hello there, how are you?', "I can't identify any names in this text, so: []", []],
+    'a note with etc.': [TWO, '["Sofie Janssens", "Tom Maes"]\nNote: I did not list places, products, etc.', ['Sofie Janssens', 'Tom Maes']],
+    'no other names': [TWO, '["Sofie Janssens", "Tom Maes"]\nI cannot identify any other names.', ['Sofie Janssens', 'Tom Maes']],
   };
-  for (const [shape, [q, said, step]] of Object.entries(SAID)) {
+  for (const [shape, [q, said, kept]] of Object.entries(SAID)) {
     await fresh();
     app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie|Hello/.test(r.said) ? said : '[]' });
     const x = await turn('say: ' + q, /Sofie|Hello/);
-    assert.deepEqual([x.step, x.asked.length, x.chat.length], [step, 1, 1], shape);
-    assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), [], shape);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], shape);
+    assert.deepEqual(outside(), [], shape);
+    assert.deepEqual(await words(), kept, shape);
   }
 });
 
-test('an empty list with words that tell how the local model answered is read as none: the request goes', async () => {
-  for (const said of ['Here is a JSON array of strings: []', '[]\n\nI did not list common words, places, products or technologies.']) {
+test('an empty list after one lead line is read as none and the request goes; with other words that tell how the local model answered it holds the message', async () => {
+  for (const [said, read] of [['Here is the JSON array: []', true], ['Names found:\n[]', true], ['Here is a JSON array of strings: []', false], ['[]\n\nI did not list common words, places, products or technologies.', false]]) {
     await fresh();
     app.model.script(r => kind(r) !== 'names' ? null : { text: /Hello/.test(r.said) ? said : '[]' });
     const x = await turn('say: Hello there, how are you?', /Hello/);
-    assert.deepEqual([x.step, x.asked.length, x.chat.length], ['Nothing private found to mask', 1, 1], said);
-    assert.equal(x.chat[0].said, 'say: Hello there, how are you?', said);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], read ? ['Nothing private found to mask', 1, 1] : [HELD, 2, 0], said);
+    if (read) assert.equal(x.chat[0].said, 'say: Hello there, how are you?', said);
+    else assert.deepEqual(outside(), [], said);
   }
 });
 
-test('an answer in words that there are no names, which says the language of the text, masks no word in this chat or another', async () => {
+test('an answer in words that there are no names, which says the language of the text, holds the message and masks no word, in this chat or another', async () => {
   await fresh({ set: { system: 'Always answer in English, also when I write in Dutch.' } });
   app.model.script(r => kind(r) !== 'names' ? null : { text: /English/.test(r.said) ? 'There are no personal names in this text. It only says to answer in English.' : '[]' });
-  const x = await turn('say: Translate this to English: goedemorgen.');
-  assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Translate this to English: goedemorgen.']);
-  assert.match(raw(x.chat[0]), /Always answer in English, also when I write in Dutch\./);
+  const x = await turn('say: Translate this to English: goedemorgen.', /English/);
+  assert.deepEqual([x.step, x.chat.length], [HELD, 0]);
+  assert.deepEqual(outside(), []);
   assert.deepEqual(await words(), []);
-  assert.deepEqual(Object.values(await ui.sl(() => window.__sl.S.maskSeen || {})), [[]], 'your instructions are read, and have no names');
+  assert.deepEqual(await ui.sl(() => window.__sl.S.maskSeen || {}), {}, 'your instructions are not taken as read');
   await ui.page.click('#newChat');
-  const y = await turn('say: Which English word means goedemorgen?');
-  assert.deepEqual([y.step, y.chat[0].said], ['Nothing private found to mask', 'say: Which English word means goedemorgen?']);
-  assert.match(raw(y.chat[0]), /Always answer in English/);
+  const y = await turn('say: Which English word means goedemorgen?', /English/);
+  assert.deepEqual([y.step, y.chat.length], [HELD, 0]);
+  assert.deepEqual(outside(), []);
+  assert.deepEqual(await words(), []);
 });
 
 /* ================= notes, refusals, echoes, words and forms read otherwise in the third repair ================= */
@@ -568,18 +571,17 @@ test('a local model that says the request back a little changed holds the messag
   }
 });
 
-test('an answer in words that there are no names, which names someone in a sentence about the text, masks that name', async () => {
+test('an answer in words that there are no names, which names someone in a sentence about the text, holds the message: that name does not go out', async () => {
   const SAID = {
-    'say: Ask Sofie whether the keys are back.': ['There are no personal names in this text. It is a question for Sofie about the keys.', 'Masked 1 private value | 1 new', ['Sofie']],
-    'say: Note from Tom to Sofie: the keys are under the mat.': ['No names of companies or addresses. The note is from Tom to Sofie.', 'Masked 2 private values | 2 new', ['Tom', 'Sofie']],
+    'say: Ask Sofie whether the keys are back.': 'There are no personal names in this text. It is a question for Sofie about the keys.',
+    'say: Note from Tom to Sofie: the keys are under the mat.': 'No names of companies or addresses. The note is from Tom to Sofie.',
   };
-  for (const [q, [said, step, names]] of Object.entries(SAID)) {
+  for (const [q, said] of Object.entries(SAID)) {
     await fresh();
     app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? said : '[]' });
-    const x = await turn(q);
-    assert.equal(x.step, step, said);
-    assert.deepEqual(leaks(away(), /Sofie|Tom/), [], said);
-    assert.deepEqual(await words(), names, said);
+    const x = await turn(q, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], said);
+    assert.deepEqual(outside(), [], said);
   }
 });
 
@@ -597,14 +599,96 @@ test('a name the local model gives with what it is, which the message writes on 
   }
 });
 
-test('an answer in one sentence that there are no names and that names the language of the text masks no word', async () => {
+test('an answer in one sentence that there are no names and that names the language of the text holds the message and masks no word', async () => {
   await fresh();
   app.model.script(r => kind(r) !== 'names' ? null : { text: /English/.test(r.said) ? 'There are no personal names in this text, which asks for a translation into English.' : '[]' });
-  const x = await turn('say: Translate this into English: goedemorgen.');
-  assert.deepEqual([x.step, x.chat[0].said], ['Nothing private found to mask', 'say: Translate this into English: goedemorgen.']);
-  const y = await turn('say: And into English slang?');
-  assert.deepEqual([y.step, y.chat[0].said], ['Nothing private found to mask', 'say: And into English slang?']);
+  const x = await turn('say: Translate this into English: goedemorgen.', /English/);
+  assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
+  assert.deepEqual(outside(), []);
   assert.deepEqual(await words(), []);
+});
+
+/* ================= an answer is read only in a fixed shape, and the second ask is stricter ================= */
+
+// The sentence the local model gets after its first answer could not be read (features/mask-rules.js NAMES_AGAIN).
+const AGAIN = 'Your last answer could not be read: reply with the JSON array alone, with no other words.';
+const CHATTY = 'The names are: Sofie Janssens. There are no other names.';
+
+test('a chatty answer is asked about once more, more strictly, and a plain list then sends the message masked', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: !r.said.includes('Sofie') ? '[]' : sysOf(r).includes(AGAIN) ? '["Sofie Janssens", "Tom Maes"]' : CHATTY });
+  const x = await turn('say: ' + TWO, /Sofie/);
+  const asked = sent('names').filter(r => r.said.includes('Sofie'));
+  assert.equal(asked.length, 2, 'asked once more at once');
+  assert.ok(!sysOf(asked[0]).includes(AGAIN), 'the first time as always');
+  assert.match(sysOf(asked[1]), /^List the personal names/);
+  assert.ok(sysOf(asked[1]).endsWith('. ' + AGAIN), 'the second time with one sentence more');
+  assert.deepEqual([x.step, x.chat.length], ['Masked 2 private values | 2 new', 1]);
+  assert.match(x.chat[0].said, /^say: Write to ⟦NAME-\d⟧ and ⟦NAME-\d⟧ about the lease\.$/);
+  assert.deepEqual(leaks(away(), /Sofie|Janssens|Maes/), []);
+});
+
+test('a chatty answer twice holds the message: nothing reaches the service', async () => {
+  await fresh();
+  app.model.script(r => kind(r) !== 'names' ? null : { text: r.said.includes('Sofie') ? CHATTY : '[]' });
+  const x = await turn('say: ' + TWO, /Sofie/);
+  assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
+  assert.ok(sysOf(sent('names').filter(r => r.said.includes('Sofie'))[1]).endsWith(AGAIN), 'the second time more strictly');
+  assert.deepEqual(outside(), []);
+  assert.deepEqual(await words(), [], 'a name in a sentence is not taken from it');
+});
+
+// The shapes in which the third repair still let names out (recheck 3): a note after a whole list that names were left
+// out, a sentence that the local model cannot identify any names, the request said back, a first name at the start of a
+// quote of the text. Each is no usable answer now, twice: the message is held.
+const STRICT = {
+  R1a: [FOUR, '["Sofie Janssens", "Tom Maes"]\nNote: I did not include places or dates, and there may be more names...'],
+  R1b: [FOUR, '["Sofie Janssens", "Tom Maes"]\nNot listed: Els Peeters from the city council, Jan De Smet, etc.'],
+  R1c: [FOUR, '["Sofie Janssens", "Tom Maes"]\nI left out a few names (people from the product team, etc.)'],
+  R2a: [TWO, 'I cannot identify any names for legal reasons. []'],
+  R2b: [TWO, 'I cannot identify any names, as that would be inappropriate. []'],
+  R2c: [TWO, '["Sofie Janssens"]\nI cannot identify any other names for confidentiality reasons.'],
+  R3a: [TWO, 'JSON array of strings, nothing else: []'],
+  R3b: [TWO, 'When there are none, reply [].'],
+  R6: ['Sofie is late, start without her.', "The text 'Sofie is late' names no one else."],
+};
+test('the answers that let names out after the third repair hold the message, and nothing goes out', async () => {
+  for (const [id, [q, said]] of Object.entries(STRICT)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Sofie/.test(r.said) ? said : '[]' });
+    const x = await turn('say: ' + q, /Sofie/);
+    assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0], id);
+    assert.deepEqual(outside(), [], id);
+    assert.equal(await ui.sl(() => window.__sl.current().messages[0].namesRead || null), null, id + ': the message is not marked as read');
+  }
+});
+
+test('a name given with what it is after a colon is hidden, and what it is stays a word', async () => {
+  const SAID = {
+    // recheck 3 R5a and R5b: the text writes the name with the marks on its letters
+    R5a: ['["Zoe Peeters: tenant"]', 'say: Zoë Peeters is the tenant. The tenant pays on the first.', 'say: Ask the tenant about the boiler.'],
+    R5b: ['["Person: Zoe Peeters"]', 'say: Person: Zoë Peeters\nThe person pays the rent.', 'say: Which person pays the rent?'],
+  };
+  for (const [id, [said, q, next]] of Object.entries(SAID)) {
+    await fresh();
+    app.model.script(r => kind(r) !== 'names' ? null : { text: /Zo/.test(r.said) ? said : '[]' });
+    const x = await turn(q);
+    assert.equal(x.chat.length, 1, id);
+    assert.deepEqual(leaks(away(), /Zo[eë] Peeters|Peeters/), [], id);
+    const y = await turn(next);
+    assert.equal(y.chat[0].said, next, id + ': the word is not hidden in the next message');
+    assert.deepEqual((await words()).filter(w => /^(?:tenant|person)$/i.test(w)), [], id + ': no common word is hidden for good');
+  }
+});
+
+test('a name the local model gives without its accents and with what it is, which the text writes alone as well, is hidden everywhere', async () => {
+  await fresh();
+  // recheck 3 R4: the text writes José García once alone and once with CEO on the next line
+  app.model.script(r => kind(r) !== 'names' ? null : { text: /Garc/.test(r.said) ? '["Jose Garcia (CEO)"]' : '[]' });
+  const x = await turn('say: José García will call you tomorrow.\n\nKind regards,\nJosé García\nCEO');
+  assert.equal(x.chat.length, 1);
+  assert.deepEqual(leaks(away(), /Garc/), []);
+  assert.match(x.chat[0].said, /^say: ⟦NAME-\d⟧ will call you tomorrow\.\n\nKind regards,\n⟦NAME-\d⟧$/);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
