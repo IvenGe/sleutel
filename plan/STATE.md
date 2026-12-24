@@ -1154,3 +1154,8 @@ Thu Dec  3 16:34:14 UTC 2026
   Full check: lint 0e/4w, arch 10, unit 383 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123,
   ui 1159 pass / 0 fail / 1 skip / 0 todo. Scan clean. SECURITY-RENDER (batch item 4) is DONE.
   Next: MASK-AFTER part 1 (round 2/3 workflow wf_2dc27e87-5f9 still running), then merge it on top of 1961376.
+- 2026-12-24 ~08:45 UTC: SYNC SERVER PART B launched beside MASK-AFTER part 1's last round: worktree $S/pkg/sync-server
+  reset to 1961376 (branch pkg-sync-server; part A is in main). Generator sync-server-plan/make-args-main.js (base
+  1961376, new baselines incl. sync-v1 74/32 pass/42 todo and sync-sim 94/81/13 todo, MOVED note: read files at HEAD,
+  bae6b0b lines are hints) -> $S/wf-pkg-sync-B2.js, steps s1d s1e s1f s1f2 s1g, no lenses (C has them). Run
+  wf_61892fc9-a7f (task wo0oaja74). NOT to be merged alone: from s1e on today's page breaks; ships with C + the page.
