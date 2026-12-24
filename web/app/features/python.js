@@ -196,6 +196,9 @@ export function runFiles(chat, masked = false) {
   chat.messages.forEach(m => m.role === 'user' && (m.content || []).forEach(b => {
     if (!b.fileName || b.web) return;
     const name = runName({ fileName: b.fileName });
+    // Each file this block gives also has the name it was attached with (raw), with the '.txt' it gets here: under the
+    // privacy mask sandbox/tool.js masks that, before the rule for names takes letters such as ë out of it.
+    const keys = [name, runName(b), name + '.txt'], had = keys.map(k => map.get(k));
     if (isStored(b)) storedFile(b, name, masked, { map, held, asText });
     else if (b.type === 'text' && (b.dropped || b.fileRef || STAND_IN.test(b.text || ''))) {
       const bytes = b.dropped ? null : keptBytes(b.fileRef), sig = bytes && sigOf(b, name, bytes.length, bytes);
@@ -209,6 +212,7 @@ export function runFiles(chat, masked = false) {
     else if (b.type === 'document' && typeof b.localText === 'string' && b.localText.replace(/--- page \d+ ---/g, '').trim()) {
       map.set(name + '.txt', lazyFile(name + '.txt', undefined, sigOf(b, name + '.txt', b.localText.length, b.localText), () => enc.encode(b.localText))); asText.add(name);
     } else held.set(name, { name, size: b64Size(b.source.data), sig: sigOf(b, name, b64Size(b.source.data), b.source.data) });
+    keys.forEach((k, i) => { const f = map.get(k); if (f && f !== had[i]) f.raw = String(b.fileName).split('/').pop() + k.slice(name.length); });
   }));
   // The size of a text is that of its bytes, which are made when it is first asked for.
   const files = [...map.values()].map(f => f.size !== undefined ? f : Object.defineProperty(f, 'size', { get: () => f.bytes.length, enumerable: true }));

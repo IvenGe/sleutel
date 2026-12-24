@@ -414,7 +414,7 @@ test('when the service fails after a command ran, the reply keeps the step and s
   assert.match(s.exit, /^exit code 0 · /);
 });
 
-test('with the privacy mask on the model gets a placeholder, the sandbox the real value, and the result is masked again', { skip }, async () => {
+test('with the privacy mask on the sandbox runs the placeholder, the step shows the real value, and the result goes back masked', { skip }, async () => {
   await menu('Privacy mask');
   await page.locator('.menu button', { hasText: 'Hide names, companies' }).click();
   await page.keyboard.press('Escape');
@@ -426,7 +426,8 @@ test('with the privacy mask on the model gets a placeholder, the sandbox the rea
   const mine = sent().slice(mark);
   assert.equal(mine[0].said, 'write to ⟦EMAIL-1⟧');
   assert.equal(JSON.stringify(mine.map(r => r.body)).includes('anna@example.com'), false, 'the address did not go to the model');
-  assert.equal(runs().pop().body.command, 'echo to anna@example.com');
+  // The command runs as the model wrote it: whatever it prints, in whatever form, holds no more than the placeholder.
+  assert.equal(runs().pop().body.command, 'echo to ⟦EMAIL-1⟧');
   assert.deepEqual(mine[1].results.map(main), [ok('to ⟦EMAIL-1⟧\n')]);
   const [s] = await steps();
   assert.deepEqual([s.command, s.output], ['$ echo to anna@example.com', 'to anna@example.com\n']);

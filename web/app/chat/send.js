@@ -189,7 +189,6 @@ export async function runAssistant(chat, opts = {}) {
     if (maskOn(chat, prov)) {
       const st = step({ t: 'route', label: 'Masking private values', reason: '' });
       const say = t => { st.reason = t; queue(); };
-      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => blockKind(b) === 'document'));
       // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
       // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
       // conversation was shortened; your own instructions, what is remembered, those of the project and of the agents
@@ -201,6 +200,8 @@ export async function runAssistant(chat, opts = {}) {
       // the reply here, with the error that says why (core/stored.js cannotSend).
       try { sendChat = await maskFiles(chat, sendChat, say, controller.signal); }
       catch (e) { if (e.fileKind) { Object.assign(st, { label: 'Nothing was sent', reason: 'a file could not be fetched from the Sleutel server', done: true }); queue(); } throw e; }
+      // PDFs read on your device: only when one went as the text read from it, not as the line that says why it could not be read
+      const hadFiles = sendChat.messages.some(m => (m.content || []).some(b => b.type === 'text' && b.fileName && /^<file name="[^"]*" note="PDF text read on the user's device/.test(b.text || '')));
       const mine = [...ownTexts(chat), ...(S.council.on && !opts.noCouncil ? agentTexts() : [])];
       const texts = [opts.planNote && chat.plan ? planWords(chat.plan) : '', ...(chat.canvas && chat.canvas.open ? canvasWords(chat) : []),
         sandboxReady(chat, prov) && !opts.noTools ? sandboxHint(chat) : ''];
@@ -218,7 +219,7 @@ export async function runAssistant(chat, opts = {}) {
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
       // What cannot be masked is said in one line: a connector answers the service directly, dictation went out as sound.
       const dictated = { browser: "your browser's speech service", openai: 'OpenAI' }[(history[history.length - 1] || {}).dictated];
-      st.label = maskLabel(now);
+      st.label = maskLabel(now, note);
       st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note,
         conns.length ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
       st.done = true; queue();
@@ -263,7 +264,7 @@ export async function runAssistant(chat, opts = {}) {
     if (sbx) {
       // The hint names what the server offers; wait for that the first time, but never long.
       if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
-      sys = [sys, maskOn(chat, prov) ? maskText(chat, sandboxHint(chat)) : sandboxHint(chat)].filter(Boolean).join('\n\n');
+      sys = [sys, maskOn(chat, prov) ? maskText(chat, sandboxHint(chat, prov)) : sandboxHint(chat, prov)].filter(Boolean).join('\n\n');
     }
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".

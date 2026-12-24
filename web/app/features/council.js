@@ -140,7 +140,7 @@ async function hideNames(chat, sendChat, reply, seats, step, queue, signal) {
   sendChat.messages.forEach(m => { if (!m.pending) maskText(chat, plainText(m)); });
   mine.forEach(t => maskText(chat, t));
   const now = maskCount(chat);
-  st.label = maskLabel(now);
+  st.label = maskLabel(now, note);
   st.reason = [now > before ? `${now - before} new` : '', note].filter(Boolean).join(', '); st.done = true; queue();
 }
 // What an agent on this computer said goes on to the agents of the next round and to the final answer. When one of those

@@ -8,7 +8,7 @@ import { blockKind, INLINE_MAX, isStored, keyOf } from '../core/stored-rules.js'
 import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
 import { routerModel } from '../chat/router.js';
-import { loadScript } from '../files/libs.js';
+import { checkedText, loadScript } from '../files/libs.js';
 import { afterArticle, alsoSurnames, asName, isFiller, isKind, listIn, lowNear, nameIn, NAMES_AGAIN, NAMES_PROMPT, saysNone, writtenAs } from './mask-rules.js';
 import { openEditor } from '../ui/editor.js';
 import { openKeyFor } from '../ui/settings.js';
@@ -70,6 +70,10 @@ const waitSecs = () => { const w = S.mask && S.mask.wait; return WAITS.some(([v]
 // only while the page is open, by its file (chat and fid), as a large file is not kept in the chat.
 const STORED_TEXT = new Map();
 export const storedText = b => typeof b.localText === 'string' ? b.localText : STORED_TEXT.get(keyOf(b.stored));
+// The PDF reader (pdf.js) did not load: not reached, or refused because its file is not the one it was made for
+// (files/libs.js HASHES). The error says so (pdfReader), so that what goes in the place of the PDF does not say that it
+// has no text; its message stays 'load', as features/kb.js tells the person that the tool did not load by it.
+const readerGone = () => Object.assign(new Error('load'), { pdfReader: true });
 // A PDF's text, read on this device (cached on the block). One kept on the server is fetched first (signal stops that).
 export async function pdfText(b, progress, signal) {
   if (isStored(b)) {
@@ -79,10 +83,11 @@ export async function pdfText(b, progress, signal) {
     return t;
   }
   if (typeof b.localText === 'string') return b.localText;
-  await loadScript(PDFJS + 'pdf.min.js');
+  await loadScript(PDFJS + 'pdf.min.js').catch(() => { throw readerGone(); });
   if (!pdfWorker) {                                                               // a worker from another site is blocked, so run it from a blob
-    try { const code = await (await fetch(PDFJS + 'pdf.worker.min.js')).text(); pdfWorker = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })); }
-    catch { pdfWorker = PDFJS + 'pdf.worker.min.js'; }
+    // only the file it was made for (files/libs.js checkedText): a changed or unreachable one is a reader that did not load
+    const code = await checkedText(PDFJS + 'pdf.worker.min.js').catch(() => { throw readerGone(); });
+    pdfWorker = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
   }
   const read = async () => {
@@ -104,6 +109,10 @@ export async function pdfText(b, progress, signal) {
 // fetched stops the reply (the error says why, with Retry); one of an earlier message stays a reference, which
 // chat/send.js leaves out with a line that says so. signal stops the fetching.
 const fetchFailed = e => !!e && typeof e.kind === 'string';
+// Why a PDF went as a line instead of its text: the reader did not load, it could not read this file (an error, a file
+// that is no PDF inside, or no end within its time), or it read no text (a scan).
+const notRead = e => !e ? 'this PDF has no readable text (probably a scan)'
+  : e.pdfReader ? 'the PDF reader could not be loaded, so its text could not be read on this device' : 'its text could not be read on this device';
 // The text of each stored text file that maskFiles fetched to send and that was not read to the end for names yet, by
 // its block: the local model reads that very text (fileText, which then lets it go), never a second fetch that may fail
 // (Sleutel locked meanwhile, the connection gone) and so leave what goes out unread.
@@ -118,16 +127,17 @@ export async function maskFiles(chat, sendChat, progress, signal) {
     for (const b of m.content) {
       const kind = blockKind(b);
       if (kind === 'document') {
-        let t = '';
+        let t = '', failed = null;
         try { t = await pdfText(b, progress, signal); }
         catch (e) {
           if (e.name === 'AbortError' || (signal && signal.aborted)) throw e;
           if (fetchFailed(e)) { if (mi === newest) throw cannotSend(b, e); content.push(b); continue; }
-          console.warn('pdf text', e);
+          console.warn('pdf text', e); failed = e;
         }
+        const name = b.fileName || 'document.pdf';
         content.push({ type: 'text', fileName: b.fileName, text: t.replace(/--- page \d+ ---/g, '').trim()
-          ? `<file name="${b.fileName || 'document.pdf'}" note="PDF text read on the user's device; private values replaced">\n${t}\n</file>`
-          : `[The PDF "${b.fileName || 'document.pdf'}" was not sent: the privacy mask is on and this PDF has no readable text (probably a scan).]` });
+          ? `<file name="${name}" note="PDF text read on the user's device; private values replaced">\n${t}\n</file>`
+          : `[The PDF "${name}" was not sent: the privacy mask is on and ${notRead(failed)}.]` });
       } else if (kind === 'image') content.push({ type: 'text', fileName: b.fileName, text: `[The image "${b.fileName || 'image'}" was not sent: the privacy mask is on and images can't be masked.]` });
       else if (isStored(b)) {
         try { const got = await materialize(b, { signal }); if (b.stored.kind === 'text' && b.stored.namesRead !== true) SENT_TEXT.set(b, got.text); content.push(got); }
@@ -186,7 +196,7 @@ const namesText = m => (m.content || []).map(b => ['image', 'document'].includes
 // afterwards: it is not read (masked). One saved before replies were marked shows it in its step about the mask, as
 // long as that step does not say that the local model left something unread. A reply written on this computer did not
 // come from a service, also when a step about the mask stands above it (the discussion of the agents has one).
-const MASK_STEP = /^(?:Masked \d+ private values?|Nothing private found to mask)$/;
+const MASK_STEP = /^(?:Masked \d+ private values?|Nothing private found to mask|Names not checked)$/;
 export const cameMasked = m => !!m && m.role === 'assistant' && m.provider !== 'local' && (m.masked !== undefined ? !!m.masked
   : (m.steps || []).some(st => st.t === 'route' && MASK_STEP.test(st.label || '') && !/local model/.test(st.reason || '')));
 const readable = m => !!m && !m.pending && (m.role === 'user' || (m.role === 'assistant' && !cameMasked(m)));
@@ -216,6 +226,10 @@ const apart = part => part.bits.map(b => ({ text: b.text, bits: [b] }));
 const trim = (list, max, now) => { const out = list.slice(); for (let i = 0; out.length > max && i < out.length;) { if (now.has(out[i])) i++; else out.splice(i, 1); } return out; };
 // Why the local model did not read all it was given, as the step says it. After the first three nothing more is asked.
 const WHY = { slow: 'was too slow', away: 'could not be reached', none: 'is not loaded', error: 'gave an error', useless: 'gave no usable answer' };
+// The note when no local model looks for names at all: none is set up, or spotting names is switched off (Settings ›
+// Modes › Privacy mask). It is not a key of WHY, as those finish 'your local model …'. The step about the mask says it
+// once; a command's step leaves it out (sandbox/tool.js).
+export const NO_NAMES = 'no local model looks for names, so only the built-in patterns and your own words were used';
 const STOPS = new Set(['slow', 'away', 'none']);
 const noteOf = (why, read) => why ? `your local model ${why}, so ${read ? 'the built-in patterns covered the rest' : 'only the built-in patterns were used'}` : '';
 // Under the mask nothing goes to a service that the local model was to read and did not: the request is held, and the
@@ -258,8 +272,11 @@ function carried(chat, text) {
   const found = [...(chat.maskWords || []), ...ownWords(chat)], all = [...(S.mask.words || []), ...found], have = new Set(all.map(flat));
   return [...new Set([...alsoSurnames(found, text), ...all.flatMap(w => writtenAs(text, w))])].filter(n => !have.has(flat(n)));
 }
-// What the step about the mask says first: how many values it masked.
-export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : 'Nothing private found to mask';
+// What the step about the mask says first: how many values it masked, or, when it masked none, whether names were
+// looked for at all. note: what the reading of the step gave (readForNames). When no name was looked for (NO_NAMES) or
+// none of it could be read (noteOf with nothing read), 'Nothing private found' would say more than is known.
+const unchecked = note => note === NO_NAMES || /, so only the built-in patterns were used$/.test(note || '');
+export const maskLabel = (n, note = '') => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : unchecked(note) ? 'Names not checked' : 'Nothing private found to mask';
 // Has the local model read what goes to a service and was not read yet. msgs: messages; the newest message of the user
 // is read first and on its own, then your own texts, then the other texts, then the other messages, newest first.
 // mine: your own texts (instructions, what is remembered, the project, skills, agents), the same in every chat; their
@@ -278,7 +295,8 @@ export async function readForNames(chat, signal, { msgs = [], mine = null, texts
   const own = [...new Set((mine || []).filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen(), since = forgets;
   if (mine) ownNames.set(chat.id, new Map(own.flatMap(p => { const n = had[textMark(p)]; return Array.isArray(n) && n.length ? [[textMark(p), n.slice()]] : []; })));
   // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
-  if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
+  // The step says that no names were looked for, so that 'Nothing private found' does not read as if they were.
+  if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return NO_NAMES; }
   signal = signal || new AbortController().signal;
   // alone: how a text asked about on its own failed in this reading (apart)
   const tally = { read: 0, why: '', key: '', slow: false, gone: false, alone: new Set() };
@@ -434,6 +452,16 @@ async function readFiles(chat, signal, tally, say) {
   }
 }
 const maskMap = chat => (chat.maskMap = chat.maskMap || {});
+// The words a chat hides as names, the longest first: yours, those the local model found in it, those of your own texts.
+const hiddenWords = chat => [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
+// What masking a text in a chat depends on, as a short key: its map (how many entries, the newest one) and the words it
+// hides. Under the same key a text is masked as it was before, so a copy masked then can be used again: the sandbox
+// keeps its files by it (sandbox/tool.js), which would otherwise mask every file again for every command.
+export const maskState = chat => { const keys = Object.keys((chat && chat.maskMap) || {}); return `${keys.length}|${keys[keys.length - 1] || ''}|${chat ? textMark(hiddenWords(chat).join('\n')) : ''}`; };
+// A value of letters only, with spaces, hyphens or apostrophes between them (Jan, Sofie Janssens, Anne-Marie, O'Neill).
+const WORDLIKE = /^\p{L}(?:[\p{L}\p{M}' ’-]*[\p{L}\p{M}])?$/u;
+// A placeholder as the service gets it, or as the sandbox names a file with it (_NAME-1_).
+const PH_FORMS = /(⟦[A-Z]+-\d+⟧|_[A-Z]+-\d+_)/;
 export function maskText(chat, text) {
   if (!text) return text;
   const map = maskMap(chat), back = {}; Object.entries(map).forEach(([ph, real]) => { back[real.toLowerCase()] = ph; });
@@ -442,8 +470,26 @@ export function maskText(chat, text) {
   const next = kind => { const re = new RegExp(`^⟦${kind}-(\\d+)⟧$`); return `⟦${kind}-${Math.max(0, ...Object.keys(map).map(k => +(re.exec(k) || [0, 0])[1])) + 1}⟧`; };
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
-  const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
-  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
+  const words = hiddenWords(chat);
+  // Already known values first, wherever they stand. A value made of letters (a name) is not replaced where a lowercase
+  // letter follows it, with an s between or not: with Jan known, January and Janet stay (also in a file the sandbox
+  // gets), while Jans and Jan2024 are hidden. What stands before it does not count: JSON and code glue a name to an
+  // escape ("Call\nSofie"), file names and codes to a word or a digit (OfferteJanssens, 2024Sofie), and a capital may
+  // follow (JanssensBV). The price: a name glued to a lowercase word after it (Janssenslaan) stays. A name in capitals
+  // (AME, ONE) can be part of a placeholder the text already holds: it is replaced only outside those (the sandbox's form
+  // counted when it is one of this chat), so that ⟦NAME-1⟧ does not become ⟦N⟦NAME-2⟧-1⟧; a name with a lowercase letter
+  // cannot stand inside one. Any other value (an address, a number) is replaced wherever it stands, as it always was. A
+  // value the text does not hold is passed over first: a pattern made for each value of each text would make a long
+  // request slow.
+  Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => {
+    if (!out.includes(real)) return;
+    if (!WORDLIKE.test(real)) { out = out.split(real).join(ph); return; }
+    // A name in capitals (ING, KBC) is not replaced after a capital either: inside a word in capitals (WARNING, STRING)
+    // it is no name, and a file the sandbox gets would no longer work (logging.WARNING).
+    const low = /\p{Ll}/u.test(real);
+    const re = new RegExp(`${low ? '' : '(?<!\\p{Lu})'}${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=s?(?!\\p{Ll}))`, 'gu'), swap = t => t.replace(re, () => ph);
+    out = low ? swap(out) : out.split(PH_FORMS).map((t, i) => i % 2 && (t[0] === '⟦' || map[`⟦${t.slice(1, -1)}⟧`]) ? t : swap(t)).join('');
+  });
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to
   // its end: the Dutch possessive "Sofies", a file name "offerte_Janssens2024". They stay after the placeholder.

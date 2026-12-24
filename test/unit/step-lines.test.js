@@ -112,6 +112,22 @@ test('summary: when the local model could not read all that went out, the line s
     '1 agent discussed, nothing private found to mask (your local model could not be reached)');
 });
 
+// Without a local model that looks for names (none set up, or spotting names switched off) only the built-in patterns
+// and your own words mask: the folded line says so as it says that the local model left something unread.
+test('summary: names not checked, also when no local model looks for names', async () => {
+  const { summary } = await load();
+  const mask = (label, reason) => ({ t: 'route', label, reason, done: true });
+  const OFF = 'no local model looks for names, so only the built-in patterns and your own words were used';
+  assert.strictEqual(summary([mask('Names not checked', OFF)]), 'Names not checked (no local model looks for names)');
+  assert.strictEqual(summary([mask('Masked 7 private values', '7 new, ' + OFF)]), 'Masked 7 private values (no local model looks for names)');
+  assert.strictEqual(summary([mask('Names not checked', 'what your connectors return is not masked, ' + OFF)]), 'Names not checked (no local model looks for names)',
+    'the reason stands after another one');
+  assert.strictEqual(summary([mask('Names not checked', 'your local model gave an error, so only the built-in patterns were used')]), 'Names not checked (your local model gave an error)');
+  assert.strictEqual(summary([route('Sent to Claude Sonnet 5'), mask('Names not checked', OFF), think()]),
+    'Sent to Claude Sonnet 5, names not checked (no local model looks for names), thought it through');
+  assert.strictEqual(summary([mask('Masked 1 private value', 'no local model was asked to look')]), 'Masked 1 private value', 'only the reason of the mask step counts');
+});
+
 test('summary: a step of a kind that is not known adds nothing', async () => {
   const { summary } = await load();
   assert.strictEqual(summary([{ t: 'mystery', done: true }]), '');
