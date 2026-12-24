@@ -1105,3 +1105,7 @@ Thu Dec  3 16:34:14 UTC 2026
   steps python-frame + python-order, lens python, 1 repair round + recheck (5 agents). Script
   $S/wf-pkg-security-render-2-a.js (made by $S/make-pkg-sr2.js, earlier = $S/pkg-args/security-render-2.earlier.json).
   Run wf_5f921ac9-54e (task wjb83duby). Part 2b later: import-check + render-cache, lens supply-and-data.
+- 2026-12-24 ~01:40 UTC: ROBUST WAITS ON MAIN: main + claude/eloquent-euler-aqrkrr + claude/wip-flaky-waits = 7bd8755.
+  Full check: lint 0e/4w, arch 10, unit 353 (1 todo), api 711 (3 skip, 43 todo), runner 445, install 123, ui 1121 pass /
+  0 fail / 1 skip / 1 todo (first full run with no failure since the lock tests went flaky). Scan clean.
+  Part 2a (wf_5f921ac9-54e) building python-frame.
