@@ -1138,3 +1138,15 @@ Thu Dec  3 16:34:14 UTC 2026
   trial cures in $S/ux/build/mask-after-1/recheck-1/try-fix.diff; plus leaks4-1 (sandbox) = part 2. Second repair round
   launched: run wf_2dc27e87-5f9 (task wde8n4ngu), repair -> recheck -> (repair+recheck if needed); report
   $S/ux/build/mask-after-1/fix-2/REPORT.md. Part 2b (wf_d10e7653-e7c) runs beside it.
+- 2026-12-24 ~07:10 UTC: PART 2b workflow done (wf_d10e7653-e7c): pkg-security-render-2 = 167a5c6 import-check
+  (core/chat-file.js readChatsFile + chatForFile), 5ea4f60 render-cache (core/bounded.js, markdown.js madeHtml/litCode),
+  repairs 4ea3b30 (2,000 messages; forget on lock/relock/private), 7f80a12 (chat fields), 43a6c24 (DOMPurify 3.5.2).
+  Open should (cache cliff with real code blocks: litCode 2e6 holds ~235 blocks of 30 lines) cured by main session
+  3cd89e6: bounded(max, chars, round) keeps what this round (one draw, queueMicrotask) used and leaves out what does not
+  fit; litCode 6e6. bounded unit 9/9 (2 new failed before), render-cost 11/11 (2 new: 200 coding replies 0 calls, 700
+  replies at most 840 of 1400 highlights; both failed before: 400 and 1400). Nit cured e6450b4: officeText throws 'load'
+  without JSZip -> toast 'The zip tool did not load, so the text of X could not be read...' and not attached; kbAdd
+  'load' -> 'The tool that reads X did not load, so it could not be added...'. test/ui/tool-not-loaded.test.js 3/3 (2
+  failed before). Not done (notDone): export filter for chats with namesSeen/PDF without text/server file keeps all
+  names; imported labels/canvas/steps/maskWords taken as they are (7f80a12 covers labels, canvas, steps shapes).
+  Merged into solid: 1961376. Full check running -> $S/check-logs/sr2b-full.log (task bi65rb3rg).
