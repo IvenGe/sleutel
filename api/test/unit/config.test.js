@@ -12,27 +12,36 @@ test('with only DEV_EMAIL set, everything else has its default', () => {
     port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 100 * 1024 * 1024,
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
     siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, scheduler: true,
-    files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY } });
+    files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY },
+    sync: { old: 'auto', maxChat: 32 * MB, maxProposals: 256 * MB } });
 });
 
 test('every variable is read', () => {
   const c = readConfig({ PORT: '9000', DATA_DIR: '/srv/sleutel', CF_TEAM_DOMAIN: 'https://team.example.com//', CF_ACCESS_AUD: ' aud-1, aud-2 ,,', ALLOWED_EMAILS: 'Ann@Example.com , bob@example.com',
     RUNNER_URL: 'http://runner:8790/', RUNNER_TOKEN: 'secret', MAX_BODY_MB: '5', BASE_ANTHROPIC: 'http://mock/anthropic/v1', BASE_OPENAI: 'http://mock/openai/v1', BASE_DEEPSEEK: 'http://mock/deepseek',
     SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', NO_SCHEDULER: '1',
-    FILES_MAX_MB: '100', FILES_PART_MB: '4', FILES_QUOTA_MB: '500', FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0' });
+    FILES_MAX_MB: '100', FILES_PART_MB: '4', FILES_QUOTA_MB: '500', FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0', SYNC_OLD: 'closed', MAX_CHAT_MB: '10', PROPOSALS_MAX_MB: '64' });
   assert.deepEqual(c, {
     port: 9000, dataDir: '/srv/sleutel', team: 'https://team.example.com', auds: ['aud-1', 'aud-2'], allowed: ['ann@example.com', 'bob@example.com'], devEmail: '',
     runnerUrl: 'http://runner:8790', runnerToken: 'secret', maxBody: 5 * 1024 * 1024,
     bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, scheduler: false,
-    files: { maxFile: 100 * MB, part: 4 * MB, quota: 500 * MB, minFree: 0, graceMs: 0 } });
+    files: { maxFile: 100 * MB, part: 4 * MB, quota: 500 * MB, minFree: 0, graceMs: 0 }, sync: { old: 'closed', maxChat: 10 * MB, maxProposals: 64 * MB } });
 });
 
 test('only these variables are looked at', () => {
   const seen = new Set();
   readConfig(new Proxy({ DEV_EMAIL: 'dev@example.com' }, { get(target, name) { seen.add(name); return target[name]; } }));
   assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL',
-    'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'NO_SCHEDULER',
-    'PORT', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_PER_MINUTE']);
+    'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'MAX_CHAT_MB', 'NO_SCHEDULER',
+    'PORT', 'PROPOSALS_MAX_MB', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_PER_MINUTE', 'SYNC_OLD']);
+});
+
+test('sync: SYNC_OLD is auto or closed (any case, white space around it), and anything else stops the start; the two limits are whole MB, at least 1 (SYNC-DESIGN 3.7)', () => {
+  const sync = env => readConfig({ DEV_EMAIL: 'd@example.com', ...env }).sync;
+  assert.deepEqual([undefined, '', 'auto', 'AUTO', ' closed ', 'Closed'].map(v => sync({ SYNC_OLD: v }).old), ['auto', 'auto', 'auto', 'auto', 'closed', 'closed']);
+  for (const v of ['close', 'off', '0', 'yes']) assert.throws(() => sync({ SYNC_OLD: v }), { message: `SYNC_OLD is auto or closed, not "${v}".` }, v);
+  assert.deepEqual([undefined, '', 'lots', '0', '-3', '1', '32', '40.5', '500'].map(v => sync({ MAX_CHAT_MB: v }).maxChat / MB), [32, 32, 32, 1, 1, 1, 32, 40, 500]);
+  assert.deepEqual([undefined, '', 'lots', '0', '-3', '1', '256', '1024'].map(v => sync({ PROPOSALS_MAX_MB: v }).maxProposals / MB), [256, 256, 256, 1, 1, 1, 256, 1024]);
 });
 
 test('the file store: no number gives the default, a number out of range the bound; a file is never larger than the quota', () => {

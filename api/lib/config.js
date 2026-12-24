@@ -7,6 +7,15 @@ const MB = 1024 * 1024, DAY = 86400e3;
 // A whole number from a variable, kept between lo and hi; d when it is not set or no number.
 const whole = (v, d, lo, hi = Infinity) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
+// SYNC_OLD: what the server does with today's page, which sends no label (SYNC-DESIGN 3.5, 3.7): 'auto' serves it as
+// 3.5 says (its uploads become proposals); 'closed' answers it 401 everywhere. Any other value is a mistake that would
+// leave old pages served while their owner meant to close them: the server refuses to start.
+function syncOld(v) {
+  const word = String(v || 'auto').trim().toLowerCase();
+  if (word !== 'auto' && word !== 'closed') throw new Error(`SYNC_OLD is auto or closed, not "${v}".`);
+  return word;
+}
+
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
   // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
@@ -30,6 +39,9 @@ module.exports = function readConfig(env) {
     scheduler: !env.NO_SCHEDULER,
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
+    // Sync (lib/storage.js, SYNC-DESIGN 3.7), in bytes: today's page served or closed (SYNC_OLD), the largest chat
+    // (MAX_CHAT_MB, at least 1) and what the proposals of old pages may hold per account (PROPOSALS_MAX_MB, at least 1).
+    sync: { old: syncOld(env.SYNC_OLD), maxChat: whole(env.MAX_CHAT_MB, 32, 1) * MB, maxProposals: whole(env.PROPOSALS_MAX_MB, 256, 1) * MB },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

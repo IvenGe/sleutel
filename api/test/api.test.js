@@ -30,7 +30,7 @@ const FAR = 4102444800;      // 1 January 2100, as the end of a token for the AP
 // The settings a test does not give are blank, whatever the shell that runs the tests has. No scheduler: a test
 // that wants it switches it on. UTC, because the public page of a shared chat prints a date.
 const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '',
-  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '' };
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits until fn gives something. It is asked again every few milliseconds, so nothing waits longer than it has to.
@@ -235,14 +235,22 @@ const raw = (app, line) => new Promise((resolve, reject) => {
   sock.on('close', () => resolve({ status: +(/^HTTP\/1\.1 (\d{3})/.exec(got) || [0, 0])[1], text: got.slice(got.indexOf('\r\n\r\n') + 4) }));
 });
 // A person for one test: an address of their own, a token for it, and the requests of the page under /api.
-let people = 0;
+// The routes of sync (/sync, /batch, /settings, /projects) are asked as the page of Release 1 asks them: labelled, pv=1
+// and the id of a tab in the query (SYNC-DESIGN 3.3), a tab of its own for every request, so that no answer of the
+// server takes a test's own read for an echo of its write. p.old asks them as today's page does, unlabelled: since
+// SYNC step 1 its uploads become proposals and its pulls get nothing new (3.5).
+let people = 0, tabs = 0;
+const SYNCED = /^\/(sync|batch|settings|projects)(\?|$)/;
+const labelled = route => SYNCED.test(route) ? `${route}${route.includes('?') ? '&' : '?'}pv=1&tab=tab-${++tabs}` : route;
 function who(app = main, email = app.dev ? app.email : `person-${++people}@example.com`) {
   const token = app.dev ? undefined : sign({ email }, { far: app.far }), owner = ownerOf(email);
-  const ask = (method, route, body, more) => call(app, method, '/api' + route, body, { token, ...more });
-  return { app, email, token, owner, dir: path.join(app.dataDir, 'users', owner),
-    get: (route, more) => ask('GET', route, undefined, more), put: (route, body, more) => ask('PUT', route, body, more),
-    post: (route, body = {}, more) => ask('POST', route, body, more), del: (route, more) => ask('DELETE', route, {}, more),      // the page sends {} with a DELETE
-    sync: (since = 0) => ok(ask('GET', '/sync?since=' + since)) };
+  const asks = label => {
+    const ask = (method, route, body, more) => call(app, method, '/api' + label(route), body, { token, ...more });
+    return { get: (route, more) => ask('GET', route, undefined, more), put: (route, body, more) => ask('PUT', route, body, more),
+      post: (route, body = {}, more) => ask('POST', route, body, more), del: (route, more) => ask('DELETE', route, {}, more),      // the page sends {} with a DELETE
+      sync: (since = 0) => ok(ask('GET', '/sync?since=' + since)) };
+  };
+  return { app, email, token, owner, dir: path.join(app.dataDir, 'users', owner), ...asks(labelled), old: asks(route => route) };
 }
 
 // Stops and removes everything this file started, also when starting it went wrong halfway: no process stays behind.
@@ -519,8 +527,8 @@ test('a body that is not JSON is refused; no body at all counts as an empty one'
 test('a body over MAX_BODY_MB is not taken in, one under it is', async () => {
   const big = await call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-too-big', text: 'x'.repeat(2 * 1024 * 1024) }] });
   assert.equal(big.status, 413, big.text); assert.deepEqual(big.json, { error: 'too large' });
-  await ok(call(dev, 'POST', '/api/batch', { put: [{ id: 'chat-that-fits', text: 'x'.repeat(900 * 1024) }] }));
-  assert.deepEqual(ids(await ok(call(dev, 'GET', '/api/sync'))).filter(id => /^chat-(too-big|that-fits)$/.test(id)), ['chat-that-fits']);
+  const d = who(dev); await ok(d.post('/batch', { put: [{ id: 'chat-that-fits', text: 'x'.repeat(900 * 1024) }] }));      // labelled: kept in the records (step 1)
+  assert.deepEqual(ids(await d.sync()).filter(id => /^chat-(too-big|that-fits)$/.test(id)), ['chat-that-fits']);
 });
 
 test('a body over MAX_BODY_MB gets an answer that says so, also when it comes in pieces over a connection that is used once', async () => {
@@ -588,6 +596,18 @@ test('a new account starts empty', async () => {
   assert.ok(s.now >= t0 && s.now < Date.now() + 5000, 'now is the time of the server');
   assert.deepEqual(await ok(p.get('/kb')), { docs: [] }); assert.deepEqual((await ok(p.get('/tasks'))).tasks, []);
   assert.deepEqual(await ok(p.get('/shares')), { shares: [] }); assert.deepEqual(await ok(p.get('/sandbox/audit')), { entries: [], text: true });
+});
+
+test('today\'s page (unlabelled) is kept aside since SYNC step 1: its upload and its delete become proposals answered as done, its pull gets nothing new, and the records stay as they were', async () => {
+  const p = who(), keep = await ok(p.post('/batch', { put: [chat('chat-kept')] }));
+  const up = await ok(p.old.post('/batch', { put: [chat('chat-kept', { title: 'From an old tab' }), chat('chat-of-an-old-tab')], del: ['chat-kept'] }));
+  assert.deepEqual(up, { revs: {}, now: keep.now });
+  assert.deepEqual(await ok(p.old.put('/settings', { data: { theme: 'light' } })), { rev: 0 });
+  assert.deepEqual(await p.old.sync(0), { now: 0, chats: [], deleted: [] }); assert.deepEqual(await p.old.sync(keep.now), { now: keep.now, chats: [], deleted: [] });
+  const s = await p.sync();
+  assert.deepEqual(s.chats, [{ rev: keep.revs['chat-kept'], data: chat('chat-kept') }]); assert.deepEqual(s.deleted, []); assert.equal(s.settings, undefined);
+  const kept = fs.readdirSync(path.join(p.dir, 'legacy')).sort().map(f => JSON.parse(fs.readFileSync(path.join(p.dir, 'legacy', f), 'utf8')));
+  assert.deepEqual(kept.map(x => [x.kind, x.id]), [['chat', 'chat-kept'], ['chat', 'chat-of-an-old-tab'], ['del', 'chat-kept'], ['settings', 'settings']]);
 });
 
 test('chats are stored the way they are sent, each under a revision, and come back with a sync', async () => {
@@ -721,7 +741,7 @@ test('two uploads of one person that overlap both arrive', async () => {
   await ok(p.post('/batch', { put: [chat('chat-old')] }));
   // the laptop starts an upload: the server has the request, the body is still on its way
   const body = JSON.stringify({ put: [chat('chat-of-the-laptop')] });
-  const slow = http.request(main.url + '/api/batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, 'content-length': Buffer.byteLength(body), expect: '100-continue' } });
+  const slow = http.request(main.url + '/api/batch?pv=1&tab=tab-laptop', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, 'content-length': Buffer.byteLength(body), expect: '100-continue' } });      // labelled, as the page of Release 1 (step 1)
   const answered = new Promise((resolve, reject) => { slow.on('response', r => { r.resume(); r.on('end', () => resolve(r.statusCode)); }); slow.on('error', reject); });
   answered.catch(() => {});
   try {
@@ -736,15 +756,15 @@ test('two uploads of one person that overlap both arrive', async () => {
 test('two uploads of one person whose bodies are both slow both arrive, whichever ends first', async () => {
   const p = who();
   // an upload whose request the server has, and whose body it asked for: send(body) sends it, and gives the status
-  const slowBatch = async () => {
-    const req = http.request(main.url + '/api/batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, expect: '100-continue', 'transfer-encoding': 'chunked' } });
+  const slowBatch = async tab => {
+    const req = http.request(main.url + '/api/batch?pv=1&tab=' + tab, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1', 'cf-access-jwt-assertion': p.token, expect: '100-continue', 'transfer-encoding': 'chunked' } });      // labelled (step 1)
     const answered = new Promise((resolve, reject) => { req.on('response', r => { r.resume(); r.on('end', () => resolve(r.statusCode)); }); req.on('error', reject); });
     answered.catch(() => {});
     await within(new Promise(done => req.on('continue', done)), 'the server to ask for the body');
     return { req, send: body => { req.end(JSON.stringify(body)); return within(answered, 'the answer to a slow upload'); } };
   };
   await ok(p.post('/batch', { put: [chat('chat-old')] }));
-  const laptop = await slowBatch(), phone = await slowBatch();
+  const laptop = await slowBatch('tab-laptop'), phone = await slowBatch('tab-phone');
   try {
     assert.equal(await phone.send({ put: [chat('chat-of-the-phone')], del: ['chat-old'] }), 200);
     assert.equal(await laptop.send({ put: [chat('chat-of-the-laptop')] }), 200);
@@ -1898,16 +1918,16 @@ test('everything of a person is kept in a folder of their own, in files that onl
   assert.equal(path.basename(p.dir), crypto.createHash('sha256').update(p.email).digest('hex').slice(0, 32));      // the folder is named after the address, not by it
   assert.equal(file('meta.json').email, p.email); assert.ok(Date.parse(file('meta.json').createdAt) <= Date.now()); assert.match(file('meta.json').seenAt, /^\d{4}-\d\d-\d\d$/);
   const { rev, ...index } = file('index.json'); assert.deepEqual(index, { chats: { 'chat-0001': put.revs['chat-0001'] }, deleted: { 'chat-0002': del.revs['chat-0002'] } }); assert.equal(rev, pro.rev);      // rev: the counter of the account, at its last change (SYNC-DESIGN 3.2 nextRev)
-  // the records are heads (SYNC-DESIGN 3.1): who wrote them (an unlabelled request: today's page, p0: and a hash), when, the
-  // revisions before and the shas of the versions, and the data last; a deleted chat's record is kept whole in the trash
+  // the records are heads (SYNC-DESIGN 3.1): who wrote them (a labelled request: the tab of the page, p1: and its id), when,
+  // the revisions before and the shas of the versions, and the data last; a deleted chat's record is kept whole in the trash
   const heads = { 'chats/chat-0001.json': [put.revs['chat-0001'], mine], 'settings.json': [set.rev, { theme: 'dark' }], 'projects.json': [pro.rev, [{ id: 'proj-1' }]] };
   for (const [f, [rev, data]] of Object.entries(heads)) {
     const h = file(f);
     assert.deepEqual(Object.keys(h), ['rev', 'by', 'wid', 'k', 'hist', 'shas', 'at', 'data'], f); assert.deepEqual([h.rev, h.data, h.wid, h.k, h.hist], [rev, data, '', '', []], f);
-    assert.match(h.by, /^p0:[0-9a-f]{12}$/, f); assert.equal(h.shas.length, 1, f); assert.ok(h.at >= t0 && h.at <= Date.now(), f);
+    assert.match(h.by, /^p1:tab-\d+$/, f); assert.equal(h.shas.length, 1, f); assert.ok(h.at >= t0 && h.at <= Date.now(), f);
   }
   const trashed = file(gone);
-  assert.deepEqual(Object.keys(trashed), ['at', 'by', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p0:[0-9a-f]{12}$/);
+  assert.deepEqual(Object.keys(trashed), ['at', 'by', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p1:tab-\d+$/);
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
   assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at }] });
   assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
