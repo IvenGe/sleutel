@@ -57,36 +57,6 @@ const OLD = {
     if (OLD.projSig(S, app) !== meta.proj) { const ids = new Set(app.projects.map(p => p.id)); pd.forEach(p => { if (!ids.has(p.id)) app.projects.push(p); }); }
     else { app.projects = pd; meta.proj = OLD.projSig(S, app); }
   },
-  // pull(): the chats the server sent, as they are after "await open(rec.data)".
-  chats(S, app, meta, list) {
-    let changed = false;
-    for (const sc of list) {
-      if (!sc || !sc.id || !Array.isArray(sc.messages)) continue;
-      if (app.streaming && app.streaming.chatId === sc.id) continue;
-      const i = app.chats.findIndex(c => c.id === sc.id), lc = app.chats[i];
-      if (lc && !lc._slim && meta.sig[sc.id] !== OLD.sigOf(S, lc) && (lc.updatedAt || 0) >= (sc.updatedAt || 0)) continue;   // newer edits here win
-      sc.messages.forEach(m => { delete m.pending; });
-      if (lc) app.chats[i] = sc; else app.chats.push(sc);
-      meta.sig[sc.id] = OLD.sigOf(S, sc); changed = true;
-    }
-    return changed;
-  },
-  // pull(): the ids the server says were deleted.
-  deleted(S, app, meta, ids) {
-    let changed = false;
-    for (const id of ids) {
-      const i = app.chats.findIndex(c => c.id === id);
-      if (i >= 0) {
-        const lc = app.chats[i];
-        if (!meta.sig[id] || meta.sig[id] === OLD.sigOf(S, lc)) {
-          if (app.streaming && app.streaming.chatId === id) app.streaming.controller.abort();
-          app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null; changed = true;
-        }
-      }
-      delete meta.sig[id];
-    }
-    return changed;
-  },
   // pull(): the chats this device had before it joined an encrypted account, and how they come back.
   carried: app => app.chats.filter(c => !c.private && !c._slim),
   carryBack(app, carry) { carry.forEach(c => { if (!app.chats.some(x => x.id === c.id)) app.chats.push(c); }); },
@@ -99,18 +69,6 @@ const OLD = {
     }
     const live = new Set(app.chats.map(c => c.id)), del = Object.keys(meta.sig).filter(id => !live.has(id));
     return { put, del };
-  },
-  // push(): the requests. sizeOf(c) was "JSON.stringify(c).length", send was the request to /api/batch, and
-  // tell was the notice that one chat is too big.
-  batches(put, del, sizeOf, send, tell) {
-    let batch = [], size = 0;
-    for (const c of put) {
-      const n = sizeOf(c);
-      if (n > 95e6) { tell(c); continue; }   // Cloudflare limit: 100 MB per request
-      if (batch.length && size + n > 8e6) { send(batch, []); batch = []; size = 0; }
-      batch.push(c); size += n;
-    }
-    if (batch.length || del.length) send(batch, del);
   },
 };
 
@@ -137,6 +95,20 @@ test('the rules import only secrets.js and computers.js, and none of the three n
   }
 });
 
+// Release 1 deletes only what the person deleted (meta.del, H1), sends by p1Push and signs with legacyHash. The rules of
+// the page before that worked deletes out (a chat gone from here was deleted on the server, a chat deleted elsewhere went
+// here unless changed), let the newer time win, cut the batches and made "since = 0" the start for a shortened chat are
+// gone with their tests, and so is the second name of legacyHash. core/sync.js names none of them.
+const GONE = ['localChatWins', 'deleteApplies', 'deletedHere', 'uploadBatches', 'wireSize', 'hash'];
+test('the rules that worked deletes out, cut today\'s batches and named legacyHash hash are gone, and core/sync.js asks none of them', async () => {
+  const r = await rules();
+  for (const name of GONE) is(r[name], undefined, `sync-rules.js still exports ${name}`);
+  const code = fs.readFileSync(path.join(CORE, 'sync.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  for (const name of [...GONE, 'changedChats']) assert.ok(!new RegExp('\\b' + name + '\\b').test(code), `core/sync.js names ${name}`);
+  // The start rule of the page before: "if any chat is shortened, since = 0" (full-download-every-start).
+  assert.doesNotMatch(code, /_slim[^\n;]*since\s*=\s*0|since\s*=\s*0[^\n;]*_slim/, 'core/sync.js starts from 0 when a chat is shortened');
+});
+
 /* ================= has it changed since the last sync? ================= */
 
 test('the signature of a text is the one sync has always used, so the signatures kept in the browser stay valid', async () => {
@@ -144,11 +116,11 @@ test('the signature of a text is the one sync has always used, so the signatures
   // FNV-1a over the UTF-16 units of the text, in base 36, then a dot and the length. Made with the old code.
   const known = { '': 'ztntfp.0', a: '1r9wi7g.1', foobar: '1h5yxyg.6', 'héllo': '1v48t3z.5', '😀': '1kdnhdk.2',
     '{"id":"aaaa1"}': 'a0n00h.14', 'c2FsdA=={"id":"aaaa1"}': '2e4fhq.22' };
-  for (const [text, sig] of Object.entries(known)) is(r.hash(text), sig, JSON.stringify(text));
+  for (const [text, sig] of Object.entries(known)) is(r.legacyHash(text), sig, JSON.stringify(text));
   const next = dice();
   for (let i = 0; i < 300; i++) {
     const text = Array.from({ length: pick(next, 200) }, () => String.fromCharCode(pick(next, 0x10000))).join('');
-    is(r.hash(text), OLD.hash(text));
+    is(r.legacyHash(text), OLD.hash(text));
   }
 });
 
@@ -702,122 +674,6 @@ test('what the server sent is a chat only with an id and a list of messages', as
   for (const x of others) is(r.isChat(frozen(x)), false, JSON.stringify(x));
 });
 
-// The signature sync kept of a chat at the last sync says what happened to it here since: the same as it has now
-// (untouched), another one (edited), or none (it never went up or came down).
-const sigOf = c => OLD.sigOf({}, c);
-const untouched = c => sigOf(c), edited = () => 'the signature of an earlier version', never = () => undefined;
-// The same for the checks against the old code, where the lock is part of the signature and the chat may not be here.
-const KEPT = { never, untouched: (mine, sig) => mine ? sig(mine) : 'the signature it had when it was here', edited, empty: () => '' };
-
-test('a chat from the server: it is new here, so it is taken', async () => {
-  const r = await rules();
-  is(r.localChatWins(undefined, frozen(chat('aaaa1', 5000)), undefined, sigOf), false);
-  is(r.localChatWins(undefined, frozen(chat('aaaa1', 5000)), 'it was here once and was deleted here', sigOf), false);
-});
-
-test('a chat from the server: untouched here since the last sync, the server\'s replaces it, whatever the times say', async () => {
-  const r = await rules(), here = frozen(chat('aaaa1', 9000));
-  for (const at of [1000, 9000, 9999, undefined]) is(r.localChatWins(here, frozen(chat('aaaa1', at)), untouched(here), sigOf), false, String(at));
-});
-
-test('a chat from the server: edited on both devices, the newer one wins, and the one here on a tie', async () => {
-  const r = await rules(), here = frozen(chat('aaaa1', 5000));
-  is(r.localChatWins(here, frozen(chat('aaaa1', 4999)), edited(), sigOf), true, 'newer here: it stays, and goes up with the next push');
-  is(r.localChatWins(here, frozen(chat('aaaa1', 5000)), edited(), sigOf), true, 'the same moment: the one here stays');
-  is(r.localChatWins(here, frozen(chat('aaaa1', 5001)), edited(), sigOf), false, 'newer there: the edit made here is replaced');
-});
-
-test('a chat from the server: never synced from here, it is treated as edited here', async () => {
-  const r = await rules(), here = frozen(chat('aaaa1', 5000));
-  is(r.localChatWins(here, frozen(chat('aaaa1', 4000)), never(), sigOf), true);
-  is(r.localChatWins(here, frozen(chat('aaaa1', 6000)), never(), sigOf), false);
-});
-
-test('a chat from the server: a chat without a time counts as the oldest there can be', async () => {
-  const r = await rules(), dated = frozen(chat('aaaa1', 5000)), undated = frozen(chat('aaaa1'));
-  is(r.localChatWins(undated, dated, edited(), sigOf), false);
-  is(r.localChatWins(dated, undated, edited(), sigOf), true);
-  is(r.localChatWins(undated, frozen(chat('aaaa1')), edited(), sigOf), true, 'neither has a time: a tie, the one here stays');
-});
-
-test('a chat from the server: a copy that was shortened here always gives way to the full one', async () => {
-  const r = await rules(), slim = frozen(chat('aaaa1', 9000, { _slim: true }));
-  for (const synced of [untouched(slim), edited(), never()]) is(r.localChatWins(slim, frozen(chat('aaaa1', 1000)), synced, sigOf), false);
-});
-
-test('a chat from the server: the signature of the chat here is only made when the answer depends on it', async () => {
-  const r = await rules();
-  let asked = 0; const counting = c => { asked++; return sigOf(c); };
-  r.localChatWins(undefined, frozen(chat('aaaa1', 1)), undefined, counting);
-  r.localChatWins(frozen(chat('aaaa1', 1, { _slim: true })), frozen(chat('aaaa1', 1)), 'x', counting);
-  is(asked, 0);
-  r.localChatWins(frozen(chat('aaaa1', 1)), frozen(chat('aaaa1', 1)), 'x', counting);
-  is(asked, 1);
-});
-
-test('chats from the server: taken or not exactly as with the old code, for every combination', async () => {
-  const r = await rules(), pending = role => ({ messages: [{ role, pending: true, content: [] }] });
-  const mines = [undefined, chat('aaaa1', 5000), chat('aaaa1'), chat('aaaa1', 0), chat('aaaa1', 5000, { _slim: true }), chat('aaaa1', 5000, { private: true }),
-    chat('aaaa1', 5000, pending('user'))];
-  const theirs = [chat('aaaa1', 4999), chat('aaaa1', 5000), chat('aaaa1', 5001), chat('aaaa1'), chat('aaaa1', 0), chat('aaaa1', 9000, pending('assistant')),
-    null, {}, { id: 'aaaa1' }, { id: 'aaaa1', messages: 'x' }, { messages: [] }, { id: '', messages: [] }];
-  let n = 0;
-  for (const [mine, server, how, lock] of combos(mines, theirs, Object.keys(KEPT), [undefined, LOCK_A])) {
-    const S = lock ? { lock } : {}, sig = c => OLD.sigOf(S, c), synced = KEPT[how](mine, sig);
-    const others = [chat('bbbb2', 1), ...(mine ? [copy(mine)] : []), chat('cccc3', 1)];
-    const meta = { sig: { bbbb2: 'b' } }; if (synced !== undefined) meta.sig.aaaa1 = synced;
-    const sc = copy(server), app = { chats: copy(others), streaming: null };
-    OLD.chats(S, app, meta, [sc]);
-    const wasTaken = app.chats.includes(sc);
-    // As core/sync.js asks: is it a chat, and does the one here win?
-    const here = frozen(copy(others)), given = frozen(copy(server));
-    const nowTaken = r.isChat(given) && !r.localChatWins(here.find(c => c.id === 'aaaa1'), given, synced, sig);
-    is(nowTaken, wasTaken, JSON.stringify({ mine, server, how, lock: !!lock }));
-    n++;
-  }
-  is(n, 672);
-});
-
-test('deleted on another device: an untouched chat goes here too, a chat edited here since stays', async () => {
-  const r = await rules(), here = frozen(chat('aaaa1', 5000));
-  is(r.deleteApplies(here, untouched(here), sigOf), true);
-  is(r.deleteApplies(here, edited(), sigOf), false, 'it stays, and goes up again with the next push');
-});
-
-test('deleted on another device: a chat here that never went up or came down goes as well', async () => {
-  const r = await rules(), here = frozen(chat('aaaa1', 5000));
-  let asked = 0;
-  is(r.deleteApplies(here, undefined, c => { asked++; return sigOf(c); }), true);
-  is(r.deleteApplies(here, '', sigOf), true);
-  is(asked, 0, 'without a signature of a last sync there is nothing to compare');
-});
-
-test('deleted on another device: removed or kept exactly as with the old code, for every combination', async () => {
-  const r = await rules();
-  const mines = [chat('aaaa1', 5000), chat('aaaa1'), chat('aaaa1', 5000, { _slim: true }), chat('aaaa1', 5000, { private: true })];
-  let n = 0;
-  for (const [mine, how, lock, current] of combos(mines, Object.keys(KEPT), [undefined, LOCK_B], ['aaaa1', 'bbbb2'])) {
-    const S = lock ? { lock } : {}, sig = c => OLD.sigOf(S, c), synced = KEPT[how](mine, sig);
-    const meta = { sig: {} }; if (synced !== undefined) meta.sig.aaaa1 = synced;
-    const app = { chats: [chat('bbbb2', 1), copy(mine)], streaming: null, currentId: current };
-    OLD.deleted(S, app, meta, ['aaaa1', 'zzzz9']);
-    is(r.deleteApplies(frozen(copy(mine)), synced, sig), app.chats.length === 1, JSON.stringify({ mine, how, lock: !!lock }));
-    n++;
-  }
-  is(n, 64);
-});
-
-test('deleted here: the chats that were synced once and are gone are deleted on the server', async () => {
-  const r = await rules(), sigs = frozen({ aaaa1: 'x', bbbb2: 'y', cccc3: 'z' });
-  same(r.deletedHere(sigs, frozen([chat('bbbb2', 1)])), ['aaaa1', 'cccc3']);
-  same(r.deletedHere(sigs, frozen([])), ['aaaa1', 'bbbb2', 'cccc3'], 'no chats here at all: every chat that was synced is deleted on the server');
-  same(r.deletedHere(frozen({}), frozen([chat('aaaa1', 1)])), [], 'a chat that never went up is not deleted anywhere');
-  const stillHere = frozen([chat('aaaa1', 1, { private: true }), chat('bbbb2', 1, { _slim: true }), chat('cccc3', 1)]);
-  same(r.deletedHere(sigs, stillHere), [], 'a chat that is still here is not deleted, also when it does not go up now');
-  // Kept as it was: the ids of the signatures are texts, so a chat whose id is a number is never found here.
-  same(r.deletedHere(frozen({ 12345: 'x' }), frozen([chat(12345, 1)])), ['12345']);
-});
-
 test('going up: a private chat and a shortened copy stay here', async () => {
   const r = await rules();
   is(r.syncable(frozen(chat('aaaa1', 1))), true);
@@ -826,7 +682,7 @@ test('going up: a private chat and a shortened copy stay here', async () => {
   is(r.syncable(frozen(chat('aaaa1', 1, { private: false, _slim: false }))), true);
 });
 
-test('going up: the same chats and the same deletes as with the old code, for every list of chats', async () => {
+test('a private chat and a shortened copy are left out as with the old code, for every list of chats', async () => {
   const r = await rules(), next = dice(23), S = { lock: LOCK_A }, sig = c => OLD.sigOf(S, c);
   const flags = () => ({ ...(next() < 0.25 ? { private: next() < 0.8 } : {}), ...(next() < 0.25 ? { _slim: next() < 0.8 } : {}) });
   for (let i = 0; i < 500; i++) {
@@ -837,7 +693,6 @@ test('going up: the same chats and the same deletes as with the old code, for ev
     const was = OLD.toSend(S, { chats, streaming: null }, meta);
     frozen(chats); frozen(meta);
     same(chats.filter(c => r.syncable(c) && meta.sig[c.id] !== sig(c)), was.put);
-    same(r.deletedHere(meta.sig, chats), was.del);
     same(chats.filter(r.syncable), OLD.carried({ chats }), 'and the same chats are carried along when a device joins an encrypted account');
   }
 });
@@ -861,82 +716,6 @@ test('joining an encrypted account: the same chats come back as with the old cod
     const back = r.carriedBack(chats, carried), was = app.chats.slice(chats.length);
     is(back.length, was.length);
     back.forEach((c, k) => is(c, was[k]));
-  }
-});
-
-/* ================= what goes up ================= */
-
-const MB = 1e6, sized = (id, n) => ({ id, n }), bySize = c => c.n, ids = l => l.map(c => c.id);
-// The requests and the "too big" calls as they happen, in one list: ['send', the ids of the chats, the deletes] or
-// ['too big', the id].
-const plan = (r, put, del) => {
-  const log = [];
-  for (const b of r.uploadBatches(frozen(put), frozen(del), { sizeOf: bySize, tooBig: c => log.push(['too big', c.id]) })) log.push(['send', ids(b.put), b.del]);
-  return log;
-};
-
-test('going up: chats travel together until a request would pass 8 MB, and the deletes go with the last request', async () => {
-  const r = await rules(), three = [sized('a', 3 * MB), sized('b', 3 * MB), sized('c', 3 * MB)];
-  same(plan(r, three, ['gone1']), [['send', ['a', 'b'], []], ['send', ['c'], ['gone1']]]);
-  same(plan(r, [sized('a', 4 * MB), sized('b', 4 * MB)], []), [['send', ['a', 'b'], []]], 'exactly 8 MB still fits');
-  same(plan(r, [sized('a', 4 * MB), sized('b', 4 * MB + 1)], []), [['send', ['a'], []], ['send', ['b'], []]], 'one more does not');
-  const withBig = [sized('a', 1), sized('b', 20 * MB), sized('c', 1)];
-  same(plan(r, withBig, ['gone1']), [['send', ['a'], []], ['send', ['b'], []], ['send', ['c'], ['gone1']]], 'a chat over 8 MB goes alone');
-  same(plan(r, [sized('a', 20 * MB)], []), [['send', ['a'], []]]);
-});
-
-test('going up: nothing changed, nothing is sent; only deletes are sent in a request of their own', async () => {
-  const r = await rules();
-  same(plan(r, [], []), []);
-  same(plan(r, [], ['gone1', 'gone2']), [['send', [], ['gone1', 'gone2']]]);
-});
-
-test('going up: a chat over 95 MB is not sent, and the rest goes on as if it were not there', async () => {
-  const r = await rules();
-  same(plan(r, [sized('a', 95 * MB)], []), [['send', ['a'], []]], 'exactly 95 MB is sent');
-  same(plan(r, [sized('a', 95 * MB + 1)], []), [['too big', 'a']], 'one more is not, and without anything else there is no request');
-  const withHuge = [sized('a', 1), sized('huge', 200 * MB), sized('b', 1)];
-  same(plan(r, withHuge, ['gone1']), [['too big', 'huge'], ['send', ['a', 'b'], ['gone1']]], 'it is told when its turn comes; the others still travel together');
-  same(plan(r, [sized('huge', 200 * MB)], ['gone1']), [['too big', 'huge'], ['send', [], ['gone1']]], 'the deletes still go');
-  const between = [sized('a', 5 * MB), sized('b', 5 * MB), sized('huge', 200 * MB), sized('c', 1)];
-  same(plan(r, between, []), [['send', ['a'], []], ['too big', 'huge'], ['send', ['b', 'c'], []]], 'told after the request before it has gone, before the next');
-});
-
-test('going up: every request has the same shape, whatever the chats are', async () => {
-  const r = await rules(), put = frozen([sized('a', 1), sized('huge', 200 * MB), sized('b', 9 * MB), sized('c', 1)]);
-  const batches = [...r.uploadBatches(put, frozen(['gone1']), { sizeOf: bySize, tooBig: () => {} })];
-  same(batches.map(b => ids(b.put)), [['a'], ['b'], ['c']]);
-  for (const b of batches) { same(Object.keys(b), ['put', 'del']); assert.ok(Array.isArray(b.put) && Array.isArray(b.del)); }
-});
-
-test('going up: a chat is measured when its turn comes, not before', async () => {
-  const r = await rules(), log = [], measure = c => { log.push('measure ' + c.id); return c.n; };
-  const batches = r.uploadBatches(frozen([sized('a', 5 * MB), sized('b', 5 * MB), sized('huge', 200 * MB), sized('c', 5 * MB)]), frozen([]),
-    { sizeOf: measure, tooBig: c => log.push('too big ' + c.id) });
-  same(log, [], 'nothing is measured before the first request is asked for');
-  for (const b of batches) log.push('send ' + ids(b.put).join('+'));
-  same(log, ['measure a', 'measure b', 'send a', 'measure huge', 'too big huge', 'measure c', 'send b', 'send c']);
-});
-
-test('going up: the size of a chat is the length of what is sent', async () => {
-  const r = await rules(), c = frozen(chat('aaaa1', 1000, { title: 'héllo 😀' })), quiet = { tooBig: () => {} };
-  is(r.wireSize(c), JSON.stringify(c).length);
-  // With the real measure: two chats of exactly 4 MB travel together, one character more and they do not.
-  const big = (id, n) => { const c = { id, t: '' }; c.t = 'x'.repeat(n - JSON.stringify(c).length); return c; };
-  is(r.wireSize(big('a', 4 * MB)), 4 * MB);
-  is([...r.uploadBatches(frozen([big('a', 4 * MB), big('b', 4 * MB)]), frozen([]), quiet)].length, 1);
-  is([...r.uploadBatches(frozen([big('a', 4 * MB), big('b', 4 * MB + 1)]), frozen([]), quiet)].length, 2);
-});
-
-test('going up: the same requests and the same "too big" calls in the same order as with the old code, for every list of sizes', async () => {
-  const r = await rules(), next = dice(41);
-  const sizes = [1, 1000, 1 * MB, 3 * MB, 4 * MB, 4 * MB + 1, 7.99 * MB, 8 * MB, 8 * MB + 1, 20 * MB, 95 * MB, 95 * MB + 1, 300 * MB];
-  for (let i = 0; i < 2000; i++) {
-    const put = Array.from({ length: pick(next, 9) }, (_, k) => sized('chat' + k, sizes[pick(next, sizes.length)]));
-    const del = Array.from({ length: pick(next, 3) }, (_, k) => 'gone' + k);
-    const was = [];
-    OLD.batches(put, del, bySize, (p, d) => was.push(['send', ids(p), d]), c => was.push(['too big', c.id]));
-    same(plan(r, put, del), was);
   }
 });
 
@@ -991,7 +770,6 @@ test('legacyHash equals today\'s hash on five fixed strings', async () => {
     ['\u0000\uffff'.repeat(5000), 'kzkw6d.10000'],
   ];
   for (const [s, out] of pinned) is(r.legacyHash(s), out, JSON.stringify(s.slice(0, 30)));
-  is(r.hash, r.legacyHash, 'hash stays the same function for today\'s callers until they use legacyHash');
 });
 
 test('wire drops keys that start with _ and pending on messages', async () => {

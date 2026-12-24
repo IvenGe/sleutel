@@ -1,5 +1,5 @@
-// The rules of sync: which version of the settings, of the projects and of a chat wins when this device and the
-// server differ, what a delete on another device does here, and what is too big to send. And the rules of Release 1
+// The rules of sync: which version of the settings and of the projects wins when this device and the server differ,
+// and which chats come back after an encrypted account was joined. And the rules of Release 1
 // (SYNC-DESIGN 5.1): the signature of a value, a chat as it travels, the kind of each field of a chat, what a chat's
 // base keeps, how two lists of a set become one, whether the server's copy grew from this device's, the digest of the
 // live chats and which chats changed here; the merges (5.2, 5.3), and the page of Release 1 on them (5.9, 5.12, 6.6):
@@ -15,12 +15,11 @@ import { mainOf } from './computers.js';
 // A short signature of a text (FNV-1a, and the length). Sync remembers the signature of the settings, of the
 // projects and of every chat as they last went up or came down: another signature now means "changed here since".
 // Release 1 reads the notes today's page wrote with it (sync.v1: sig, set, proj), so its outputs stay these for good
-// (test/unit/legacy-hash.test.js pins them). hash is the name today's callers in core/sync.js still use.
+// (test/unit/legacy-hash.test.js pins them).
 export const legacyHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; };
-export const hash = legacyHash;
 // The tag goes into every signature, so a new passphrase or lock state re-sends everything.
 export const lockTag = settings => settings.lock ? settings.lock.salt : '';
-export const signature = (tag, value) => hash(tag + JSON.stringify(value));
+export const signature = (tag, value) => legacyHash(tag + JSON.stringify(value));
 // The settings that sync: all but the state of the sidebar, which stays per device. Saved passwords only sync while
 // encryption is on (sealed, see core/wire.js): settings without a lock never carry them, whatever S holds.
 export const syncedSettings = ({ sideClosed, ...rest }) => { if (!rest.lock) delete rest.passwords; return rest; };
@@ -1046,7 +1045,7 @@ function wireBytes(c, tag) {
   return tag ? 4 * Math.ceil((n + 16) / 3) + SEALED_EXTRA + jsonBytes(c.id) + utf8Bytes(tag) : n;
 }
 const posNum = x => (Number.isFinite(x) && x > 0 ? x : undefined);
-const BATCH = 8e6;              // bytes of a batch, as today's uploadBatches
+const BATCH = 8e6;              // bytes of a batch, as the page before Release 1 cut them
 const CUT = 95e6;               // today's limit for one chat (Cloudflare lets 100 MB through), when /api/me names no maxChat
 const ENVELOPE = 256;           // {"pv":1,"tab":"…","put":[…],"base":{…},"del":[…],"done":[…]} around what a batch carries
 const busyOf = busy => (typeof busy === 'function' ? id => !!busy(id) : busy instanceof Set ? id => busy.has(id) : Array.isArray(busy) ? id => busy.includes(id) : () => false);
@@ -1373,17 +1372,6 @@ export const isChat = x => !!(x && x.id && Array.isArray(x.messages));
 // A private chat never leaves this browser. A chat that had to be shortened here (storage was full) is not sent
 // either: the full one is on the server.
 export const syncable = chat => !chat.private && !chat._slim;
-// The server sent a chat that is here too (local; undefined when it is not). The one here stays when it was changed
-// since the last sync (its signature is no longer synced, the one it had then) and is not older than the server's.
-// In every other case the server's replaces it; a shortened copy always gives way.
-export const localChatWins = (local, server, synced, sigOf) =>
-  !!local && !local._slim && synced !== sigOf(local) && (local.updatedAt || 0) >= (server.updatedAt || 0);
-// A chat that is here was deleted on another device. It goes here too, unless it was changed here since the last
-// sync. A chat without a signature of a last sync goes as well.
-export const deleteApplies = (local, synced, sigOf) => !synced || synced === sigOf(local);
-// The chats that went up or came down once (sigs: their signatures by id) and are no longer here were deleted
-// here: their ids go to the server as deletes.
-export function deletedHere(sigs, chats) { const live = new Set(chats.map(c => c.id)); return Object.keys(sigs).filter(id => !live.has(id)); }
 // The chats a device had before it joined an encrypted account (carried) are put back after it is unlocked. This
 // gives the ones to add to chats, the list as it is after the pull: where the server has a chat with the same id,
 // the server's stays.
@@ -1391,24 +1379,4 @@ export function carriedBack(chats, carried) {
   const add = [];
   for (const c of carried) { const same = x => x.id === c.id; if (!chats.some(same) && !add.some(same)) add.push(c); }
   return add;
-}
-
-/* ---- What goes up ---- */
-
-// The size of a chat as it goes over the line.
-export const wireSize = c => JSON.stringify(c).length;
-// The requests that carry the changed chats (put) and the deletes (del) to the server, one { put, del } at a time.
-// Chats go together until the next would take the request over 8 MB; a chat that is bigger by itself goes alone. The
-// deletes go with the last request. A chat over 95 MB is not sent at all (Cloudflare limit: 100 MB per request):
-// tooBig(chat) is called when its turn comes, so after the requests before it and before the ones after it.
-// A chat is measured only when its turn comes, because it can change while an earlier request is on its way.
-export function* uploadBatches(put, del, { tooBig, sizeOf = wireSize }) {
-  let batch = [], size = 0;
-  for (const c of put) {
-    const n = sizeOf(c);
-    if (n > 95e6) { tooBig(c); continue; }
-    if (batch.length && size + n > 8e6) { yield { put: batch, del: [] }; batch = []; size = 0; }
-    batch.push(c); size += n;
-  }
-  if (batch.length || del.length) yield { put: batch, del };
 }

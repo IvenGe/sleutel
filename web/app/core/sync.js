@@ -151,10 +151,11 @@ function takeProjects(theirs) {
 }
 // A record of a pull page or of an ids= answer ({id, rev, k, hist, data} or {id, rev, same}), through the rows of
 // p1Incoming (5.12): skip (busy: the cursor stays below it, or it stays on the fetch list), own (this tab's own write:
-// only its revision is noted), take or merge (the chat takes its place here), same (only the notes), and deleted or
-// unreadable (nothing). Says 'skip', or whether a chat here changed. Opening a sealed copy waits, so the chat here is
-// looked up after that, and nothing is taken when the app was locked meanwhile (its chats are put away). Nothing of
-// this is inferred: a chat that is not in the answer stays as it is.
+// only its revision is noted), take or merge (the chat takes the place of the copy here, at the same index of the list,
+// or comes last when it is new here), same (only the notes), and deleted or unreadable (nothing). Says 'skip', or whether
+// a chat here changed: a take or a merge, the only rows that draw anything (own and same draw nothing). Opening a sealed
+// copy waits, so the chat here is looked up after that, and nothing is taken when the app was locked meanwhile (its
+// chats are put away). Nothing of this is inferred: a chat that is not in the answer stays as it is.
 async function takeRecord(rec) {
   const id = rec.id, sealed = !!(rec.data && rec.data.enc), data = rec.same ? undefined : await open(rec.data);
   if (paused()) return false;
@@ -200,10 +201,12 @@ function takeTomb(pair) {
   if (t.chat) { app.chats[i] = t.chat; return 'kept'; }
   return false;
 }
+// The chats this device had before it joined an encrypted account come back once it is unlocked: gives their ids.
 function takeCarried() {
-  if (!carry.length) return false;
-  carriedBack(app.chats, carry).forEach(c => app.chats.push(c)); carry = [];
-  return true;
+  if (!carry.length) return [];
+  const back = carriedBack(app.chats, carry);
+  back.forEach(c => app.chats.push(c)); carry = [];
+  return back.map(c => c.id);
 }
 // Encryption was turned on, or the passphrase changed, on another device. This device takes the new lock and forgets
 // what it holds, which was not sealed with that passphrase: the key, and the chats and projects in memory and in this
@@ -301,8 +304,9 @@ async function settingsNews(data, first) {
   const theirs = { ...data }, moved = lockTag(theirs) !== meta.lockSeen, was = setSig();
   const verdict = settingsVerdict(theirs.lock, S.lock, was !== meta.set, first, moved);
   if (verdict === 'relock') {
+    const ids = app.chats.map(c => c.id);
     await relock(theirs, first);
-    emit('data-changed'); setState('locked'); emit('passphrase-needed'); return 'stop';
+    emit('data-changed', ids); setState('locked'); emit('passphrase-needed'); return 'stop';
   }
   let changed = false;
   if (verdict === 'keep') {
@@ -328,13 +332,18 @@ async function settingsNews(data, first) {
   return changed;
 }
 
-// What a pull or a fetch took in is kept and told once it is done: the chats here are written to this browser (changed:
-// a take, a merge or a removal; not own and not same, which change nothing on screen), the notes after them, and the
-// chats another device deleted are told as a delete made here is (their shared links leave the list: features/shares.js).
-function taken(changed, gone) {
+// What a pull or a fetch took in is kept and told once it is done. news: the ids of the chats taken, merged or removed
+// here (own and same change nothing on screen and are not among them); other: the settings or the projects were taken.
+// The chats here are written to this browser, the notes after them, and the screen hears 'data-changed' with the ids
+// (none when only the settings or the projects changed; nothing at all is told when nothing was taken). A chat that took
+// another's place kept it in the list (takeRecord, takeTomb): the object is new, so code that waits for something finds
+// the chat again by its id. The chats another device deleted are told as a delete made here is (their shared links leave
+// the list: features/shares.js).
+function taken(news, other, gone) {
+  const changed = news.size > 0 || other;
   if (changed) writeChatsLocal();
   saveMeta();
-  if (changed) emit('data-changed');
+  if (changed) emit('data-changed', [...news]);
   if (gone.length) emit('chats-deleted', gone);
 }
 
@@ -344,8 +353,8 @@ function taken(changed, gone) {
 async function pullAll() {
   takeKept();
   const first = !meta.since;
-  let cursor = meta.since || 0, skipped = [], changed = false, starts = 0;
-  const gone = [];
+  let cursor = meta.since || 0, skipped = [], other = false, starts = 0;
+  const news = new Set(), gone = [];
   for (let pages = 0; ; pages++) {
     const b = await api('GET', pullPath(cursor));
     if (paused()) { setState('locked'); return false; }
@@ -359,32 +368,32 @@ async function pullAll() {
     if (b.settings && b.settings.data) {
       const r = await settingsNews(b.settings.data, first);
       if (r === 'stop') return false;
-      if (r) changed = true;
+      if (r) other = true;
     }
     if (b.projects && b.projects.data !== undefined) {
       const theirs = await open(b.projects.data);
-      if (Array.isArray(theirs)) { takeProjects(theirs); changed = true; }
+      if (Array.isArray(theirs)) { takeProjects(theirs); other = true; }
     }
     for (const rec of Array.isArray(b.chats) ? b.chats : []) {
       if (!isObj(rec) || typeof rec.id !== 'string') continue;
       const r = await takeRecord(rec);
-      if (r === 'skip') skipped.push(rec.rev); else if (r) changed = true;
+      if (r === 'skip') skipped.push(rec.rev); else if (r) news.add(rec.id);
     }
     // Locked while the answer was being opened: what came after the lock could not be opened, and the chats here are
     // put away. The deletions are not taken against them and since stays: the pull after unlocking takes it all in.
     if (paused()) { setState('locked'); return false; }
     for (const pair of Array.isArray(b.deleted) ? b.deleted : []) {
       const r = takeTomb(pair);
-      if (r === 'skip') skipped.push(pair[1]); else if (r === 'gone') { gone.push(pair[0]); changed = true; } else if (r === 'kept') changed = true;
+      if (r === 'skip') skipped.push(pair[1]); else if (r === 'gone') { gone.push(pair[0]); news.add(pair[0]); } else if (r === 'kept') news.add(pair[0]);
     }
     if (!b.more) { cursor = b.now; break; }
     if (!(b.now > cursor) || pages > 100000) throw new Error('a page of the pull did not get on');
     cursor = b.now;
   }
-  if (takeCarried()) changed = true;
+  for (const id of takeCarried()) news.add(id);
   // The cursor stays below a chat that was skipped (busy), so that it comes again with the next pull (p1Cursor).
   meta.since = p1Cursor({ now: cursor }, skipped);
-  taken(changed, gone);
+  taken(news, other, gone);
   lastOk = Date.now(); pulled = true; setState('ok');
   return true;
 }
@@ -392,8 +401,7 @@ async function pullAll() {
 // The chats on the fetch list, by ids= (in requests of at most 100, each paged by the server: left), whatever since is:
 // they come with their data, and go through the same rows as a pull's. A busy one stays on the list for the next round.
 async function fetchAll() {
-  let changed = false;
-  const gone = [];
+  const news = new Set(), gone = [];
   for (let n = 0; n < 3 && wanted.size; n++) {
     let want = [...wanted].slice(0, 100);
     for (let i = 0; want.length && i < 1000; i++) {
@@ -403,20 +411,20 @@ async function fetchAll() {
       for (const rec of Array.isArray(b.chats) ? b.chats : []) {
         if (!isObj(rec) || typeof rec.id !== 'string') continue;
         seen.add(rec.id);
-        if ((await takeRecord(rec)) === true) changed = true;
+        if ((await takeRecord(rec)) === true) news.add(rec.id);
       }
       if (paused()) { setState('locked'); return false; }
       for (const pair of Array.isArray(b.deleted) ? b.deleted : []) {
         if (Array.isArray(pair)) seen.add(pair[0]);
         const r = takeTomb(pair);
-        if (r === 'gone') { gone.push(pair[0]); changed = true; } else if (r === 'kept') changed = true;
+        if (r === 'gone') { gone.push(pair[0]); news.add(pair[0]); } else if (r === 'kept') news.add(pair[0]);
       }
       // Asked for and neither sent nor left for the next page: the server holds no such chat.
       for (const id of want) if (!seen.has(id) && !left.has(id)) { wanted.delete(id); forced.delete(id); }
       want = want.filter(id => left.has(id));
     }
   }
-  taken(changed, gone);
+  taken(news, false, gone);
   return true;
 }
 
