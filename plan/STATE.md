@@ -1205,3 +1205,10 @@ Thu Dec  3 16:34:14 UTC 2026
   '--memory 512m' and '-e NODE_OPTIONS=--max-old-space-size=384' (update test/install expectations that pin that line).
   Left (notDone): spend.js add() starts a new ledger on a refused read (task costs lost); tasks.js tasksOf at PUT /tasks
   loses only bookkeeping on a refused read.
+- ~12:50 UTC: SYNC PAGE PART started. Branch pkg-sync-page in $S/pkg/sync-page = 9eab3ab (ddbf28d + merge of
+  pkg-sync-server 3fc7d39). Baseline (NO_INSTALL): lint 0e/4w, arch 10, unit 425 (1 todo), api 914 (3 skip),
+  runner 445; sync-v1+v2 120/120; sync-sim 158 (145 pass, 13 todo). Generator $S/sync-page-plan/make-page.js <A..E>
+  [earlier.json] (A steps 1-8, B 9-14, C 15-20, D 21-27, E lenses+repair); decisions written in (OLD=ddbf28d, in-place
+  helper hunks allowed except MASK-AFTER-2 files, busy rule as designed, forgetKept in L2). Part A run wf_30ff9e27-ac8
+  (task wlcutbd9e). For later parts: earlier.json from journals with sync-server-plan/earlier-from.js.
+  At the final merge: install.sh API memory line (see 12:30 entry).
