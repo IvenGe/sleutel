@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { ready, S } from '../core/settings.js';
 import { unb64 } from '../core/vault.js';
 import { saveSettings } from '../core/save.js';
+import { on } from '../core/events.js';
 import { blockKind, INLINE_MAX, isStored, keyOf } from '../core/stored-rules.js';
 import { cannotSend, materialize } from '../core/stored.js';
 import { ask } from '../chat/api.js';
@@ -146,9 +147,11 @@ export async function maskFiles(chat, sendChat, progress, signal) {
 // that it is read again only when it changes, also after the page is loaded again: a message its namesRead (a short hash
 // of its text), a file how far it was read (namesUpTo, namesRead), a text that goes along its mark in chat.namesSeen, and
 // your own texts, which every chat sends, their mark with the names found in them in S.maskSeen, so that a new chat
-// has those names without asking again. A text the local model did not read (no answer in time, an error, or twice no
-// list of names) gets no mark: nothing goes out while it is unread (heldError), and it is asked about again on the next
-// try, by the local model in use then, piece by piece, so that a better model or a server that works again reads it.
+// has those names without asking again. A chat masks the names of your own texts it sends without keeping them in its
+// words (ownNames): they go when the text changes or goes, also from the chats that sent it. A text the local model did
+// not read (no answer in time, an error, or twice no list of names) gets no mark: nothing goes out while it is unread
+// (heldError), and it is asked about again on the next try, by the local model in use then, piece by piece, so that a
+// better model or a server that works again reads it.
 // Before, a text answered about twice with no list counted as read; such a mark, written then, cannot be told from one
 // of a real read, and stays one.
 const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM = 3000, BATCH = 150;
@@ -156,6 +159,13 @@ const PART = 6000, OVERLAP = 100, SEEN = 400, MINE = 1000, WHOLE = 12000, ROOM =
 // (core/secrets.js): with encryption on they go to the server sealed. They were kept in S.mask.seen before, which the
 // server can read: what is there moves here.
 const ownSeen = () => { if (S.mask.seen) { S.maskSeen = { ...S.mask.seen, ...(S.maskSeen || {}) }; delete S.mask.seen; } return S.maskSeen || {}; };
+// The names of your own texts that each chat masks, by chat id: for each text it sends (by its mark), the names found
+// in it. Kept only in this page, never in the chat: they were in chat.maskWords before, which went to the server and
+// into exports with every chat, also where the name is never written, and stayed after the text was forgotten. A
+// reading given your own texts (mine) sets them anew; maskText masks them as words. A chat saved before keeps the names
+// its words already hold.
+const ownNames = new Map();
+const ownWords = chat => { const m = chat && ownNames.get(chat.id); return m ? [...m.values()].flat() : []; };
 const textMark = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return t.length.toString(36) + '.' + (h >>> 0).toString(36); };
 // A name as it stands in a text, whatever space is in it: a line break, a non-breaking space.
 const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ');
@@ -220,24 +230,33 @@ function heldError(key) {
 const tooSlow = new WeakSet(), missed = new WeakSet();
 export const readAll = signal => !!signal && !missed.has(signal);
 const keepNames = (chat, found) => { if (found.length) chat.maskWords = [...new Set([...(chat.maskWords || []), ...found])]; };
-// The names of an answer about a part that stand in each of your own texts in it, kept with the text once it is read.
-const foundIn = (part, got) => part.bits.forEach(b => { if (b.th.found) b.th.found.push(...got.filter(n => flat(b.text).includes(flat(n)))); });
+// The names of an answer about a part. Those that stand in your own texts in it go with each text (th.found, kept with
+// it once it is read, and at once in the chat's ownNames); the others, also a name that stands in no bit as a whole,
+// go into the chat's words. A name that stands in your own text and in a message as well is a word of the chat.
+function foundIn(chat, part, got) {
+  const has = (b, n) => flat(b.text).includes(flat(n)), mine = part.bits.filter(b => b.th.found), here = ownNames.get(chat.id);
+  keepNames(chat, got.filter(n => !mine.some(b => has(b, n)) || part.bits.some(b => !b.th.found && has(b, n))));
+  mine.forEach(b => { const n = got.filter(x => has(b, x)); if (!n.length) return; b.th.found.push(...n); if (here) here.set(b.th.mark, [...new Set(b.th.found)]); });
+}
 // What the step about the mask says first: how many values it masked.
 export const maskLabel = n => n ? `Masked ${n} private value${n === 1 ? '' : 's'}` : 'Nothing private found to mask';
 // Has the local model read what goes to a service and was not read yet. msgs: messages; the newest message of the user
 // is read first and on its own, then your own texts, then the other texts, then the other messages, newest first.
 // mine: your own texts (instructions, what is remembered, the project, skills, agents), the same in every chat; their
-// names come back without asking when they were read before, also while the local model is off. texts: what else goes
-// along (keep: false for what goes out only once, so that its marks are not kept). files: also the files of the user in
-// the chat. One time limit for the messages and texts, one for the files. say(what) tells what it is reading. Gives the
-// note for the step: '' when all was read. When something was left unread it fails with MaskHeld, which says why, so
-// that nothing goes out (hold: false gives that reason as the note instead). Stop (the signal) ends it at once.
-// Nothing of one reading stays in this module but what holds for the whole reply (tooSlow, missed, by its signal):
-// readings one after the other for one chat, as each command of a reply has, give the same names and ask nothing twice.
-export async function readForNames(chat, signal, { msgs = [], mine = [], texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true, hold = true } = {}) {
+// names come back without asking when they were read before, also while the local model is off, and they are the names
+// of your own texts the chat masks from then on (ownNames). Without mine (null: what a command printed, what an agent
+// said) the chat keeps those it has. texts: what else goes along (keep: false for what goes out only once, so that its
+// marks are not kept). files: also the files of the user in the chat. One time limit for the messages and texts, one
+// for the files. say(what) tells what it is reading. Gives the note for the step: '' when all was read. When something
+// was left unread it fails with MaskHeld, which says why, so that nothing goes out (hold: false gives that reason as
+// the note instead). Stop (the signal) ends it at once.
+// Nothing of one reading stays in this module but what holds for the whole reply (tooSlow, missed, by its signal) and
+// the names of your own texts per chat (ownNames), which only a reading given mine replaces: readings one after the
+// other for one chat, as each command of a reply has, give the same names and ask nothing twice.
+export async function readForNames(chat, signal, { msgs = [], mine = null, texts = [], files = false, say = null, reading = 'your local model looks for names', keep = true, hold = true } = {}) {
   if (!chat) return '';
-  const own = [...new Set(mine.filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
-  own.forEach(p => keepNames(chat, had[textMark(p)] || []));
+  const own = [...new Set((mine || []).filter(t => t && t.trim()).flatMap(pieces))], had = ownSeen();
+  if (mine) ownNames.set(chat.id, new Map(own.flatMap(p => { const n = had[textMark(p)]; return Array.isArray(n) && n.length ? [[textMark(p), n.slice()]] : []; })));
   // No local model reads: what comes back may hold a name the mask does not know, and is read once one does (readAll).
   if (!S.mask.detect || !ready('local')) { if (signal) missed.add(signal); return ''; }
   signal = signal || new AbortController().signal;
@@ -261,7 +280,7 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
       const part = parts[i]; let got = await attempt(part.text, limit, signal);
       // A list cut off at its end: the names it gives whole are kept, but the rest of the part is not read. It counts as
       // no usable answer, so that the part is asked about again and nothing goes out until it is read.
-      if (got.cut) { keepNames(chat, got); foundIn(part, got); got = 'useless'; }
+      if (got.cut) { foundIn(chat, part, got); got = 'useless'; }
       if (typeof got === 'string') {
         if (part.bits.length > 1 && !STOPS.has(got) && !tally.alone.has(got)) { parts.splice(i + 1, 0, ...apart(part)); continue; }
         if (part.bits.length === 1) tally.alone.add(got);
@@ -270,7 +289,7 @@ export async function readForNames(chat, signal, { msgs = [], mine = [], texts =
         if (tells(tally, got)) break;
         continue;
       }
-      keepNames(chat, got); tally.read++; foundIn(part, got);
+      tally.read++; foundIn(chat, part, got);
       part.bits.forEach(b => { if (--b.th.left === 0) b.th.done(); });
     }
   }
@@ -295,12 +314,24 @@ export function markSeen(chat, texts) {
   if (marks.length) chat.namesSeen = trim([...(chat.namesSeen || []).filter(x => !marks.includes(x)), ...marks], SEEN, new Set(marks));
 }
 export const markRead = m => { m.namesRead = textMark(namesText(m)); return m; };
-// Your own texts that are forgotten (a remembered fact deleted or changed) take the names found in them along, here and,
-// with the settings, on your other devices. The caller saves the settings.
+// Your own texts that are forgotten (a remembered fact deleted or changed, a project, a skill or an agent changed or
+// gone, your instructions changed) take the names found in them along: here, from every chat that masks them, and,
+// with the settings, on your other devices. Says whether the settings changed; the caller saves them. A name that
+// stands in another of your own texts as well stays with that one.
 export function forgetSeen(texts) {
-  const had = ownSeen(), marks = new Set(texts.filter(t => t && t.trim()).flatMap(pieces).map(textMark));
-  if (Object.keys(had).some(k => marks.has(k))) S.maskSeen = Object.fromEntries(Object.entries(had).filter(([k]) => !marks.has(k)));
+  const had = ownSeen(), marks = new Set(texts.filter(t => t && String(t).trim()).flatMap(t => pieces(String(t))).map(textMark));
+  ownNames.forEach(m => marks.forEach(k => m.delete(k)));
+  if (!Object.keys(had).some(k => marks.has(k))) return false;
+  S.maskSeen = Object.fromEntries(Object.entries(had).filter(([k]) => !marks.has(k)));
+  return true;
 }
+// A text of your own that changed or went, told where it was kept (ui/settings.js: your instructions): its names go,
+// and the settings are saved with that.
+on('own-text-gone', t => { if (forgetSeen([].concat(t))) saveSettings(); });
+// Locked (ui/settings.js empties the key fields then): what is remembered and the names found in it are sealed and
+// leave the settings (core/secrets.js), and the names of your own texts leave the chats here as well. The first
+// reading after unlocking gives them back from the settings.
+on('keys-emptied', () => ownNames.clear());
 // Notes why a text was not read; true when nothing more should be asked. That reason is the one the step gives, as it
 // stands for all that was left.
 function tells(tally, why) {
@@ -377,7 +408,7 @@ export function maskText(chat, text) {
   const next = kind => `⟦${kind}-${Object.keys(map).filter(k => k.startsWith('⟦' + kind + '-')).length + 1}⟧`;
   const put = (kind, real) => { const k = real.toLowerCase(); if (!back[k]) { const ph = next(kind); map[ph] = real; back[k] = ph; } return back[k]; };
   let out = text;
-  const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || [])].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
+  const words = [...new Set([...(S.mask.words || []), ...(chat.maskWords || []), ...ownWords(chat)].map(w => w.trim()).filter(w => w.length > 1))].sort((a, b) => b.length - a.length);
   Object.entries(map).sort((a, b) => b[1].length - a[1].length).forEach(([ph, real]) => { out = out.split(real).join(ph); });         // already known values first
   out = valuesIn(out, put);
   // A name is found whatever space stands in it (a line break, a non-breaking space), and with an s or digits glued to

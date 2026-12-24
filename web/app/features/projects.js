@@ -3,11 +3,12 @@ import { I } from '../core/icons.js';
 import { el, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { current } from '../core/chats.js';
-import { saveChats, saveProjects } from '../core/save.js';
+import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { renderAll } from '../ui/navigation.js';
 import { menuOnRow } from '../ui/sidebar.js';
 import { kbForget, openKnowledge } from './kb.js';
+import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 
@@ -40,16 +41,21 @@ export function projectsPart() {
   if (!app.projects.length) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; rows.push(e); }
   return [headRow, ...rows];
 }
+// A project as it goes along with its chats, one of your own texts (chat/system.js ownTexts). When it changes or goes,
+// the names the privacy mask found in it go too (features/mask.js forgetSeen), with the settings that keep them.
+const projectText = pr => [pr.name, pr.instructions].filter(Boolean).join('\n');
+const forgetProject = text => { if (forgetSeen([text])) saveSettings(); };
 export function editProject(pr, then) {
   openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
     fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
       { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' }],
     values: pr || {}, onDelete: pr ? () => deleteProject(pr) : null,
-    onSave: v => { if (!v.name) return 'Give the project a name.'; if (pr) Object.assign(pr, v); else { pr = { id: uid(), ...v }; app.projects.push(pr); } saveProjects(); renderAll(); toast(then ? `Added to ${pr.name}` : 'Project saved'); then && then(pr); } });
+    onSave: v => { if (!v.name) return 'Give the project a name.'; if (pr) { const was = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== was) forgetProject(was); } else { pr = { id: uid(), ...v }; app.projects.push(pr); } saveProjects(); renderAll(); toast(then ? `Added to ${pr.name}` : 'Project saved'); then && then(pr); } });
 }
 async function deleteProject(pr) {
   if (!(await confirmDialog('Delete this project?', `“${pr.name}” and its instructions will be removed. The chats in it are kept and move back to your general list.`, 'Delete project'))) return false;
   (pr.kb || []).forEach(d => kbForget(d.id));
+  forgetProject(projectText(pr));
   app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
   saveProjects(); saveChats(); renderAll(); toast('Project deleted'); return true;
 }

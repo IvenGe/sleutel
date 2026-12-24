@@ -181,17 +181,18 @@ test('two readings in a row for one chat ask nothing twice and find the same nam
   await fresh();
   app.model.script(r => kind(r) === 'names' ? finds('Sofie Janssens', 'Tom Maes', 'Els Peeters')(r) : null);
   const read = () => ui.sl(async () => {
-    const { readForNames } = await import('/app/features/mask.js');
+    const { maskText, readForNames } = await import('/app/features/mask.js');
     // a chat of its own, the same object both times, as the readings of one reply come one after the other
     // (the message, then what each command printed, on one computer or several)
     const chat = window.__twoReadings = window.__twoReadings || { id: 'two-readings', messages: [{ role: 'user', content: [{ type: 'text', text: 'Write to Sofie Janssens about the lease.' }] }] };
     const note = await readForNames(chat, null, { msgs: chat.messages, mine: ['I am Tom Maes, a notary in Gent.'], texts: ['Plan: call Els Peeters first.'], files: true });
-    return { note, words: [...(chat.maskWords || [])].sort(), seen: Object.values(window.__sl.S.maskSeen || {}).flat() };
+    // the name of your own text is masked in the chat, but kept with that text, not in the chat's words
+    return { note, words: [...(chat.maskWords || [])].sort(), seen: Object.values(window.__sl.S.maskSeen || {}).flat(), masked: maskText(chat, 'TOM MAES and Els Peeters') };
   });
   const first = await read(), askedFirst = sent('names').map(r => r.said);
   app.model.requests.length = 0;
   const second = await read();
-  assert.deepEqual(first, { note: '', words: ['Els Peeters', 'Sofie Janssens', 'Tom Maes'], seen: ['Tom Maes'] });
+  assert.deepEqual(first, { note: '', words: ['Els Peeters', 'Sofie Janssens'], seen: ['Tom Maes'], masked: '⟦NAME-2⟧ and ⟦NAME-1⟧' });
   assert.equal(askedFirst.length, 3, 'the message, your own text and the other text');
   assert.deepEqual(sent('names'), [], 'the second reading asks nothing');
   assert.deepEqual(second, first);
