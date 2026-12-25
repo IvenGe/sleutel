@@ -1312,3 +1312,10 @@ Thu Dec  3 16:34:14 UTC 2026
 - Device run 1b (closing; wf_be1f3f55-2e2, task wapdkdvmf): step c1-close-open + lens closing. Generator $S/pkg-args/make-dc-1b.js.
 - MC merge prepared: $S/merge/mc (branch merge-mc from merge-sync 0cace56): d047082 merge of pkg-mc-page 686da91; main.js keep list = [...maskKeep, namesSeen, computers, envId]. Lint 0 errors. NOT checked yet (after SYNC full check). Optional later: navigation.js newChat/openChat app.draftComputers = null.
 - Privacy scan pattern must also include: glpat|xox[bp]-|github_pat (and never | head the scan).
+
+## 2026-12-25 16:41 UTC: SYNC and MC on main
+- main = d047082 (eloquent too). SYNC page part 0cace56 (full check 1410 pass + 2 mask-panel load flakes, reruns 5/5), then MC merge d047082 (full check: unit 724, api 914, runner 445, install 123, ui 1451/0 fail).
+- Flake workflow wf_4d070af8-aeb (task wc738glv6) in $S/fix/mask-esc, branch fix-mask-esc from 0cace56: cause of the 'Also hide…' second Escape; fix test-first + verifier. Merge into main after (rebase onto d047082 is trivial).
+- pkg-mc-page fast-forwarded to d047082. MC run 2 script ready: $S/wf-pkg-mc-page-2.js (generator $S/pkg-args/make-mc-2.js d047082 <log>); 4 lenses 2 at a time, then repair/recheck; report $S/ux/build/mc-page/run-2. LAUNCH when one of the 2 running workflows ends.
+- Device 1b (wf_be1f3f55-2e2): step done, closing lens running.
+- Next after these: device merge onto main (with its linesForMerge: install.sh CLIENT_VERSION build-arg, here_commit pathspec, installer test), full check; then device run 2 (P2 + P3a-c) via make-dc.js 2.
