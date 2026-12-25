@@ -47,6 +47,9 @@
 //   'Lock now and the unlock keep the model list without fetching it again' failed with the lists of Anthropic and OpenAI
 //   asked for again after the unlock (['127.0.0.1', 'api.openai.com', 'api.deepseek.com'] for ['api.deepseek.com']: only
 //   DeepSeek, whose key has no list here yet, is to be asked).
+//   'what this page kept aside of an attached file goes when Sleutel locks ...' (notes-from-merges, forgetKept) failed
+//   with {chip: 'BUTTON', kept: true} for {chip: 'DIV', kept: false} after Lock now and the unlock: the bytes of a file
+//   the services cannot read stayed in the memory of the locked page.
 // Guards (seal-b64-limit is closed at BASE: core/seal.js b64 works in pieces of 32,768 bytes since 6ab4ed2). They pass on
 // the branch before the cure, and fail with b64 put back as one String.fromCharCode call, in a scratch copy: 'seal-b64-
 // limit ...' waited for "Encryption is on" (it could not be turned on with a 300 KB chat), 'vault-seal-size-limit ...'
@@ -583,6 +586,22 @@ test('Lock now and the unlock keep the model list without fetching it again', as
   assert.deepEqual({ ...seen, asked }, { locked: { lists: true, choice: 'openai gpt-6-luna' },
     unlocked: { kept: true, deepseek: true, choice: 'openai gpt-6-luna' }, asked: ['api.deepseek.com'] }, 'only the list that was missing is asked for');
   await ui.use('anthropic', 'claude-haiku-5-5');
+});
+
+test('what this page kept aside of an attached file goes when Sleutel locks: once unlocked, the file can no longer be downloaded', async () => {
+  await toOn(ui);
+  await ui.sl(() => window.__sl.newChat());
+  // A file the services cannot read: only its name, type and size are sent, and its bytes stay with this page alone.
+  await ui.page.setInputFiles('#file', { name: 'tones.bin', mimeType: 'application/octet-stream', buffer: Buffer.from(Array.from({ length: 3000 }, (_, i) => i % 256)) });
+  await ui.page.waitForFunction(() => document.querySelectorAll('#chips .chip').length > 0, null, { timeout: 10000 });
+  await ui.say('say: Noted the tones.'); await ui.reply(/Noted the tones/);
+  const chip = () => ui.sl(() => { const c = [...document.querySelectorAll('#thread .chip')].find(x => x.textContent.includes('tones.bin')); return c ? c.tagName : null; });
+  const ref = await ui.sl(() => { const c = window.__sl.app.chats.find(x => x.id === window.__sl.app.currentId); return c.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).find(b => b.fileName === 'tones.bin').fileRef; });
+  const kept = () => ui.sl(async r => !!(await import('/app/ui/attachments.js')).keptBytes(r), ref);
+  const before = { chip: await chip(), kept: await kept() };
+  await lockNow(ui); await unlock(ui); await ui.ready();
+  await ui.page.waitForFunction(() => [...document.querySelectorAll('#thread .chip')].some(x => x.textContent.includes('tones.bin')), null, { timeout: 10000 });
+  assert.deepEqual({ before, after: { chip: await chip(), kept: await kept() } }, { before: { chip: 'BUTTON', kept: true }, after: { chip: 'DIV', kept: false } });
 });
 
 test('the pages logged no errors', () => {

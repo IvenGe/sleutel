@@ -16,6 +16,7 @@ import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
 import { renderAll } from './navigation.js';
 import { autosize, renderChips } from './composer.js';
+import { forgetKept } from './attachments.js';
 import { toBottom } from './thread.js';
 import { openEditor } from './editor.js';
 import { emptyKeyFields, paintAcctHelp } from './settings.js';
@@ -269,7 +270,8 @@ function offHere(at) {
 // The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
 // write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, unless another tab
 // of this browser saved since (core/vault.js lockVault), then put away (showUnlock empties the fields of Settings), and
-// reading aloud stops. The lists of models stay: they are no secret (the settings that can be read hold them), and the
+// reading aloud stops. The bytes this page kept of attached files the services cannot read go too (ui/attachments.js
+// forgetKept). The lists of models stay: they are no secret (the settings that can be read hold them), and the
 // models taken from the list of OpenRouter are not asked for again once the app is unlocked; neither are the others,
 // while the keys and addresses the vault gives back are those of the lock (listsWith): then only a service without a
 // list is asked (one whose key came from another device, say).
@@ -289,7 +291,7 @@ async function lockNow() {
   // Not stored, and the key back (core/vault.js): Sleutel stays unlocked, and a round that met the key gone goes on. A
   // lock that changed meanwhile took the key along: then it locks as ever.
   if (!stored.ok && lockState() === 'on') { notLocked(stored.why); paintLock(); armIdle(true); SYNC.schedule(); return; }
-  putAway();
+  putAway(); forgetKept();
   if (reading()) speechSynthesis.cancel();
   listsWith = askedWith();
   app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
