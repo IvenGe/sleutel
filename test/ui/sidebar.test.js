@@ -37,7 +37,6 @@ beforeEach(() => plain());
 // the test decides when changes go to the server (sent, stored) and when news comes back (news).
 const background = () => {
   Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
-  document.addEventListener('blur', e => { if (e.target.id === 'input') window.inputLeft = performance.now(); }, true);   // for command(), below
 };
 // Every toast the page shows, in order, also the same words twice: each one puts its words into #toast anew. toast()
 // below takes only one shown after the toast it took last, so that a step which does the same thing twice (Delete,
@@ -161,11 +160,8 @@ async function chat(name, u = ui) { if (!(await fresh(u))) await u.page.click('#
 async function ask(text, u = ui) { await say(text, u); await ended(u); return u.last(); }
 // Labels for a chat, through its menu; an empty text takes them away.
 async function label(name, text, u = ui) { await menu(name, 'Labels', u); await u.page.fill('#ed-labels', text); await u.page.click('#edSave'); }
-// Types a / command in the message box and chooses it with Enter. The list of commands closes itself 150 ms after
-// the message box lost the cursor, also when the cursor is back by then. A person is never that quick, a test is:
-// so the message box is first left alone for a moment.
+// Types a / command in the message box and chooses it with Enter, also right after the cursor came back to the box.
 async function command(name, u = ui) {
-  await seen(u, 'a moment of rest for the message box', () => performance.now() - (window.inputLeft || 0) > 400);
   await u.page.fill('#input', '/' + name);
   assert.deepEqual(await u.page.locator('#slash [role=option] b').allInnerTexts(), ['/' + name]);
   await u.page.press('#input', 'Enter');

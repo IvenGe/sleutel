@@ -128,11 +128,12 @@ function paintStartHint(fine) {
   h.textContent = 'Type / for your prompts and commands.' + (fine.matches ? ` Press ${kb('Ctrl+/')} for shortcuts.` : ''); h.hidden = false;
 }
 // The list lives on the message box. It follows what is typed there, takes the arrow keys, Enter, Tab and Esc while it is
-// open, and closes a moment after the box loses the focus, unless the focus went to the list itself.
+// open, and closes a moment after the box loses the focus, unless the focus went to the list itself or is back in the box
+// by then (a button or a dialog that gave it back, a window that was left and is back): Enter still runs what it shows.
 export function wireSlash() {
   $('input').addEventListener('input', slashUpdate);
   $('input').addEventListener('keydown', slashKey, true);
-  $('input').addEventListener('blur', () => setTimeout(() => { if (!$('slash').contains(document.activeElement)) slashClose(); }, 150));
+  $('input').addEventListener('blur', () => setTimeout(() => { const now = document.activeElement; if (now !== $('input') && !$('slash').contains(now)) slashClose(); }, 150));
   const fine = matchMedia('(hover:hover) and (pointer:fine)');
   paintStartHint(fine); fine.addEventListener('change', () => paintStartHint(fine));
 }

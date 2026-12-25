@@ -37,9 +37,8 @@ const slashList = async text => {
   await page.fill('#input', text); await page.waitForSelector('#slash:not([hidden])');
   return page.evaluate(() => [...document.querySelectorAll('#slash button')].map(b => `${b.querySelector('b').textContent} — ${b.querySelector('span').textContent}`));
 };
-// The list closes itself 150 ms after the message box loses the focus (to a dialog, say): that must have happened before the
-// next command is typed, or it closes the list of that one.
-const run = async command => { await page.waitForTimeout(200); await page.fill('#input', command); await page.waitForSelector('#slash:not([hidden])'); await page.press('#input', 'Enter'); };
+// A command typed in the message box and chosen with Enter, also right after a dialog gave the focus back to the box.
+const run = async command => { await page.fill('#input', command); await page.waitForSelector('#slash:not([hidden])'); await page.press('#input', 'Enter'); };
 const S = (fn, arg) => ui.sl(fn, arg);
 // The model names a new chat a moment after its first answer (chat/send.js), and that name would take the place of one
 // that a test gives the chat before then. question: the first question of the open chat, which is its name until then.
@@ -346,6 +345,41 @@ test('Esc on a / list that finds no prompt while a reply is being written leaves
   } finally { await page.fill('#input', ''); await stopReply(); }
 });
 
+// The / list closes a moment after the focus leaves the message box, unless the focus is back in the box by then: a click
+// on a button that gives it back (New chat, Send), a menu or a dialog that closed at once, or a switch to another window
+// and back, for which the box hears a blur but keeps the focus in the page. A command typed in the box then is
+// still chosen with Enter; it is not sent to the model as a message. When the focus stays away, the list still closes.
+test('the / list stays open when the focus leaves the message box and comes back at once, and Enter runs the command', async () => {
+  const requests = () => app.model.requests.filter(r => r.stream).length;
+  const now = () => page.evaluate(() => ({ list: !document.getElementById('slash').hidden, expanded: document.getElementById('input').getAttribute('aria-expanded'),
+    panel: document.getElementById('panel').open ? document.getElementById('pnTitle').textContent : null }));
+  // What happens to the box, then longer than the list waits before it closes.
+  const then = what => page.evaluate(what => {
+    const box = document.getElementById('input');
+    if (what === 'away and back') { document.getElementById('attach').focus(); box.focus(); }
+    else if (what === 'window left') box.dispatchEvent(new FocusEvent('blur'));
+    else document.getElementById('attach').focus();
+    return new Promise(r => setTimeout(r, 300));
+  }, what);
+  await closeAll();
+  const before = requests();
+  try {
+    for (const what of ['away and back', 'window left']) {
+      await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      await then(what);
+      const open = await now();
+      await page.press('#input', 'Enter');
+      await page.waitForSelector('#panel[open]', { timeout: 5000 }).catch(() => {});
+      assert.deepEqual({ ...open, after: await now(), sent: requests() - before }, { list: true, expanded: 'true', panel: null,
+        after: { list: false, expanded: null, panel: 'Keyboard shortcuts' }, sent: 0 }, what);
+      await closeAll();
+    }
+    await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+    await then('away');
+    assert.deepEqual(await now(), { list: false, expanded: null, panel: null }, 'the focus went elsewhere');
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
 // A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
 let roses = null;
 async function openRoses() {
@@ -648,8 +682,7 @@ test('the message box is a combobox while the / list is open', async () => {
   });
   const combo = { role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'slash', 'aria-autocomplete': 'list' };
   try {
-    // The list closes itself 150 ms after the message box lost the focus (see run above): that has to be over first.
-    await closeAll(); await page.fill('#input', ''); await page.waitForTimeout(200);
+    await closeAll(); await page.fill('#input', '');
     assert.deepEqual(await aria(), { chosen: null, selected: 0 });
     await page.fill('#input', '/'); await page.waitForSelector('#slash:not([hidden])');
     assert.deepEqual(await aria(), { ...combo, 'aria-activedescendant': 'slash-0', chosen: 'option true /summarize', selected: 1 });

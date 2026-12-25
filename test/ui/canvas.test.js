@@ -56,10 +56,9 @@ const editMode = async () => {
   if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
   await page.click('#cvText'); await page.keyboard.press('Control+End');
 };
-// A command typed in the message box. The / list closes itself 150 ms after the message box loses the focus: that has
-// to have happened before the command is typed, or it closes the list of this one.
+// A command typed in the message box and chosen with Enter.
 const run = async (command, p = page) => {
-  await sleep(200); await p.fill('#input', command); await p.waitForSelector('#slash:not([hidden])'); await p.press('#input', 'Enter');
+  await p.fill('#input', command); await p.waitForSelector('#slash:not([hidden])'); await p.press('#input', 'Enter');
 };
 // The requests to a pretend model.
 const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);

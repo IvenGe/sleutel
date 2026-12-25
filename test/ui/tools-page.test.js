@@ -819,7 +819,6 @@ test('Shift+Enter, Shift+Tab and the Enter of an input method do not run the cho
     await page.fill('#input', ''); await page.fill('#input', '/com'); await page.waitForSelector('#slash:not([hidden])');
     await page.press('#input', 'Shift+Tab');
     assert.deepEqual(await state(), { box: '/com', dialog: false, menu: false, compare: false });
-    await sleep(200);       // the list closes itself 150 ms after the box lost the focus: before the next one opens
 
     await page.focus('#input'); await page.fill('#input', ''); await page.fill('#input', '/sum'); await page.waitForSelector('#slash:not([hidden])');
     await page.evaluate(() => document.getElementById('input')
