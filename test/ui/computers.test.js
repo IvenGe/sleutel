@@ -138,7 +138,8 @@ test('a command without a computer runs on the main one of the offer, even when 
   const body = runs().slice(from).pop();
   assert.equal(body.env && body.env.id, 'cquiet', 'where the reply was offered, not the new default');
   const c = await chat();
-  assert.deepEqual([c.computers, c.envId], [['cquiet'], 'cquiet']);
+  // One computer is pinned as an older page pins it, by envId alone, so that an older page's move still moves the chat.
+  assert.deepEqual([c.computers, c.envId], [undefined, 'cquiet']);
 });
 
 test('a computer that is not offered is refused and nothing runs', { skip }, async () => {

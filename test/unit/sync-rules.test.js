@@ -778,6 +778,7 @@ const CHAT_KEYS = {
   projectId: 'chat/send.js, features/projects.js',
   envId: 'sandbox/menu.js, sandbox/envs.js, sandbox/tool.js, core/computers.js',
   computers: 'core/computers.js (switched, pinOf)',
+  computersAt: 'core/computers.js (switched: when each computer was switched, for merges without a base)',
   taskId: 'api/lib/tasks.js (the chat of a scheduled task)',
   branchOf: 'chat/versions.js',
   labels: 'ui/search.js, core/chat-file.js',
@@ -801,7 +802,7 @@ test('fieldKind: every key the app writes into a chat has a kind', async () => {
   for (const key of Object.keys(CHAT_KEYS)) assert.ok(KINDS.includes(r.fieldKind(key)), `${key} (${CHAT_KEYS[key]}) has no kind: it is ${r.fieldKind(key)}`);
   // As 5.1's table and MULTI-COMPUTER 2.5 say.
   const want = { id: 'id', messages: 'messages', title: 'text', brief: 'text', pinned: 'choice', archived: 'choice', projectId: 'choice', taskId: 'choice',
-    branchOf: 'choice', envId: 'derived', computers: 'set', labels: 'set', maskWords: 'set', maskMap: 'map', updatedAt: 'max', createdAt: 'min', unread: 'or',
+    branchOf: 'choice', envId: 'derived', computers: 'set', computersAt: 'derived', labels: 'set', maskWords: 'set', maskMap: 'map', updatedAt: 'max', createdAt: 'min', unread: 'or',
     titled: 'or', asides: 'asides', _slim: 'local' };
   for (const [key, kind] of Object.entries(want)) is(r.fieldKind(key), kind, key);
   is(r.fieldKind('_anything'), 'local', 'every key that starts with _');

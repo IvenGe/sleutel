@@ -21,20 +21,58 @@ function clean(list) {
 export function computersOf(chat, forNew = '') {
   if (chat && Array.isArray(chat.computers)) {
     const list = clean(chat.computers);
-    // An older page knows only envId: a chat it moved has an envId outside the list. That one is added, as the main one.
+    // This page always writes the main one into envId. An older page knows only envId: a chat it moved has an envId
+    // that is not the last of the list (outside it, or one switched on already), and that one is the main one, where
+    // the older page runs the chat: it goes last (clean keeps a key in its last place), and nothing else goes.
     // An empty list stays empty: none switched on, whatever envId says.
-    return list.length && typeof chat.envId === 'string' && !list.includes(chat.envId) ? clean([...list, chat.envId]) : list;
+    return list.length && typeof chat.envId === 'string' && list[list.length - 1] !== chat.envId ? clean([...list, chat.envId]) : list;
   }
   if (chat && typeof chat.envId === 'string') return [chat.envId];  // a chat of an older page, or pinned by one
   return [typeof forNew === 'string' ? forNew : ''];                // follows the environment for new chats
 }
 export const mainOf = (chat, forNew) => { const l = computersOf(chat, forNew); return l.length ? l[l.length - 1] : null; };
 
+// When each computer of a chat was last switched on or off, { key: ms } (chat.computersAt), as switched writes it when
+// it is given the time. Two copies merged without a base need it (mergeSwitches): without it a computer switched off on
+// one device cannot be told from one the other device has on. The newest STAMPS of them are kept.
+const STAMPS = 24;
+export function stampsOf(chat) {
+  const s = chat && chat.computersAt, out = {};
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return out;
+  for (const [k, v] of Object.entries(s)) if (isKey(k) && Number.isFinite(v)) out[k] = v;
+  return out;
+}
+const latest = s => Object.fromEntries(Object.entries(s).sort((x, y) => y[1] - x[1]).slice(0, STAMPS));
+
 // What to write when one is switched on (it goes last: it becomes the main one) or off. With none left, envId is not
-// written, so an older page goes on running the chat where it ran.
-export function switched(chat, key, on, forNew) {
+// written, so an older page goes on running the chat where it ran. now: the time of the switch, for computersAt.
+export function switched(chat, key, on, forNew, now) {
   const rest = computersOf(chat, forNew).filter(k => k !== key), computers = clean(on ? [...rest, key] : rest);
-  return computers.length ? { computers, envId: computers[computers.length - 1] } : { computers };
+  const at = Number.isFinite(now) && isKey(key) ? { computersAt: latest({ ...stampsOf(chat), [key]: now }) } : {};
+  return computers.length ? { computers, envId: computers[computers.length - 1], ...at } : { computers, ...at };
+}
+
+// The computers of two copies of a chat merged without a base (core/sync-rules.js mergeChat, as Release 1 merges a chat
+// changed on both devices): for each computer, the copy that switched it last says whether it is on, so that one
+// switched off on one device stays off whatever the other device wrote meanwhile. One that neither copy switched with
+// a time (a page that writes none, a pin) is on when either copy has it, as a set merges. The order is the order they
+// were switched on, by that time (those without one first, in theirs' order and then what only mine has), so the main
+// one is the one switched on last. A copy without a list adds nothing and takes nothing away.
+export function mergeSwitches(mine, theirs) {
+  const listOf = c => c && Array.isArray(c.computers) ? clean(c.computers) : null, M = listOf(mine), T = listOf(theirs);
+  if (!M || !T) return T || M || undefined;
+  const sm = stampsOf(mine), st = stampsOf(theirs), when = k => Math.max(sm[k] || 0, st[k] || 0);
+  const on = [...T, ...M.filter(k => !T.includes(k))].filter(k => {
+    const a = sm[k] || 0, z = st[k] || 0;
+    return a > z ? M.includes(k) : z > a ? T.includes(k) : true;
+  });
+  return on.map((k, i) => [k, i]).sort((x, y) => when(x[0]) - when(y[0]) || x[1] - y[1]).map(([k]) => k);
+}
+// The times of two copies as one: each computer's latest.
+export function mergeStamps(mine, theirs) {
+  const out = stampsOf(mine);
+  for (const [k, v] of Object.entries(stampsOf(theirs))) if (!(out[k] >= v)) out[k] = v;
+  return latest(out);
 }
 
 // What one reply is offered: of those switched on, the ones that can run (available(key): its environment exists; a
@@ -51,10 +89,13 @@ export function offerOf(list, available, limit = 3) {
 // The first command of a chat that follows the default pins what this reply was offered (never the default of later).
 // A chat that has a list, also an empty one, is never pinned: its switches say where it runs. Nor is a chat with an
 // envId (an older page pinned or moved it): it follows no default, and without a list a later move by an older page
-// still moves it instead of adding a computer.
+// still moves it instead of adding a computer. For that reason one computer is pinned the way an older page pins it,
+// by envId alone: a person who never touched a switch never gets a second computer from an older page's move. Several
+// are pinned as a list, the main one last.
 export function pinOf(chat, keys) {
   const computers = !chat || Array.isArray(chat.computers) || typeof chat.envId === 'string' || !Array.isArray(keys) ? [] : clean(keys);
-  return computers.length ? { computers, envId: computers[computers.length - 1] } : null;
+  if (!computers.length) return null;
+  return computers.length === 1 ? { envId: computers[0] } : { computers, envId: computers[computers.length - 1] };
 }
 
 // The computers that ran commands in a chat, in the order of first use, from the steps of the messages it shows. A
