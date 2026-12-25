@@ -203,6 +203,60 @@ good (`POST /api/v2/trash/drop`). The clean-up runs when the API starts and then
 - `TRASH_DAYS`: how many days a deleted chat stays in the trash, default 60, at least 1.
 - `TRASH_MAX_MB`: how much the trash of one account keeps, default 1024 (1 GB), at least 1.
 
+### Sync in the page
+
+What a person sees of sync, on a page of this version:
+
+- **Two devices that changed the same thing before they synced keep both changes.** A chat continued on both
+  becomes one chat whose conversations are two versions of the message where they parted (Previous version and
+  Next version switch between them), and the page says that two versions were kept. A title, a setting or a
+  project text that both changed keeps the other device's value and puts this one aside. A switch or a pick (the
+  theme, the model, a toggle) is not put aside: the value that reached the server first stands.
+- **Kept aside.** A chat with something put aside shows a chip "Kept aside: *n*" next to its title. It lists each
+  value, why it was put aside and when, with **Use** (puts it back on every device) and **Dismiss** (drops it; the
+  same merge made again does not bring it back). Settings › Data controls › Kept aside does the same for the
+  settings and the projects; a key there shows only its last 4 characters.
+- **Busy chats wait.** While a message or a work plan is edited, a compared answer is on its way, a reply is written
+  or a chat is being named, another device's copy of that chat waits until that is done, and then comes in with both
+  changes kept. So a new title from another device shows once the edit box closes.
+- **Only Delete chat and Delete all chats delete.** A chat this browser lost (its storage was full, or a reload came
+  at the wrong moment) is fetched back from the server, never deleted there.
+- **Deleted chats.** Settings › Data controls › Deleted chats › Show lists the chats deleted on any device, the
+  newest first, with when, where and how large. **Restore** brings one back on every device (as a new chat when its
+  place was taken meanwhile); **Delete for good** removes it from the server after a question. They stay for 60
+  days (`TRASH_DAYS`). A chat deleted in the page takes its attached files along at once, so it comes back without
+  them, and the page says so.
+- **The sync line** in Settings › Account says "Everything is on the server. Checked at *HH:MM*." only when every
+  change of this device is there. Otherwise it says how many changes are not, and a line under it names them (a
+  chat too large for the server, the browser's storage full, offline, a question about encryption that waits).
+- **When the browser's storage is full,** the page says once "Browser storage is full; your latest changes are only
+  in this tab until they reach the server." It keeps the text of the chats and leaves pictures, files and long
+  texts to the server; opening such a chat fetches it whole again. While something is not on the server and would
+  be lost, the browser asks before the tab is closed or reloaded.
+- **Sign out** first sends what it can. When something is still not on the server, it says how many changes and
+  why, and offers **Stay signed in**, **Download them first** (the file of Export chats) or **Sign out and remove
+  them**. When another address signs in, the unsent changes of the one before stay in this browser, and the page
+  offers to download or remove them; signing in as that address again sends them.
+- **Encryption changed on another device** is never followed by emptying this one: the page keeps what it holds,
+  sends nothing over the account's lock, and asks for the passphrase (or whether to turn encryption on for the
+  account again or off here). Only encryption turned off by someone who had the passphrase is followed by itself.
+- **An older version of the page** still open on another device or tab is named once: "An older version of the
+  page was used with this account at *HH:MM* on another device or tab. Reload it there." What it sends is merged in
+  without replacing newer work. A chat it deletes is not deleted by itself: the page asks **Delete them here too**
+  or **Keep them**. Before encryption is turned on, off or changed while such a tab was about, the page asks, as
+  that tab can sync no more afterwards.
+
+Limits of this version:
+
+- **Two tabs of one browser share one copy** in the browser's storage. Work done offline in a tab that is closed
+  before it synced can be overwritten by the other tab's next save. Online, both tabs send on the revision they
+  had, so nothing is lost on the server.
+- A merge after a long time apart may put aside a value that was not a real conflict, or bring back a label that
+  was removed: **Dismiss** drops such an aside.
+- A chat larger than `MAX_CHAT_MB` (32 MB with its attachments) stays on its device; the sync line names it.
+- A tab with the older page sees nothing new from the other devices until it is reloaded, while its own line may
+  still say it synced.
+
 ### Files on the server
 
 The API can keep large attachments for a chat, so that they need not live in the browser's storage: with an account,
@@ -240,8 +294,8 @@ removes them itself, also when it was offline at the delete, was loaded again si
 while (it keeps trying for `FILES_GRACE_DAYS`, at least a day). It removes the files its own copy of the chat used: a file another
 device added meanwhile (that device may still bring the chat back with it) is left to the rules here, and so is a file
 that another chat (a branch whose copies could not be made) still uses when it cannot get a copy of its own at the
-delete either. A delete that the page only infers (a chat gone from the browser's storage) or that came from another
-device leaves them to the rules here. The files of a chat
+delete either. A delete that came from another device leaves them to the rules here (and a chat gone from the
+browser's storage is no delete at all: the page takes it back from the server). The files of a chat
 the server does not know yet (one still being made) go 7 days after they were last sent. Files sent, or still being
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
@@ -733,9 +787,12 @@ bash test/unit/sync-sim/mutants.sh
 
 runs the prototypes of two sync designs (`test/unit/sync-sim/a` and `c`): random histories of three devices and a
 server (`SIM_SEEDS=60000` for more than the 300 it runs by default), the scenarios and the rules tests, and the
-probes that found holes in them. Each probe shows its hole in the prototype, and has a safe twin that waits (todo)
-for the page's own sync rules. `mutants.sh` breaks one rule at a time in a copy outside the checkout and says which
-test notices; run it by hand after a change to the rules.
+probes that found holes in them. Each probe shows its hole in the prototype, and has a safe twin that runs on the
+page's own sync rules (`web/app/core/sync-rules.js`); the twins of `probe-C2` wait (todo) for version 2's store.
+`test/unit/sync-sim/p1` runs random histories of three devices on the page's rules against the server's, and
+`p1-model-page.test.mjs` runs `api/test/sync-v1.test.js` with the page's merges. `mutants.sh` breaks one rule at a
+time (of the prototypes, the server and the page) in a copy outside the checkout and says which test notices; run
+it by hand after a change to the rules.
 
 ```bash
 node --test api/test/unit/*.test.js api/test/api.test.js

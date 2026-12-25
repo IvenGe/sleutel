@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path');
 const { stack, open, done, sleep } = require('./lib');
 const probe = require('./sync-probe');
+const dataFolder = require('../helpers/data-folder');
 
 let app, ui;
 const PASS = 'correct horse battery';
@@ -81,9 +82,21 @@ async function lockOn() {
 }
 // The copy the server keeps of a chat.
 const kept = id => probe.chatOnServer(app, id);
-// What a server before this version wrote, as it wrote it: today's request, without the label of Release 1, sent with
-// plain node http and never through the page's sync (which labels its requests from Release 1 on). It gives the answer.
-const asOlderServer = body => api('POST', '/batch', body);
+// What a server before this version wrote while encryption was on: the answer of a task, readable, in the record of its
+// chat. The server of Release 1 refuses any request that would put that there (a readable chat under a lock, and every
+// unlabelled request once the lock changed: 401), so it is put in the data folder as such a server left it after the
+// update, on a new revision of the account, written by the task (test/helpers/data-folder.js gives the shape of a head).
+// It gives the revision, where a pull from 0 ends now.
+function asOlderServer(data) {
+  const user = path.join(app.dataDir, 'users', fs.readdirSync(path.join(app.dataDir, 'users'))[0]), idxFile = path.join(user, 'index.json');
+  const idx = JSON.parse(fs.readFileSync(idxFile, 'utf8')), file = path.join(user, 'chats', data.id + '.json');
+  const before = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null, rev = (Number(idx.rev) || 0) + 1;
+  const hist = before ? [[before.rev, before.wid || ''], ...(before.hist || [])].slice(0, 32) : [];
+  fs.writeFileSync(file, JSON.stringify(dataFolder.head({ rev, by: 'task:' + data.taskId, hist, data })));
+  idx.chats[data.id] = rev; delete idx.deleted[data.id]; idx.rev = rev;
+  fs.writeFileSync(idxFile, JSON.stringify(idx));
+  return rev;
+}
 
 /* ================= shared links ================= */
 
@@ -191,14 +204,14 @@ test('a chat that an older server wrote readable while encryption was on is sent
   const sealed = async () => { const c = await kept(digest.id); return !!c && !!c.enc && where('old task prompt secret').length === 0; };
 
   // The server before this version wrote the answer of a task like this, while encryption was on.
-  await asOlderServer({ put: [digest] });
+  asOlderServer(digest);
   await news();
   await until(sealed, 'the chat to be sent again, sealed');
   assert.ok(await listed('Digest'));
 
   // The same once more, for a device that took the readable copy in with an older page: it has the chat, counts it
   // as sent, and asks the server only for what came after it.
-  const { now } = await asOlderServer({ put: [digest] });
+  const now = asOlderServer(digest);
   assert.equal((await kept(digest.id)).enc, undefined);
   await sleep(800);      // the encrypted copy in this browser is written
   await ui.ctx.addInitScript(since => {

@@ -198,7 +198,9 @@ test('Computer and Scheduled tasks are two pages, and Shared links is on Data co
     await page.click('#tab-tasks');
     assert.deepEqual(await shown(), ['Automation', 'Scheduled tasks', 'Tasks: setTasks']);
     await page.click('#tab-data');
-    assert.deepEqual(await shown(), ['Data & privacy', 'Data controls', 'Shared links: setShares', 'Archived chats: setArchived', 'Your chats: exportBtn']);
+    // With sync on, Data controls also has what a sync kept aside (ui/asides.js) and the deleted chats the server keeps
+    // (features/trash.js), as test/ui/menus.test.js pins in full.
+    assert.deepEqual(await shown(), ['Data & privacy', 'Data controls', 'Shared links: setShares', 'Archived chats: setArchived', 'Kept aside: setAsides', 'Your chats: exportBtn, setTrash']);
   } finally { await closeSettings(); }
 });
 
