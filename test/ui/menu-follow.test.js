@@ -323,7 +323,12 @@ test('a row’s menu in Settings follows its row when the page scrolls, and clos
   await S(() => window.__sl.openSettingsTab('vault')); await page.waitForSelector('#setPasswords .set-section');
   await page.click('#vaultEncrypt'); await page.waitForSelector('#editor[open]');
   await page.fill('#ed-p1', 'correct horse battery staple'); await page.fill('#ed-p2', 'correct horse battery staple');
-  await page.click('#edSave'); await page.waitForSelector('#vaultAdd');
+  await page.click('#edSave');
+  // A chat deleted before (by another device) is kept readable in the server's trash: turning encryption on says it
+  // removes it, and asks first (ui/lock.js, SYNC-DESIGN 6.4).
+  await page.waitForFunction(() => document.getElementById('confirm').open || !!document.getElementById('vaultAdd'), null, { timeout: 20000 });
+  if (await page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await page.click('#cfYes');
+  await page.waitForSelector('#vaultAdd');
   await S(async () => {
     const P = await import('/app/core/passwords.js');
     for (let i = 1; i <= 20; i++) { const n = String(i).padStart(2, '0'); P.putItem({ kind: 'login', name: `shop${n}.example.com`, url: `https://shop${n}.example.com`, user: `alex${n}@example.com`, pass: `zq-made-up-pass-${n}` }); }

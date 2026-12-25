@@ -72,6 +72,10 @@ async function lockOn() {
   await ui.sl(() => window.__sl.openSettingsTab('privacy'));
   await ui.page.click('#lockRow button.btn-primary');
   await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave');
+  // A chat deleted before (by another device) is kept readable in the server's trash: turning encryption on says it
+  // removes it, and asks first (ui/lock.js, SYNC-DESIGN 6.4).
+  await ui.page.waitForFunction(() => document.getElementById('confirm').open || document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
+  if (await ui.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await ui.page.click('#cfYes');
   await toast(/^Encryption is on$/); await push();
   await until(async () => { const s = await probe.serverCopy(app); return s.settings && s.settings.data.lock && s.chats.every(c => c.data.enc); }, 'encryption on the server');
 }

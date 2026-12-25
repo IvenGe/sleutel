@@ -789,6 +789,10 @@ test('Account: no repeated label, and the help says encrypted while encryption i
   await settings('security');
   await page.click('#lockRow button.btn-primary');
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+  // The chats deleted in the tests before are kept readable in the server's trash: turning encryption on says it
+  // removes them, and asks first (ui/lock.js, SYNC-DESIGN 6.4).
+  await page.waitForFunction(() => document.getElementById('confirm').open || document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 15000 });
+  if (await page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await page.click('#cfYes');
   await toast(/^Encryption is on$/);
   await settings('account');
   // Only what is sealed is said to be: the rest of the settings, such as the name, stays readable for the server.
