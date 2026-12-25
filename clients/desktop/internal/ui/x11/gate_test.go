@@ -1,6 +1,7 @@
 package x11
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -175,6 +176,7 @@ func TestXTESTDevicesAreKnownByName(t *testing.T) {
 }
 
 func TestTheFocusGoesWithTabAndEnterAndEscapeNeverAllow(t *testing.T) {
+	// A window without a word (none could be made): no key allows.
 	d := Dialog{Buttons: []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}, Default: 2}
 	f := keyFocus{focus: d.Default}
 	if got := f.key(d, "Return"); got != 2 {
@@ -190,8 +192,8 @@ func TestTheFocusGoesWithTabAndEnterAndEscapeNeverAllow(t *testing.T) {
 	if got := f.key(d, "KP_Enter"); got != 2 {
 		t.Errorf("the keypad's Enter chooses %d", got)
 	}
-	if got := f.key(d, "space"); got != 0 {
-		t.Errorf("space presses the button with the focus: %d", got)
+	if got := f.key(d, "space"); got != -1 {
+		t.Errorf("space on Allow once, with no word typed, chooses %d", got)
 	}
 	f.key(d, "ISO_Left_Tab")
 	if f.focus != 2 {
@@ -215,5 +217,104 @@ func TestEnterAndEscapeSayNoInEveryWindow(t *testing.T) {
 				t.Errorf("%s chooses %q in %q", k, d.Buttons[b], d.Title)
 			}
 		}
+	}
+}
+
+// The keyboard allows only with the word the window shows, typed on the button that has the focus and then space: a
+// program can give the window the focus or change what the keys mean, but typing meant for another program does not
+// make a word of 5 letters it never saw.
+func TestTheKeyboardAllowsOnlyWithTheWordOfTheWindow(t *testing.T) {
+	d := Dialog{Buttons: []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}, Default: 2}
+	const word = "kxvqz"
+	var f keyFocus
+	typeIt := func(s string) {
+		t.Helper()
+		for _, r := range s {
+			if b := f.key(d, string(r)); b != -1 {
+				t.Fatalf("the letter %c chose %d", r, b)
+			}
+		}
+	}
+	f = keyFocus{focus: d.Default, word: word}
+	typeIt(word)
+	if b := f.key(d, "space"); b != 2 {
+		t.Errorf("space on Don't allow chooses %d", b)
+	}
+	f = keyFocus{focus: d.Default, word: word}
+	f.key(d, "Tab") // Allow once
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("space on Allow once without the word chooses %d", b)
+	}
+	typeIt("kxv")
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("space after a part of the word chooses %d", b)
+	}
+	typeIt("qz") // the rest alone: space took what was typed before
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("space after the rest of the word alone chooses %d", b)
+	}
+	typeIt(word)
+	if b := f.key(d, "space"); b != 0 {
+		t.Errorf("the word and space on Allow once choose %d", b)
+	}
+	f = keyFocus{focus: 1, word: word}
+	typeIt("kxbqz")
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("a word with a wrong letter chooses %d", b)
+	}
+	typeIt("kk" + word[1:]) // a wrong letter starts the word again
+	if b := f.key(d, "space"); b != 1 {
+		t.Errorf("the word after a wrong start chooses %d", b)
+	}
+	f = keyFocus{focus: 0, word: word}
+	typeIt(word)
+	f.key(d, "Tab") // the word is for the button it was typed on
+	if b := f.key(d, "space"); b != -1 || f.focus != 1 {
+		t.Errorf("the word typed on Allow once, then Tab and space, chooses %d (focus %d)", b, f.focus)
+	}
+	f = keyFocus{focus: 0, word: word}
+	typeIt(word)
+	f.reset() // the window was covered or moved, its keyboard map changed, or a key came from a program
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("space after a reset chooses %d", b)
+	}
+	f = keyFocus{focus: 0, word: word}
+	typeIt("kx")
+	f.key(d, "a") // another key starts the word again
+	typeIt("vqz")
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("the word broken by another letter chooses %d", b)
+	}
+	typeIt("kx")
+	f.key(d, "other") // a digit, a dot, F1 …
+	typeIt("vqz")
+	if b := f.key(d, "space"); b != -1 {
+		t.Errorf("the word broken by another key chooses %d", b)
+	}
+	for _, k := range []string{"Return", "KP_Enter", "Escape"} {
+		f = keyFocus{focus: 0, word: word}
+		typeIt(word)
+		if b := f.key(d, k); b != 2 {
+			t.Errorf("%s after the word chooses %d", k, b)
+		}
+	}
+}
+
+func TestEveryWindowHasAWordOfItsOwn(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 20; i++ {
+		w := newWord()
+		if len(w) != 5 {
+			t.Fatalf("%q", w)
+		}
+		for j, r := range w {
+			if !strings.ContainsRune(wordLetters, r) || strings.ContainsRune(w[j+1:], r) {
+				t.Fatalf("%q: letters of the list, each once", w)
+			}
+		}
+		seen[w] = true
+	}
+	if len(seen) < 19 {
+		t.Errorf("20 words, %d different", len(seen))
 	}
 }

@@ -5,11 +5,14 @@
 // XTEST devices, at the very time of the window's own event, not sent with SendEvent, not within the first second
 // after the window appeared or was uncovered or moved, and not while another window covers it; a click only where the
 // window stood when its first second began, and on a button other than the default only while the window shows what
-// the client drew there. Don't allow is the default, and no key allows: the keyboard only says No. The stop key
+// the client drew there. Don't allow is the default; a key allows only after the word the window shows was typed on
+// the button, and not within a second after the keyboard map changed. The stop key
 // (Ctrl+Alt+Shift+Esc) is grabbed on the root window here too.
 package x11
 
 import (
+	"crypto/rand"
+	"math/big"
 	"strings"
 	"time"
 )
@@ -166,24 +169,91 @@ func (g *Gate) Press(k Kind, t uint32, detail uint32, sent bool, now time.Time) 
 	return Real
 }
 
-// keyFocus is the keyboard's place among the buttons. Tab and Shift+Tab move it, space presses the button that has
-// it, and Enter and Escape choose the default, Don't allow: Enter never allows. The window acts on what a key chooses
-// only when that is the default (window.go): another program can give the window the focus or change the keyboard
-// map without a key of its own, so the keyboard only says No.
-type keyFocus struct{ focus int }
+// keyFocus is the keyboard's place among the buttons. Tab and Shift+Tab move it, and Enter and Escape choose the
+// default, Don't allow: Enter never allows. Space on the default says No too. Space on another button chooses it only
+// when the word the window shows was typed on that button just before (window.go): another program can give the
+// window the focus or change the keyboard map without a key of its own, but typing meant for another program does not
+// make a word of 5 letters it never saw, and the window starts the word again when the keyboard map changes.
+type keyFocus struct {
+	focus int
+	word  string // the word of this window that allows with the keyboard
+	typed int    // how much of it was typed
+}
 
-// key gives the button a key chooses, or -1.
+// wordLetters are the letters of the words: consonants only, so that no word of a language comes out of them.
+const wordLetters = "bcdfghjkmnpqrstvwxz"
+
+// newWord gives a word of 5 different letters, at random: one that typing meant for another program does not make.
+func newWord() string {
+	letters := []byte(wordLetters)
+	out := make([]byte, 0, 5)
+	for len(out) < 5 {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		if err != nil {
+			return ""
+		}
+		out = append(out, letters[n.Int64()])
+		letters = append(letters[:n.Int64()], letters[n.Int64()+1:]...)
+	}
+	return string(out)
+}
+
+// reset forgets what was typed of the word.
+func (f *keyFocus) reset() { f.typed = 0 }
+
+// key gives the button a key chooses, or -1. A letter of the word, in its turn and on a button other than the
+// default, counts toward it; any other key starts it again.
 func (f *keyFocus) key(d Dialog, sym string) int {
 	n := len(d.Buttons)
 	switch sym {
 	case "Tab":
 		f.focus = (f.focus + 1) % n
+		f.typed = 0
 	case "ISO_Left_Tab":
 		f.focus = (f.focus + n - 1) % n
+		f.typed = 0
 	case "Return", "KP_Enter", "Escape":
 		return d.Default
 	case "space":
-		return f.focus
+		if f.focus == d.Default {
+			return d.Default
+		}
+		done := f.word != "" && f.typed == len(f.word)
+		f.typed = 0
+		if done {
+			return f.focus
+		}
+	default:
+		switch {
+		case f.focus == d.Default || f.word == "" || len(sym) != 1:
+			f.typed = 0
+		case f.typed < len(f.word) && sym[0] == f.word[f.typed]:
+			f.typed++
+		case sym[0] == f.word[0]:
+			f.typed = 1
+		default:
+			f.typed = 0
+		}
 	}
 	return -1
+}
+
+// keysNote is what the window says of its keys, in two lines under the buttons: how the keyboard allows, and how far
+// the person got on the button that has the focus.
+func keysNote(d Dialog, f keyFocus) [2]string {
+	if f.word == "" {
+		return [2]string{"Allow with the mouse: the keyboard only says No.", ""}
+	}
+	first := "With the keyboard: Tab to a button, type “" + f.word + "”, then press space. Enter or Escape says No."
+	if f.focus == d.Default || f.focus < 0 || f.focus >= len(d.Buttons) {
+		return [2]string{first, ""}
+	}
+	name := "“" + d.Buttons[f.focus] + "”"
+	switch {
+	case f.typed == len(f.word):
+		return [2]string{first, "Press space to choose " + name + "."}
+	case f.typed > 0:
+		return [2]string{first, "Typed for " + name + ": " + f.word[:f.typed]}
+	}
+	return [2]string{first, "Type the word to choose " + name + "."}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -62,11 +63,13 @@ type Place struct {
 	W, H  int
 }
 
-// Shown says that a window of the client's own is up: its id, title and buttons, for the test hook.
+// Shown says that a window of the client's own is up: its id, title, buttons and the word that allows with the
+// keyboard, for the test hook.
 type Shown struct {
 	Window  uint32
 	Title   string
 	Buttons []Place
+	Word    string
 }
 
 // A Display is the client's connection to the X server: its own windows, and the stop key.
@@ -76,13 +79,15 @@ type Display struct {
 	screen *xproto.ScreenInfo
 	fonts  *fonts
 	atoms  map[string]xproto.Atom
-	syms   map[xproto.Keycode][]uint32
-	escape []xproto.Keycode
 
 	// OnShown is told of every window when it is up (the test hook only).
 	OnShown func(Shown)
 
 	mu      sync.Mutex
+	syms    map[xproto.Keycode][]uint32 // the keyboard map, read again when it changes
+	escape  []xproto.Keycode
+	mapGen  uint64    // counts the keyboard maps read
+	mapAt   time.Time // when another program last changed the keyboard map
 	windows map[xproto.Window]chan xgb.Event
 	raws    map[chan Raw]bool
 	devs    []device
@@ -145,7 +150,7 @@ func Open() (*Display, error) {
 		}
 		d.atoms[a] = r.Atom
 	}
-	if err := d.readKeymap(); err != nil {
+	if err := d.readKeymap(false); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -159,39 +164,87 @@ func (d *Display) Close() {
 	d.w.Close()
 }
 
-func (d *Display) readKeymap() error {
+// readKeymap reads the keyboard map; changed says that another program changed it (a MappingNotify), which the
+// windows hear of: what was typed of their word no longer counts, and for a second no key counts toward it.
+func (d *Display) readKeymap(changed bool) error {
 	setup := xproto.Setup(d.c)
 	first, n := setup.MinKeycode, int(setup.MaxKeycode)-int(setup.MinKeycode)+1
 	r, err := xproto.GetKeyboardMapping(d.c, first, byte(n)).Reply()
 	if err != nil {
+		if changed { // a map that cannot be read is a change as well: no key counts toward a word until it can be
+			d.mu.Lock()
+			d.mapGen++
+			d.mapAt = time.Now()
+			d.mu.Unlock()
+		}
 		return err
 	}
 	per := int(r.KeysymsPerKeycode)
-	d.syms = map[xproto.Keycode][]uint32{}
-	d.escape = nil
+	syms := map[xproto.Keycode][]uint32{}
+	var escape []xproto.Keycode
 	for i := 0; i < n; i++ {
 		code := xproto.Keycode(int(first) + i)
 		for j := 0; j < per; j++ {
 			sym := uint32(r.Keysyms[i*per+j])
-			d.syms[code] = append(d.syms[code], sym)
+			syms[code] = append(syms[code], sym)
 			if j == 0 && sym == symEscape {
-				d.escape = append(d.escape, code)
+				escape = append(escape, code)
 			}
 		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The server also says the map changed when the keyboard of the last key is another device than before (the
+	// person's keyboard after a program's XTEST key); only a map that reads otherwise is a change for the windows.
+	if changed && sameMap(syms, d.syms) {
+		return nil
+	}
+	d.syms, d.escape = syms, escape
+	d.mapGen++
+	if changed {
+		d.mapAt = time.Now()
 	}
 	return nil
 }
 
-func (d *Display) symOf(code xproto.Keycode, state uint16) string {
+func sameMap(a, b map[xproto.Keycode][]uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for code, x := range a {
+		if !slices.Equal(x, b[code]) {
+			return false
+		}
+	}
+	return true
+}
+
+// keyOf gives the name of a key as the windows read it (the first keysym of its key code, a letter in lower case),
+// the count of the keyboard map it was read with, and when another program last changed that map.
+func (d *Display) keyOf(code xproto.Keycode, state uint16) (string, uint64, time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	syms := d.syms[code]
 	if len(syms) == 0 {
-		return ""
+		return "", d.mapGen, d.mapAt
 	}
 	sym := syms[0]
-	if state&shiftMask != 0 && sym == symTab {
+	switch {
+	case state&shiftMask != 0 && sym == symTab:
 		sym = symLeftTab
+	case sym >= 'A' && sym <= 'Z':
+		sym += 'a' - 'A'
 	}
-	return symNames[sym]
+	if sym >= 'a' && sym <= 'z' {
+		return string(rune(sym)), d.mapGen, d.mapAt
+	}
+	if name, ok := symNames[sym]; ok {
+		return name, d.mapGen, d.mapAt
+	}
+	if sym == 0 || (sym >= 0xffe1 && sym <= 0xffee) || sym == 0xfe03 || sym == 0xff7f { // no keysym, or Shift, Ctrl, Alt, AltGr, Num Lock …: nothing
+		return "", d.mapGen, d.mapAt
+	}
+	return "other", d.mapGen, d.mapAt // a key that only starts the word again
 }
 
 // events hands each event of xgb to the window it is for; a key of the root window is the stop key.
@@ -233,7 +286,9 @@ func (d *Display) events() {
 		case xproto.ConfigureNotifyEvent:
 			win = e.Window
 		case xproto.MappingNotifyEvent:
-			d.readKeymap()
+			if e.Request == xproto.MappingKeyboard {
+				d.readKeymap(true)
+			}
 			continue
 		default:
 			continue
@@ -293,12 +348,13 @@ func (d *Display) stopKey() {
 func (d *Display) GrabStopKey(stop func()) error {
 	d.mu.Lock()
 	d.stop = stop
+	escape := d.escape
 	d.mu.Unlock()
-	if len(d.escape) == 0 {
+	if len(escape) == 0 {
 		return errors.New("this keyboard has no Esc key")
 	}
 	base := uint16(xproto.ModMaskControl | xproto.ModMask1 | xproto.ModMaskShift)
-	for _, code := range d.escape {
+	for _, code := range escape {
 		for _, extra := range []uint16{0, xproto.ModMaskLock, xproto.ModMask2, xproto.ModMaskLock | xproto.ModMask2} {
 			if err := xproto.GrabKeyChecked(d.c, true, d.screen.Root, base|extra, code, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); err != nil {
 				return fmt.Errorf("another program holds Ctrl+Alt+Shift+Esc (%v)", err)
@@ -351,13 +407,14 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 		}
 		return max(0, int(time.Until(deadline).Round(time.Second)/time.Second))
 	}
-	focus := keyFocus{focus: dl.Default}
+	focus := keyFocus{focus: dl.Default, word: newWord()}
 	pressed, scroll := -1, 0
 	gate := &Gate{}
 	d.mu.Lock()
 	gate.Devices(d.devs)
 	d.mu.Unlock()
-	lay := d.fonts.draw(dl, focus.focus, pressed, scroll, left(), false)
+	_, lastMap, _ := d.keyOf(0, 0)
+	lay := d.fonts.draw(dl, focus, pressed, scroll, left(), false)
 	wid, err := xproto.NewWindowId(d.c)
 	if err != nil {
 		return -1
@@ -412,7 +469,7 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 	xproto.ConfigureWindow(d.c, wid, xproto.ConfigWindowStackMode, []uint32{xproto.StackModeAbove})
 
 	put := func() {
-		lay = d.fonts.draw(dl, focus.focus, pressed, scroll, left(), gate.ready(time.Now()))
+		lay = d.fonts.draw(dl, focus, pressed, scroll, left(), gate.ready(time.Now()))
 		d.putImage(wid, gc, lay.img)
 	}
 	announced := false
@@ -425,7 +482,7 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 		if r, err := xproto.TranslateCoordinates(d.c, wid, d.screen.Root, 0, 0).Reply(); err == nil {
 			ox, oy = int(r.DstX), int(r.DstY)
 		}
-		s := Shown{Window: uint32(wid), Title: dl.Title}
+		s := Shown{Window: uint32(wid), Title: dl.Title, Word: focus.word}
 		for i, b := range lay.buttons {
 			s.Buttons = append(s.Buttons, Place{Label: dl.Buttons[i], X: ox + b.Min.X, Y: oy + b.Min.Y, W: b.Dx(), H: b.Dy()})
 		}
@@ -463,6 +520,7 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			gate.Visible(true, now)
 		}
 		origin = where()
+		focus.reset()
 		put()
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -483,9 +541,7 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			put()
 		case Key:
 			if b := focus.key(dl, p.sym); b >= 0 {
-				if b == dl.Default { // the keyboard can say No; only a click can allow (a program can move the focus and change the keyboard map)
-					return b
-				}
+				return b
 			}
 			put()
 		}
@@ -504,10 +560,21 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 				restart(time.Now())
 				return -1, true
 			}
-			return act(p), true
+			b := act(p)
+			// The keyboard's choice of a button other than the default counts, as a click does, only on the window
+			// as the client drew it: the word, the focus and what the box shows.
+			if p.kind == Key && b >= 0 && b != dl.Default && !d.showsAsDrawn(wid, lay.img) {
+				restart(time.Now())
+				return -1, true
+			}
+			return b, true
 		case Refused:
 			if p.kind != Key && pressed >= 0 {
 				pressed = -1
+				put()
+			}
+			if p.kind == Key && focus.typed > 0 { // a key that is not the person's breaks the word
+				focus.reset()
 				put()
 			}
 			return -1, true
@@ -537,6 +604,9 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			for _, p := range pending {
 				if now.Sub(p.at) < settleTimeout {
 					rest = append(rest, p)
+				} else if p.kind == Key && focus.typed > 0 { // a key whose raw event never came is no key of the person's
+					focus.reset()
+					put()
 				}
 			}
 			pending = rest
@@ -562,6 +632,9 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 				}
 				visible = e.State == xproto.VisibilityUnobscured
 				gate.Visible(visible, now)
+				if !visible {
+					focus.reset()
+				}
 				if e.State != xproto.VisibilityUnobscured && now.Sub(lastRaise) > 500*time.Millisecond {
 					lastRaise = now
 					xproto.ConfigureWindow(d.c, wid, xproto.ConfigWindowStackMode, []uint32{xproto.StackModeAbove})
@@ -610,7 +683,15 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 					pending = append(pending, p)
 				}
 			case xproto.KeyPressEvent:
-				sym := d.symOf(e.Detail, e.State)
+				sym, gen, changed := d.keyOf(e.Detail, e.State)
+				if gen != lastMap { // the keyboard map changed: what was typed of the word was read with another one
+					lastMap = gen
+					focus.reset()
+					put()
+				}
+				if now.Sub(changed) < Guard && sym != "Escape" && sym != "Return" && sym != "KP_Enter" {
+					continue // for a second after another program changed what the keys mean, only No counts
+				}
 				switch sym {
 				case "Up", "Down", "Prior", "Next", "Home", "End":
 					step := map[string]int{"Up": -1, "Down": 1, "Prior": -boxRows, "Next": boxRows, "Home": -1 << 20, "End": 1 << 20}[sym]

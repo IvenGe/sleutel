@@ -149,6 +149,11 @@ func TestAnXTESTClickOrASentEventOnAllowAnswersNothing(t *testing.T) {
 	s.click(x+3, y+1)
 	s.sendClick(w.Window, x, y)
 	s.keys_(symTab, symSpace) // through XTEST: the focus moves nowhere, nothing is pressed
+	s.keys_(symTab)           // and the window's word, typed through XTEST, allows nothing either
+	for _, r := range w.Word {
+		s.keys_(uint32(r))
+	}
+	s.keys_(symSpace)
 	s.keys_(symReturn)
 	x, y = center(w.Buttons[1])
 	s.click(x, y)

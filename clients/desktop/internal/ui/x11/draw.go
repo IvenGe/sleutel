@@ -189,11 +189,6 @@ type Dialog struct {
 	Footer  string
 }
 
-// KeysNote stands under the buttons of every window with more than its default: the keys say No (Escape, Enter, or
-// space on the default), and allowing takes a click. Another program can give the window the keyboard focus or change
-// what the keys mean without sending a key of its own, so a key never allows.
-const KeysNote = "Allow with the mouse: the keyboard only says No."
-
 // askDialog is the window of a question: its last button, Don't allow, is the default.
 func askDialog(q ui.Question) Dialog {
 	box := q.Box
@@ -254,10 +249,11 @@ func (f *fonts) text(img *image.RGBA, face font.Face, x, y int, s string, c colo
 	}
 }
 
-// draw lays out and draws a dialog. focus is the button with the keyboard focus, pressed the one held down, scroll
+// draw lays out and draws a dialog. keys is the keyboard's place and what was typed of the word, pressed the button held down, scroll
 // the first row of the box shown, left the seconds left (negative: no countdown), ready whether the buttons take
 // input now (they do not for the first second, nor while another window covers this one).
-func (f *fonts) draw(d Dialog, focus, pressed, scroll, left int, ready bool) layout {
+func (f *fonts) draw(d Dialog, keys keyFocus, pressed, scroll, left int, ready bool) layout {
+	focus := keys.focus
 	chars := (winWidth - 2*margin) / cell
 	type row struct {
 		s     string
@@ -307,8 +303,8 @@ func (f *fonts) draw(d Dialog, focus, pressed, scroll, left int, ready bool) lay
 	if d.Footer != "" {
 		h += lineH
 	}
-	if len(d.Buttons) > 1 {
-		h += lineH
+	if len(d.Buttons) > 1 { // the two lines of the keys, always both, so that the window keeps its size
+		h += 2 * lineH
 	}
 	h += margin
 	img := image.NewRGBA(image.Rect(0, 0, winWidth, h))
@@ -398,7 +394,11 @@ func (f *fonts) draw(d Dialog, focus, pressed, scroll, left int, ready bool) lay
 		y += lineH
 	}
 	if len(d.Buttons) > 1 {
-		f.text(img, f.body, margin, y+13, KeysNote, grey)
+		for _, l := range keysNote(d, keys) {
+			l, _ = f.visible(l)
+			f.text(img, f.body, margin, y+13, l, fg)
+			y += lineH
+		}
 	}
 	return out
 }

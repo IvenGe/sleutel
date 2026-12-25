@@ -25,12 +25,16 @@ and says this client cannot do them yet.
 - **Its own window asks.** Before a command runs (unless your terms allow it without asking), the client opens a
   window of its own: what will run, exactly, in a box (hard-to-see characters as marks such as `⟦U+202E⟧`), where it
   runs, for which chat, where its output goes, and **Allow once**, **Allow this chat for 15 minutes** and **Don't
-  allow**. Don't allow is the default, and **allowing takes a click**: the keyboard only says No (Enter, Escape, or
-  space on Don't allow), because another program can give the window the keyboard focus or change what the keys mean
-  without typing anything. The buttons take nothing for the first second, nor while another window covers the
-  question, nor for a second after the window was moved, and a click counts only on your own mouse: input that a
-  program sent (through XTEST, or straight to the window) does nothing, and so does a click on Allow while the window
-  does not show what the client drew there (another program drew on it). On a desktop that composites its windows,
+  allow**. Don't allow is the default: Enter, Escape, and space on Don't allow say No. **To allow, click**, or, with
+  the keyboard, Tab to the button, type the word of 5 letters that the window shows (a new one in every window), then
+  press space. A key alone never allows, because another program can give the window the keyboard focus or change
+  what the keys mean without typing anything, but typing meant for another program does not make a word it never saw:
+  a wrong letter, another key, Tab, or a change of the keyboard map starts the word again, and for a second after
+  another program changed the keyboard map only No counts. The buttons take nothing for the first second, nor while
+  another window covers the question, nor for a second after the window was moved, and a click or a key counts only
+  from your own mouse or keyboard: input that a program sent (through XTEST, or straight to the window) does nothing,
+  and so does a click on Allow, or the word and space, while the window does not show what the client drew there
+  (another program drew on it). On a desktop that composites its windows,
   a program could still lay a picture of its own over the window; X11 does not tell the client. A question nobody
   answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
   (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and

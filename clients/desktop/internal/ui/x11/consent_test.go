@@ -159,7 +159,7 @@ func TestAWindowMovedWhileThePersonAimsTakesNoClick(t *testing.T) {
 	}
 }
 
-func TestTheKeyboardOnlySaysNoWhenAnotherProgramGivesTheWindowTheFocus(t *testing.T) {
+func TestTabAndSpaceTypedForAnotherProgramAllowNothingWhenItGaveTheWindowTheFocus(t *testing.T) {
 	d, shown := open(t)
 	asPerson(d)
 	s, other := newSender(t), newSender(t)
@@ -273,5 +273,139 @@ func TestAConfirmationAnotherProgramDrewOnTakesNoClick(t *testing.T) {
 			t.Errorf("a click on what the window showed as Cancel confirmed the widening")
 		}
 	case <-time.After(3 * time.Second):
+	}
+}
+
+// typeWord types the letters of a word, as a hand does.
+func (s *sender) typeWord(w string) {
+	for _, r := range w {
+		s.tap(uint32(r))
+		time.Sleep(60 * time.Millisecond)
+	}
+}
+
+// The person's own keys allow: Tab to the button, the word the window shows, then space. In a question that is Allow
+// once (one Tab) or Allow this chat (two), in a confirmation the wider term (one Tab).
+func TestThePersonsOwnKeysAllowWithTheWordTheWindowShows(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s := newSender(t)
+	for _, c := range []struct {
+		tabs int
+		want string
+	}{{1, "once"}, {2, "chat"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		w, answer := asked(t, d, shown, ctx)
+		if len(w.Word) != 5 {
+			t.Fatalf("the window's word: %q", w.Word)
+		}
+		s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60) // over the window's text: the focus follows the pointer
+		time.Sleep(1300 * time.Millisecond)
+		for i := 0; i < c.tabs; i++ {
+			s.tap(symTab)
+			time.Sleep(80 * time.Millisecond)
+		}
+		s.typeWord(w.Word)
+		s.tap(symSpace)
+		if got := answerOf(answer, 3*time.Second); got != c.want {
+			t.Errorf("%d Tab, the word and space: %s, want %s", c.tabs, got, c.want)
+		}
+		cancel()
+		time.Sleep(200 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() {
+		done <- d.Confirm(ctx, ui.Confirmation{Title: "Pair this computer with sleutel.example.org?", Lines: []string{"Sleutel there can then ask to use this computer."}, Yes: "Pair", No: "Cancel"})
+	}()
+	w := <-shown
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-40)
+	time.Sleep(1300 * time.Millisecond)
+	s.tap(symTab)
+	time.Sleep(80 * time.Millisecond)
+	s.typeWord(w.Word)
+	s.tap(symSpace)
+	select {
+	case v := <-done:
+		if !v {
+			t.Error("Tab, the word and space in the confirmation gave Cancel")
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("Tab, the word and space in the confirmation gave no answer")
+	}
+}
+
+// Another program that reads the word off the screen and changes the keyboard map before each of the person's keys,
+// so that whatever key they press reads as the next letter, gets nothing: a change of the map starts the word again.
+func TestTheWordMadeOfKeysAnotherProgramRemappedAllowsNothing(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60)
+	time.Sleep(1300 * time.Millisecond)
+	setup := xproto.Setup(other.c)
+	km, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(int(setup.MaxKeycode)-int(setup.MinKeycode)+1)).Reply()
+	per := int(km.KeysymsPerKeycode)
+	t.Cleanup(func() {
+		xproto.ChangeKeyboardMapping(other.c, byte(int(setup.MaxKeycode)-int(setup.MinKeycode)+1), setup.MinKeycode, byte(per), km.Keysyms)
+		other.c.Sync()
+	})
+	key := s.keys['a'] // the person presses a, which is in no word
+	s.tap(symTab)
+	time.Sleep(100 * time.Millisecond)
+	for _, r := range w.Word {
+		syms := make([]xproto.Keysym, per)
+		syms[0] = xproto.Keysym(r)
+		xproto.ChangeKeyboardMapping(other.c, 1, key, byte(per), syms)
+		other.c.Sync()
+		time.Sleep(150 * time.Millisecond)
+		s.tap('a')
+		time.Sleep(60 * time.Millisecond)
+	}
+	s.tap(symSpace)
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("a key that another program made read as each letter of the word in turn allowed once")
+	}
+}
+
+// The word and space count only on the window as the client drew it: another program that paints Don't allow over
+// Allow once gets nothing from the person's keys either.
+func TestTheWordTypedOnAWindowAnotherProgramDrewOnAllowsNothing(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60)
+	time.Sleep(1300 * time.Millisecond)
+	s.tap(symTab)
+	time.Sleep(100 * time.Millisecond)
+	origin, _ := xproto.TranslateCoordinates(other.c, xproto.Window(w.Window), other.root, 0, 0).Reply()
+	ox, oy := int(origin.DstX), int(origin.DstY)
+	yes, no := w.Buttons[0], w.Buttons[2]
+	pix, err := xproto.GetImage(other.c, xproto.ImageFormatZPixmap, xproto.Drawable(w.Window), int16(no.X-ox), int16(no.Y-oy), uint16(no.W), uint16(no.H), 0xffffffff).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdt := min(yes.W, no.W)
+	var data []byte
+	for y := 0; y < yes.H; y++ {
+		data = append(data, pix.Data[y*no.W*4:y*no.W*4+wdt*4]...)
+	}
+	gc, _ := xproto.NewGcontextId(other.c)
+	xproto.CreateGC(other.c, gc, xproto.Drawable(w.Window), 0, nil)
+	s.typeWord(w.Word) // the window draws itself anew at each letter: the other program paints after the last one
+	time.Sleep(100 * time.Millisecond)
+	xproto.PutImage(other.c, xproto.ImageFormatZPixmap, xproto.Drawable(w.Window), gc, uint16(wdt), uint16(yes.H), int16(yes.X-ox), int16(yes.Y-oy), 0, 24, data)
+	other.c.Sync()
+	time.Sleep(100 * time.Millisecond)
+	s.tap(symSpace)
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("the word and space on a window another program drew on allowed once")
 	}
 }

@@ -47,7 +47,7 @@ func TestALongCommandIsShownWholeInTheBoxAndScrolls(t *testing.T) {
 	f := theFontsOf(t)
 	sh := show.Show(text)
 	d := Dialog{Title: "Sleutel asks to run a command", Box: &sh, Buttons: []string{"Allow once", "Don't allow"}, Default: 1}
-	lay := f.draw(d, 1, -1, 0, -1, true)
+	lay := f.draw(d, keyFocus{focus: 1}, -1, 0, -1, true)
 	if lay.rows != len(rows) || lay.shown != boxRows {
 		t.Errorf("rows %d shown %d", lay.rows, lay.shown)
 	}
@@ -67,8 +67,8 @@ func TestCharactersTheFontCannotDrawAreShownAsMarksWithANote(t *testing.T) {
 	}
 	sh := show.Show("ls 中文")
 	d := Dialog{Title: "t", Box: &sh, Buttons: []string{"Allow once", "Don't allow"}, Default: 1}
-	plain := f.draw(Dialog{Title: "t", Box: &show.Shown{Text: "ls x", Lines: 1, Chars: 4}, Buttons: d.Buttons, Default: 1}, 1, -1, 0, -1, true)
-	marked := f.draw(d, 1, -1, 0, -1, true)
+	plain := f.draw(Dialog{Title: "t", Box: &show.Shown{Text: "ls x", Lines: 1, Chars: 4}, Buttons: d.Buttons, Default: 1}, keyFocus{focus: 1}, -1, 0, -1, true)
+	marked := f.draw(d, keyFocus{focus: 1}, -1, 0, -1, true)
 	if marked.img.Bounds().Dy() <= plain.img.Bounds().Dy() {
 		t.Error("no note was added under the box")
 	}
@@ -77,7 +77,7 @@ func TestCharactersTheFontCannotDrawAreShownAsMarksWithANote(t *testing.T) {
 func TestTheButtonsStandInOrderAndTheDefaultIsDrawnHeavy(t *testing.T) {
 	f := theFontsOf(t)
 	d := Dialog{Title: "Sleutel asks to run a command", Lines: []string{"bash, in ~/Sleutel:"}, Buttons: []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}, Default: 2}
-	lay := f.draw(d, 2, -1, 0, 60, true)
+	lay := f.draw(d, keyFocus{focus: 2}, -1, 0, 60, true)
 	if len(lay.buttons) != 3 || !(lay.buttons[0].Max.X < lay.buttons[1].Min.X && lay.buttons[1].Max.X < lay.buttons[2].Min.X) {
 		t.Fatalf("%v", lay.buttons)
 	}
@@ -92,7 +92,7 @@ func TestTheButtonsStandInOrderAndTheDefaultIsDrawnHeavy(t *testing.T) {
 		t.Errorf("the default's border %v, another's %v", edge(2), edge(0))
 	}
 	// Before the first second the buttons are drawn grey: they take nothing yet.
-	if f.draw(d, 2, -1, 0, 60, false).img.Pix == nil {
+	if f.draw(d, keyFocus{focus: 2}, -1, 0, 60, false).img.Pix == nil {
 		t.Fatal()
 	}
 }
