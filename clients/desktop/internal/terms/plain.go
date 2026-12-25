@@ -121,14 +121,27 @@ type Verdict struct {
 
 var runsAnything = protocol.RunsAnything()
 
-// runsAny says whether a program is on the refuse list of runs-anything.json: it runs whatever it is given.
+// refusePatterns are the patterns of runs-anything.json's refusePatterns per shell family, compiled once: a program
+// whose name matches one runs whatever it is given (the dynamic loader, ld-linux-x86-64.so.2).
+var refusePatterns = func() map[string][]*regexp.Regexp {
+	out := map[string][]*regexp.Regexp{}
+	for f, list := range runsAnything.RefusePatterns {
+		for _, re := range list {
+			out[f] = append(out[f], regexp.MustCompile(re))
+		}
+	}
+	return out
+}()
+
+// runsAny says whether a program is on the refuse list of runs-anything.json, or its name matches one of the list's
+// patterns: it runs whatever it is given.
 func runsAny(prog, shell string) bool {
 	return slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool {
 		if windows(shell) {
 			p = strings.ToLower(p)
 		}
 		return p == prog
-	})
+	}) || slices.ContainsFunc(refusePatterns[family(shell)], func(re *regexp.Regexp) bool { return re.MatchString(prog) })
 }
 
 // entryOf is how the words after a program of the refuse list are read (runs-anything.json, wrappers); in PowerShell and

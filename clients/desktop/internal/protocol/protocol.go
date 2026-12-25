@@ -34,15 +34,16 @@ type RiskList struct {
 	Reasons []RiskReason `json:"reasons"`
 }
 
-// RunsAnythingList: programs that run whatever they are given (refuse, per shell family), how the words after each
-// are read to find what it runs (wrappers), programs that run others through their options or files (warn, with the
-// Terms page's text), the texts and the examples of the refusal.
+// RunsAnythingList: programs that run whatever they are given (refuse, per shell family, and by the patterns their
+// names match: RefusePatterns), how the words after each are read to find what it runs (wrappers), programs that run
+// others through their options or files (warn, with the Terms page's text), the texts and the examples of the refusal.
 type RunsAnythingList struct {
-	Refuse   map[string][]string `json:"refuse"`
-	Wrappers map[string]Wrapper  `json:"wrappers"`
-	Warn     map[string]string   `json:"warn"`
-	Texts    map[string]string   `json:"texts"`
-	Examples map[string]string   `json:"examples"`
+	Refuse         map[string][]string `json:"refuse"`
+	RefusePatterns map[string][]string `json:"refusePatterns"`
+	Wrappers       map[string]Wrapper  `json:"wrappers"`
+	Warn           map[string]string   `json:"warn"`
+	Texts          map[string]string   `json:"texts"`
+	Examples       map[string]string   `json:"examples"`
 }
 
 // A Wrapper says where what a program of the refuse list runs stands among its words (PROTOCOL.md, Prefixes): after its

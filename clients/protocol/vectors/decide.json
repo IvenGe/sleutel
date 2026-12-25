@@ -1775,6 +1775,311 @@
    "prefix": "firejail FOO=1",
    "verdict": "refuse",
    "text": "“firejail FOO=1” runs whatever it is given. Name what it runs too, as “firejail make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch x86_64",
+   "verdict": "refuse",
+   "text": "“setarch x86_64” runs whatever it is given. Name what it runs too, as “setarch x86_64 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch x86_64 sh",
+   "verdict": "refuse",
+   "text": "“setarch x86_64 sh” runs whatever it is given. Name what it runs too, as “setarch x86_64 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch x86_64 make",
+   "verdict": "warn",
+   "text": "“setarch x86_64 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch x86_64 -R make",
+   "verdict": "warn",
+   "text": "“setarch x86_64 -R make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch -R make",
+   "verdict": "refuse",
+   "text": "“setarch -R make” runs whatever it is given. Name what it runs too, as “setarch x86_64 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "linux64",
+   "verdict": "refuse",
+   "text": "“linux64” runs whatever it is given. Name what it runs too, as “linux64 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "linux64 sh",
+   "verdict": "refuse",
+   "text": "“linux64 sh” runs whatever it is given. Name what it runs too, as “linux64 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "linux32 -R make",
+   "verdict": "warn",
+   "text": "“linux32 -R make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "x86_64",
+   "verdict": "refuse",
+   "text": "“x86_64” runs whatever it is given. Name what it runs too, as “x86_64 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "i386",
+   "verdict": "refuse",
+   "text": "“i386” runs whatever it is given. Name what it runs too, as “i386 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uname26 sh",
+   "verdict": "refuse",
+   "text": "“uname26 sh” runs whatever it is given. Name what it runs too, as “uname26 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sparc32bash",
+   "verdict": "refuse",
+   "text": "“sparc32bash” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/lib64/ld-linux-x86-64.so.2",
+   "verdict": "refuse",
+   "text": "“/lib64/ld-linux-x86-64.so.2” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/lib/ld-linux-aarch64.so.1 ./a.out",
+   "verdict": "refuse",
+   "text": "“/lib/ld-linux-aarch64.so.1 ./a.out” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ld.so",
+   "verdict": "refuse",
+   "text": "“ld.so” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ld-musl-x86_64.so.1 ls",
+   "verdict": "refuse",
+   "text": "“ld-musl-x86_64.so.1 ls” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env /lib64/ld-linux-x86-64.so.2 ls",
+   "verdict": "refuse",
+   "text": "“env /lib64/ld-linux-x86-64.so.2 ls” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "toybox",
+   "verdict": "refuse",
+   "text": "“toybox” runs whatever it is given. Name what it runs too, as “toybox ls”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "toybox sh",
+   "verdict": "refuse",
+   "text": "“toybox sh” runs whatever it is given. Name what it runs too, as “toybox sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "toybox ls",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "rlwrap",
+   "verdict": "refuse",
+   "text": "“rlwrap” runs whatever it is given. Name what it runs too, as “rlwrap make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rlwrap sh",
+   "verdict": "refuse",
+   "text": "“rlwrap sh” runs whatever it is given. Name what it runs too, as “rlwrap sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eatmydata",
+   "verdict": "refuse",
+   "text": "“eatmydata” runs whatever it is given. Name what it runs too, as “eatmydata make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eatmydata make",
+   "verdict": "warn",
+   "text": "“eatmydata make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nocache",
+   "verdict": "refuse",
+   "text": "“nocache” runs whatever it is given. Name what it runs too, as “nocache make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "proxychains4",
+   "verdict": "refuse",
+   "text": "“proxychains4” runs whatever it is given. Name what it runs too, as “proxychains4 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "proxychains -q sh",
+   "verdict": "refuse",
+   "text": "“proxychains -q sh” runs whatever it is given. Name what it runs too, as “proxychains -q sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "torsocks",
+   "verdict": "refuse",
+   "text": "“torsocks” runs whatever it is given. Name what it runs too, as “torsocks make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "fakechroot",
+   "verdict": "refuse",
+   "text": "“fakechroot” runs whatever it is given. Name what it runs too, as “fakechroot make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "catchsegv",
+   "verdict": "refuse",
+   "text": "“catchsegv” runs whatever it is given. Name what it runs too, as “catchsegv make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "chronic",
+   "verdict": "refuse",
+   "text": "“chronic” runs whatever it is given. Name what it runs too, as “chronic make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ifne",
+   "verdict": "refuse",
+   "text": "“ifne” runs whatever it is given. Name what it runs too, as “ifne make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lckdo /tmp/lock",
+   "verdict": "refuse",
+   "text": "“lckdo /tmp/lock” runs whatever it is given. Name what it runs too, as “lckdo /tmp/build.lock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lckdo /tmp/lock make",
+   "verdict": "warn",
+   "text": "“lckdo /tmp/lock make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "cpulimit -l 50",
+   "verdict": "refuse",
+   "text": "“cpulimit -l 50” runs whatever it is given. Name what it runs too, as “cpulimit make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "trickle",
+   "verdict": "refuse",
+   "text": "“trickle” runs whatever it is given. Name what it runs too, as “trickle make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pee",
+   "verdict": "refuse",
+   "text": "“pee” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uv run",
+   "verdict": "warn",
+   "text": "“uv run” can run any program (uv run) and the build code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uvx",
+   "verdict": "warn",
+   "text": "“uvx” runs a package by its name, also one it downloads first."
+  },
+  {
+   "shell": "bash",
+   "prefix": "poetry run",
+   "verdict": "warn",
+   "text": "“poetry run” can run any program (poetry run) and the build code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pipenv run",
+   "verdict": "warn",
+   "text": "“pipenv run” can run any program (pipenv run) and the setup code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pipx run",
+   "verdict": "warn",
+   "text": "“pipx run” runs a package by its name (pipx run), also one it downloads first, and the setup code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pdm run",
+   "verdict": "warn",
+   "text": "“pdm run” can run any program (pdm run) and the build code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "hatch run",
+   "verdict": "warn",
+   "text": "“hatch run” can run any program (hatch run) and runs what the project's files say, and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bundle exec",
+   "verdict": "warn",
+   "text": "“bundle exec” can run any program (bundle exec) and runs what the Gemfile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bundler exec",
+   "verdict": "warn",
+   "text": "“bundler exec” can run any program (bundle exec) and runs what the Gemfile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "conda run",
+   "verdict": "warn",
+   "text": "“conda run” can run any program (conda run) and the scripts of the packages it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mamba run",
+   "verdict": "warn",
+   "text": "“mamba run” can run any program (mamba run) and the scripts of the packages it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "micromamba run",
+   "verdict": "warn",
+   "text": "“micromamba run” can run any program (micromamba run) and the scripts of the packages it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "run-parts",
+   "verdict": "refuse",
+   "text": "“run-parts” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "run-parts ./checks",
+   "verdict": "refuse",
+   "text": "“run-parts ./checks” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   }
  ],
  "decide": [
@@ -3771,6 +4076,38 @@
    "job": {
     "kind": "commands",
     "command": "FOO=1 nice ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of setarch x86_64, which runs whatever follows it, asks: it is no prefix that may last that long",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "setarch x86_64"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "setarch x86_64 touch made-by-setarch",
     "shell": "bash",
     "chat": "c1"
    },

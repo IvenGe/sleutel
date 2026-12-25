@@ -102,3 +102,40 @@ func TestAWordWithAnEqualsSignAfterAWrapperIsWhatItRunsUnlessItSetsVariables(t *
 		}
 	}
 }
+
+// util-linux's setarch and its links named for an architecture (linux64, x86_64, i386 …), the dynamic loader, toybox
+// and other programs found on many Linux systems start the program they are given. Before, none of them was on a list,
+// so "linux64" or "setarch x86_64" was taken for 30 days and every command after it ran without a question. Now they
+// take the verdict of what they run, and run-parts, which runs every program in a folder other commands can change,
+// is refused whatever follows it.
+func TestProgramsFoundOnLinuxThatStartWhatTheyAreGivenAreRead(t *testing.T) {
+	checkVerdicts(t, []verdictCase{
+		{"bash", "setarch x86_64", "refuse", false}, {"bash", "setarch x86_64 sh", "refuse", false}, {"bash", "setarch x86_64 make", "warn", false},
+		{"bash", "setarch x86_64 -R make", "warn", false}, {"bash", "linux64", "refuse", false}, {"bash", "linux64 sh", "refuse", false},
+		{"bash", "linux32 -R make", "warn", false}, {"bash", "x86_64", "refuse", false}, {"bash", "i386", "refuse", false}, {"bash", "uname26 sh", "refuse", false},
+		{"bash", "sparc32bash", "refuse", false}, {"bash", "/lib64/ld-linux-x86-64.so.2", "refuse", false}, {"bash", "ld.so", "refuse", false},
+		{"bash", "/lib/ld-linux-aarch64.so.1 ./a.out", "refuse", false}, {"bash", "ld-musl-x86_64.so.1 ls", "refuse", false},
+		{"bash", "env /lib64/ld-linux-x86-64.so.2 ls", "refuse", false}, {"bash", "toybox", "refuse", false}, {"bash", "toybox sh", "refuse", false},
+		{"bash", "toybox ls", "ok", false}, {"bash", "rlwrap", "refuse", false}, {"bash", "eatmydata", "refuse", false}, {"bash", "eatmydata make", "warn", false},
+		{"bash", "proxychains -q sh", "refuse", false}, {"bash", "torsocks", "refuse", false}, {"bash", "lckdo /tmp/lock", "refuse", false},
+		{"bash", "lckdo /tmp/lock make", "warn", false}, {"bash", "pee", "refuse", false},
+		{"bash", "run-parts", "refuse", false}, {"bash", "run-parts ./checks", "refuse", false},
+		{"bash", "ldd ./a.out", "ok", true}, {"bash", "ld -o a a.o", "ok", true},
+	})
+	if v := VerdictOf("/lib64/ld-linux-x86-64.so.2", "bash"); !strings.Contains(v.Text, "cannot tell") {
+		t.Errorf("the refusal of the dynamic loader: %q", v.Text)
+	}
+	if v := VerdictOf("run-parts ./checks", "bash"); !strings.Contains(v.Text, "cannot tell") {
+		t.Errorf("the refusal of run-parts ./checks: %q", v.Text)
+	}
+}
+
+// uv, poetry, pipenv, bundle, conda and the like run any program through their run or exec subcommand: such a prefix
+// is warned of and lasts 24 hours at most, as one with make or npm does. Before, "uv run" was taken for 30 days.
+func TestProjectToolsThatRunAnyProgramAreWarnedOf(t *testing.T) {
+	var cases []verdictCase
+	for _, p := range []string{"uv run", "uvx", "poetry run", "pipenv run", "pipx run", "pdm run", "hatch run", "bundle exec", "bundler exec", "conda run", "mamba run", "micromamba run"} {
+		cases = append(cases, verdictCase{"bash", p, "warn", false})
+	}
+	checkVerdicts(t, cases)
+}

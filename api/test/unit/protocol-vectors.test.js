@@ -45,10 +45,13 @@ const plainPrefix = (prefix, shell) => { const w = plain(prefix, shell); return 
 function programOf(word, shell, ra) {
   let p = word.split(/[\\/]/).pop();
   if (windows(shell)) p = p.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
-  if (ra && refuseList(shell, ra).includes(p)) return p;
+  if (ra && onRefuseList(p, shell, ra)) return p;
   return p.replace(/[0-9]+(?:\.[0-9]+)*$/, '') || p;
 }
 const refuseList = (shell, ra) => ra.refuse[familyOf(shell)].map(p => (windows(shell) ? p.toLowerCase() : p));
+// A program runs whatever it is given when it is on the refuse list or its name matches a pattern of refusePatterns
+// (the dynamic loader, ld-linux-x86-64.so.2).
+const onRefuseList = (prog, shell, ra) => refuseList(shell, ra).includes(prog) || ((ra.refusePatterns || {})[familyOf(shell)] || []).some(re => new RegExp(re).test(prog));
 // The entry of a program under wrappers, or null: in PowerShell and cmd the names are read in lower case.
 const entryOf = (prog, shell, ra) => {
   const k = Object.keys(ra.wrappers || {}).find(k => (windows(shell) ? k.toLowerCase() : k) === prog);
@@ -101,13 +104,13 @@ function programsOf(words, from, shell, e) {
 // judged(words, from): { verdict, at }, where at is the word whose program the verdict is about.
 function judged(words, from, shell, ra, memo = new Map()) {
   if (memo.has(from)) return memo.get(from);
-  const prog = programOf(words[from], shell, ra), list = refuseList(shell, ra), names = namesIn(shell);
+  const prog = programOf(words[from], shell, ra), names = namesIn(shell);
   let out;
-  if (!list.includes(prog)) out = { verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at: from };
+  if (!onRefuseList(prog, shell, ra)) out = { verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at: from };
   else {
     const e = entryOf(prog, shell, ra), here = { verdict: 'refuse', at: from };
     // A program of the lists, for a program with subcommands: a word in that place may be a name or a subcommand's own.
-    const known = p => list.includes(programOf(words[p], shell, ra)) || Object.hasOwn(ra.warn, programOf(words[p], shell, ra));
+    const known = p => onRefuseList(programOf(words[p], shell, ra), shell, ra) || Object.hasOwn(ra.warn, programOf(words[p], shell, ra));
     const readings = !e ? [here] : programsOf(words, from, shell, e).map(p => (p === null || (e.subcommands && !known(p)) ? here : judged(words, p, shell, ra, memo)));
     const later = words.map((w, i) => i).filter(i => i > from && names(words[i])).map(i => judged(words, i, shell, ra, memo));
     const runs = [...readings, ...later];
@@ -153,7 +156,7 @@ function decide(c, risk, ra) {
   const flagged = (kind === 'commands' || step.terminal) && risksOf(job.command || step.typed || '', job.shell, risk).length > 0;
   // A grant whose prefixes name a program that can run others (warn) can become any command: 24 hours, as for any command.
   // So does one whose program runs what it is given (refuse list, with what it runs named: xterm -e make).
-  const wraps = p => { const w = plainPrefix(p, job.shell); return refuseList(job.shell, ra).includes(programOf(w[programAt(w, job.shell)] || '', job.shell, ra)); };
+  const wraps = p => { const w = plainPrefix(p, job.shell); return onRefuseList(programOf(w[programAt(w, job.shell)] || '', job.shell, ra), job.shell, ra); };
   const okPrefixes = x => x.prefixes && x.prefixes.length && x.prefixes.every(p => verdictOf(p, job.shell, ra) === 'ok' && !wraps(p));
   const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && okPrefixes(x) ? MAX.commandsWithPrefixes : MAX[k]);
   const tainted = Array.isArray(job.tainted) && job.tainted.length > 0;
@@ -284,6 +287,18 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   }
   assert.deepEqual(Object.keys(ra.wrappers).filter(k => ra.wrappers[k].assigns).sort(), ['env', 'sudo']);
   assert.deepEqual(Object.keys(ra.wrappers).filter(k => ra.wrappers[k].evaluates).sort(), ['eval', 'firejail', 'sg', 'time', 'watch']);
+  // setarch and its links, the dynamic loader (by its name), toybox and other programs that start what they are given;
+  // run-parts runs every program in a folder, so it has no entry; project tools whose run or exec runs any program warn.
+  for (const [prefix, verdict] of [['setarch x86_64', 'refuse'], ['setarch x86_64 sh', 'refuse'], ['setarch x86_64 make', 'warn'], ['linux64', 'refuse'], ['x86_64', 'refuse'],
+    ['/lib64/ld-linux-x86-64.so.2', 'refuse'], ['ld.so', 'refuse'], ['toybox sh', 'refuse'], ['rlwrap', 'refuse'], ['eatmydata', 'refuse'], ['run-parts ./checks', 'refuse'],
+    ['uv run', 'warn'], ['poetry run', 'warn'], ['bundle exec', 'warn'], ['conda run', 'warn']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
+  assert.ok(ra.refuse.posix.includes('run-parts') && !ra.wrappers['run-parts'] && !ra.examples['run-parts'], 'run-parts is refused whatever follows');
+  for (const name of ['ld.so', 'ld-linux.so.2', 'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1', 'ld64.so.2', 'ld-musl-x86_64.so.1', 'ld-2.31.so']) {
+    assert.equal(verdictOf(name, 'bash', ra), 'refuse', name);
+  }
+  for (const name of ['ldd', 'ld', 'ldconfig', 'ld.gold', 'libc.so.6']) assert.notEqual(verdictOf(name + ' x', 'bash', ra), 'refuse', name);
   // risk.json: every reason has an id, the words of the question and patterns in the shared dialect.
   assert.deepEqual(risk.reasons.map(r => r.id), ['admin', 'startup', 'access', 'runs-download', 'deletes', 'system', 'out', 'client']);
   for (const r of risk.reasons) {
@@ -329,6 +344,14 @@ test('runs-anything.json: every wrapper entry is well formed, every example of a
     for (const k of ['runs', 'values', 'flags']) assert.ok(!e[k] || (Array.isArray(e[k]) && e[k].every(o => /^([-+]|\/)/.test(o))), `${prog}: ${k} are options`);
     assert.ok(!('operands' in e) || (Number.isInteger(e.operands) && e.operands >= 0), prog);
     for (const k of ['subcommands', 'permutes', 'assigns', 'evaluates']) assert.ok(!(k in e) || e[k] === true, `${prog}: ${k}`);
+  }
+  // The patterns of refusePatterns are in the shared dialect, as risk.json's are.
+  for (const [family, list] of Object.entries(ra.refusePatterns || {})) {
+    assert.ok(['posix', 'powershell', 'cmd'].includes(family), family);
+    for (const re of list) {
+      assert.doesNotMatch(re, /\(\?[=!<]|\\[1-9]|\(\?[a-z]|\\[pPkKgQEzZAG]|\*\+|\+\+|\?\+/, re);
+      assert.doesNotThrow(() => new RegExp(re));
+    }
   }
   const unknown = p => ra.texts.unknown.replace('{prefix}', p);
   for (const shell of ['bash', 'powershell', 'cmd']) {
