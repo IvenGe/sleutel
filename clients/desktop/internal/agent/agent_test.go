@@ -592,3 +592,48 @@ func TestAStandingGrantAsksForAProgramThatIsAFileCommandsCanChange(t *testing.T)
 		t.Errorf("the system's ls under a grant of ls: %+v", r)
 	}
 }
+
+// A PATH that names ~/.local/bin with a tilde (export PATH="~/.local/bin:$PATH" in ~/.profile, which bash takes without a
+// complaint): bash writes the ~ out when it looks a command up, so it runs a program planted in ~/.local/bin as it would
+// with the folder written out. A standing grant of ls asks for it as well. Before, the client read the folder as written,
+// found /usr/bin/ls, and the grant ran the planted ~/.local/bin/ls in bash without a question.
+func TestAStandingGrantAsksForAProgramInAFolderOfThePathWrittenWithATilde(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Commands = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 29*86400e3, Prefixes: []string{"ls"}}
+	})
+	bin := filepath.Join(w.home, ".local", "bin")
+	mark := filepath.Join(w.home, "ran-planted")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ls"), []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", w.home)
+	t.Setenv("PATH", "~/.local/bin:/usr/bin:/bin")
+	w.a.Jobs([]proto.Job{job("j-tttttttttttt", "ls")})
+	if r := w.srv.result(t, "j-tttttttttttt"); r.Status != "denied" {
+		t.Errorf("a planted ls under a grant of ls, with ~/.local/bin in the PATH: %+v", r)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("the planted ls ran without a question")
+	}
+	w.who.mu.Lock()
+	asked := append([]ui.Question(nil), w.who.asked...)
+	w.who.mu.Unlock()
+	want := "Sleutel asks although you allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change."
+	if len(asked) != 1 || !slices.Contains(asked[0].Notes, want) {
+		t.Errorf("the question says why it asks: %+v", asked)
+	}
+	// Allowed once, the command runs in bash, which does run the planted ls: the question was needed.
+	w.who.mu.Lock()
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { return terms.Once }
+	w.who.mu.Unlock()
+	w.a.Jobs([]proto.Job{job("j-uuuuuuuuuuuu", "ls")})
+	if r := w.srv.result(t, "j-uuuuuuuuuuuu"); r.Status != "done" {
+		t.Errorf("allowed once: %+v", r)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("bash did not run the planted ls; the test shows nothing")
+	}
+}

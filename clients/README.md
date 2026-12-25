@@ -107,7 +107,9 @@ What the client does about the rest:
   program the command's first word runs, as the shell finds it in the PATH, is a file no command can change: outside
   your home folder and the working folder, and not yours to write. `ls` found as `~/.local/bin/ls` is asked about
   under a grant of `ls`, and the question says so: `Sleutel asks although you allowed commands that start with “ls”,
-  because “ls” is ~/.local/bin/ls here, a file that other commands can change.` The same holds for programs you
+  because “ls” is ~/.local/bin/ls here, a file that other commands can change.` A folder of the PATH written with a `~`
+  (`export PATH="~/.local/bin:$PATH"` in `~/.profile`, which bash takes as the folder in your home and sh as a folder
+  named `~`) is read both ways. The same holds for programs you
   installed in your home folder (pipx, cargo, npm): list them by their folder (`~/.local/bin/black` written out as
   `/home/you/.local/bin/black`) for a grant of 24 hours at most, or answer the question.
 - **Every program a command starts is followed.** Each command runs in a session of its own (no program of it shares

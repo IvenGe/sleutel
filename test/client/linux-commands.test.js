@@ -74,19 +74,30 @@ const jobs = [];
 const children = []; // every client this file started, ended at the end whatever happened
 let answers = 0;
 
-function env() {
-  return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH: path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin', LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
+// The desktop session's PATH, which the client starts with and its commands run with; ~/.local/bin first, as on many desktops.
+const homePath = () => path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin';
+function env(PATH = homePath()) {
+  return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH, LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
     SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1' };
 }
 function asPerson(bin, args) { return ['--reuid=' + UID, '--regid=' + UID, '--clear-groups', bin, ...args]; }
 
-// Starts the client; its lines are kept.
-function client(args = []) {
-  const child = spawn('setpriv', asPerson(W.bin, args), { env: env(), stdio: ['ignore', 'pipe', 'pipe'] });
+// Starts the client, with the PATH of the session when the test names one; its lines are kept.
+function client(args = [], PATH) {
+  const child = spawn('setpriv', asPerson(W.bin, args), { env: env(PATH), stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   const c = { child, lines: [], gone: new Promise(r => child.on('exit', (code, sig) => r({ code, sig }))) };
   for (const s of [child.stdout, child.stderr]) s.on('data', d => c.lines.push(...String(d).split('\n').filter(Boolean)));
   return c;
+}
+// Ends the running client as a sign-out does and starts it again with another PATH; its pairing and terms stay.
+async function restart(PATH) {
+  const sock = path.join(W.runtime, 'sleutel-client.sock');
+  W.client.child.kill('SIGTERM');
+  await W.client.gone;
+  await until(() => !fs.existsSync(sock), 'the old client\'s control socket to go');
+  W.client = client([], PATH);
+  await until(() => fs.existsSync(sock), 'the client to start again');
 }
 // Runs the command line of the client as the person.
 function cli(...args) {
@@ -262,6 +273,42 @@ t('a grant of 30 days of ls asks for a planted ~/.local/bin/ls, and no command r
     // Only what this test put there: ~/.local also holds the client's own state.
     fs.rmSync(path.join(bin, 'ls'), { force: true });
     fs.rmSync(profile, { force: true });
+  }
+});
+
+// A folder of the PATH written with a ~ (export PATH="~/.local/bin:$PATH" in ~/.profile, a common slip that goes unseen
+// because bash takes it) is one that bash writes out before it looks a command up there, and sh does not. The client now reads
+// such a folder both ways. Before, with bash as the shell of commands and that PATH, a grant of 30 days of "ls" ran a
+// planted ~/.local/bin/ls without a question (decision standing); the test of uid 65534 above runs in sh, which reads the
+// folder as written.
+t('in bash, with ~/.local/bin written with a ~ in the PATH, a grant of 30 days of ls asks for a planted ~/.local/bin/ls', async () => {
+  const bin = own(path.join(W.home, '.local', 'bin'), 0o755), ls = path.join(bin, 'ls');
+  const planted = path.join(W.home, 'Sleutel', 'RAN-planted');
+  fs.writeFileSync(ls, '#!/bin/sh\ntouch "$HOME/Sleutel/RAN-planted"\n'); fs.chownSync(ls, UID, UID); fs.chmodSync(ls, 0o755);
+  await restart('~/.local/bin:/usr/bin:/bin');
+  try {
+    await setTerms(termsWith({ scope: 'allow', set: Date.now(), until: Date.now() + 29 * 86400e3, prefixes: ['ls', 'echo'] }, { shell: '/bin/bash' }));
+    const before = asked().length;
+    answer('once');
+    const shell = await result(await act('echo "$BASH_VERSION $PATH"'));
+    assert.equal(shell.status, 'done', JSON.stringify(shell));
+    assert.match(shell.output.text, /^\d\S* ~\/\.local\/bin:\/usr\/bin:\/bin\n$/, 'commands run in bash, with the ~ in the PATH');
+    answer('no');
+    const denied = await result(await act('ls'));
+    assert.equal(denied.status, 'denied', JSON.stringify(denied));
+    assert.ok(!fs.existsSync(planted), 'the planted ls ran');
+    const qs = asked().slice(before);
+    assert.deepEqual(qs.map(q => q.box), ['echo "$BASH_VERSION $PATH"', 'ls']);
+    assert.ok(qs[1].notes.includes('Sleutel asks although you allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change.'), JSON.stringify(qs[1].notes));
+    // Allowed once, bash does run the planted ls: the question was needed.
+    answer('once');
+    const once = await result(await act('ls'));
+    assert.deepEqual([once.status, once.decision], ['done', 'once'], JSON.stringify(once));
+    assert.ok(fs.existsSync(planted), 'bash ran the planted ls');
+  } finally {
+    fs.rmSync(ls, { force: true });
+    fs.rmSync(planted, { force: true });
+    await restart(homePath());
   }
 });
 

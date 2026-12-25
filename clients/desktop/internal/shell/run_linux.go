@@ -44,6 +44,9 @@ type Runner struct {
 	OnEscape func(job string)
 	// IDs are the person's user and groups, for what commands can change (Program); nil: this process's.
 	IDs func() (uid int, gids []int)
+	// Passwd is the passwd file, for the person's shell and the home folders a folder of the PATH names with ~ (Program);
+	// empty: /etc/passwd.
+	Passwd string
 
 	mu      sync.Mutex
 	running map[string]*job // the jobs whose command runs now
@@ -92,7 +95,7 @@ func (r *Runner) ShellPath() string {
 	if r.Shell != "" {
 		return r.Shell
 	}
-	return shellOf("/etc/passwd", os.Getuid(), executable)
+	return shellOf(r.passwd(), os.Getuid(), executable)
 }
 
 // Dir is the working folder, ~ written out.
