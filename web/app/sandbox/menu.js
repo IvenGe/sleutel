@@ -12,6 +12,7 @@ import { editEnv, envFromRepo } from './editor.js';
 import { chatTerminal, chatTerminals } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
+import { menuEl } from '../ui/menu.js';
 import { renderModes } from '../ui/modes.js';
 
 /* ---- turning it on and choosing an environment ---- */
@@ -34,20 +35,31 @@ const nameOf = k => envName(computerEnv(k));
 // in this menu, or the cross of its pill. Switching one on while the computer is off turns the computer on, with the
 // toast of before; with the computer on, the switch says it. One message can use no more computers than the server
 // keeps sandboxes per person, so one more is refused. A chat whose only computer is gone moves to the one switched on.
-// Says whether it was done.
+// While the computer is off every switch of this menu shows off, so the one pressed turns the computer on with that
+// computer alone, as the toast says: what the pick-one list did before a chat could have several. A chat without a list
+// of computers (one computer, as older pages keep it) is moved as they move it, by envId alone, so that an older page's
+// later move still moves it. Gives why it was not done ('' when it was), which the menu shows at that line: on a phone
+// the open menu covers the toast.
 export function setComputer(key, on) {
   const chat = current(), list = chatComputers(chat);
   if (!on) {
     if (!switchComputer(chat, key, false).length) toast('No computer is switched on for this chat. Its messages run no commands until you switch one on.');
-    return true;
+    return '';
   }
-  if (!SYNC.on()) { toast(NO_SERVER); return false; }
+  if (!SYNC.on()) { toast(NO_SERVER); return NO_SERVER; }
   const most = sbxPerUser();
-  if (!list.includes(key) && list.filter(k => !computerGone(k)).length >= most) { toast(`One message can use at most ${most} computers on this server. Switch one off first.`); return false; }
-  if (list.length === 1 && list[0] !== key && computerGone(list[0])) switchComputer(chat, list[0], false);
-  switchComputer(chat, key, true);
+  if (S.sandbox.on && !list.includes(key) && list.filter(k => !computerGone(k)).length >= most) {
+    const why = `One message can use at most ${most} computers on this server. Switch one off first.`;
+    toast(why); return why;
+  }
+  if (!S.sandbox.on && chat && !Array.isArray(chat.computers)) { chat.envId = key; saveChats(); }
+  else {
+    if (!S.sandbox.on) { for (const k of list) if (k !== key) switchComputer(chat, k, false); }
+    else if (list.length === 1 && list[0] !== key && computerGone(list[0])) switchComputer(chat, list[0], false);
+    switchComputer(chat, key, true);
+  }
   if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(`Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); }
-  return true;
+  return '';
 }
 // The line of the + menu that opens the Computer menu. With the sandbox on it names the computer of the open chat, or
 // how many it has.
@@ -83,19 +95,29 @@ export const computerPill = ({ chat }) => {
 // environment for the next message of this chat (of the chat about to start, on the screen of a new chat). A switch
 // draws the menu again, which keeps it open with the focus on that line; the environment lines keep their places, so
 // the focus finds its line again. While the computer is off no computer is on for the next message, and switching one
-// on turns the computer on.
-export function openComputerMenu() {
+// on turns the computer on. refused: { key, why } of a switch that was just refused: its line says why, in place of
+// what it says of its environment, so that it is seen (and read with the line) where the toast is not.
+export function openComputerMenu(refused = null) {
   seedEnvs(); sbxLoad();
   const chat = current(), list = chatComputers(chat), on = !!S.sandbox.on, lit = k => on && list.includes(k);
   const earlier = chat ? usedIn(chat).filter(k => !list.includes(k)) : [], used = k => earlier.includes(k) ? ' · used earlier in this chat' : '';
-  const line = (k, label, sub) => ({ label, sub: sub + used(k), on: lit(k), run: () => { setComputer(k, !lit(k)); openComputerMenu(); } });
-  // A computer whose environment is gone can only be switched off: that takes it out of the chat.
-  const gone = list.filter(computerGone).map(k => ({ label: 'An environment that was deleted', sub: 'Its commands cannot run. Switch it off.', on: lit(k),
-    run: () => { setComputer(k, false); openComputerMenu(); } }));
+  const line = (k, label, sub) => ({ label, sub: refused && refused.key === k ? refused.why : sub + used(k), on: lit(k),
+    run: () => { const why = setComputer(k, !lit(k)); openComputerMenu(why ? { key: k, why } : null); } });
+  // A computer whose environment is gone can only be switched off: that takes it out of the chat, and its line with it,
+  // so the focus goes to the line that takes its place (the menu drawn again finds a line by its place and its label).
+  const gone = list.filter(computerGone).map(k => {
+    const it = { label: 'An environment that was deleted', sub: 'Its commands cannot run. Switch it off.', on: lit(k), run: () => {
+      const at = 1 + items.filter(x => !x.heading).indexOf(it);           // its place among the buttons, after Back
+      setComputer(k, false); openComputerMenu();
+      const b = menuEl && menuEl.querySelectorAll(':scope > button')[at];
+      if (b) b.focus();
+    } };
+    return it;
+  });
   // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way.
   const only = list.length === 1 && on && !computerGone(list[0]) && list[0] !== forNew() ? list[0] : null;
   const onNow = list.filter(k => lit(k) && !computerGone(k)).length;
-  subMenu([
+  const items = [
     { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
     // With several computers in the chat the terminal is a choice of them (sandbox/terminal.js), which leads back here.
@@ -110,6 +132,7 @@ export function openComputerMenu() {
     ...(only !== null ? [{ label: `Start new chats on “${nameOf(only)}”`, run: () => useForNewChats(only) }] : []),
     { label: 'New environment', icon: I.plus, dialog: true, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, dialog: true, run: () => sbxLoad().then(envFromRepo) },
-  ], { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
+  ];
+  subMenu(items, { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
     + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '') });
 }

@@ -956,6 +956,9 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .pill .pill-text{min-width:0}
 .pill .pill-text svg,.pill .pill-x{flex:none}
 .pill .pill-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* On a phone the label of a command keeps the name of its computer whole (design 1.12): it may take a second line, and
+   it is the command beside it that is cut. The label of a command without a computer is short and stays on one line. */
+@media (max-width:820px){.step-row:has(+ .cmd-body) > .step-label{white-space:normal}}
 
 /* ==== tasks ==== */
 /* The sizes of the editor dialog (ui/editor.js, size 's', 'm' or 'l'). */

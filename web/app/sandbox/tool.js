@@ -111,7 +111,11 @@ export function sandboxAskEl(st) {
   const go = v => () => {
     if (!u.answer) return;
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
+    // Two computers can each ask at once: as this question goes, the focus goes on to the Run of one that still waits,
+    // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is.
+    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
     u.answer(v);
+    if (next) next.querySelector('button').focus({ preventScroll: true });
   };
   // Settings › Computer at the choice of when to ask (#sbxApprove of sandbox/settings.js, named here by its id: that
   // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
@@ -172,24 +176,40 @@ function commandOf(chat, prov, asked) {
 const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
 /* ---- the commands of a round ---- */
 export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
-// What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, the
-// computers whose question about that (askReach) the person answered with Run or Run all. In memory only, by reply.
+// What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, per
+// computer, the computers whose output the person's Run or Run all on the question about it (askReach) covered. In
+// memory only, by reply.
 const REACH = new WeakMap();
-const reachOf = msg => { let r = REACH.get(msg); if (!r) REACH.set(msg, r = { seen: new Set(), ok: new Set() }); return r; };
+const reachOf = msg => { let r = REACH.get(msg); if (!r) REACH.set(msg, r = { seen: new Set(), ok: new Map() }); return r; };
+// The steps of a work plan (features/plan.js) are replies of their own that follow each other while nobody sends a
+// message: what an earlier step of the same run of the plan read counts as read in the later ones. Kept by chat and
+// plan, as a sync can give the chat a new object; Run all stays per reply.
+const PLAN_READ = new Map();
+function readBy(chat, msg) {
+  const list = Array.isArray(chat.messages) ? chat.messages : [], i = list.indexOf(msg), q = i > 0 ? list[i - 1] : null;
+  if (!q || !q.planStep || !chat.plan || typeof chat.plan !== 'object') return reachOf(msg);
+  const k = chat.id + '|' + chat.plan.created;
+  if (!PLAN_READ.has(k)) {
+    PLAN_READ.set(k, { seen: new Set(), ok: new Map(), plan: true });
+    if (PLAN_READ.size > 50) PLAN_READ.delete(PLAN_READ.keys().next().value);
+  }
+  return PLAN_READ.get(k);
+}
 // The output of a command on one computer can carry text written to steer the model (a page fetched, a file read), and
 // the model is the only thing that carries data from one computer to another. So a command on a computer that reaches
-// more of the network than one whose output this reply read in an earlier round is asked about first, in every mode of
-// asking and also after Run all, once per reply and computer: the question says why. Calls of one round were written
-// before that round's output, so they never ask for this reason. '' when there is nothing to ask.
+// more of the network than one whose output this reply (or this run of a work plan) read in an earlier round is asked
+// about first, in every mode of asking and also after Run all, once per reply, computer and computer read: Run covers
+// only the computers the question named, so output read later on another one is asked about again. The question says
+// why. Calls of one round were written before that round's output, so they never ask for this reason. Gives { from: the
+// computers read, text }, or null when there is nothing to ask.
 function askReach(at) {
-  const { key, offer, reach } = at;
-  if (reach.ok.has(key)) return '';
+  const { key, offer, reach } = at, covered = reach.ok.get(key) || new Set();
   const envAt = k => envKey(k) ? envById(envKey(k)) || offer.envs[offer.keys.indexOf(k)] || null : null;
   const net = k => envAt(k) || { net: envNet(null) }, where = k => `“${offer.shown[offer.keys.indexOf(k)]}” (${NET_TEXT[envNet(envAt(k))]})`;
-  const from = [...reach.seen].filter(a => a !== key && reachesMore(net(key), net(a)));
-  if (!from.length) return '';
-  const list = from.map(where);
-  return `runs on ${where(key)} after this reply read the output of ${list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0]}, so it could send that output out`;
+  const from = [...reach.seen].filter(a => a !== key && !covered.has(a) && reachesMore(net(key), net(a)));
+  if (!from.length) return null;
+  const list = from.map(where), what = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
+  return { from, text: `runs on ${where(key)} after this ${reach.plan ? 'work plan' : 'reply'} read the output of ${what}, so it could send that output out` };
 }
 // Runs the run_command calls of one round of a reply and gives their results in the order of the calls, as the request
 // formats hand them back. Each call goes to the computer it names (computerFor); the calls for one computer run one
@@ -199,7 +219,7 @@ function askReach(at) {
 // rounds every call is answered without running, and its step is done at once.
 export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg, { limit = false } = {}) {
   if (limit) { calls.forEach(c => { if (c.st) c.st.done = true; }); queue(); return calls.map(() => LIMIT_TEXT); }
-  const reach = reachOf(msg), round = { got: new Set() }, results = new Array(calls.length), groups = new Map();
+  const reach = readBy(chat, msg), round = { got: new Set() }, results = new Array(calls.length), groups = new Map();
   calls.forEach((c, i) => {
     const asked = c.name === RUN_TOOL.name && c.input ? c.input.computer : undefined, key = computerFor(chat, offer, asked);
     if (key === null) { results[i] = noComputer(chat, prov, offer, c, asked, queue); return; }
@@ -272,7 +292,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings › Computer.`);
   const mode = (e && e.approve) || S.sandbox.approve || 'never', crossing = askReach(at);
   const risk = mode === 'risky' || crossing ? riskOf(command, e) : '';
-  const why = crossing ? crossing + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : mode === 'risky' ? risk : '';
+  const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : mode === 'risky' ? risk : '';
   if (why && (crossing || !allowed(msg, key))) {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
@@ -289,7 +309,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     } finally { delete st.ask; uiOf(st).answer = null; waitOff(chat.id); renderList(); }
     if (answer === 'all') allow(msg, key);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
-    if (crossing) at.reach.ok.add(key);
+    if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     if (e && !envById(e.id)) return offer.several ? refuse('The environment of this computer no longer exists', `the environment of the computer “${called}” was deleted while the command waited for the user's OK. Tell the user; they can switch on another computer in the Computer menu (the + button).`)
       : refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
@@ -462,9 +482,16 @@ function keepFiles(msg, at, r) {
   const files = r.files.slice(0, 30);
   if (!at.offer.multi) { msg.sandboxFiles = files; return; }
   if (msg.computerOut && msg.computerOut[at.key]) msg.computerOut[at.key].files = files;
-  if (r.box) msg.sandboxBox = r.box; else delete msg.sandboxBox;
-  msg.sandboxFiles = files;
+  // An empty folder on one computer never hides the files another computer of the reply left from older pages, which
+  // show only sandboxFiles: they keep those of the last other computer that has files, with its box.
+  const other = files.length ? null : Object.values(msg.computerOut || {}).filter(o => o && o.box && o.box !== r.box && fileList(o).length).pop();
+  const box = other ? other.box : r.box;
+  if (box) msg.sandboxBox = box; else delete msg.sandboxBox;
+  msg.sandboxFiles = other ? fileList(other) : files;
 }
+// The files of a computer of a reply (computerOut) that are files: a list of another shape (an imported file, another
+// device, a later page) gives only the objects with a path.
+const fileList = o => Array.isArray(o.files) ? o.files.filter(f => f && typeof f === 'object' && typeof f.path === 'string') : [];
 // What commands printed is read for names one output at a time per chat (features/mask.js readForNames): outputs of
 // two computers that come back at once would otherwise both work on the chat's map, and each count the other's names.
 const READING = new WeakMap();
@@ -645,7 +672,8 @@ function filesPerComputer(m) {
   const out = m.computerOut && typeof m.computerOut === 'object' ? m.computerOut : {};
   const steps = Array.isArray(m.steps) ? m.steps.filter(x => x && x.t === 'cmd' && typeof x.computer === 'string').map(x => x.computer) : [];
   const keys = [...new Set([...steps, ...Object.keys(out)])].filter(k => Object.hasOwn(out, k));
-  return keys.map(k => [(out[k] && out[k].name) || envName(envOfKey(k)), out[k]]).filter(([, o]) => o && typeof o.box === 'string' && Array.isArray(o.files) && o.files.length);
+  const nameOf = (k, o) => typeof o.name === 'string' && o.name ? o.name : envName(envOfKey(k));
+  return keys.filter(k => out[k] && typeof out[k].box === 'string').map(k => [nameOf(k, out[k]), { box: out[k].box, files: fileList(out[k]) }]).filter(([, o]) => o.files.length);
 }
 export function sandboxFilesEl(chat, m) { return filesLine(chat, 'From the sandbox:', m.sandboxBox, m.sandboxFiles); }
 function filesLine(chat, words, box, files) {
