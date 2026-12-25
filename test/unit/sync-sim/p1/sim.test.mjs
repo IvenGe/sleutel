@@ -69,3 +69,17 @@ test('P1 on the page\'s rules: the named history 75406 keeps every promise', () 
   }
   assert.deepEqual(broken, []);
 });
+
+// Run F's closing check: a history that broke a promise in the run sim.mjs 12000 92001, kept checked by seed. Seen failing
+// on 615d08a (and the same on a730b65): 'seed 97466: device B differs from the server in c97466-4'. B had an edit box open
+// in a chat while another writer wrote it twice (revisions 180 and 196); B passed over both, its cursor going to 195. The
+// server was then put back from a backup taken between the two writes, so it held 180 again, and B's start check noted
+// 180 for its unchanged copy, which was still the one of revision 149, and fetched nothing: B kept the older copy for good
+// (a fault of the page's rules: a revision on the list newer than the one this device last took is now fetched and merged).
+test('P1 on the page\'s rules: the named history 97466 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [97466]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});

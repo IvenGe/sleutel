@@ -594,3 +594,88 @@ test('a chat the start check fetches because this browser lost it comes back aft
   assert.deepEqual(next.back, {}, 'and the notes no longer keep it to come back');
   assert.deepEqual(next.dels, [], 'nothing was deleted on the server');
 });
+
+// Run F's closing check (the random history 97466 of test/unit/sync-sim/p1), in the engine. Seen failing on 615d08a: the
+// start check after the restore noted the backup's revision (4) for the copy here, which never took it, and fetched
+// nothing; the copy here lacked 'Task answer one.', and as that chat stayed on the list of copies that wait, nothing this
+// tab wrote into it went up again (unsent 1). An edit box is open here while another device writes the chat twice; this tab
+// passes over both, its cursor going past the first. The server is then put back from a backup taken between the two writes.
+// The revision on the list is newer than the one this device last took: the copy is fetched and merged instead.
+const holding = `const { holdChat } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core/app.js')).href)});
+    const said = t => ({ role: 'assistant', content: text(t) }), text = t => [{ type: 'text', text: t }];
+    const textsOf = c => c.messages.map(m => m.content[0].text);
+    app.chats = [${JSON.stringify(chat('chat-x', 'Hello.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const release = holdChat('chat-x', 'edit');                // an edit box is open in the chat here
+    const writeElsewhere = (t, at) => { const x = server.chats['chat-x'].data;
+      server.chats['chat-x'] = { rev: ++server.rev, data: { ...x, messages: [...x.messages, said(t)], updatedAt: at }, by: 'p1-other' }; };
+    writeElsewhere('Task answer one.', 5); await SYNC.pull(); await settled();
+    const backup = JSON.parse(JSON.stringify({ chats: server.chats, deleted: server.deleted, rev: server.rev }));
+    writeElsewhere('Task answer two.', 6); await SYNC.pull(); await settled();
+    out.passedOver = notes().since >= backup.chats['chat-x'].rev && notes().rev['chat-x'] < backup.chats['chat-x'].rev;
+    Object.assign(server, backup, { boot: 'b2' });              // the server is put back from the backup, and starts again
+    await SYNC.pull(); await settled();
+    release(); await settled();`;
+test('a busy chat passed over twice, the server put back between the two writes: the copy here gets what the other device wrote, and the edit made here goes up', LIMIT, () => {
+  const out = page(`
+    ${holding}
+    await SYNC.pull(); await SYNC.push(); await settled();
+    out.here = textsOf(app.chats.find(c => c.id === 'chat-x')); out.server = textsOf(server.chats['chat-x'].data);
+    const i = app.chats.findIndex(c => c.id === 'chat-x');
+    app.chats[i] = { ...app.chats[i], messages: [...app.chats[i].messages, { role: 'user', content: text('New here.') }], updatedAt: 9 }; saveChats();
+    await SYNC.push(); await settled();
+    out.after = textsOf(server.chats['chat-x'].data); out.unsent = SYNC.status().unsent.chats;
+  `, { preload: ACCOUNT, server: { strict: true } });
+  assert.equal(out.passedOver, true, 'the cursor went past the first write, which the copy here never took');
+  assert.deepEqual(out.here, out.server, 'the copy here is the server copy');
+  assert.ok(out.here.includes('Task answer one.'), 'with what the other device wrote');
+  assert.ok(out.after.includes('Task answer one.') && out.after.includes('New here.'), 'the server keeps both');
+  assert.equal(out.unsent, 0, 'nothing waits to go up');
+});
+
+// The same history, with the tab closed after the edit made here (seen failing on 615d08a: the server ended with
+// ['Hello.', 'Noted: chat-x', 'New here.']; 'Task answer one.', written by the other device, was gone on every device).
+test('a busy chat passed over twice, the server put back between the two writes, then a reload: what the other device wrote stays on the server', LIMIT, () => {
+  const first = page(`
+    ${holding}
+    const i = app.chats.findIndex(c => c.id === 'chat-x');
+    app.chats[i] = { ...app.chats[i], messages: [...app.chats[i].messages, { role: 'user', content: text('New here.') }], updatedAt: 9 }; saveChats();
+    await SYNC.push(); await settled();
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: ACCOUNT, server: { strict: true } });
+  const next = page(`
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.pull(); await SYNC.push(); await settled();
+    const textsOf = c => c.messages.map(m => m.content[0].text);
+    out.server = textsOf(server.chats['chat-x'].data); out.here = textsOf(app.chats.find(c => c.id === 'chat-x'));
+  `, { preload: first.store, server: first.server });
+  assert.ok(next.server.includes('Task answer one.') && next.server.includes('New here.'), 'the server keeps both');
+  assert.deepEqual(next.here, next.server, 'and so does the copy here');
+});
+
+// The same family with a backup taken before the other device's write (the list has the chat at the revision this device
+// last took). Seen failing on 615d08a: {server: ['Hello.', 'Noted: chat-x'], unsent: 1}: the copy that waited for the edit
+// box was gone with the restore, nothing could bring it again, and the chat stayed on the list of copies that wait, so
+// what was written here never went up while the tab was open. Such a copy no longer waits after the start check.
+test('a busy chat passed over once, the server put back to a backup from before that write: the edit made here goes up once the box closes', LIMIT, () => {
+  const out = page(`
+    const { holdChat } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core/app.js')).href)});
+    const said = t => ({ role: 'assistant', content: text(t) }), text = t => [{ type: 'text', text: t }];
+    const textsOf = c => c.messages.map(m => m.content[0].text);
+    app.chats = [${JSON.stringify(chat('chat-x', 'Hello.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const backup = JSON.parse(JSON.stringify({ chats: server.chats, deleted: server.deleted, rev: server.rev }));
+    const release = holdChat('chat-x', 'edit');
+    const x = server.chats['chat-x'].data;
+    server.chats['chat-x'] = { rev: ++server.rev, data: { ...x, messages: [...x.messages, said('Task answer one.')], updatedAt: 5 }, by: 'p1-other' };
+    await SYNC.pull(); await settled();                         // passed over: the chat is busy here
+    Object.assign(server, backup, { boot: 'b2' });              // the server is put back to the backup, and starts again
+    await SYNC.pull(); await settled();
+    release(); await settled();
+    const i = app.chats.findIndex(c => c.id === 'chat-x');
+    app.chats[i] = { ...app.chats[i], messages: [...app.chats[i].messages, { role: 'user', content: text('New here.') }], updatedAt: 9 }; saveChats();
+    await SYNC.push(); await settled();
+    out.server = textsOf(server.chats['chat-x'].data); out.unsent = SYNC.status().unsent.chats;
+  `, { preload: ACCOUNT, server: { strict: true } });
+  assert.deepEqual([out.server, out.unsent], [['Hello.', 'Noted: chat-x', 'New here.'], 0], 'what was written here is on the server');
+});

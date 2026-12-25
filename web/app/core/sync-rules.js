@@ -826,9 +826,11 @@ const chatsIn = local => (Array.isArray(local) ? local : isObj(local) && Array.i
 //     merged: an older copy kept by a full storage never goes up over the newer one the server went back to.
 //   on neither list and never synced: new here, nothing to fetch; it goes up on 0.
 //   the copy is what was last synced (its signature is sig[id]): live on the list at most since, rev[id] is the list's
-//     revision; above since it has no base yet (rev[id] as it was) and the pull brings the newer copy. Deleted on the
-//     list at most since: fetched, so that the tombstone of the ids= answer goes through p1Tombstone (the pull would
-//     not bring it again).
+//     revision; above since it has no base yet (rev[id] as it was) and the pull brings the newer copy. Live at most
+//     since but newer than rev[id]: a copy this device never took (passed over while the chat was busy, and the server
+//     put back from a backup taken after it), which the pull will not bring again: fetched and merged, rev[id] as it
+//     was. Deleted on the list at most since: fetched, so that the tombstone of the ids= answer goes through p1Tombstone
+//     (the pull would not bring it again).
 //   the signature differs or is missing (changed here, shortened, or an older copy that a store stopped saving):
 //     fetched (fetchIds), and the copy that comes is merged without a base (p1Incoming, forced).
 // A private chat never meets the server, and a chat deleted here (del[id]) keeps its delete: neither is looked at.
@@ -859,7 +861,7 @@ export function p1Start(meta, local, list, ctx) {
     }
     if (L === undefined) continue;
     if (signature(tag, c) !== synced) { wanted.add(id); continue; }
-    if (L <= since) { if (live.has(id)) put(out.rev, id, L); else wanted.add(id); }
+    if (L <= since) { if (live.has(id) && !(mine !== undefined && L > mine)) put(out.rev, id, L); else wanted.add(id); }
   }
   let back = null;
   for (const [id, L] of live) if (!here.has(id) && !own(out.del, id) && L <= since) { wanted.add(id); put(back = back || mapOf(m.back), id, L); }

@@ -763,6 +763,14 @@ async function startCheck() {
   meta = notesOf(r.meta);
   chatsChanged();                          // p1Start signed every chat: what was kept of them is made again
   for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
+  // A copy that waited for a busy chat (waiting) is gone from the server when the list has the chat at most the cursor and
+  // nothing fetches it (put back from a backup taken before that copy): neither the pull nor a fetch brings it again, so
+  // the chat stops waiting for it, and what is here goes up once it is free (else it was held back until a reload).
+  if (waiting.size) {
+    const pairs = [b.list.chats, b.list.deleted].flatMap(l => (Array.isArray(l) ? l : []).filter(p => Array.isArray(p) && Number.isFinite(p[1])));
+    const above = new Set(pairs.filter(p => p[1] > (meta.since || 0)).map(p => p[0]));
+    for (const id of [...waiting.keys()]) if (!wanted.has(id) && !above.has(id)) waiting.delete(id);
+  }
   if (!(await earlyDeletes(b.list))) return false;
   saveMeta();
   olderHere.settings = mark.includes('settings') || mark.includes('vault');

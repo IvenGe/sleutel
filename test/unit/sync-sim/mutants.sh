@@ -157,5 +157,6 @@ prun "p1Cursor passes a skipped chat" "  if (low === Infinity) return now;" "  r
 prun "p1Incoming row 2 keeps the signature of the copy before a write whose answer was lost" "(c.rev === r.rev ? { action: 'own' } : { action: 'own', sig: null })" "{ action: 'own' }"
 prun "p1AfterPush keeps a chat whose delete met a newer copy only in the tab, not in the notes (back)" "      out.back = out.back || {}; put(out.back, id, Number.isFinite(x.rev) ? x.rev : 0);" ""
 prun "p1Start keeps a chat it fetches because this browser lost it only in the tab, not in the notes (back)" "{ wanted.add(id); put(back = back || mapOf(m.back), id, L); }" "wanted.add(id);"
+prun "p1Start notes a revision on the list newer than the one this device took for an unchanged copy, and fetches nothing" "if (live.has(id) && !(mine !== undefined && L > mine)) put(out.rev, id, L);" "if (live.has(id)) put(out.rev, id, L);"
 echo "$pn page mutants: $pcaught caught, $pbad survivors or patterns not found"
 [ "$bad" -eq 0 ] && [ "$sbad" -eq 0 ] && [ "$pbad" -eq 0 ]

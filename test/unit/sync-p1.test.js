@@ -110,6 +110,26 @@ test('p1Start row 2: an unchanged copy of a chat the list shows deleted at most 
   same(start(r, meta, [a], list([], { deleted: [['a', 120]] })).fetchIds, []);
 });
 
+// Run F's closing check (the random history 97466 of test/unit/sync-sim/p1). Seen failing on 615d08a: fetchIds [] and
+// rev.a 180. An edit box was open here while another writer wrote the chat twice (180, then 196); this device passed over
+// both and its cursor went to 195, its copy still the one of revision 149. The server was then put back from a backup taken
+// between the two writes: the list says 180, at most since, and the copy here signs as synced. Noting 180 as its base made
+// the copy of 149 look like the server's for good, and its next change went up over what the other writer had written.
+test('p1Start row 2: an unchanged copy whose revision on the list is newer than the one this device last took, at most since, is fetched and merged', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'a']), b = chat('b', ['q', 'b']);
+  const meta = notes(r, 195, [[a, 149], [b, 150]]);
+  const out = start(r, meta, [a, b], list([['a', 180], ['b', 150]]));
+  same(out.fetchIds, ['a'], 'a newer copy this device never took is fetched, also when the pull is past it');
+  is(out.meta.rev.a, 149, 'its base stays the revision this device last took');
+  is(out.meta.sig.a, sig(r, a), 'the signature stays: nothing changed here');
+  is(out.meta.rev.b, 150, 'a copy at the revision this device took keeps it, as before');
+  // Today's notes know no revisions: the list's, at most since, is the base, as before.
+  const today = { since: 195, sig: { a: sig(r, a) }, set: '', proj: '' };
+  const t = start(r, today, [a], list([['a', 180]]));
+  same([t.fetchIds, t.meta.rev.a], [[], 180]);
+});
+
 test('p1Start row 3: a copy whose signature differs or is missing is fetched and merged without a base; nothing is inferred from it', async () => {
   const r = await rules();
   const frozenCopy = chat('old1', ['a', 'b', 'old answer']), newer = chat('old1', ['a', 'b REWRITTEN', 'new answer']);
