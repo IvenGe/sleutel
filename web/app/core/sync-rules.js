@@ -26,7 +26,8 @@ export const signature = (tag, value) => legacyHash(tag + JSON.stringify(value))
 // and of what a device takes, so that a list of models fetched anew is no change of the settings (the page-load hole
 // of settings-last-writer-wins). The models a person took from a catalog (OpenRouter) are a choice, and sync.
 // Saved passwords only sync while encryption is on (sealed, see core/wire.js): settings without a lock never carry them,
-// whatever S holds. With a lock the asides (S.asides, what a merge kept aside) belong to the sealed part: until the
+// whatever S holds; and settings with a lock never carry the proof that encryption was turned off (lockEnd, below), so
+// that turning it on again removes it from the account. With a lock the asides (S.asides, what a merge kept aside) belong to the sealed part: until the
 // vault holds them they stay out of what goes up, which the server would refuse readable (secretsPlain).
 // A model this device uses for now in place of the stored choice (chat/models.js marks it in S._auto, with the choice it
 // stands in for) is not sent: while it is in place, the stored choice goes up (5.10, lock-resets-model).
@@ -42,7 +43,7 @@ export function syncedSettings(s) {
     }
     put(out, k, s[k]);
   }
-  if (!out.lock) delete out.passwords; else delete out.asides;
+  if (!out.lock) delete out.passwords; else { delete out.asides; delete out.lockEnd; }
   const a = s._auto;
   if (isObj(a) && isObj(a.stored) && s.provider === a.provider && s.model === a.model) {
     for (const k of ['provider', 'model']) { if (a.stored[k] === undefined) delete out[k]; else put(out, k, a.stored[k]); }
@@ -511,10 +512,11 @@ function schemaOf(rows, strip = p => p) {
 // The kind of every setting the code uses (S in core/settings.js; test/unit/sync-merge3.test.js lists them, and fails on
 // one that is not here). What each kind does is merge3's, below:
 //   device     what a device fetches or decides for itself: its model lists, the image models it was given, the effort
-//              each model took (chat/send.js learns it), its sidebar, and the model it falls back to on its own (_auto,
-//              5.10). Never sent, never taken.
-//   lock       the lock, and the sealed vault that travels with the settings while encryption is on: they move only
-//              with the lock's own steps (6.3), and the vault is opened and merged as the secrets it holds, not here.
+//              each model took (chat/send.js learns it), its sidebar, the model it falls back to on its own (_auto, 5.10),
+//              and the addresses it took that nothing vouched for (_unconfirmed). Never sent, never taken.
+//   lock       the lock, the sealed vault that travels with the settings while encryption is on, and the proof that
+//              encryption was turned off (lockEnd): they move only with the lock's own steps (6.3), and the vault is opened
+//              and merged as the secrets it holds, not here.
 //   passwords  the saved passwords, item by item with their own deletions (mergePasswords).
 //   asides     what a merge kept aside (S.asides), a union by id; gone the removals of list items (_gone), by list.
 //   text       what a person wrote: theirs stands, mine is kept aside. A key and an address count as written.
@@ -524,10 +526,11 @@ function schemaOf(rows, strip = p => p) {
 // id by id, anything else as a value.
 const SETTINGS_ROWS = [
   ['sideClosed', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
+  ['_unconfirmed', 'device'],                                 // addresses this device took that nothing vouched for (unconfirmedOf)
   // The lists of models a device fetched from each service are its own; OpenRouter's (core/providers.js: catalog) holds
   // the models the person took from its catalog, which refreshModels never asks for: a pick, which syncs.
   ['models', 'object'], ['models.openrouter', 'value'], ['models.*', 'device'],
-  ['lock', 'lock'], ['vault', 'lock'], ['passwords', 'passwords'], ['asides', 'asides'], ['_gone', 'gone'],
+  ['lock', 'lock'], ['vault', 'lock'], ['lockEnd', 'lock'], ['passwords', 'passwords'], ['asides', 'asides'], ['_gone', 'gone'],
   ['passwordsGone', 'max'],                                   // when encryption was last turned off (passwordsAfter)
   ['name', 'text'], ['system', 'text'], ['localUrl', 'text'], ['localKey', 'text'], ['prices', 'text'],
   ['apiKey', 'text'],                                         // the key of the first version (core/settings.js moves it)
@@ -1332,6 +1335,66 @@ export function p1Lock(server, device, hasKey, meta) {
   if (s !== '') return hasKey ? 'ask-changed' : 'ask-both';
   if (!hasKey) return 'ask-off';
   return at(meta, 'lockSeen') === d ? 'follow' : 'ask-on-or-off';
+}
+
+// The proof that encryption was turned off (hand-off (a) of fix-2a-lock-secrets, step L3b). The lock can be taken out of
+// the readable settings by whoever can write them without the passphrase: the server, its files, a stale device. So
+// turning encryption off (ui/lock.js turnLockOff) also puts in the readable settings a proof (lockEnd), sealed with the key
+// of the lock it ends, that names that lock: lockEndOf(the lock's salt, when). Only someone with the passphrase can make
+// it. A device takes p1Lock's 'follow' only when the account's settings carry a proof that opens with its key (core/sync.js
+// opens it) and names its lock: lockEndProven(what the key opened, or null when it did not open; this device's tag).
+// Anything else is false, and the person is asked (step L3a's question). A proof of an older lock or of another account
+// does not open with this key (another salt gives another key), and the check of the lock, which anyone can read, opens
+// but is no proof. Turning the lock on again removes it (syncedSettings).
+export const LOCK_END = 'lock-end';
+export const lockEndOf = (tag, at) => ({ proof: LOCK_END, ends: tag, at });
+export const lockEndProven = (opened, tag) => isObj(opened) && opened.proof === LOCK_END && typeof tag === 'string' && tag !== '' && opened.ends === tag;
+
+// The addresses the keys are sent to (hand-off (b) of fix-2a-lock-secrets, step L3b). They are no secret, so the readable
+// settings carry them, and the vault seals them with the keys (core/secrets.js): a device that opens it takes them from
+// there. Every vault write also seals the signature of the readable addresses (addrSig: addressSig, sigOf of the map
+// addressesIn gives), so the readable copy can be told from one changed without the passphrase. A vault that an older
+// version sealed has neither; a device that never synced has no addresses of its own to keep in their place, and takes the
+// readable ones (it must not send its empty ones to every device), but those that are not the built-in ones (no local
+// model, no added AI) are not confirmed: no key and no chat goes to them (core/settings.js ready and keyOf) until the
+// person confirms them (ui/lock.js asks; core/sync.js confirmAddresses), and no vault seals them meanwhile, as sealing
+// them would vouch for them. The device keeps that mark for itself (_unconfirmed: {localUrl, services: {id: base}}).
+export const addressSig = s => sigOf(addressesIn(isObj(s) ? s : {}));
+// The addresses of s its device has not confirmed, as they were marked: one the person changed since is theirs.
+export function unconfirmedOf(s) {
+  const m = isObj(s) && isObj(s._unconfirmed) ? s._unconfirmed : null, out = {};
+  if (!m) return out;
+  if (typeof m.localUrl === 'string' && m.localUrl !== '' && m.localUrl === s.localUrl) out.localUrl = m.localUrl;
+  if (isObj(m.services) && Array.isArray(s.services)) {
+    const left = s.services.filter(x => isObj(x) && typeof x.id === 'string' && own(m.services, x.id) && m.services[x.id] === x.base);
+    if (left.length) out.services = Object.fromEntries(left.map(x => [x.id, x.base]));
+  }
+  return out;
+}
+// What a vault seals of the settings s: their secrets and addresses (core/secrets.js secretsIn) with addrSig; an address
+// not confirmed here is left out, and addrSig with it.
+export function sealedSecrets(s) {
+  const out = secretsIn(s), u = unconfirmedOf(s);
+  if (u.localUrl) delete out.localUrl;
+  if (u.services) delete out.services;
+  if (!u.localUrl && !u.services) out.addrSig = addressSig(s);
+  return out;
+}
+// What the readable addresses are worth next to the vault that came with them (opened; null when it could not be).
+// unconfirmed: those the vault does not hold and that are not the built-in ones, as unconfirmedOf marks them; tampered:
+// the vault vouches for other readable addresses than these (by addrSig, or by the addresses it holds when it is of the
+// version before), so the readable copy was changed without the passphrase and goes up again as the vault has it.
+export function addressTrust(opened, readable) {
+  const v = isObj(opened) ? opened : {}, r = isObj(readable) ? readable : {}, unconfirmed = {};
+  const hasUrl = typeof v.localUrl === 'string', hasServices = Array.isArray(v.services);
+  if (!hasUrl && typeof r.localUrl === 'string' && r.localUrl !== '') unconfirmed.localUrl = r.localUrl;
+  if (!hasServices && Array.isArray(r.services)) {
+    const list = r.services.filter(x => isObj(x) && typeof x.id === 'string');
+    if (list.length) unconfirmed.services = Object.fromEntries(list.map(x => [x.id, x.base]));
+  }
+  const tampered = typeof v.addrSig === 'string' ? v.addrSig !== addressSig(r)
+    : (hasUrl && canon(v.localUrl) !== canon(r.localUrl)) || (hasServices && canon(v.services) !== canon(r.services ?? []));
+  return { unconfirmed, tampered };
 }
 
 /* ---- The settings ---- */

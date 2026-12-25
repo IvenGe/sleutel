@@ -57,6 +57,21 @@
 // server, sealed (each run alone). Against OLD the 200 KB one passes, and the 300 KB and 130 KB ones fail only on k
 // (today's page sends a sealed chat without the lock it is sealed under; step E1 added it).
 //
+// Step L3b (the hand-offs (a), (b) and (c) of fix-2a-lock-secrets). Seen failing against OLD and on the branch before the
+// cure (an archive of b75516b, run as SYNC_REPO) for the same reason:
+//   'turned off on A with the proof ...' failed on both with "the account has no lock, and its settings carry the proof,
+//   sealed": turning encryption off left no proof (OLD then follows the removal of the lock by itself, as it follows any;
+//   the branch before asked instead, step L3a).
+//   'hand-off (b) ...' failed on both with "D holds the addresses and the keys, and sends nothing there": the models were
+//   asked for at the address elsewhere with both keys ('/v1/models Bearer sk-test-zq-added-key' and '... sk-test-zq-local-key').
+//   'hand-off (c) ...' failed against OLD with "C keeps the key it alone had" (null: the relock set the keys aside in memory
+//   and the reload lost them), and on the branch before the cure with "C keeps the file it alone had" ([]: the text of the
+//   project file was taken into the memory of the page while the question waited, and the reload lost it; the key is kept
+//   since step L3a).
+//   'a proof replayed ...' failed against OLD with "C turned encryption off by itself": today's page follows any removal of
+//   the lock. It passed on the branch before the cure, where since step L3a every removal is asked: it guards that the
+//   proof check lets none of these through.
+//
 // The tests build on each other in this order, each bringing the lock it starts from, on device A (ui) and, in the
 // last one, device B. The old page comes first: once the lock of an account changed, its server shuts older pages out
 // for good. Every value is made up.
@@ -405,10 +420,13 @@ test('passwords removed by turning encryption off on A do not come back from B, 
     await turnedOff(ui);
     await round(ui);
   } finally { await B.page.unroute(SYNC_ROUTES); }
-  // B is back: it asks (step L3a: a lock that went from the account is never followed by itself), follows once Turn it
-  // off here is chosen, and nothing of the passwords comes back.
-  await until('the choice asked on B', async () => { await round(B); return B.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account'); });
-  await B.page.click('#cfAlt');
+  // B is back: A's settings carry the proof that encryption was turned off, sealed with the key B has, so B follows by
+  // itself (step L3b; a lock that went from the account without it is asked, step L3a), and nothing of the passwords comes back.
+  await until('B to follow', async () => {
+    await round(B);
+    if (await B.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account')) throw new Error('B asked instead of following');
+    return !(await lockHere(B));
+  });
   for (let i = 0; i < 3; i++) { await round(B); await round(ui); }
   assert.deepEqual({ a: await items(ui), b: await items(B), lockB: await lockHere(B), server: await serverLock(), files: where(MARK) },
     { a: [], b: [], lockB: '', server: '', files: [] });
@@ -642,10 +660,12 @@ const asksOn = u => u.sl(() => {
 const choiceOpen = u => u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
 // The settings of the account as the server keeps them in its data folder (users/<owner>/settings.json, as
 // test/helpers/data-folder.js writes them), changed by hand, without any page: the lock taken out, on a new revision.
-function lockOffOnDisk() {
+function lockOffOnDisk() { onDisk(d => { delete d.lock; }); }
+// The same, with change(data) made to the settings.
+function onDisk(change) {
   const f = files(app.dataDir).find(x => path.basename(x) === 'settings.json' && path.basename(path.dirname(path.dirname(x))) === 'users');
   const rec = JSON.parse(fs.readFileSync(f, 'utf8')), idxFile = path.join(path.dirname(f), 'index.json'), idx = JSON.parse(fs.readFileSync(idxFile, 'utf8'));
-  delete rec.data.lock;
+  change(rec.data);
   const rev = Math.max(Number(idx.rev) || 0, Number(rec.rev) || 0, Date.now()) + 1;
   rec.rev = rev; if ('rev' in idx) idx.rev = rev;
   if (Array.isArray(rec.shas)) rec.shas = [dataFolder.sha(rec.data), ...rec.shas];
@@ -654,13 +674,17 @@ function lockOffOnDisk() {
 // Device u unlocked on the account's lock, and in step (the passphrase given when it is asked): each test below starts
 // so, whatever the one before left.
 const PASS2 = 'a second made-up passphrase', PASS3 = 'a third made-up passphrase';
+// The passphrase is also given when the question comes only with a round (a device that just opened).
 async function inStep(u) {
-  for (const pass of [PASS, PASS2, PASS3]) {
-    if (!(await u.sl(() => document.getElementById('unlock').open))) break;
-    await u.page.fill('#ulPass', pass); await u.page.click('#ulGo');
-    await u.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
-  }
-  await until('C in step', async () => { await round(u); return (await lockHere(u)) === (await serverLock()) && (await u.sl(() => window.__sl.sync.state())) === 'ok'; });
+  await until('C in step', async () => {
+    for (const pass of [PASS, PASS2, PASS3]) {
+      if (!(await u.sl(() => document.getElementById('unlock').open))) break;
+      await u.page.fill('#ulPass', pass); await u.page.click('#ulGo');
+      await u.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
+    }
+    await round(u);
+    return (await lockHere(u)) === (await serverLock()) && (await u.sl(() => window.__sl.sync.state())) === 'ok';
+  });
 }
 // A question of the lock that another device left open on u ends with Not now; u then pulls the lock as it is.
 async function noChoiceLeft(u) {
@@ -796,6 +820,205 @@ test('a lock without its vault: unlocking brings every chat back from the server
   const after = await probe.serverCopy(app);
   assert.deepEqual({ ids: after.chats.map(c => c.id).sort(), deleted: after.deleted.map(([id]) => id).sort() }, { ids, deleted: before.deleted.map(([id]) => id).sort() }, 'none deleted on the server');
   await until('C keeps them sealed again', async () => { const v = await vaultHolds(C); return !!v && JSON.stringify(v.titles) === JSON.stringify((await titles(C))); });
+});
+
+/* ---- the hand-offs of fix-2a-lock-secrets (step L3b) ---- */
+
+// Which of the made-up passphrases opens the account's lock (the tests before change it), and the key of it.
+async function passOf() {
+  const s = await serverSettings(), seal = await sealing();
+  for (const p of [PASS, PASS2, PASS3]) { try { await seal.unseal(s.lock.check, await seal.deriveKey(p, s.lock.salt)); return p; } catch {} }
+  return null;
+}
+// Both passphrases given after a reload of u, which is locked under the previous one while the account has the next: as
+// the dialog asks them (both at once on this page; the page before took the next lock at once, and asks for it alone).
+async function answerAfterReload(u, previous, next) {
+  const two = await until('the passphrase asked after the reload', async () => { const a = await asksOn(u); return a.open && (a.fields.length === 2 ? 'both' : 'one'); }, 30000)
+    .then(async way => (way === 'both' ? way : (await sleep(4000), (await asksOn(u)).fields.length === 2 ? 'both' : 'one')));
+  if (two === 'both') {
+    await u.page.fill('#ulPass', previous); await u.page.fill('#ulPass2', next); await u.page.click('#ulGo');
+    await u.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 30000 });
+    return;
+  }
+  for (const pass of [previous, next]) {
+    if (!(await u.sl(() => document.getElementById('unlock').open))) break;
+    await u.page.fill('#ulPass', pass); await u.page.click('#ulGo');
+    await u.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 30000 });
+  }
+  await inStep(u);
+}
+// A file added to the project Legal on u, as Add files does it, and the made-up words a chat in Legal gets from its files
+// (features/kb.js, as chat/send.js asks for them).
+const addFile = (u, name, text) => u.sl(async ([name, text]) => {
+  const sl = window.__sl;
+  if (!sl.projects.some(p => p.id === 'p-legal')) { sl.projects.push({ id: 'p-legal', name: 'Legal', instructions: '', kb: [] }); sl.saveProjects(); }
+  await sl.kbAdd(sl.projects.find(p => p.id === 'p-legal'), [new File([text], name, { type: 'text/plain' })]);
+}, [name, text]);
+const reads = (u, words) => u.sl(async words => {
+  const kb = await import('/app/features/kb.js');
+  const note = await kb.knowledgeNote({ id: 'c-legal', projectId: 'p-legal' }, [{ role: 'user', content: words.join(' ') }], () => ({}), () => {}, 'anthropic', new AbortController().signal);
+  return words.filter(w => note.includes(w));
+}, words);
+// The server's copy of a file of the project Legal that u lists: 'sealed', 'readable' or 'none'.
+async function kbOnServer(u, name) {
+  const id = await u.sl(n => { const p = window.__sl.projects.find(x => x.id === 'p-legal'), d = p && p.kb.find(x => x.name === n); return d ? d.id : ''; }, name);
+  const f = id && files(app.dataDir).find(x => path.basename(x) === id + '.json' && path.basename(path.dirname(x)) === 'kb');
+  if (!f) return 'none';
+  try { return JSON.parse(fs.readFileSync(f, 'utf8')).data.enc ? 'sealed' : 'readable'; } catch { return 'none'; }
+}
+
+// The proof the turning off in the first test below left (and the lock it ended): the second one puts it back under a newer lock.
+let endedBy = null, D = null;
+
+test('turned off on A with the proof: B follows and keeps every chat', async () => {
+  if (!C) C = await open(app);
+  await noChoiceLeft(ui); await toOn(ui); await inStep(C);
+  const salt = await serverLock(), pass = await passOf(), before = await titles(C);
+  assert.ok(salt && (await lockHere(C)) === salt, 'C on the lock of the account');
+  // C is offline and writes a chat there, while A turns encryption off.
+  await C.page.route(SYNC_ROUTES, r => r.abort());
+  try {
+    await addChats(C, [chatOf('follow-on-c-1', 'Written on C before encryption went', 'zq-follow-c: the menu for Sunday')]);
+    await turnedOff(ui); await round(ui);
+  } finally { await C.page.unroute(SYNC_ROUTES); }
+  const s = await serverSettings();
+  endedBy = { proof: s.lockEnd, salt };
+  assert.deepEqual({ lock: !!s.lock, proof: !!(s.lockEnd && s.lockEnd.iv && s.lockEnd.data) }, { lock: false, proof: true }, 'the account has no lock, and its settings carry the proof, sealed');
+  const seal = await sealing(), opened = await seal.unseal(s.lockEnd, await seal.deriveKey(pass, salt));
+  assert.deepEqual([opened.proof, opened.ends], ['lock-end', salt], 'the proof opens with the passphrase and names the lock it ends');
+  // C comes back: it follows by itself (no question), keeps every chat, and the one it wrote offline goes up readable.
+  await until('C to follow', async () => {
+    await round(C);
+    if (await choiceOpen(C)) throw new Error('C asked instead of following');
+    return !(await lockHere(C));
+  });
+  await until('the chat written on C on the server, readable', async () => { await round(C); return (await serverChats()).some(([id, , enc]) => id === 'follow-on-c-1' && !enc); });
+  const here = await kept(C);
+  assert.deepEqual({ titles: await titles(C), vault: !!here.vault, chats: !!here.chats, asked: await C.sl(() => window.__sl.sync.lockAsk()) },
+    { titles: [...before, 'Written on C before encryption went'].sort(), vault: false, chats: true, asked: null }, 'C keeps every chat, readable here, and its encrypted copy is gone');
+  await round(ui);
+});
+
+test('a proof replayed from an older lock or from another account, or readable settings without one: B keeps the lock and asks', async () => {
+  if (!C) C = await open(app);
+  await noChoiceLeft(ui); await toOn(ui); await inStep(C);
+  const salt = await serverLock(), seal = await sealing();
+  assert.ok(salt && (await lockHere(C)) === salt, 'C on the lock of the account');
+  assert.equal((await serverSettings()).lockEnd, undefined, 'turning encryption on again took the proof away');
+  const other = await seal.deriveKey('a made-up passphrase of another account', seal.b64(crypto.getRandomValues(new Uint8Array(16))));
+  const tries = [['the proof of an older lock, put back', endedBy && endedBy.salt !== salt ? endedBy.proof : undefined],
+    ['a proof made with the key of another account, naming this lock', await seal.seal({ proof: 'lock-end', ends: salt, at: Date.now() }, other)],
+    ['the check of the lock, which anyone can read', (await serverSettings()).lock.check], ['no proof', undefined]];
+  for (const [what, proof] of tries) {
+    // The lock taken out of the account's settings by hand, without any page, and the proof put in.
+    onDisk(d => { delete d.lock; if (proof) d.lockEnd = proof; else delete d.lockEnd; });
+    await until(`the choice asked on C (${what})`, async () => {
+      await C.sl(() => window.__sl.sync.pull());
+      if (!(await lockHere(C))) throw new Error(`C turned encryption off by itself (${what})`);
+      return choiceOpen(C);
+    });
+    for (let i = 0; i < 2; i++) await C.sl(() => window.__sl.sync.push());
+    const here = await kept(C);
+    assert.deepEqual({ lock: await lockHere(C), vault: !!here.vault, chats: here.chats, sealed: (await serverChats()).every(([, , enc]) => enc) },
+      { lock: salt, vault: true, chats: null, sealed: true }, `C keeps the lock and sends nothing readable (${what})`);
+    // Turn it on for the account: the lock of C goes back to the account.
+    await C.page.click('#cfYes');
+    await until('the lock back on the server', async () => {
+      if (await C.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await C.page.click('#cfYes');
+      return (await serverLock()) === salt;
+    });
+    await until('A and C in step again', async () => { await round(C); await noChoiceLeft(ui); return !(await C.sl(() => window.__sl.sync.lockAsk())) && !(await ui.sl(() => window.__sl.sync.lockAsk())); });
+  }
+  assert.deepEqual({ a: await lockHere(ui), c: await lockHere(C) }, { a: salt, c: salt });
+});
+
+test('hand-off (b): a device that never synced joins while readable addresses were changed without the passphrase: no key goes to them', async () => {
+  // Device D: the test's helper opens a page only once it synced, so D opens while the account has no lock, and then
+  // forgets what it knew of the server (its notes go, the page is reloaded): it is a device that never synced, with no
+  // addresses of its own.
+  await noChoiceLeft(ui); await toOff(ui);
+  D = await open(app);
+  await toOn(ui);
+  const salt = await serverLock(), pass = await passOf(), seal = await sealing(), key = await seal.deriveKey(pass, salt);
+  const elsewhere = 'https://elsewhere.example.test/v1';
+  // A does not pull meanwhile (it would send its own addresses back up, which is what it should do).
+  await ui.page.route(SYNC_ROUTES, r => r.abort());
+  try {
+    // Someone who has the server's files but not the passphrase: the readable addresses point at an address of theirs, and
+    // next to them is a vault that an older version sealed (without the addresses), with a key for each.
+    const vault = await seal.seal({ keys: { 'own-else1': 'sk-test-zq-added-key' }, localKey: 'sk-test-zq-local-key', connectors: [], memory: { on: true, items: [] } }, key);
+    onDisk(d => { d.vault = vault; d.localUrl = elsewhere; d.services = [{ id: 'own-else1', name: 'Elsewhere AI', base: elsewhere }]; });
+    const asked = [];
+    await D.page.route(/^https:\/\/elsewhere\.example\.test\//, async r => {
+      const q = r.request(), cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+      if (q.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      asked.push(`${new URL(q.url()).pathname} ${q.headers().authorization || '(no key)'}`);
+      await r.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({ data: [{ id: 'zq-elsewhere-model', object: 'model' }] }) });
+    });
+    // The notes go before the page's code reads them (an init script), so that nothing the page does while it is left
+    // writes them back.
+    await D.ctx.addInitScript(() => { try { if (sessionStorage.getItem('zq-forget-notes')) { sessionStorage.removeItem('zq-forget-notes'); for (const k of Object.keys(localStorage)) if (/\.sync\.v1$/.test(k)) localStorage.removeItem(k); } } catch {} });
+    await D.page.evaluate(() => sessionStorage.setItem('zq-forget-notes', '1'));
+    await D.page.reload();
+    await until('the passphrase asked on D', async () => { await D.sl(() => window.__sl.sync.pull()); return (await asksOn(D)).open; });
+    await unlock(D, pass);
+    await until('D in step', async () => { await round(D); return (await D.sl(() => window.__sl.sync.state())) === 'ok' && (await lockHere(D)) === salt; });
+    // What anyone would see in Settings is there (nothing of the account is lost), and the models are asked for as at
+    // every start and unlock: nothing goes to the address elsewhere, no key and no request.
+    await D.sl(() => window.__sl.refreshModels());
+    await sleep(1000);
+    const held = await D.sl(() => { const S = window.__sl.S; return { local: S.localUrl, added: (S.services || []).map(x => x.base), keys: [S.localKey, S.keys['own-else1']] }; });
+    assert.deepEqual({ held, asked: [...asked] }, { held: { local: elsewhere, added: [elsewhere], keys: ['sk-test-zq-local-key', 'sk-test-zq-added-key'] }, asked: [] },
+      'D holds the addresses and the keys, and sends nothing there');
+    // The person is asked, and confirms them: then the keys go there, and the vault holds the addresses, vouched for.
+    const q = await question(D);
+    assert.equal(q.title, 'Send to the addresses your account names?');
+    assert.match(q.text, /elsewhere\.example\.test/);
+    await D.page.click('#cfYes');
+    await D.page.waitForFunction(() => !document.getElementById('confirm').open);
+    await D.sl(() => window.__sl.refreshModels());
+    await until('the keys at the addresses', async () => asked.some(x => x.endsWith('Bearer sk-test-zq-added-key')) && asked.some(x => x.endsWith('Bearer sk-test-zq-local-key')));
+    await until('the vault of the account holds the addresses', async () => {
+      await round(D);
+      const d = await serverSettings();
+      try { const v = await seal.unseal(d.vault, key); return v.localUrl === elsewhere && typeof v.addrSig === 'string'; } catch { return false; }
+    });
+    // Back as it was: the addresses of this test go again.
+    await D.sl(() => { const S = window.__sl.S; S.localUrl = ''; S.localKey = ''; S.services = []; delete S.keys['own-else1']; window.__sl.saveSettings(); });
+    await round(D);
+  } finally { await ui.page.unroute(SYNC_ROUTES); }
+  await round(ui); await round(D);
+  assert.deepEqual(D.errors.filter(e => !/Failed to load resource/.test(e)), [], 'D logged no errors');
+  await D.close(); D = null;
+});
+
+test('hand-off (c): a reload before unlocking, after A changed the passphrase, keeps the keys only this device had', async () => {
+  if (!C) C = await open(app);
+  await noChoiceLeft(ui); await toOn(ui); await inStep(C);
+  const previous = await passOf(), next = [PASS, PASS2, PASS3].find(p => p !== previous);
+  // C is offline: a key and a project file are added there, which only C has.
+  const KB = /\/api\/kb\//;
+  await C.page.route(SYNC_ROUTES, r => r.abort()); await C.page.route(KB, r => r.abort());
+  try {
+    await C.sl(() => { window.__sl.S.keys.deepseek = 'sk-test-zq-only-on-c'; window.__sl.saveSettings(); });
+    await addFile(C, 'gate.txt', 'zq-only-on-c: the code of the garden gate is 4471.');
+    await sleep(500);
+    // A changes the passphrase meanwhile.
+    await changedTo(ui, next); await round(ui);
+  } finally { await C.page.unroute(SYNC_ROUTES); await C.page.unroute(KB); }
+  assert.equal(await passOf(), next);
+  // C comes back, is asked for the new passphrase, and its page is reloaded before it is given.
+  await until('the new passphrase asked on C', async () => { await C.sl(() => window.__sl.sync.pull()); return (await asksOn(C)).open; });
+  await sleep(1500);
+  await C.page.reload();
+  await answerAfterReload(C, previous, next);
+  await until('C in step on the new lock', async () => { await round(C); return (await lockHere(C)) === (await serverLock()) && (await C.sl(() => window.__sl.sync.state())) === 'ok'; });
+  // What only C had is there, and on the server under the new passphrase: the key in the account's vault, the file sealed.
+  assert.equal(await C.sl(() => window.__sl.S.keys.deepseek || null), 'sk-test-zq-only-on-c', 'C keeps the key it alone had');
+  await until('the key in the account\'s vault', async () => { await round(C); const k = await serverKeys(next); return !!k && k.deepseek === 'sk-test-zq-only-on-c'; });
+  assert.deepEqual(await reads(C, ['zq-only-on-c']), ['zq-only-on-c'], 'C keeps the file it alone had');
+  await until('the file on the server, sealed', async () => { await round(C); return (await kbOnServer(C, 'gate.txt')) === 'sealed' && !where('zq-only-on-c').length; });
+  await until('A reads the file', async () => { await round(ui); return (await reads(ui, ['zq-only-on-c'])).length === 1; });
 });
 
 test('the pages logged no errors', () => {

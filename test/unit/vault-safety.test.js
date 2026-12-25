@@ -607,8 +607,16 @@ test('the app locked while the answer of a pull or of a push is on its way: none
   assert.deepEqual(push.unlocked.projects, ['Mine', 'Theirs'], 'push: once unlocked, the other device\'s project is here');
 });
 
-test('a device that joins an account whose vault an older version sealed, without the addresses, keeps those of the account: it sends no empty ones, and the vault gets them', LIMIT, () => {
+// Hand-off (b) of fix-2a-lock-secrets, step L3b: whoever can write the readable settings without the passphrase could have
+// put those addresses there, next to a vault an older version sealed (or put back). Before, this device took them and sent
+// its keys there at once. Now it still takes them (it sends no empty ones, nothing of the account is lost), but sends them
+// no key and nothing else until the person confirms them; only then are they sealed into the vault, with the signature of
+// the readable addresses (addrSig), so that every device knows them vouched for.
+test('a device that joins an account whose vault an older version sealed, without the addresses, keeps those of the account, sends no empty ones, and no key goes to them until the person confirms them; then the vault gets them', LIMIT, () => {
   const out = device(`
+    const { ready, keyOf } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core', 'settings.js')).href)});
+    const R = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core', 'sync-rules.js')).href)});
+    const unconfirmed = []; on('addresses-unconfirmed', a => unconfirmed.push(a));
     const { key, lock } = await keyFor('a made-up passphrase'), at = l => [l.localUrl, (l.services || []).map(s => s.base)];
     const empty = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };
     const services = [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }];
@@ -617,12 +625,18 @@ test('a device that joins an account whose vault an older version sealed, withou
     await SYNC.init();                                                  // the passphrase of the account's lock is asked, nothing taken
     out.locked = { asked: lockTold.asked, here: at(S) };
     takeLock(key, lock); await SYNC.pull(); await SYNC.push();          // the passphrase given (ui/lock.js), and in step
-    const d = server.blobs.settings.data;
-    out.unlocked = { here: at(S), key: S.keys['own-a1'], readable: at(d), vault: at(await seal.unseal(d.vault, key)) };
+    let d = server.blobs.settings.data, v = await seal.unseal(d.vault, key);
+    out.unlocked = { here: at(S), key: S.keys['own-a1'], sent: [keyOf('own-a1'), ready('local')], told: unconfirmed.length,
+      readable: at(d), vault: at(v), sig: 'addrSig' in v };
+    SYNC.confirmAddresses(); await SYNC.push();                          // the person confirms them (ui/lock.js)
+    d = server.blobs.settings.data; v = await seal.unseal(d.vault, key);
+    out.confirmed = { sent: [keyOf('own-a1'), ready('local')], vault: at(v), sig: v.addrSig === R.addressSig(d), mark: '_unconfirmed' in S };
   `, { 'sleutel.account': 'me@example.com' });
   const account = ['http://127.0.0.1:11434/v1', ['https://ai.example.test/v1']];
   assert.deepEqual(out.locked, { asked: ['ask-on'], here: ['', []] }, 'asked: nothing of the account is taken before its passphrase is given');
-  assert.deepEqual(out.unlocked, { here: account, key: 'sk-test-own', readable: account, vault: account }, 'unlocked: here, on the server, and sealed in its vault');
+  assert.deepEqual(out.unlocked, { here: account, key: 'sk-test-own', sent: ['', false], told: 1, readable: account, vault: [null, []], sig: false },
+    'unlocked: here and on the server as they were, but no key goes to them, and the vault does not vouch for them');
+  assert.deepEqual(out.confirmed, { sent: ['sk-test-own', true], vault: account, sig: true, mark: false }, 'confirmed: the keys go there, and the vault holds them');
 });
 
 // SYNC-DESIGN 6.6 (p1Lock, step L3a): a device that missed encryption being turned on asks for the passphrase and keeps

@@ -44,15 +44,15 @@ async function settles(see, want, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (same(v) || Date.now() > end) return v; await sleep(150); }
 }
 const pull = u => u.sl(() => window.__sl.sync.pull());
-// Encryption went from the account (another device turned it off): device u does not follow by itself (SYNC-DESIGN 6.6,
-// step L3a: a lock that went from the readable settings is a choice), and follows once the person answers Turn it off here.
+// Encryption went from the account (another device turned it off): device u follows by itself when the account's settings
+// carry the proof of it, sealed with the key u has (SYNC-DESIGN 6.6, step L3b); without it the lock is a choice (step L3a),
+// and u follows once the person answers Turn it off here.
 async function followOff(u) {
-  await until('the choice of the lock asked', async () => {
+  await until('encryption off here too', async () => {
     await pull(u);
-    return u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
+    if (await u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account')) await u.page.click('#cfAlt');
+    return u.sl(() => !window.__sl.S.lock);
   });
-  await u.page.click('#cfAlt');
-  await until('B to take encryption off', () => u.sl(() => !window.__sl.S.lock));
 }
 const push = u => u.sl(() => window.__sl.sync.push());
 const filesIn = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? filesIn(path.join(dir, e.name)) : [path.join(dir, e.name)]);

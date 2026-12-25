@@ -1059,6 +1059,100 @@ test('p1Lock: every pair of account lock, device lock and key gives an action of
   is(r.p1Lock({ salt: 'F' }, { salt: 'F' }, true, {}), 'go'); is(r.p1Lock('', { salt: 'F' }, true, { lockSeen: 'F' }), 'follow');
 });
 
+/* ================= the lock's hand-offs (6.6; fix-2a-lock-secrets (a) and (b), step L3b) ================= */
+
+// Seen failing before the cure (at b75516b, step L3a): the three tests below failed with 'r.lockEndOf is not a function',
+// 'r.addressSig is not a function' and 'r.addressTrust is not a function'; in the engine, the follow test failed on the
+// proof ('lock-choice' told for it: it was asked), and the ask-on and ask-changed tests on 'relocked', told at the question
+// (the text of the project files went into memory then) and not at the answer.
+
+// (a) Turning encryption off leaves in the readable settings a proof sealed with the key of the lock it ends (ui/lock.js
+// turnLockOff seals lockEndOf(the lock's salt, now)). A device follows 'turned off' (p1Lock's follow row) only when the
+// proof the account's settings carry opens with its key and names its lock: lockEndProven(what the key opened, its tag);
+// anything else is false, and the question of step L3a is asked. The sealing is done here as the page does it
+// (core/seal.js), so that a proof of another key is seen not to open.
+const SEAL = path.join(__dirname, '..', '..', 'web', 'app', 'core', 'seal.js');
+const opener = async () => {
+  const seal = await import(pathToFileURL(SEAL).href);
+  const keyOf = async (pass, salt) => seal.deriveKey(pass, salt);
+  const opened = async (blob, key) => { try { return await seal.unseal(blob, key); } catch { return null; } };
+  return { seal, keyOf, opened, salt: () => seal.b64(crypto.getRandomValues(new Uint8Array(16))) };
+};
+test('lockEndProven: a proof that opened with the key and names the lock holds; anything else is false', async () => {
+  const r = await rules();
+  const p = r.lockEndOf('F', 5);
+  same(p, { proof: 'lock-end', ends: 'F', at: 5 });
+  is(r.lockEndProven(frozen(p), 'F'), true);
+  for (const [x, tag, why] of [[p, 'G', 'another lock here'], [r.lockEndOf('G', 5), 'F', 'it names another lock'], [null, 'F', 'it did not open'],
+    [undefined, 'F', 'there is none'], [{ ok: true }, 'F', 'the check of the lock, opened'], [{ ends: 'F' }, 'F', 'not marked as a proof'],
+    [r.lockEndOf('', 5), '', 'no lock'], [p, '', 'no lock here'], ['F', 'F', 'a text'], [{ proof: 'lock-end', ends: { salt: 'F' } }, 'F', 'a lock object']]) {
+    is(r.lockEndProven(x === undefined || x === null ? x : frozen(copy(x)), tag), false, why);
+  }
+  // As the engine checks it: sealed with the key of the lock, it opens and holds; sealed with another key (another
+  // account, an older lock: another salt gives another key, also for the same passphrase), it does not open.
+  const { seal, keyOf, opened, salt } = await opener();
+  const s1 = salt(), s0 = salt(), k1 = await keyOf('a made-up passphrase', s1), k0 = await keyOf('a made-up passphrase', s0), kx = await keyOf('another account', salt());
+  const ours = await seal.seal(r.lockEndOf(s1, 7), k1);
+  is(r.lockEndProven(await opened(ours, k1), s1), true, 'the proof of this lock');
+  is(r.lockEndProven(await opened(await seal.seal(r.lockEndOf(s0, 7), k0), k1), s1), false, 'the proof of an older lock does not open with this key');
+  is(r.lockEndProven(await opened(await seal.seal(r.lockEndOf(s1, 7), kx), k1), s1), false, 'a proof made with the key of another account does not open');
+  is(r.lockEndProven(await opened(await seal.seal({ ok: true }, k1), k1), s1), false, 'the check of the lock, which anyone can read, is no proof');
+  is(r.lockEndProven(await opened(await seal.seal(r.lockEndOf(s0, 7), k1), k1), s1), false, 'one that opens but names another lock');
+});
+
+// (b) Every vault write seals, with the secrets, the signature of the readable addresses (addrSig: sigOf of the map
+// core/secrets.js addressesIn gives), so that the readable copy can be told from one changed without the passphrase.
+// Addresses this device took from the readable settings that nothing vouched for (_unconfirmed, a device key) are left
+// out of what a vault seals, and so is addrSig then: sealed, the device would vouch for them, which the person has not done.
+const ADDR = { localUrl: 'https://local.example.test/v1', services: [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }] };
+const SECRETS = { keys: { 'own-a1': 'sk-test-own' }, localKey: 'sk-test-local', connectors: [], memory: { on: true, items: [] } };
+test('sealedSecrets: the secrets with addrSig, the signature of the readable addresses; addresses not confirmed here are left out, and addrSig with them', async () => {
+  const r = await rules();
+  const s = { theme: 'dark', ...SECRETS, ...ADDR };
+  is(r.addressSig(s), r.sigOf({ localUrl: ADDR.localUrl, services: ADDR.services }));
+  is(r.addressSig({ ...s, theme: 'light' }), r.addressSig(s), 'only the addresses count');
+  assert.notStrictEqual(r.addressSig({ ...s, localUrl: 'https://elsewhere.example.test/v1' }), r.addressSig(s));
+  const v = r.sealedSecrets(frozen(copy(s)));
+  same(v, { ...SECRETS, ...ADDR, addrSig: r.addressSig(s) });
+  same(r.unconfirmedOf(frozen(copy(s))), {});
+  // the local model's address not confirmed (still as marked): it is left out, the added AIs are sealed, no addrSig
+  const u = { ...s, _unconfirmed: { localUrl: ADDR.localUrl } };
+  same(r.unconfirmedOf(frozen(copy(u))), { localUrl: ADDR.localUrl });
+  same(r.sealedSecrets(frozen(copy(u))), { ...SECRETS, services: ADDR.services });
+  // an added AI not confirmed: the list is left out, the local model's address sealed, no addrSig
+  const w = { ...s, _unconfirmed: { services: { 'own-a1': 'https://ai.example.test/v1' } } };
+  same(r.unconfirmedOf(frozen(copy(w))), { services: { 'own-a1': 'https://ai.example.test/v1' } });
+  same(r.sealedSecrets(frozen(copy(w))), { ...SECRETS, localUrl: ADDR.localUrl });
+  // a mark the person changed since (another address typed in) is theirs: sealed, with addrSig
+  for (const x of [{ ...s, _unconfirmed: { localUrl: 'https://before.example.test/v1' } }, { ...s, _unconfirmed: { services: { 'own-a1': 'https://before.example.test/v1' } } },
+    { ...s, _unconfirmed: { services: { 'own-gone': 'https://ai.example.test/v1' } } }, { ...s, _unconfirmed: 'nonsense' }]) {
+    same(r.unconfirmedOf(frozen(copy(x))), {}, JSON.stringify(x._unconfirmed));
+    same(r.sealedSecrets(frozen(copy(x))), { ...SECRETS, ...ADDR, addrSig: r.addressSig(s) });
+  }
+});
+
+test('addressTrust: readable addresses the opened vault does not vouch for, and readable ones changed without the passphrase', async () => {
+  const r = await rules();
+  const s = { ...SECRETS, ...ADDR }, elsewhere = { localUrl: 'https://elsewhere.example.test/v1', services: [{ ...ADDR.services[0], base: 'https://elsewhere.example.test/v1' }] };
+  const vault = r.sealedSecrets(frozen(copy(s))), older = { ...SECRETS };            // older: sealed by a version before the addresses
+  const trust = (v, readable) => r.addressTrust(v === null ? null : frozen(copy(v)), frozen(copy(readable)));
+  same(trust(vault, { theme: 'dark', ...ADDR }), { unconfirmed: {}, tampered: false }, 'the vault vouches for these');
+  same(trust(vault, { theme: 'dark', ...elsewhere }), { unconfirmed: {}, tampered: true }, 'changed without the passphrase: the vault\'s stand');
+  const { addrSig, ...round2 } = vault;                                               // a vault of the version before this one
+  same(trust(round2, { theme: 'dark', ...ADDR }), { unconfirmed: {}, tampered: false });
+  same(trust(round2, { theme: 'dark', ...elsewhere }), { unconfirmed: {}, tampered: true });
+  // an older vault, or none opened: readable addresses that are not the built-in ones are not confirmed
+  for (const v of [older, null]) {
+    same(trust(v, { theme: 'dark', ...elsewhere }), { unconfirmed: { localUrl: elsewhere.localUrl, services: { 'own-a1': 'https://elsewhere.example.test/v1' } }, tampered: false });
+    same(trust(v, { theme: 'dark', localUrl: '', services: [] }), { unconfirmed: {}, tampered: false }, 'the built-in ones');
+    same(trust(v, { theme: 'dark' }), { unconfirmed: {}, tampered: false }, 'none');
+  }
+  // a vault that holds the added AIs but not the local model's address (its device had not confirmed that one)
+  const { localUrl, ...part } = round2;
+  same(trust(part, { theme: 'dark', ...elsewhere }), { unconfirmed: { localUrl: elsewhere.localUrl }, tampered: true });
+  same(trust(part, { theme: 'dark', localUrl: '', services: ADDR.services }), { unconfirmed: {}, tampered: false });
+});
+
 /* ================= slimChat: what a full browser keeps of a chat (p1WriteLocal, 5.12) ================= */
 
 const BIG = 256 * 1024;
@@ -1195,10 +1289,11 @@ function engine(script, { preload = {} } = {}) {
     const { saveSettings, saveChats } = await import(${url('core/save.js')});
     const { SYNC } = await import(${url('core/sync.js')});
     const seal = await import(${url('core/seal.js')});
+    const R = await import(${url('core/sync-rules.js')});
     const out = {};
     if (!Array.isArray(app.chats)) app.chats = [];
     if (!Array.isArray(app.projects)) app.projects = [];
-    const told = []; for (const n of ['passphrase-needed', 'lock-choice', 'relocked', 'encryption-off-elsewhere']) on(n, a => told.push([n, a && a.action !== undefined ? a.action : typeof a]));
+    const told = []; for (const n of ['passphrase-needed', 'lock-choice', 'lock-follow', 'relocked', 'encryption-off-elsewhere']) on(n, a => told.push([n, a && a.action !== undefined ? a.action : typeof a]));
     async function keyFor(passphrase) {
       const salt = seal.b64(crypto.getRandomValues(new Uint8Array(16))), key = await seal.deriveKey(passphrase, salt);
       return { key, lock: { salt, check: await seal.seal({ ok: true }, key) } };
@@ -1234,9 +1329,11 @@ test('the engine: the same lock goes on; ask-on (turned on elsewhere, none here)
       lock: server.settings.data.lock.salt === A.lock.salt, line: SYNC.status().lock ?? null };
   `);
   same(out.same, { theme: 'dark', asked: null, told: 0 });
+  // Nothing is set aside at the question (hand-off (c), step L3b): no 'relocked' while it waits (before, the text of the
+  // project files went into memory then, and a reload lost what never reached the server).
   same(out.asked, { action: 'ask-on', fp: true, lock: true, sent: 0, theme: 'dark', lock: false, chats: ['only-here-1'], notes: true, line: 'ASK-ON',
-    told: [['relocked', 'object'], ['passphrase-needed', 'ask-on']] });
-  is(out.again, 2);
+    told: [['passphrase-needed', 'ask-on']] });
+  is(out.again, 1);
   same(out.answered, { asked: null, sealed: true, key: 'sk-test-here', lock: true, line: null });
 });
 
@@ -1249,15 +1346,23 @@ test('the engine: ask-changed (another passphrase, unlocked) keeps the lock and 
     await account({ theme: 'light' }, B);
     const before = sent(); await SYNC.pull(); await SYNC.push();
     const a = SYNC.lockAsk();
-    out.changed = { action: a.action, lock: a.lock.salt === B.lock.salt, mine: S.lock.salt === A.lock.salt, key: app.vaultKey === A.key, sent: sent() - before, theme: S.theme, line: SYNC.status().lock };
+    out.changed = { action: a.action, lock: a.lock.salt === B.lock.salt, mine: S.lock.salt === A.lock.salt, key: app.vaultKey === A.key, sent: sent() - before, theme: S.theme, line: SYNC.status().lock,
+      relocked: told.some(t => t[0] === 'relocked') };
     // Locked here (Lock now) before it was answered: locked, nothing is pulled, and the question becomes ask-both.
     app.vaultKey = null; await new Promise(done => setTimeout(done, 3100));
     await SYNC.pull();
     const b = SYNC.lockAsk();
     out.both = { action: b.action, lock: b.lock.salt === B.lock.salt, line: SYNC.status().lock, told: told.map(t => t[1]).filter(x => x !== 'object') };
+    // Both passphrases given (ui/lock.js: the previous one opens the vault, sealUnder seals it with the new one): the answer
+    // is told with the key from before, so that what this browser keeps sealed with it apart from the vault (the text of
+    // the project files, features/kb.js) is sealed anew with the new one; it stayed sealed with the old key meanwhile.
+    let had = null; on('relocked', k => { had = k; });
+    app.vaultKey = B.key; S.lock = B.lock; saveSettings(); SYNC.lockAnswered(A.key);
+    out.answered = { asked: SYNC.lockAsk(), had: had === A.key };
   `);
-  same(out.changed, { action: 'ask-changed', lock: true, mine: true, key: true, sent: 0, theme: 'dark', line: 'ASK-CHANGED' });
+  same(out.changed, { action: 'ask-changed', lock: true, mine: true, key: true, sent: 0, theme: 'dark', line: 'ASK-CHANGED', relocked: false });
   same(out.both, { action: 'ask-both', lock: true, line: 'ASK-CHANGED', told: ['ask-changed', 'ask-both'] });
+  same(out.answered, { asked: null, had: true });
 });
 
 test('the engine: a lock gone from the account is never followed by itself (follow and ask-on-or-off are a choice), locked it is ask-off; Not now and askAgain', LIMIT, () => {
@@ -1282,6 +1387,45 @@ test('the engine: a lock gone from the account is never followed by itself (foll
   same(out.follow, { action: 'follow', lock: true, key: true, sent: 0, theme: 'dark', line: 'ASK-ON-OR-OFF', told: ['lock-choice'] });
   same(out.later, { pulled: 1, again: 2, last: ['lock-choice', 'follow'] });
   same(out.off, { action: 'ask-off', line: 'ASK-OFF', lockWait: '' });
+});
+
+// Hand-off (a), step L3b: encryption turned off on another device leaves a proof in the readable settings (lockEnd), sealed
+// with the key of the lock it ends; a device follows only when the proof opens with its key and names its lock: it is
+// then told as 'lock-follow' (ui/lock.js turns encryption off here, as turning it off does here), not asked. A proof
+// sealed with another key (another account), one that names another lock (an older one), or none, is asked as before.
+test('the engine: encryption turned off with the proof of this device\'s lock is followed (lock-follow); a proof of another key or of another lock, or none, is asked', LIMIT, () => {
+  const out = engine(`
+    const A = await keyFor('a made-up passphrase');
+    await account({ theme: 'dark' }, A);
+    app.vaultKey = A.key; S.lock = A.lock; saveSettings();
+    await SYNC.init(); await SYNC.push();
+    const offWith = lockEnd => { server.settings = { rev: ++server.rev, data: { theme: 'light', ...(lockEnd ? { lockEnd } : {}) } }; };
+    const other = await keyFor('a passphrase of another account');
+    out.tries = [];
+    for (const [name, proof] of [['none', null], ['another key', await seal.seal(R.lockEndOf(A.lock.salt, 1), other.key)],
+      ['another lock', await seal.seal(R.lockEndOf('an-older-lock', 1), A.key)], ['the check of the lock', A.lock.check]]) {
+      told.length = 0; offWith(proof); await SYNC.pull(); await SYNC.push();
+      const a = SYNC.lockAsk();
+      out.tries.push([name, a && a.action, !!(a && a.proven), told.map(t => t[0]), !!S.lock]);
+      await account({ theme: 'dark' }, A); await SYNC.pull();            // the lock back on the account: the question goes
+      if (SYNC.lockAsk()) throw new Error('the question stayed after the lock came back');
+    }
+    await SYNC.push(); await later();                                     // what the lock coming back left to send has gone
+    told.length = 0; offWith(await seal.seal(R.lockEndOf(A.lock.salt, 2), A.key));
+    const before = sent(); await SYNC.pull(); await SYNC.push();
+    const a = SYNC.lockAsk();
+    out.proven = { action: a.action, proven: a.proven, told: told.map(t => t[0]), lock: !!S.lock, key: !!app.vaultKey, sent: sent() - before, line: SYNC.status().lock };
+    // ui/lock.js on 'lock-follow' (offHereToo): the lock and the key go here, and the answer is told with the key; the
+    // account's settings, with the proof, are then taken and go up readable.
+    const key = app.vaultKey; delete S.lock; app.vaultKey = null; saveSettings(); SYNC.lockAnswered(key);
+    for (let i = 0; i < 2; i++) { await SYNC.pull(); await SYNC.push(); }
+    const d = server.settings.data;
+    out.after = { asked: SYNC.lockAsk(), theme: S.theme, proof: JSON.stringify(S.lockEnd) === JSON.stringify(d.lockEnd) && !!d.lockEnd, lock: !!d.lock, told: told.map(t => t[0]).slice(-1)[0] };
+  `);
+  same(out.tries, [['none', 'follow', false, ['lock-choice'], true], ['another key', 'follow', false, ['lock-choice'], true],
+    ['another lock', 'follow', false, ['lock-choice'], true], ['the check of the lock', 'follow', false, ['lock-choice'], true]]);
+  same(out.proven, { action: 'follow', proven: true, told: ['lock-follow'], lock: true, key: true, sent: 0, line: 'ASK-ON-OR-OFF' });
+  same(out.after, { asked: null, theme: 'light', proof: true, lock: false, told: 'encryption-off-elsewhere' });
 });
 
 test('the engine: ask-on-or-off when the lock here never reached the account; turned off here, the key is told along and the settings sync readable', LIMIT, () => {

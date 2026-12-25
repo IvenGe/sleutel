@@ -12,10 +12,10 @@ import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { seal } from './vault.js';
 import { writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
-import { addressesIn, hasAddresses, secretsIn, withoutSecrets } from './secrets.js';
-import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, baseOf, canon, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergeChat, mergePasswords,
-  passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, signature,
-  syncedSettings, unionAsides, wire } from './sync-rules.js';
+import { addressesIn, hasAddresses, withoutSecrets } from './secrets.js';
+import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, addressTrust, baseOf, canon, descends, hasPasswords, keysOfBoth, listIds, lockEndProven, lockTag, merge3, mergeChat,
+  mergePasswords, passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, sealedSecrets, secretsOf,
+  secretsToUse, signature, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -331,11 +331,14 @@ async function settingsNews(rec, first) {
   meta.lockSeen = lockTag(theirs);
   if (S.lock !== lock) return false;
   // A device that never synced has no addresses of its own: those the server sent stand in, and stay when its vault holds
-  // none (sealed by an older version), so that it does not send its own empty ones to every device.
+  // none (sealed by an older version), so that it does not send its own empty ones to every device. Those that are not the
+  // built-in ones are then not confirmed (hand-off (b), addressTrust): no key goes to them until the person confirms them.
   const whole = serverWhole(theirs, opened, first ? { ...secretsOf(S), ...addressesIn(theirs) } : secretsOf(S));
+  const trust = theirs.lock ? addressTrust(opened, theirs) : null;
   // The saved passwords: this device's and those of the server's vault as one, where it opened here. A vault sealed by an
-  // older version, without the addresses, is sealed again with them by the push after this pull.
-  let pw = null, sendBack = !!opened && !hasAddresses(opened);
+  // older version, without the addresses, is sealed again with them by the push after this pull; so are readable
+  // addresses changed without the passphrase (the vault vouches for others: tampered).
+  let pw = null, sendBack = !!opened && (!hasAddresses(opened) || (!!trust && trust.tampered));
   if (opened && S.lock && (hasPasswords(S) || hasPasswords(opened))) {
     pw = mergePasswords(passwordsAfter(S.passwords, whole.passwordsGone), opened.passwords, Date.now()); sendBack = sendBack || pw.sendBack;
   }
@@ -358,6 +361,7 @@ async function settingsNews(rec, first) {
     target = r.value; made = r.asides;
   }
   const paths = applySettings(target);
+  const marked = markAddresses(opened, first && trust ? trust.unconfirmed : {});
   if (pw && canon(pw.passwords) !== canon(S.passwords)) { S.passwords = pw.passwords; paths.push('passwords'); }
   if (!S.lock && 'passwords' in S) delete S.passwords;                 // they are only kept sealed: encryption is off
   if (keepAside(whole.asides, made)) paths.push('asides');
@@ -367,11 +371,35 @@ async function settingsNews(rec, first) {
   // Not changed here any more when what is here now is the server's copy; '' is no signature, so they go up otherwise:
   // also when the server's agents got their ids here, so that the server has them too.
   meta.set = !sendBack && !unnamed(theirs) && (take || canon(settingsView(S)) === canon(settingsView(whole))) ? now : '';
-  if (!paths.length) return false;
+  if (!paths.length) { if (marked) { writeSettingsLocal(); emit('settings-replaced', true, ['_unconfirmed']); askAddresses(marked); } return false; }
   // Whether they came back as this device had them is told along (repaintOpenPage): that is no news, and the offer to
   // undo a change in Settings stays. The paths that changed come second.
-  writeSettingsLocal(); emit('settings-replaced', now === was, paths);
+  writeSettingsLocal(); emit('settings-replaced', now === was, marked ? [...paths, '_unconfirmed'] : paths);
+  askAddresses(marked);
   return true;
+}
+const askAddresses = marked => { if (marked === 'new') emit('addresses-unconfirmed', unconfirmedOf(S)); };
+// The addresses of this device that are not confirmed (S._unconfirmed, a device key: core/sync-rules.js unconfirmedOf):
+// those of a device that never synced and took them from readable settings that no vault vouched for (fresh), and no
+// longer those the vault the server sent holds (opened: vouched for by a device that has the passphrase). When there are
+// new ones the person is asked (ui/lock.js); until then no key goes to them (core/settings.js). Says whether the mark
+// changed: 'new' when it holds addresses it did not before, else true or false.
+function markAddresses(opened, fresh) {
+  const before = canon(S._unconfirmed), m = { ...unconfirmedOf(S), ...fresh };
+  if (isObj(opened) && typeof opened.localUrl === 'string') delete m.localUrl;
+  if (isObj(opened) && Array.isArray(opened.services)) delete m.services;
+  if (Object.keys(m).length) S._unconfirmed = m; else delete S._unconfirmed;
+  if (canon(S._unconfirmed) === before) return false;
+  return Object.keys(fresh).length && canon(fresh) !== before ? 'new' : true;
+}
+// The person confirmed the addresses this device took without the passphrase vouching for them (ui/lock.js): the keys go
+// to them from now on, and they are sealed with the keys, with the signature of the readable ones (addrSig), so that the
+// vault on the server vouches for them on every device: the settings go up again for it.
+function confirmAddresses() {
+  if (!('_unconfirmed' in S)) return;
+  delete S._unconfirmed; meta.set = ''; saveMeta();
+  writeSettingsLocal(); emit('settings-replaced', true, ['_unconfirmed']);
+  schedule(0);
 }
 // The projects of a pull page or of an ids= answer, by the same rule (PROJECTS_SCHEMA, the projects wrapped as
 // {projects} for merge3): today's rule "changed here: only gain the projects the server has that are unknown here" is
@@ -499,27 +527,49 @@ async function lockGate(b) {
   if (fp === undefined || (routeOn && fp === '' && lockTag(S) === routeOn)) return true;
   const action = p1Lock(fp, lockTag(S), !!app.vaultKey, meta);
   if (action === 'go') { settle(); return true; }
-  await ask(action, fp, b);
+  // Encryption gone from the account while the lock here is the one it had ('follow'): followed only with the proof that
+  // the account's settings carry (hand-off (a), step L3b), checked once per question; without it the person is asked.
+  let proven = false;
+  if (action === 'follow') {
+    if (asked && asked.action === action && asked.fp === fp) proven = !!asked.proven;
+    else {
+      const tag = lockTag(S), key = app.vaultKey;
+      proven = await offProven(b);
+      if (lockTag(S) !== tag || app.vaultKey !== key) return false;            // the lock here changed meanwhile: the next round looks again
+    }
+  }
+  await ask(action, fp, b, proven);
   return false;
 }
+// Whether the account's settings (those of the answer, or asked for with ids=settings) carry the proof that encryption
+// was turned off: sealed with the key of this device's lock, naming that lock (core/sync-rules.js lockEndProven). Turning
+// encryption off leaves it there (ui/lock.js turnLockOff); whoever takes the lock out of the readable settings without
+// the passphrase cannot make one.
+async function offProven(b) {
+  const data = x => (isObj(x) && isObj(x.settings) && isObj(x.settings.data) ? x.settings.data : null);
+  let d = data(b);
+  if (!d) { try { d = data(await api('GET', pullPath(meta.since || 0, '&ids=settings'))); } catch { d = null; } }
+  if (!d || lockTag(d) !== '' || !isObj(d.lockEnd)) return false;
+  return lockEndProven(await open({ enc: d.lockEnd }), lockTag(S));
+}
 function settle() { if (!asked) return; asked = null; delete meta.lockWait; saveMeta(); emit('sync-counts-changed'); }
-async function ask(action, fp, b) {
+// Nothing is set aside meanwhile (hand-off (c), step L3b): what this browser keeps stays as it was, sealed with the key it
+// had, until the question is answered (lockAnswered), so a reload before that loses nothing.
+async function ask(action, fp, b, proven = false) {
   if (asked && asked.action === action && asked.fp === fp) { setState('locked'); return; }     // asked already (or Not now)
   const d = isObj(b) && isObj(b.settings) && isObj(b.settings.data) ? b.settings.data : null;
   const lock = !fp ? null : d && lockTag(d) === fp ? d.lock : await accountLock(fp);
-  const was = asked, key = app.vaultKey;
-  asked = { action, fp, lock: isObj(lock) ? lock : null, later: false };
+  asked = { action, fp, lock: isObj(lock) ? lock : null, later: false, ...(proven ? { proven: true } : {}) };
   meta.lockWait = fp; saveMeta();
   setState('locked');
-  // What else this browser keeps hears it, with the key it had: the text of the project files is held in memory until the
-  // passphrase of the account's lock is given ('relocked', features/kb.js), as before.
-  if ((action === 'ask-on' || action === 'ask-changed') && !(was && was.fp === fp)) emit('relocked', key);
   emit('sync-counts-changed');
   tellAsk();
 }
+// A proven 'follow' is no question: ui/lock.js turns encryption off here, as turning it off does here ('lock-follow').
 const tellAsk = () => {
   if (!asked) return;
-  if (CHOICE.has(asked.action)) emit('lock-choice', { ...asked }); else emit('passphrase-needed', { ...asked });
+  if (asked.proven) emit('lock-follow', { ...asked });
+  else if (CHOICE.has(asked.action)) emit('lock-choice', { ...asked }); else emit('passphrase-needed', { ...asked });
 };
 // The account's lock object, from its settings (ids=settings: always with their data), when it is the one of fp.
 async function accountLock(fp) {
@@ -540,14 +590,16 @@ async function lockLook() {
 }
 // What ui/lock.js tells once a question is answered: the lock here is now the account's (the passphrase given, encryption
 // turned on for the account or off here). The notes say so, the chats are signed anew (the lock is in every signature),
-// and a round sends what waited, sealed as the lock now is. oldKey: encryption went here, and what this browser keeps
-// sealed with that key apart from the vault (the text of the project files) is kept readable again ('encryption-off-
-// elsewhere', features/kb.js).
+// and a round sends what waited, sealed as the lock now is. oldKey: the key this device had, when the lock here changed;
+// what this browser keeps sealed with it apart from the vault (the text of the project files, features/kb.js) is kept
+// again as the lock now is: readable once encryption went here ('encryption-off-elsewhere'), sealed with the new key once
+// the account's passphrase was given ('relocked'). It stayed sealed with oldKey while the question waited.
 function lockAnswered(oldKey) {
   asked = null; delete meta.lockWait; meta.lockSeen = lockTag(S);
   if (halted && halted.why === 'lock') halted = null;
   chatsChanged(); saveMeta(); emit('sync-counts-changed');
   if (oldKey && !S.lock) emit('encryption-off-elsewhere', oldKey);
+  else if (oldKey && S.lock) emit('relocked', oldKey);
   schedule(0);
 }
 // Not now: the question closes and sync stays paused; it is not asked again by itself. askAgain: asked again (the button
@@ -1177,7 +1229,7 @@ async function routeJob(word, next, commit, moved) {
     const s = { ...S, ...(isObj(next.set) ? next.set : {}) };
     if (next.lock) s.lock = next.lock; else delete s.lock;
     const tag = lockTag(s), view = syncedSettings(s), sig = signature(tag, view);
-    const data = next.lock ? { ...withoutSecrets(view), vault: await seal(secretsIn(s), next.key) } : view;
+    const data = next.lock ? { ...withoutSecrets(view), vault: await seal(sealedSecrets(s), next.key) } : view;
     if (moved()) return { stop: 'moved' };
     const base = Number.isFinite(meta.setRev) ? meta.setRev : 0;
     let answer;
@@ -1235,8 +1287,9 @@ function labelled(method, path, body, signal) {
 // are signed anew. lockRoute: a change of the lock made here goes to the server first (ui/lock.js); plainTrash: how many
 // deleted chats the server keeps readable, which turning encryption on removes.
 // lockAsk: the question of the lock that waits ({action, fp, lock, later}), or null; lockAnswered, notNow, askAgain and
-// lockAgain: what ui/lock.js tells of it; forgetSynced: the notes are forgotten (an encrypted copy that is gone).
+// lockAgain: what ui/lock.js tells of it; forgetSynced: the notes are forgotten (an encrypted copy that is gone);
+// confirmAddresses: the person confirmed the addresses this device took without the passphrase vouching for them.
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, changed: chatsChanged, on: () => on, state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash,
-  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced };
+  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses };

@@ -7,7 +7,8 @@ import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { placeServices, S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, isFull, lockVault, LS_VAULT, removeVault, seal, unseal, vaultOpened } from '../core/vault.js';
-import { addressesIn, emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
+import { addressesIn, emptySecrets, secretsFrom } from '../core/secrets.js';
+import { lockEndOf, sealedSecrets, unconfirmedOf } from '../core/sync-rules.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
 import { writeChatsLocal, writeProjectsLocal } from '../core/local.js';
 import { saveSettings } from '../core/save.js';
@@ -177,7 +178,7 @@ async function enableLock(pass) {
     if (!still()) { paintLock(); return; }
     key = await deriveKey(pass, salt);
     lock = { salt, check: await seal({ ok: true }, key) };
-    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
+    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...sealedSecrets(S) };
     counts = countsOf(contents);
     vault = JSON.stringify(await seal(contents, key));
   } catch (e) { failed(isFull(e) ? FULL : 'this browser could not encrypt what it keeps', e); return; }
@@ -208,9 +209,11 @@ async function enableLock(pass) {
   const commit = () => {
     try { if (localStorage.getItem(LS_VAULT) !== vault) { remove(LS_VAULT); localStorage.setItem(LS_VAULT, vault); } } catch {}
     slot = LS_VAULT; remove(LS_NEXT);
-    forgetKey(); app.vaultKey = key; S.lock = lock;
+    // The proof that encryption was turned off (lockEnd) goes: settings with a lock never carry it (core/sync-rules.js).
+    const ended = S.lockEnd;
+    forgetKey(); app.vaultKey = key; S.lock = lock; delete S.lockEnd;
     if (!saveSettings()) {
-      if (!server) { undo(); forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock; saveSettings(); kept = false; return; }
+      if (!server) { undo(); forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock; if (ended) S.lockEnd = ended; saveSettings(); kept = false; return; }
       remove(LS_CHATS); remove(LS_PROJ); saveSettings();
     }
     vaultOpened(vault);
@@ -229,7 +232,9 @@ async function enableLock(pass) {
 // server takes the settings without the lock first, their secrets readable and without the passwords (core/sync.js
 // lockRoute); only then, in this order: the passwords go, the chats, the projects and the settings are written readable,
 // the vault is removed once those writes were kept, and the key goes. So none is ever written readable, and a step that
-// fails before the server took it changes nothing.
+// fails before the server took it changes nothing. The settings sent carry the proof that encryption was turned off
+// (lockEnd: core/sync-rules.js lockEndOf, sealed with the key of the lock it ends, which names it): another device that
+// still has that lock follows only with it (core/sync.js), and asks when the lock went from the readable settings without it.
 async function turnLockOff() {
   if (lockState() !== 'on') { paintLock(); return; }
   const lock = S.lock, n = itemCount(), server = synced(), all = server ? ' on all your devices' : '';
@@ -248,9 +253,12 @@ async function turnLockOff() {
   const files = await lockFiles.read();
   if (!still()) { paintLock(); return; }
   // The settings keep when that was (passwordsGone): a device that still holds older ones (offline or locked all along)
-  // brings none of them back once encryption is on again (core/sync.js takeKept).
+  // brings none of them back once encryption is on again (core/sync.js settingsNews).
   const at = Date.now();
-  const r = await throughServer('off', { set: { passwordsGone: at } }, () => offHere(at), still);
+  let proof;
+  try { proof = await seal(lockEndOf(lock.salt, at), app.vaultKey); } catch (e) { console.error(e); notDone(CHANGE.off[0], 'this browser could not encrypt what it keeps'); paintLock(); return; }
+  if (!still()) { paintLock(); return; }
+  const r = await throughServer('off', { set: { passwordsGone: at, lockEnd: proof } }, () => offHere(at, proof), still);
   if (!r.ok) { if (r.stop !== 'cancelled' && r.stop !== 'moved') notDone(CHANGE.off[0], WHY[r.stop] || WHY.refused); paintLock(); return; }
   paintLock(); toast('Encryption is off');
   lockFiles.keep(files);
@@ -258,9 +266,9 @@ async function turnLockOff() {
 // Encryption goes here (the server took it, or there is none): what was sealed is written readable before the vault
 // goes. A write the storage refuses leaves the vault where it is, so that what it holds is not lost from this browser
 // (the tab holds it all, and sends it up readable); it is sealed and no longer read.
-function offHere(at) {
+function offHere(at, proof) {
   dropAllPasswords();
-  S.passwordsGone = at;
+  S.passwordsGone = at; S.lockEnd = proof;
   delete S.lock;
   const chats = writeChatsLocal();
   writeProjectsLocal();
@@ -405,7 +413,7 @@ async function openHere(key) {
 async function sealUnder(key, lock) {
   let vault, counts, madeRoom = false;
   try {
-    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
+    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...sealedSecrets(S) };
     counts = countsOf(contents); vault = JSON.stringify(await seal(contents, key));
   } catch (e) { return isFull(e) ? FULL : 'this browser could not encrypt what it keeps'; }
   const old = (() => { try { return localStorage.getItem(LS_VAULT); } catch { return null; } })();
@@ -419,10 +427,10 @@ async function sealUnder(key, lock) {
     const read = localStorage.getItem(LS_VAULT);
     if (read !== vault || countsOf(await unseal(JSON.parse(read), key)) !== counts) throw new Error('The vault read back is not the one written.');
   } catch (e) { back(); return isFull(e) ? FULL : 'the encrypted copy could not be read back'; }
-  const oldKey = app.vaultKey, before = S.lock;
-  forgetKey(); app.vaultKey = key; S.lock = lock;
+  const oldKey = app.vaultKey, before = S.lock, ended = S.lockEnd;
+  forgetKey(); app.vaultKey = key; S.lock = lock; delete S.lockEnd;
   if (!saveSettings()) {
-    forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock;
+    forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock; if (ended) S.lockEnd = ended;
     back(); saveSettings();
     return FULL;
   }
@@ -461,9 +469,11 @@ export function showUnlock(ask) {
         if (!key) err.textContent = WRONG_NEW;
         else if (lockState() !== way.state || !now || now.fp !== a.fp) d.close();         // answered or moved meanwhile
         else {
-          const why = await sealUnder(key, a.lock);
+          // The key from before goes along with the answer: what this browser kept sealed with it (the text of the project
+          // files) stayed so while the question waited, and is now sealed with the new one (core/sync.js lockAnswered).
+          const oldKey = app.vaultKey, why = await sealUnder(key, a.lock);
           if (why) err.textContent = `Encryption could not be ${mode === 'ask-on' ? 'turned on here' : 'changed here'}: ${why}. Nothing was changed.`;
-          else { SYNC.lockAnswered(); opened(d, false); toast('Encryption is on'); }
+          else { SYNC.lockAnswered(oldKey); opened(d, false); toast('Encryption is on'); }
         }
       } else {
         const lock = S.lock, key = lock ? await keyFor(inp.value, lock) : null, next = mode === 'ask-both' ? await keyFor(parts.second.value, a.lock) : null;
@@ -476,7 +486,7 @@ export function showUnlock(ask) {
           listsWith = null;
           // The new passphrase: what was opened is sealed with it at once, under the account's lock.
           const why = next ? await sealUnder(next, a.lock) : '';
-          if (next && !why) SYNC.lockAnswered();
+          if (next && !why) SYNC.lockAnswered(key);
           opened(d, same, back);
           if (why) toast(`The new passphrase could not be taken here: ${why}. Sleutel is unlocked with the previous one.`);
         }
@@ -528,12 +538,12 @@ export function showUnlock(ask) {
 // keys and addresses are those of the lock, only a service without a list is asked (same, lockNow).
 function opened(d, same, back) {
   d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); if (back) toBottom();
-  $('input').focus(); armIdle(true); SYNC.resume().finally(() => refreshModels(same ? p => !(S.models[p] || []).length : undefined));
+  $('input').focus(); armIdle(true); SYNC.resume().finally(() => { refreshModels(same ? p => !(S.models[p] || []).length : undefined); askAddresses(); });
 }
 
 // The choice of a lock that went from the account while this device has one (core/sync.js p1Lock: 'follow', encryption
-// turned off elsewhere; 'ask-on-or-off', this device's lock never reached the account). It is always asked: a lock that is
-// gone from the readable settings is never followed by itself (step L3b follows only with a proof sealed under the key).
+// turned off elsewhere; 'ask-on-or-off', this device's lock never reached the account). A lock that is gone from the
+// readable settings is never followed by itself without the proof sealed with its key ('lock-follow' above): it is asked.
 // Turn it on for the account sends this device's lock through the lock's own route; Turn it off here does what turning
 // encryption off does here (its steps 2 and 3: the saved passwords go, as they are only kept encrypted, what was sealed is
 // written readable, then the vault and the key go). Not now: sync stays paused.
@@ -563,11 +573,11 @@ async function onForAccount() {
   if (n && !(await plainTrashAsked(n))) { SYNC.notNow(); return; }
   const lock = S.lock, still = () => lockState() === 'on' && S.lock === lock;
   if (!still()) return;
-  const r = await throughServer('on', { lock, key: app.vaultKey }, () => SYNC.lockAnswered(), still);
+  const r = await throughServer('on', { lock, key: app.vaultKey }, () => { delete S.lockEnd; SYNC.lockAnswered(); }, still);
   if (!r.ok) { if (r.stop !== 'cancelled' && r.stop !== 'moved') notDone(what, WHY[r.stop] || WHY.refused); SYNC.notNow(); return; }
   toast('Encryption is on for your account');
 }
-function offHereToo() {
+function offHereToo(said = 'Encryption is off') {
   const key = app.vaultKey;
   dropAllPasswords();
   delete S.lock;
@@ -577,7 +587,38 @@ function offHereToo() {
   if (chats !== 'none' && settings && !SYNC.storeBehind()) removeVault();
   forgetKey();
   SYNC.lockAnswered(key);
-  toast('Encryption is off');
+  toast(said);
+}
+// Encryption was turned off on another device, and the account's settings carry the proof of it, sealed with the key of
+// this device's lock (core/sync.js 'lock-follow', step L3b): this device follows without a question, as turning it off
+// does here (its steps 2 and 3). Every chat stays, written readable.
+on('lock-follow', a => followOff(a));
+function followOff(a) {
+  const now = SYNC.lockAsk();
+  if (!a || lockState() !== 'on' || !now || !now.proven || now.fp !== a.fp) return;
+  offHereToo('Encryption was turned off on another device, so it is off here too');
+  paintLock();
+}
+
+// Addresses of the local model or of added AIs that this device took from the account's settings, which no passphrase
+// vouched for (core/sync.js: a device that joined an account whose vault an older version sealed, without them; hand-off
+// (b), step L3b). Nothing goes to them, no key and no chat (core/settings.js), until the person says so here. Asked when
+// they are taken, and again at each unlock while they wait.
+on('addresses-unconfirmed', () => askAddresses());
+let askingAddresses = false;
+async function askAddresses() {
+  const u = unconfirmedOf(S), list = [];
+  if (askingAddresses || lockState() !== 'on' || (!u.localUrl && !u.services)) return;
+  if (u.localUrl) list.push(`${u.localUrl} as the address of your local model`);
+  for (const s of (S.services || []).filter(x => u.services && Object.prototype.hasOwnProperty.call(u.services, x.id))) list.push(`${s.base} as the address of “${s.name || s.base}”`);
+  const named = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
+  askingAddresses = true;
+  try {
+    const yes = await confirmDialog('Send to the addresses your account names?', `Your account's settings name ${named}. These addresses were not saved with `
+      + 'your passphrase, so whoever can change your settings on the server could have put them there. Until you say so, this device sends them no key and nothing of your chats.',
+    'Use them', { cancel: 'Not now' });
+    if (yes === true && JSON.stringify(unconfirmedOf(S)) === JSON.stringify(u)) { SYNC.confirmAddresses(); refreshModels(); }
+  } finally { askingAddresses = false; }
 }
 
 /* ---------------- Settings › Security › Locking: Lock when idle ---------------- */

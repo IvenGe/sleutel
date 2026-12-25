@@ -102,16 +102,15 @@ async function sentWith(n, ok) {
     return replies(rec.data.spend) === n;
   });
 }
-// Encryption went from the account's settings (another device turned it off): device u does not follow by itself
-// (SYNC-DESIGN 6.6, step L3a: a lock that went from the readable settings is a choice), and follows once the person
-// answers Turn it off here.
+// Encryption went from the account's settings (another device turned it off): device u follows by itself when they carry
+// the proof of it, sealed with the key u has (SYNC-DESIGN 6.6, step L3b); without it the lock is a choice (step L3a), and u
+// follows once the person answers Turn it off here.
 async function followOff(u) {
-  await until('the choice of the lock asked', async () => {
+  await until('encryption off here too', async () => {
     await pull(u);
-    return u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
+    if (await u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account')) await u.page.click('#cfAlt');
+    return u.sl(() => !window.__sl.S.lock);
   });
-  await u.page.click('#cfAlt');
-  await until('encryption off here too', () => u.sl(() => !window.__sl.S.lock));
 }
 // The passphrase is asked on a page (it is locked), and given.
 async function unlock(page, pass = PASS) {

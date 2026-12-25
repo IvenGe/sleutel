@@ -371,6 +371,28 @@ test('passwordsAfter: the saved passwords from before encryption was turned off 
   same(r.passwordsAfter({ items: [{ id: 'x' }] }, 1), { items: [], gone: [] }, 'an item without a time is from before');
 });
 
+/* ================= the proof that encryption was turned off (step L3b) ================= */
+
+// Turning encryption off leaves a proof in the readable settings, sealed with the key of the lock it ends (lockEnd,
+// ui/lock.js turnLockOff): a device follows 'turned off' only when it opens with its key and names its lock (core/sync.js).
+// It is kind lock: a merge never moves it (theirs stands, as for the lock), it goes up with settings that have no lock,
+// and settings with a lock never carry it, so turning the lock on again removes it from the account.
+test('lockEnd, the proof that encryption was turned off: kind lock, sent only without a lock, and a merge keeps the account\'s', async () => {
+  const r = await rules();
+  is(r.SETTINGS_SCHEMA('lockEnd'), 'lock');
+  const proof = { iv: 'aXY=', data: 'ZGF0YQ==' }, other = { iv: 'b3RoZXI=', data: 'b3RoZXI=' };
+  same(r.syncedSettings(frozen({ theme: 'dark', lockEnd: proof })), { theme: 'dark', lockEnd: proof }, 'without a lock it goes up');
+  same(r.syncedSettings(frozen({ theme: 'dark', lockEnd: proof, lock: { salt: 'F', check: {} } })), { theme: 'dark', lock: { salt: 'F', check: {} } },
+    'with a lock it does not: turning the lock on again removes it');
+  for (const b of [r.UNKNOWN, { theme: 'dark', lockEnd: other }]) {
+    const x = m3(r, b, { theme: 'dark', lockEnd: other }, { theme: 'dark', lockEnd: proof });
+    same([x.value.lockEnd, x.asides], [proof, []], 'theirs stands, nothing aside');
+    same(m3(r, b, { theme: 'dark', lockEnd: proof }, { theme: 'dark' }).value.lockEnd, undefined, 'gone from theirs: gone');
+  }
+  // what this device keeps of addresses it has not confirmed never leaves it
+  same(r.syncedSettings(frozen({ theme: 'dark', _unconfirmed: { localUrl: 'https://x.example.test/v1' } })), { theme: 'dark' });
+});
+
 /* ================= the schemas ================= */
 
 // Every key of S the page's code uses: git grep -h -o -P '(?<![A-Za-z0-9_$.])S\.[A-Za-z_$]+' -- web/app | sort -u, at
@@ -381,6 +403,7 @@ const SETTINGS_KEYS = {
   connectors: 'features/connectors.js', council: 'features/council.js', effort: 'chat/send.js', effortOk: 'chat/send.js: the effort a model accepted, learned here',
   fileHint: 'ui/settings.js', imageModel: 'features/visuals.js', imageModels: 'features/visuals.js: the image models the service listed',
   keys: 'core/settings.js', localKey: 'core/settings.js', localUrl: 'core/settings.js', lock: 'ui/lock.js', look: 'ui/appearance.js', mask: 'features/mask.js',
+  lockEnd: 'ui/lock.js: the proof, sealed with the key of the lock it ends, that encryption was turned off (step L3b)',
   maskSeen: 'features/mask.js', maxTokens: 'chat/send.js', memory: 'features/memory.js', model: 'chat/models.js', modelPicked: 'ui/modelmenu.js',
   models: 'chat/models.js: the model lists fetched here', name: 'ui/settings.js', passwords: 'core/passwords.js',
   passwordsGone: 'ui/lock.js: when encryption was last turned off, which deleted every saved password', planMode: 'features/plan.js',
@@ -391,10 +414,12 @@ const SETTINGS_KEYS = {
   system: 'ui/settings.js', theme: 'ui/theme.js', tierModels: 'core/settings.js', vaultOpts: 'features/vault.js', voice: 'features/voice.js',
   webSearch: 'features/web.js',
 };
-// The keys sync itself adds (SYNC-DESIGN 5.3, 5.10): the automatic model of this device, the asides, the removals, and
-// the sealed secrets that travel with the settings while encryption is on.
-const SYNC_KEYS = { _auto: 'device', asides: 'asides', _gone: 'gone', vault: 'lock' };
-const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto'];
+// The keys sync itself adds (SYNC-DESIGN 5.3, 5.10): the automatic model of this device, the asides, the removals, the
+// sealed secrets that travel with the settings while encryption is on, and the addresses this device took from the
+// readable settings without the passphrase vouching for them (_unconfirmed, step L3b: no key goes to them until the person
+// confirms them).
+const SYNC_KEYS = { _auto: 'device', asides: 'asides', _gone: 'gone', vault: 'lock', _unconfirmed: 'device' };
+const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto', '_unconfirmed'];
 
 test('SETTINGS_SCHEMA: every S.<key> used in the code has a kind', async () => {
   const r = await rules();

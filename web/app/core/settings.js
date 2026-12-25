@@ -3,7 +3,7 @@
 import { LS_SET, read } from './storage.js';
 import { ALL, EFFORTS, PROVIDERS, setOwnServices } from './providers.js';
 import { claude } from './claude-route.js';
-import { sigOf } from './sync-rules.js';
+import { sigOf, unconfirmedOf } from './sync-rules.js';
 
 export const S = Object.assign({ keys: {}, localUrl: '', localKey: '', effort: 'medium', effortOk: {}, provider: 'anthropic', name: '', theme: 'dark', system: '', maxTokens: 8192, autoTitle: true, fileHint: true, model: '', models: {}, sideClosed: false }, read(LS_SET, {}));
 
@@ -60,8 +60,11 @@ placeServices();
 // Can a provider be used, with which key, and where is it? Claude goes to Anthropic itself with a key of one's own, and
 // without one through this site when the site offers that (core/claude-route.js). A service added by its address can
 // be used for as long as it is there, with or without a key.
+// An address of the local model or of an added AI that this device took from settings that nothing vouched for is not
+// used until the person confirms it (core/sync-rules.js unconfirmedOf, ui/lock.js): no key and no chat goes to it.
 const claudeRoad = () => claude.road(S.keys.anthropic);
-export const ready = p => !!PROVIDERS[p] && (p === 'anthropic' ? !!claudeRoad() : p === 'local' ? !!S.localUrl : PROVIDERS[p].own ? true : !!S.keys[p]);
-export const keyOf = p => p === 'local' ? S.localKey : p === 'anthropic' ? (claudeRoad() || { key: '' }).key : S.keys[p] || '';
+const unconfirmed = p => { const u = unconfirmedOf(S); return p === 'local' ? !!u.localUrl : !!u.services && Object.prototype.hasOwnProperty.call(u.services, p); };
+export const ready = p => !!PROVIDERS[p] && !unconfirmed(p) && (p === 'anthropic' ? !!claudeRoad() : p === 'local' ? !!S.localUrl : PROVIDERS[p].own ? true : !!S.keys[p]);
+export const keyOf = p => unconfirmed(p) ? '' : p === 'local' ? S.localKey : p === 'anthropic' ? (claudeRoad() || { key: '' }).key : S.keys[p] || '';
 export const baseOf = p => p === 'local' ? S.localUrl.replace(/\/+$/, '') : p === 'anthropic' ? (claudeRoad() || PROVIDERS[p]).base : PROVIDERS[p].base;
 export const hasAnyKey = () => ALL.some(ready);

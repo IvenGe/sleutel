@@ -5,7 +5,8 @@ import { LSK } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
 import { seal } from './seal.js';
-import { addressesIn, secretsIn } from './secrets.js';
+import { addressesIn } from './secrets.js';
+import { sealedSecrets } from './sync-rules.js';
 
 // The parts of the app that lock and unlock find the sealing here, next to the vault.
 export { b64, unb64, deriveKey, seal, unseal } from './seal.js';
@@ -33,8 +34,9 @@ export const isFull = e => !!e && (e.name === 'QuotaExceededError' || e.name ===
 // storage is full when it is not.
 const whyNot = (e, sealing) => isFull(e) ? ''
   : `${sealing ? 'this browser could not encrypt what it keeps' : 'this browser did not store the encrypted copy'}${e && e.message ? ` (${e.message})` : ''}`;
-// What the vault holds: the chats (never a private one), the projects and the secrets of the settings.
-const contents = () => ({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) });
+// What the vault holds: the chats (never a private one), the projects and the secrets of the settings, with the addresses
+// this device confirmed and the signature of the readable ones (core/sync-rules.js sealedSecrets, step L3b).
+const contents = () => ({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...sealedSecrets(S) });
 // Seals what the app holds by then into the vault. One write at a time, in the order they were asked for: an older one
 // never ends last. Nothing is written once the key it was sealed with is forgotten or replaced (Lock now, a passphrase
 // set here or on another device, encryption turned off): it would put back a vault that was taken away or sealed anew.

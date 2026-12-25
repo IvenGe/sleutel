@@ -161,10 +161,10 @@ test('the Encryption row of an open Settings follows the lock another device rem
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
   await other.sl(() => window.__sl.sync.push());
   await until('no lock on the server', async () => { const s = await serverSettings(); return !!s && !s.lock; });
-  // This device does not follow by itself (step L3a): it asks, and follows once Turn it off here is chosen.
-  await pullUntil(ui, () => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
-  await ui.page.click('#cfAlt');
-  await pullUntil(ui, () => !window.__sl.S.lock);
+  // The other device's settings carry the proof that it turned encryption off, sealed with the key this one has: this
+  // device follows by itself (step L3b; without the proof it would ask, step L3a).
+  await pullUntil(ui, () => !window.__sl.S.lock || (document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account'));
+  assert.equal(await ui.sl(() => !!window.__sl.S.lock), false, 'it followed without a question');
   assert.deepEqual(await row(), OFF);
   assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Encrypt with a passphrase');
   assert.match(await textOf(ui, 'lockHelp'), /^Encrypt your chats/);

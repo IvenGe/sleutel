@@ -66,7 +66,6 @@ const KBDB = (() => {
   return {
     mem: id => mem.get(id),                                                                     // held in memory only
     inMemory: () => [...mem.keys()],
-    hold: (id, v) => { mem.set(id, v); },
     kept: async id => { try { return await tx('readonly', s => s.get(id)); } catch { return undefined; } },   // sealed or not
     put,                                                                                         // sealed while encryption is on
     // The mark of a file that went up comes off, also off a sealed copy while the key is not at hand.
@@ -195,18 +194,12 @@ async function kbSettle() {
     });
   }
 }
-// Another device turned encryption on or changed the passphrase (core/sync.js tells it, with the key this browser had):
-// while Sleutel is locked, no copy of a file stays here readable, or sealed with the key that went. What that key opens is
-// held in memory until Sleutel is unlocked, and then kept and sent up with the new passphrase (kbSettle): a file that never
-// reached the server, or reached it sealed with that key, is not lost that way, unless the page is closed before.
-async function kbRelocked(key) {
-  for (const id of await KBDB.ids() || []) {
-    await inTurn(id, async () => { const d = await openWith(await KBDB.kept(id), key); if (d) { KBDB.hold(id, d); await KBDB.drop(id); } });
-  }
-}
-// Encryption was turned off on another device (core/sync.js tells it, with the key this browser had): what this browser
-// kept sealed with that key is kept readable again, and so is the copy on the server where that is still sealed, as the
-// copy of a file added here with the lock this browser still had.
+// The lock here changed to the account's (core/sync.js tells it, with the key this browser had): encryption went here as it
+// went on another device ('encryption-off-elsewhere'), or the passphrase of the account's lock was given after another
+// device turned encryption on or changed the passphrase ('relocked'). What this browser kept sealed with the key from
+// before is kept again as the lock now is: readable, or sealed with the new key, and so is the copy on the server where it
+// is still sealed with the old one, as the copy of a file added here with the lock this browser still had. Until the
+// answer it stayed as it was, sealed with the key from before (nothing is held in memory only: a reload loses nothing).
 async function kbOpenAgain(key) {
   for (const id of new Set([...KBDB.inMemory(), ...(await KBDB.ids() || [])])) {
     await inTurn(id, async () => {
@@ -219,7 +212,7 @@ let settled = false;           // the page has pulled with encryption off, and k
 let relocking = Promise.resolve();
 on('unlocked', kbSettle);
 on('sync-state-changed', s => { if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); } });
-on('relocked', key => { relocking = kbRelocked(key).catch(() => {}); });
+on('relocked', key => { relocking = kbOpenAgain(key).catch(() => {}); });
 on('encryption-off-elsewhere', kbOpenAgain);
 export function kbForget(id) { KBDB.del(id); kbIndex.delete(id); if (SYNC.on()) SYNC.api('DELETE', '/kb/' + id, {}).catch(() => {}); }
 async function fileText(f) {
