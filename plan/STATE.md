@@ -1319,3 +1319,8 @@ Thu Dec  3 16:34:14 UTC 2026
 - pkg-mc-page fast-forwarded to d047082. MC run 2 script ready: $S/wf-pkg-mc-page-2.js (generator $S/pkg-args/make-mc-2.js d047082 <log>); 4 lenses 2 at a time, then repair/recheck; report $S/ux/build/mc-page/run-2. LAUNCH when one of the 2 running workflows ends.
 - Device 1b (wf_be1f3f55-2e2): step done, closing lens running.
 - Next after these: device merge onto main (with its linesForMerge: install.sh CLIENT_VERSION build-arg, here_commit pathspec, installer test), full check; then device run 2 (P2 + P3a-c) via make-dc.js 2.
+
+## 2026-12-25 18:26 UTC: mask Escape fix on main; VM restart recovered
+- VM restarted 16:43 UTC: dockerd and runner restarted at 18:16 (recovery steps), /health ok.
+- Mask flake was a PAGE BUG: keys reached the closed #editor before its close event (Esc opened "Discard your changes?", Enter saved twice). Cure web/app/ui/editor.js openOne(); plus dialog.js giveFocusBack keeps focus already outside the dialog (no pass via #input). main = e42eb38 (24bde55 + e42eb38 on d047082). Checks: lint 0 errors, arch 10, unit 888, 21 browser files 0 fail.
+- Running: MC run 2 (wf_c6936afa-345, task w197lyq5x) on pkg-mc-page from d047082 (main moved to e42eb38: merge its repairs with a normal merge). Device 1b (wf_be1f3f55-2e2) in recheck.
