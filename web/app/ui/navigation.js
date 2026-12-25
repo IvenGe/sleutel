@@ -5,7 +5,7 @@ import { app } from '../core/app.js';
 import { current, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { setSide } from './theme.js';
-import { toBottom } from './thread.js';
+import { paintTop, renderThread, toBottom } from './thread.js';
 import { closeMenu } from './menu.js';
 
 // What is open right now: the chat, and the project it is in. Without a chat that is the project the next chat goes to.
@@ -28,3 +28,12 @@ export const newCommand = { name: 'new', note: 'start a new chat', run: () => ne
 let painters = [];
 export function setPainters(list) { painters = list; }
 export function renderAll() { for (const paint of painters) paint(); }
+// News from the server (core/sync.js 'data-changed', with the ids of the chats it brought; [] when only the settings or the
+// projects came): when the open chat is not among them, everything but the conversation is painted again, and the title
+// above it, so that a selection and the focus in the conversation stay (drawing it anew takes both). Any other change, or
+// news without ids, paints everything.
+export function renderNews(ids) {
+  if (!Array.isArray(ids) || ids.includes(app.currentId)) { renderAll(); return; }
+  for (const paint of painters) if (paint !== renderThread) paint();
+  paintTop();
+}

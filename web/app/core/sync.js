@@ -187,6 +187,15 @@ function heardOld(t) {
 }
 
 const setSig = () => signature(lockTag(S), syncedSettings(S));
+// The settings and the projects as this page last synced them: the base of the merge of a copy that comes while something
+// changed here, so that what only one side changed is that side's, without an aside (merge3 on a base, not 'no-base').
+// Only while the notes still name that very copy (meta.set, meta.proj); in memory only, and forgotten when Sleutel locks
+// (it holds the secrets, forgetBases). After a reload the merge goes without a base, as before.
+let setBase = null, projBase = null;
+const copyOf = x => JSON.parse(JSON.stringify(x));
+const noteSetBase = view => { setBase = meta.set ? { sig: meta.set, view: copyOf(view) } : null; };
+const noteProjBase = list => { projBase = meta.proj ? { sig: meta.proj, list: copyOf(list) } : null; };
+function forgetBases() { setBase = null; projBase = null; }
 const projSig = () => signature(lockTag(S), app.projects);
 const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
 const streamingHere = id => !!app.streaming && app.streaming.chatId === id;   // the chat that is being answered right now is left alone
@@ -430,7 +439,8 @@ async function settingsNews(rec, first) {
   // so the account's settings are taken, as before Release 1, and only the keys this device alone has stay ('mix').
   if (!take && first) target = { ...whole, keys: keysOfBoth(S.keys, whole.keys) };
   else if (!take) {
-    const mine = settingsView(S), r = merge3(UNKNOWN, { ...mine, asides: undefined, _gone: removedIds(meta.setIds, mine, SETTINGS_SCHEMA) },
+    const mine = settingsView(S), b = !paused() && setBase && setBase.sig === meta.set ? setBase.view : null;
+    const r = merge3(b ? { ...b, asides: undefined, _gone: removedIds(meta.setIds, b, SETTINGS_SCHEMA) } : UNKNOWN, { ...mine, asides: undefined, _gone: removedIds(meta.setIds, mine, SETTINGS_SCHEMA) },
       { ...whole, asides: undefined, _gone: removedIds(meta.setIds, whole, SETTINGS_SCHEMA) }, SETTINGS_SCHEMA, '', { now: Date.now(), dev: DEV });
     target = r.value; made = r.asides;
   }
@@ -445,6 +455,7 @@ async function settingsNews(rec, first) {
   // Not changed here any more when what is here now is the server's copy; '' is no signature, so they go up otherwise:
   // also when the server's agents got their ids here, so that the server has them too.
   meta.set = !sendBack && !unnamed(theirs) && (take || canon(settingsView(S)) === canon(settingsView(whole))) ? now : '';
+  if (meta.set === now) noteSetBase(settingsView(S));
   if (!paths.length) { if (marked) { writeSettingsLocal(); emit('settings-replaced', true, ['_unconfirmed']); askAddresses(marked); } return false; }
   // Whether they came back as this device had them is told along (repaintOpenPage): that is no news, and the offer to
   // undo a change in Settings stays. The paths that changed come second.
@@ -491,7 +502,8 @@ async function projectsNews(rec) {
   let target = theirs, made = [];
   if (!take) {
     const here = { projects: app.projects }, there = { projects: theirs };
-    const r = merge3(UNKNOWN, { ...here, _gone: removedIds(meta.projIds, here, PROJECTS_SCHEMA) }, { ...there, _gone: removedIds(meta.projIds, there, PROJECTS_SCHEMA) },
+    const b = !paused() && projBase && projBase.sig === meta.proj ? { projects: projBase.list } : null;
+    const r = merge3(b ? { ...b, _gone: removedIds(meta.projIds, b, PROJECTS_SCHEMA) } : UNKNOWN, { ...here, _gone: removedIds(meta.projIds, here, PROJECTS_SCHEMA) }, { ...there, _gone: removedIds(meta.projIds, there, PROJECTS_SCHEMA) },
       PROJECTS_SCHEMA, '', { now: Date.now(), dev: DEV });
     if (Array.isArray(r.value.projects)) { target = r.value.projects; made = r.asides; }
   }
@@ -501,6 +513,7 @@ async function projectsNews(rec) {
   if (Number.isFinite(rec.rev)) meta.projRev = rec.rev;
   meta.projIds = listIds({ projects: theirs }, PROJECTS_SCHEMA);
   meta.proj = take || canon(app.projects) === canon(theirs) ? projSig() : '';
+  if (meta.proj) noteProjBase(app.projects);
   if (paths.length) writeProjectsLocal();
   return paths.length > 0;
 }
@@ -1065,12 +1078,14 @@ async function sendDoc(kind) {
     if (sig === (settings ? meta.set : meta.proj)) return true;
     const base = Number.isFinite(meta[settings ? 'setRev' : 'projRev']) ? meta[settings ? 'setRev' : 'projRev'] : 0, word = settings ? lockWord(meta.lockSeen, tag) : '';
     const ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
+    const sent = settings ? (({ passwords: _p, ...v }) => copyOf(v))(view) : copyOf(view);      // what goes up, as it was signed
     const data = await (settings ? wireSettings() : wireProjects());     // made from the settings as they were signed above
     if (paused() || lockTag(S) !== tag) return false;                        // locked, or the lock changed, while sealing: nothing goes
     const answer = await answerOf('PUT', '/' + kind, { pv: 1, tab: TAB, base, data, ...(word ? { lock: word } : {}) });
     const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}), carried: carriedOf(kind) }, answer, Date.now());
     meta = notesOf(a.meta);
     if (answer.status === 200) meta[settings ? 'setIds' : 'projIds'] = ids;
+    if (answer.status === 200 && (settings ? meta.set : meta.proj) === sig) { if (settings) setBase = { sig, view: sent }; else projBase = { sig, list: sent }; }
     forgetCarried();
     // 409 proposals: a change of the lock waits while an older page's work waits on the server (3.3). What this round
     // merged of it goes up with its push, and the settings go again in a later round. A proposal of the settings among
@@ -1299,9 +1314,13 @@ const ON_UNLOCK = new Set(['ask-both', 'ask-off']);
 // secrets and no projects then). With p1Push's answer, for the status line. Locked, no chat is counted, nor named: a locked
 // page holds none (ui/lock.js lockNow empties the list once the key is gone), and whatever the list still holds in the
 // moment between is not for a locked page to show; the deletes the notes keep are still counted.
+// The project files features/kb.js keeps marked unsynced (it tells how many as 'kb-unsent'): changes not on the server yet,
+// as the chats are, for the sync line and Sign out.
+let kbUnsent = 0;
+listen('kb-unsent', n => { kbUnsent = Number.isFinite(n) && n > 0 ? n : 0; emit('sync-counts-changed'); });
 function unsentNow() {
   const p = p1Push(paused() ? [] : app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now(), memo });
-  const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : [])];
+  const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : []), ...(kbUnsent ? ['project files'] : [])];
   return { p, chats: new Set([...Object.keys(p.sigs), ...p.needIds, ...Object.keys(p.held)]), deletes: p.del.length, docs: docs.length, docNames: docs };
 }
 // How many changes are not on the server yet, as sign-out and another account count them (5.9).
@@ -1381,6 +1400,7 @@ async function routeJob(word, next, commit, moved) {
     if (moved()) return { stop: 'moved' };
     if (answer.status === 200 && Number.isFinite(b.rev)) {
       Object.assign(meta, { setRev: b.rev, set: sig, lockSeen: tag, setIds: listIds(view, SETTINGS_SCHEMA) });
+      noteSetBase((({ passwords: _p, ...v }) => v)(view));
       if (halted && halted.why === 'lock') halted = null;
       saveMeta();
       commit();
@@ -1524,4 +1544,4 @@ export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsen
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.
   tooBigSealed: tag => ({ ids: tooBigSealed(app.chats, limits, tag), mb: maxChatMB() }),
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash, restore, tabs: tabsHere,
-  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses, dropLeftovers };
+  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses, dropLeftovers, forgetBases };

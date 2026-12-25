@@ -413,7 +413,7 @@ test('a pinned chat stays on top under Pinned, whatever is used after it', async
 test('deleting a chat asks first; Cancel and Escape keep the chat', async () => {
   await chat('Grapes');
   await menu('Grapes', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Grapes” will be removed from all your devices. This can\'t be undone.', yes: 'Delete chat' });
+  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Grapes” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
   assert.equal(await focused(), 'cfNo');                            // Enter by accident does not delete
   await ui.page.click('#cfNo');
   assert.equal(await ui.page.locator('#confirm[open]').count(), 0);

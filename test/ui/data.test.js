@@ -130,7 +130,7 @@ test('Archived chats: open one, move it out, delete one after a question', async
 
   // Delete asks first, as in the menu of the chat; Cancel keeps it.
   await options('setArchived', 'Old notes', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Old notes” will be removed from all your devices. This can\'t be undone.', yes: 'Delete chat' });
+  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Old notes” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
   await answer(false);
   assert.deepEqual(await rows('setArchived'), [['Old notes', 'last used on 2 March']]);
   await options('setArchived', 'Old notes', 'Delete'); await question(); await answer(true);
@@ -390,21 +390,21 @@ test('Delete all chats says how many, in words, and asks', async () => {
   await chats([...twelve, { ...chat('c-private', 'Private one'), private: true }], 'c-private');
   await settings('data');
   // The line under it counts the saved chats, archived ones too; a private chat is never saved.
-  assert.deepEqual((await setRows('[data-part=exportBtn]'))[2], ['Delete all chats', 'Removes all 12 chats from all your devices. This can\'t be undone.']);
+  assert.deepEqual((await setRows('[data-part=exportBtn]'))[2], ['Delete all chats', 'Removes all 12 chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.']);
   await page.click('#wipeBtn');
-  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 12 chats from all your devices. This can\'t be undone. Export them first if you want a copy.', yes: 'Delete all chats' });
+  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 12 chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now. Export them first if you want a copy.', yes: 'Delete all chats' });
   await answer(false);
   assert.equal((await kept()).length, 13);
   // The line follows the chats while the page is shown.
   await ui.sl(() => { const sl = window.__sl; sl.app.chats.splice(0, 11); sl.saveChats(); sl.renderAll(); });
-  await seen('the line to count one chat', () => document.getElementById('wipeBtn-d').textContent === 'Removes your one chat from all your devices. This can\'t be undone.');
+  await seen('the line to count one chat', () => document.getElementById('wipeBtn-d').textContent === 'Removes your one chat from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.');
   await ui.sl(() => { const sl = window.__sl; sl.app.chats.push({ id: 'c-one', title: 'The one', updatedAt: Date.now(), messages: [] }); sl.saveChats(); sl.renderAll(); });
   await page.click('#wipeBtn');
-  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 2 chats from all your devices. This can\'t be undone. Export them first if you want a copy.', yes: 'Delete all chats' });
+  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 2 chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now. Export them first if you want a copy.', yes: 'Delete all chats' });
   await answer(true);
   await toast(/^All chats deleted$/);
   assert.deepEqual(await kept(), []);
-  await seen('the line without a count', () => document.getElementById('wipeBtn-d').textContent === 'Removes all your chats from all your devices. This can\'t be undone.');
+  await seen('the line without a count', () => document.getElementById('wipeBtn-d').textContent === 'Removes all your chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.');
   await page.click('#wipeBtn'); await toast(/^There are no chats to delete$/);
   assert.equal(await page.locator('#confirm[open]').count(), 0);
   await page.keyboard.press('Escape'); await closed();
@@ -415,26 +415,26 @@ test('Delete all says that the shared links of the chats stop working too', asyn
   const links = [await share('c-wipe-a', 'Shared twice'), await share('c-wipe-a', 'Shared twice'), await share('c-wipe-b', 'Shared once')];
   await settings('data');
   assert.equal(await heading('ss-setShares'), 'Shared links (3)');
-  assert.deepEqual((await setRows('[data-part=exportBtn]'))[2], ['Delete all chats', 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. This can\'t be undone.']);
+  assert.deepEqual((await setRows('[data-part=exportBtn]'))[2], ['Delete all chats', 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.']);
   await page.click('#wipeBtn');
-  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. This can\'t be undone. Export them first if you want a copy.', yes: 'Delete all chats' });
+  assert.deepEqual(await question(), { title: 'Delete all chats?', text: 'Removes all 3 chats from all your devices. Their 3 shared links stop working too. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now. Export them first if you want a copy.', yes: 'Delete all chats' });
   await answer(true); await toast(/^All chats deleted$/);
   // The list of links on the same page lets them go at once, before the server has heard of the delete.
   assert.equal(await heading('ss-setShares'), 'Shared links');
   assert.deepEqual(await rows('setShares'), []);
   assert.equal(await page.textContent('#setShares .list-empty'), 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).');
   for (const link of links) await gone(link);
-  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all your chats from all your devices. This can\'t be undone.');
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all your chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.');
   await page.keyboard.press('Escape'); await closed();
 
   // One chat with one link, and two chats with one link between them.
   await chats([chat('c-wipe-d', 'Solo')]); await share('c-wipe-d', 'Solo');
   await settings('data');
-  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes your one chat from all your devices. Its shared link stops working too. This can\'t be undone.');
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes your one chat from all your devices. Its shared link stops working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.');
   await page.keyboard.press('Escape'); await closed();
   await chats([chat('c-wipe-d', 'Solo'), chat('c-wipe-e', 'Duo')]);
   await settings('data');
-  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all 2 chats from all your devices. Their shared link stops working too. This can\'t be undone.');
+  assert.equal(await page.textContent('#wipeBtn-d'), 'Removes all 2 chats from all your devices. Their shared link stops working too. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.');
   await page.keyboard.press('Escape'); await closed();
 });
 
@@ -485,9 +485,9 @@ test('The question of a delete from Archived chats or Storage says that the chat
   const none = await question(); await answer(false);
   await page.keyboard.press('Escape'); await closed();
   assert.deepEqual([one.text, two.text, none.text], [
-    '“Archived with a link” will be removed from all your devices. Its shared link stops working too. This can\'t be undone.',
-    '“Two links” will be removed from all your devices. Its 2 shared links stop working too. This can\'t be undone.',
-    '“No link” will be removed from all your devices. This can\'t be undone.',
+    '“Archived with a link” will be removed from all your devices. Its shared link stops working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
+    '“Two links” will be removed from all your devices. Its 2 shared links stop working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
+    '“No link” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
   ]);
 });
 test('The question of a delete from the menu of a chat in the sidebar says that its link stops working', async () => {
@@ -497,7 +497,7 @@ test('The question of a delete from the menu of a chat in the sidebar says that 
   await page.locator('#chatList .chat-item').filter({ has: page.locator('[aria-label="Options for Shared in the sidebar"]') }).hover();
   await options('chatList', 'Shared in the sidebar', 'Delete');
   const asked = await question(); await answer(false);
-  assert.equal(asked.text, '“Shared in the sidebar” will be removed from all your devices. Its shared link stops working too. This can\'t be undone.');
+  assert.equal(asked.text, '“Shared in the sidebar” will be removed from all your devices. Its shared link stops working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.');
 });
 test('A shared chat deleted from its menu in the sidebar leaves the list of links at once, as the question said', async () => {
   await chats([chat('c-side-del', 'Deleted in the sidebar'), chat('c-side-keep', 'Kept in the sidebar')]);
@@ -558,7 +558,7 @@ test('Export, Import, Sync now and Sign out still work from their new rows', asy
   assert.deepEqual(await setRows('[data-part=exportBtn]'), [
     ['Export chats', 'A .json file with your projects and saved chats; private chats are left out.'],
     ['Import chats', 'Adds the chats and projects of an export that are not here yet.'],
-    ['Delete all chats', 'Removes all 2 chats from all your devices. This can\'t be undone.'],
+    ['Delete all chats', 'Removes all 2 chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.'],
   ]);
   assert.deepEqual(await page.evaluate(() => ['exportBtn', 'importBtn', 'wipeBtn'].map(id => { const b = document.getElementById(id); return [b.textContent, b.getAttribute('aria-label'), b.closest('.set-row').querySelector('.set-row-name').textContent]; })),
     [['Export', 'Export chats', 'Export chats'], ['Import', 'Import chats', 'Import chats'], ['Delete all', 'Delete all chats', 'Delete all chats']]);
@@ -657,7 +657,7 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
   const md = await got;
   assert.equal(md.suggestedFilename(), 'trip-plan.md'); assert.match(fs.readFileSync(await md.path(), 'utf8'), /All about Trip plan/);
   await options('setStorage', 'Small talk', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Small talk” will be removed from all your devices. This can\'t be undone.', yes: 'Delete chat' });
+  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Small talk” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
   await answer(true); await toast(/^Chat deleted$/);
   await seen('the list without the chat', () => document.querySelectorAll('#setStorage .pn-row').length === 2);
   assert.match((await setRows('section:has(> .set-section-head #ss-storParts)'))[0][1], /^\d+ KB · 2 chats$/);

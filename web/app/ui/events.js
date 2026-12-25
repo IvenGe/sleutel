@@ -66,10 +66,13 @@ const saved = () => app.chats.filter(c => !c.private);             // a private 
 // links along: the server takes them back.
 let shared = [];
 const linksTo = list => shared.filter(x => list.some(c => c.id === x.chatId)).length;
-// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices. This can't be undone.',
-// and the links that stop working with them.
+// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices.', the links that stop
+// working with them, and where they stay: with an account on the Sleutel server in its trash (Settings › Data controls ›
+// Deleted chats, for up to 60 days: features/trash.js); without one they are gone for good.
 const wipeText = (n, links) => `Removes ${n === 1 ? 'your one chat' : n ? `all ${n} chats` : 'all your chats'} ${SYNC.on() ? 'from all your devices' : 'from this browser'}.${
-  !links ? '' : ` ${n === 1 ? 'Its' : 'Their'} ${links === 1 ? 'shared link stops' : `${links} shared links stop`} working too.`} This can't be undone.`;
+  !links ? '' : ` ${n === 1 ? 'Its' : 'Their'} ${links === 1 ? 'shared link stops' : `${links} shared links stop`} working too.`} ${!SYNC.on() ? 'This can\'t be undone.'
+  : n === 1 ? 'It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.'
+    : 'They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.'}`;
 // Settings › Data controls › Your chats. index.html holds the buttons, so that the page data finds the block by
 // #exportBtn and the listeners above stay; here they become rows, with the help in a fold.
 function chatRows() {
@@ -110,7 +113,7 @@ async function signOut() {
     const n = ask.count, what = n === null ? 'Some changes may not be' : n === 1 ? '1 change is not' : `${n} changes are not`;
     const answer = await confirmDialog('Not everything is on the server',
       `${what} on the server yet${ask.reason ? ` (${ask.reason})` : ''}. Signing out removes ${n === 1 ? 'it' : 'them'} from this browser.`,
-      'Sign out and remove them', { danger: true, alt: 'Download them first', cancel: 'Stay signed in' });
+      n === 1 ? 'Sign out and remove it' : 'Sign out and remove them', { danger: true, alt: n === 1 ? 'Download it first' : 'Download them first', cancel: 'Stay signed in' });
     if (answer === true) { await SYNC.signOut({ remove: true }); return; }
     if (answer !== 'alt') return;
     await exportChats();

@@ -60,8 +60,10 @@ async function unsentAsked(u) {
   return u.page.evaluate(() => ({ text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent, red: document.getElementById('cfYes').classList.contains('btn-danger-solid'),
     alt: document.getElementById('cfAlt').hidden ? null : document.getElementById('cfAlt').textContent, no: document.getElementById('cfNo').textContent }));
 }
+// Changed with the repair of the no-function-lost lens (a nit): one change is 'it' on the buttons as well, where they said
+// 'Sign out and remove them' and 'Download them first' under a text about one change.
 const ASKED = n => ({ text: `${n === 1 ? '1 change is' : `${n} changes are`} not on the server yet (the server cannot be reached). Signing out removes ${n === 1 ? 'it' : 'them'} from this browser.`,
-  yes: 'Sign out and remove them', red: true, alt: 'Download them first', no: 'Stay signed in' });
+  yes: n === 1 ? 'Sign out and remove it' : 'Sign out and remove them', red: true, alt: n === 1 ? 'Download it first' : 'Download them first', no: 'Stay signed in' });
 const API = /\/api\//;
 const keysOf = u => u.page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('sleutel.u.') || k === 'sleutel.account'));
 
@@ -147,6 +149,37 @@ test('B writes offline while A turns on encryption: after the passphrase the cha
   assert.deepEqual({ lock: await b.sl(() => window.__sl.S.lock && window.__sl.S.lock.salt), server: await serverLock(), titles: await titles(b) },
     { lock: salt, server: salt, titles: ['Shared chat', 'Written on B while offline'] });
   await until('the chat of B on A', async () => { await round(a); return (await titles(a)).includes('Written on B while offline'); });
+});
+
+// Repair, no-function-lost lens (probe 'status'). Seen failing on the branch before the repair: a project file whose upload
+// failed was marked 'only on this device' by features/kb.js, but the sync line said "Everything is on the server", and Sign
+// out asked only its first question and removed it with the browser's copy. It now counts as a change not on the server:
+// the line says so, Sign out asks, and the file goes up after the next round that ends well.
+test('a project file that could not go up: the line counts it, Sign out asks, and it goes up after the next good round', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await c.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'proj-ledger', name: 'Ledger', instructions: '', files: [], kb: [] }); sl.saveProjects(); sl.renderAll(); });
+    await until('the project on the server', async () => { await round(c); const s = await probe.serverCopy(app); return !!(s.projects && JSON.stringify(s.projects.data).includes('proj-ledger')); });
+    const refuse = r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"disk"}' });
+    await c.page.route(/\/api\/kb\//, refuse);
+    await c.sl(async () => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'proj-ledger'); await sl.kbAdd(pr, [new File(['The ledger of 2026: rent 900, food 400.'], 'ledger.txt', { type: 'text/plain' })]); });
+    for (let i = 0; i < 3; i++) await round(c);
+    await c.sl(() => window.__sl.openSettingsTab('account'));
+    const line = () => c.page.evaluate(() => ({ text: document.getElementById('syncState').textContent, detail: (document.getElementById('syncDetail') || {}).textContent || '' }));
+    await until('the line to count the file', async () => /^1 change is not on the server yet/.test((await line()).text));
+    assert.match((await line()).detail, /your project files/);
+    const id = await c.sl(() => window.__sl.projects.find(p => p.id === 'proj-ledger').kb[0].id);
+    await c.page.click('#signOut');
+    await c.page.waitForSelector('#confirm[open]');
+    await c.page.click('#cfYes');
+    const asked = await unsentAsked(c);
+    assert.match(asked.text, /^1 change is not on the server yet/);
+    await c.page.click('#cfNo');
+    assert.equal(await c.page.evaluate(() => localStorage.getItem('sleutel.account')), app.email, 'still signed in');
+    await c.page.unroute(/\/api\/kb\//, refuse);
+    await until('the file on the server', async () => { await round(c); return (await fetch(`http://127.0.0.1:${app.apiPort}/api/kb/${id}`)).status === 200; });
+    await until('the line to say everything is on the server', async () => { await round(c); return /^Everything is on the server/.test((await line()).text); });
+  } finally { await c.close(); }
 });
 
 test('the pages logged no errors', () => {

@@ -33,11 +33,12 @@ export function paintTop() {
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }
 export function renderThread() {
-  const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c), boxes = [...th.querySelectorAll(':scope > .edit-box')];
+  const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c), boxes = [...th.querySelectorAll(':scope > .edit-box')], focus = focusOn(th, c);
   main.classList.toggle('is-home', !c || !c.messages.length);
   th.textContent = ''; th.dataset.chat = c ? c.id : '';
   if (c) c.messages.forEach((m, i) => th.appendChild(drawn(c, m, i)));
   if (edit) edit.putBack();
+  if (focus) focus.putBack();
   // A box that is not put back is done (its chat is not shown, its question is gone, or it was closed): the hold it had on
   // its chat ends (ui/versions.js), so that what waited for the chat comes in.
   for (const b of boxes) if (!b.isConnected && typeof b.release === 'function') b.release();
@@ -58,6 +59,22 @@ function drawn(c, m, i) {
     if (role === 'assistant') { const steps = el('div'); steps.hidden = true; box.prepend(steps); box._steps = steps; box._prose = text; }
     return box;
   }
+}
+// The focus on a button of a message (Copy reply, Edit message) when the same chat is drawn anew (news of it came, or the
+// copy that waited while an edit box was open): the same button of the same message gets it back, so that a keyboard user
+// keeps their place. The focus in an edit box is the box's own (editOpen).
+function focusOn(th, c) {
+  const a = document.activeElement;
+  if (!c || th.dataset.chat !== c.id || !a || a === th || !th.contains(a) || a.closest('.edit-box')) return null;
+  const msg = a.closest('#thread > *'), label = a.getAttribute('aria-label'), i = [...th.children].indexOf(msg);
+  if (i < 0 || !label) return null;
+  return {
+    putBack() {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const at = th.children[i], again = at && at.querySelector(`[aria-label="${CSS.escape(label)}"]`);
+      if (again) again.focus({ preventScroll: true });
+    },
+  };
 }
 // The boxes in which questions are edited (ui/versions.js) stand in the place of those questions. The thread is drawn
 // anew for every change, also for news from the server about this very chat (the echo of what this device sent, which

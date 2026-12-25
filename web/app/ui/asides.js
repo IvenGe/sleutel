@@ -67,7 +67,8 @@ function shownOf(v, secret) {
 }
 // What another device's copy did to the value. A merge without a base (all of Release 1's) cannot tell which side
 // changed: both had a value of their own, and the other one stands.
-const reasonOf = a => a.why === 'removed-elsewhere' ? 'Removed on another device while this one had it' : 'Changed on two devices; the other one stands';
+const reasonOf = a => a.why === 'removed-elsewhere' ? 'Removed on another device while this one had it'
+  : a.why === 'no-base' ? 'This device had its own value when another device’s copy came; the other one stands' : 'Changed on two devices; the other one stands';
 const whenOf = at => Number.isFinite(at) && at > 0 ? new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 
 // An aside of a chat: the field (a key of the chat) and the value. A project or a computer is named, not shown by id.

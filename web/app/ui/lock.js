@@ -14,6 +14,7 @@ import { writeChatsLocal, writeProjectsLocal } from '../core/local.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
+import { afterOpenQuestion } from './syncstate.js';
 import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
 import { renderAll } from './navigation.js';
@@ -319,7 +320,7 @@ async function lockNow() {
   putAway(); forgetKept();
   if (reading()) speechSynthesis.cancel();
   listsWith = askedWith();
-  app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
+  app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); SYNC.forgetBases();
   app.currentId = null; renderAll(); paintUser(); showUnlock();
 }
 // What was open when Sleutel locked: the chat, and what was being written in the box. The words and files leave the box
@@ -468,8 +469,11 @@ export function showUnlock(ask) {
   const { mode, ask: a } = modeOf(ask);
   if (!mode) return;
   const way = ASK_MODES[mode];
-  document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); });
-  emptyKeyFields(); emptyBoxes(); emptyAsked(); stopIdle();
+  // A question that can be put off (encryption turned on or the passphrase changed elsewhere, this device unlocked) has
+  // nothing to hide: it stands over what is open, and Not now gives back the editor with what was typed in it. One that
+  // cannot (Sleutel locked) closes and empties every other dialog first.
+  if (!way.later) { document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); }); emptyKeyFields(); emptyBoxes(); emptyAsked(); }
+  stopIdle();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'), parts = askParts(); inp.value = ''; parts.second.value = ''; err.textContent = '';
   $('ulTitle').textContent = way.title;
   d.querySelector('label[for="ulPass"]').textContent = way.label;
@@ -576,6 +580,8 @@ async function chooseLock(a) {
     const why = a.action === 'follow' ? 'Encryption was turned off for your account, on another device or on the server.'
       : 'Encryption is on on this device, but your account does not have it.';
     const pw = !n ? '' : n === 1 ? ' Turning it off here deletes your saved password, as it is only kept encrypted.' : ` Turning it off here deletes your ${n} saved passwords, as they are only kept encrypted.`;
+    await afterOpenQuestion();                         // the question the person has open is answered first
+    if (lockTag() !== tag || lockState() !== 'on') return;
     const answer = await confirmDialog('Encryption is off for your account', `${why} What this device holds stays encrypted until you choose; until then nothing syncs.${pw}`,
       'Turn it on for the account', { alt: 'Turn it off here', cancel: 'Not now', danger: false });
     const now = SYNC.lockAsk();
@@ -635,6 +641,7 @@ async function askAddresses() {
   const named = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
   askingAddresses = true;
   try {
+    await afterOpenQuestion();
     const yes = await confirmDialog('Send to the addresses your account names?', `Your account's settings name ${named}. These addresses were not saved with `
       + 'your passphrase, so whoever can change your settings on the server could have put them there. Until you say so, this device sends them no key and nothing of your chats.',
     'Use them', { cancel: 'Not now' });

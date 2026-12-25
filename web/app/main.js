@@ -36,7 +36,7 @@ import './ui/markdown.js';
 import { renderList } from './ui/sidebar.js';
 import './ui/search.js';
 import { branchCommand, renderThread } from './ui/thread.js';
-import { newCommand, renderAll, setPainters } from './ui/navigation.js';
+import { newCommand, renderAll, renderNews, setPainters } from './ui/navigation.js';
 import { filesEntry, pictureThumb } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
 import { editing } from './ui/versions.js';
@@ -106,7 +106,7 @@ on('settings-replaced', placeServices);         // first: the services another d
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
 on('settings-replaced', repaintOpenPage);   // last: the page of Settings that is open shows what came, except what is being typed
-on('data-changed', renderAll);
+on('data-changed', renderNews);                // news of other chats leaves the open conversation as it is
 on('data-changed', notifyTaskResults);
 on('chats-deleted', chatsGone);                // here or on another device: the uploads of those chats stop, their bytes leave this page
 on('reply-done', notifyReplyDone);
@@ -193,7 +193,7 @@ setSettingsPages([
     intro: 'Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.',
     sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] },
       { heading: 'Kept aside', desc: 'Settings and projects that another device’s copy replaced when the two were merged. Use puts a value back on every device; Dismiss drops it. A chat shows its own next to its title.', parts: [asidesSettings] },
-      { heading: 'Your chats', parts: ['exportBtn', trashSettings] }] },
+      { heading: 'Your chats', parts: ['exportBtn'] }, { heading: 'Deleted chats', parts: [trashSettings] }] },
   { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
     intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
     sections: [{ heading: null, parts: [storageSettings] }] },

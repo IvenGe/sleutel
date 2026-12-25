@@ -33,8 +33,11 @@ export const downloadEntries = c => [
 ];
 // note: one sentence more for the question, from a part that knows more of the chat (its shared links, say).
 export const deleteEntry = (c, note = '') => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c, note) });
+// With an account on the Sleutel server a deleted chat stays in its trash (Settings › Data controls › Deleted chats, for
+// up to 60 days or until the trash is full: features/trash.js); without one, and for a private chat, it is gone for good.
+const lasts = c => (SYNC.on() && !c.private ? 'It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.' : 'This can\'t be undone.');
 async function deleteChat(c, note) {
-  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}.${note ? ' ' + note : ''} This can't be undone.`, 'Delete chat'))) return;
+  if (!(await confirmDialog('Delete this chat?', `“${c.title}” will be removed${SYNC.on() ? ' from all your devices' : ' from this browser'}.${note ? ' ' + note : ''} ${lasts(c)}`, 'Delete chat'))) return;
   if (app.streaming && app.streaming.chatId === c.id) app.streaming.controller.abort();
   SYNC.deleted([c.id]);                     // it leaves the list, and the notes say its delete goes to the server (core/sync.js)
   if (app.currentId === c.id) app.currentId = null;

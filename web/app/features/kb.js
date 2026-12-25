@@ -4,7 +4,7 @@ import { $, el, uid } from '../core/dom.js';
 import { ACCT, kbBase } from '../core/storage.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
-import { on } from '../core/events.js';
+import { emit, on } from '../core/events.js';
 import { unseal } from '../core/seal.js';
 import { forgetFiles } from '../core/account.js';
 import { plainText, projectById } from '../core/chats.js';
@@ -23,6 +23,10 @@ import { openPlusMenu } from '../ui/plusmenu.js';
 // locked a file can only be held in memory. For every question the best matching passages are found here and sent along.
 // A file whose copy on the server is not as this browser keeps it is marked unsynced. On a sealed copy that mark stands
 // next to the seal, so that it can be seen, and taken off, without the key.
+// The files marked unsynced that this page knows of: their number is told (core/sync.js counts them among the changes
+// not on the server yet: the sync line and Sign out), whenever it changes.
+const marked = new Set();
+const mark = (id, on) => { const was = marked.size; if (on) marked.add(id); else marked.delete(id); if (marked.size !== was) emit('kb-unsent', marked.size); };
 const KBDB = (() => {
   const mem = new Map(); let dbp = null, left = false;
   // The account is being forgotten here (core/account.js): the page is about to be left, and no file is written again.
@@ -55,6 +59,7 @@ const KBDB = (() => {
     : dbp || (dbp = adopt().then(() => openDb(kbBase())).then(d => { d.onversionchange = () => { d.close(); dbp = null; }; return d; }, e => { dbp = null; throw e; }));
   const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('docs', mode), r = fn(t.objectStore('docs')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
   const put = async (id, v) => {
+    mark(id, !!(v && v.unsynced));
     try {
       const { unsynced, ...doc } = v, sealed = S.lock ? await SYNC.wrap(doc) : null;
       await tx('readwrite', s => s.put(!sealed ? v : unsynced ? { ...sealed, unsynced } : sealed, id)); mem.delete(id);
@@ -70,12 +75,13 @@ const KBDB = (() => {
     put,                                                                                         // sealed while encryption is on
     // The mark of a file that went up comes off, also off a sealed copy while the key is not at hand.
     unmark: async id => {
+      mark(id, false);
       const m = mem.get(id); if (m) delete m.unsynced;
       const off = s => { const r = s.get(id); r.onsuccess = () => { const v = r.result; if (v && v.unsynced) { delete v.unsynced; s.put(v, id); } }; return r; };
       try { await tx('readwrite', off); } catch {}
     },
     drop: async id => { try { await tx('readwrite', s => s.delete(id)); } catch {} },            // from the database only
-    del: async id => { mem.delete(id); try { await tx('readwrite', s => s.delete(id)); } catch {} },
+    del: async id => { mark(id, false); mem.delete(id); try { await tx('readwrite', s => s.delete(id)); } catch {} },
     ids: async () => { try { return await there() ? await tx('readonly', s => s.getAllKeys()) : []; } catch { return null; } },
   };
 })();
@@ -206,7 +212,7 @@ async function kbSettle() {
       if (m) await keepAsLock(m);
       else if (!k) return;
       else if (S.lock && !k.enc) await keepAsLock(k);
-      else if (k.unsynced) { const d = await openWith(k, app.vaultKey); if (d) await goUp(d); }
+      else if (k.unsynced) { mark(id, true); const d = await openWith(k, app.vaultKey); if (d) await goUp(d); }
       else if (sizes && !k.enc && sizes.has(id) && readableSize(k) !== sizes.get(id)) await keepAsLock(k);
     });
   }
@@ -228,7 +234,18 @@ async function kbOpenAgain(key) {
 let settled = false;           // the page has pulled with encryption off, and kbSettle ran
 let relocking = Promise.resolve();
 on('unlocked', kbSettle);
-on('sync-state-changed', s => { if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); } });
+on('sync-state-changed', s => {
+  if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); }
+  else if (s === 'ok' && marked.size) againUp();
+});
+// After a round that ended well, the files marked unsynced that this page knows of go up again (one try at a time).
+let trying = false;
+async function againUp() {
+  if (trying || SYNC.paused()) return;
+  trying = true;
+  try { for (const id of [...marked]) await inTurn(id, async () => { const d = await held(id); if (d && d.unsynced && !SYNC.paused()) await goUp(d); }); }
+  finally { trying = false; }
+}
 on('relocked', key => { relocking = kbOpenAgain(key).catch(() => {}); });
 on('encryption-off-elsewhere', kbOpenAgain);
 export function kbForget(id) { KBDB.del(id); kbIndex.delete(id); if (SYNC.on()) SYNC.api('DELETE', '/kb/' + id, {}).catch(() => {}); }

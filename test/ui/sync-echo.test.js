@@ -360,3 +360,48 @@ test('a title made while another device\'s copy replaced the chat lands on the c
     assert.deepEqual((await probe.chatOnServer(app, id)).asides || [], [], 'nothing was kept aside');
   } finally { await naming.release(); app.model.script(null); }
 });
+
+/* ================= the repair of the no-function-lost lens ================= */
+
+// Seen failing on the branch before the repair (the lens's probes rounds S1 and S2, rounds2 S10c): news of another chat, or
+// of the settings only, drew the open conversation anew (main.js gave every data-changed to renderAll), so a text selected
+// in it was lost (689 characters to 0) and the focus on Copy reply fell to the body; and closing an edit box with Esc while
+// another device's copy of that chat waited left the focus on the body once that copy came. Now only news of the open chat
+// draws it again, and a redraw of the same chat gives the focus back to the same button of the same message.
+const nfChat = (id, title, n = 4) => {
+  const messages = [];
+  for (let i = 0; i < n; i++) messages.push({ role: 'user', content: [{ type: 'text', text: `Question ${i} of ${title}` }] },
+    { role: 'assistant', content: [{ type: 'text', text: (`Answer ${i} of ${title}. `).repeat(30) }], provider: 'anthropic', model: 'claude-haiku-5-5' });
+  return { id, title, pinned: false, createdAt: Date.now(), updatedAt: Date.now(), titled: true, messages };
+};
+const titleOf = id => ui.sl(i => (window.__sl.app.chats.find(c => c.id === i) || {}).title, id);
+const focusIs = () => page.evaluate(() => { const e = document.activeElement; return e ? `${e.tagName} [${e.getAttribute('aria-label') || ''}]` : ''; });
+test('news of another chat or of the settings keeps a selection and the focus in the open chat; Esc in an edit box keeps the focus on Edit message when the copy that waited comes', async () => {
+  const phone = probe.asDevice(app, 'phone');
+  await ui.sl(l => { const sl = window.__sl; sl.app.chats.unshift(...l); sl.saveChats(); sl.renderAll(); }, [nfChat('nf-open', 'Open chat'), nfChat('nf-other', 'Other chat')]);
+  await until('both on the server', async () => { await rounds(1); return !!(await probe.chatOnServer(app, 'nf-open')) && !!(await probe.chatOnServer(app, 'nf-other')); });
+  await ui.sl(() => window.__sl.openChat('nf-open'));
+  // A selection in the open chat; the phone renames the other chat.
+  const sel = await page.evaluate(() => { const p = document.querySelectorAll('#thread .msg-assistant .prose')[2]; const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return s.toString().length; });
+  assert.ok(sel > 100);
+  await phone.editChat('nf-other', c => { c.title = 'Other chat, renamed on the phone'; c.updatedAt = Date.now(); });
+  await until('the new name here', async () => { await ui.sl(() => window.__sl.sync.pull()); return (await titleOf('nf-other')) === 'Other chat, renamed on the phone'; });
+  assert.equal(await page.evaluate(() => getSelection().toString().length), sel, 'the selection stays');
+  // The focus on Copy reply of a message; the phone changes a setting.
+  await page.evaluate(() => { const b = [...document.querySelectorAll('#thread .msg-assistant button')].find(x => /^Copy/i.test(x.getAttribute('aria-label') || '')); b.focus(); window.__nfFocus = b; });
+  const was = await focusIs();
+  await phone.editSettings(d => { d.instructions = 'Answer in short sentences (from the phone).'; });
+  await until('the setting here', async () => { await ui.sl(() => window.__sl.sync.pull()); return ui.sl(() => window.__sl.S.instructions === 'Answer in short sentences (from the phone).'); });
+  assert.equal(await page.evaluate(() => document.activeElement === window.__nfFocus), true, `the focus stays on ${was}, not ${await focusIs()}`);
+  // An edit box open; the phone renames the open chat, whose copy waits; Esc.
+  const q = page.locator('#thread .msg-user').nth(1);
+  await q.hover(); await q.locator('button[aria-label="Edit message"]').click();
+  await page.waitForSelector('#thread .edit-box textarea');
+  await page.fill('#thread .edit-box textarea', 'Typed and cancelled');
+  await phone.editChat('nf-open', c => { c.title = 'Open chat, renamed on the phone'; c.updatedAt = Date.now(); });
+  for (let i = 0; i < 2; i++) { await ui.sl(() => window.__sl.sync.pull()); await sleep(300); }
+  await page.keyboard.press('Escape');
+  await until('the new name of the open chat', async () => { await ui.sl(() => window.__sl.sync.pull()); return /renamed on the phone/.test(await page.textContent('#topTitle')); });
+  await sleep(500);
+  assert.equal(await focusIs(), 'BUTTON [Edit message]', 'the focus stays on Edit message of that question');
+});

@@ -77,6 +77,9 @@ function titles(list) {
 // is no answer: it is asked again later.
 const questions = [];
 let asking = false;
+// A question sync asks by itself waits until the one the person has open is answered: in the one dialog of questions it
+// would take that one's place, which would end as Cancel, and the person's click would then answer the other one.
+export async function afterOpenQuestion() { const d = $('confirm'); while (d.open) await new Promise(r => d.addEventListener('close', r, { once: true })); }
 on('old-page-deleted', q => { questions.push(q); if (!asking) askNext(); });
 async function askNext() {
   asking = true;
@@ -84,6 +87,8 @@ async function askNext() {
     while (questions.length) {
       const q = questions.shift(), here = q.ids.filter(id => app.chats.some(c => c.id === id));
       if (!here.length) { SYNC.answerOldDeletes(q.pids, 'keep'); continue; }       // gone from here meanwhile: nothing to ask
+      await afterOpenQuestion();
+      if (!here.some(id => app.chats.some(c => c.id === id))) { SYNC.answerOldDeletes(q.pids, 'keep'); continue; }
       const n = here.length, names = titles(here.map(id => app.chats.find(c => c.id === id).title));
       const yes = await confirmDialog(n === 1 ? 'Delete this chat here too?' : 'Delete these chats here too?',
         `An older Sleutel page deleted ${n} chat${n === 1 ? '' : 's'}: ${names}. ${n === 1 ? 'It is' : 'They are'} still here and on the server.`,
@@ -151,6 +156,7 @@ async function askKept() {
       const k = kept.shift(), [title, text] = keptWords(k);
       for (;;) {
         const one = k.n === 1, alt = k.readable ? (one ? 'Download it' : 'Download them') : '';
+        await afterOpenQuestion();
         const a = await confirmDialog(title, text, one ? 'Remove it' : 'Remove them', { danger: true, alt, cancel: 'Not now' });
         if (a === 'alt') { downloadKept(k.acct); continue; }
         if (a === true) {

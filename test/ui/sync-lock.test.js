@@ -439,6 +439,34 @@ test('Encrypt with a chat that would be too large for the server once encrypted:
   } finally { if (u) await u.close(); await a.stop(); }
 });
 
+// Repair, no-function-lost lens (probe 'lockask'). Seen failing on the branch before the repair: when another device turned
+// encryption on, the question for its passphrase (which can be put off) closed every open dialog of this unlocked device
+// and emptied it: the memory being typed in its editor was gone after Not now ({editor: false, memory: []}). Such a question
+// now stands over what is open; Not now gives the editor back with its text.
+test('the passphrase of encryption turned on elsewhere is asked over an open editor: Not now gives it back with its text, and Save keeps it', async () => {
+  const a = await stack({ repo });
+  let x, y;
+  try {
+    x = await open(a); y = await open(a);
+    await x.sl(() => window.__sl.openSettingsTab('personal'));
+    await x.page.waitForSelector('#memAdd'); await x.page.click('#memAdd');
+    await x.page.waitForSelector('#editor[open] textarea');
+    await x.page.fill('#editor[open] textarea', 'I keep bees on the roof, typed here and not saved yet');
+    await encrypt(y);
+    await until('encryption on on the other device', async () => {
+      if (await y.sl(() => document.getElementById('confirm').open)) { await y.page.click('#cfYes'); await sleep(300); }
+      return (await y.page.textContent('#toast')) === 'Encryption is on';
+    });
+    await until('the question here', async () => { await x.sl(() => window.__sl.sync.pull()); return x.sl(() => document.getElementById('unlock').open); });
+    await x.page.click('#ulLater');
+    await x.page.waitForFunction(() => !document.getElementById('unlock').open);
+    const back = await x.page.evaluate(() => ({ editor: document.getElementById('editor').open, text: (document.querySelector('#editor textarea') || {}).value, settings: document.getElementById('settings').open }));
+    assert.deepEqual(back, { editor: true, text: 'I keep bees on the roof, typed here and not saved yet', settings: true });
+    await x.page.click('#edSave');
+    await until('the memory kept', () => x.sl(() => ((window.__sl.S.memory || {}).items || []).some(m => /I keep bees/.test(m.text))));
+  } finally { for (const u of [x, y]) if (u) await u.close(); await a.stop(); }
+});
+
 test('plain trash entries on the server: the warning names their count', async () => {
   await toOff(ui);
   const n0 = await plainTrash();

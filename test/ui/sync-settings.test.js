@@ -244,3 +244,24 @@ test('a session of this page leaves oldSeen empty: settings, projects, a file of
   assert.ok(Array.isArray(copy.projects && copy.projects.data) && copy.projects.data.some(p => p.id === 'projoldseen'), 'the project is on the server');
   assert.equal(copy.settings.data.name, 'Ada');
 });
+
+// Repair, no-function-lost lens (probe rounds2 S13). Seen failing on the branch before the repair: every settings merge ran
+// without a base, so a name the person had just typed here, while another device changed only the theme, counted as
+// changed on both: the other device's (older) value stood, the field went back to it, and the new name went to Kept aside
+// as 'no-base' ({field: '', S.name: '', asides: [['name', 'Grace Hopper', 'no-base']]}). A live tab now keeps the settings
+// it last synced as the base of the merge: what only one side changed is that side's, without an aside.
+test('a name typed here while another device changed only the theme stays, goes to the server, and nothing is kept aside', async () => {
+  const phone = probe.asDevice(app, 'phone');
+  await rounds(A, B);
+  await A.sl(() => window.__sl.openSettingsTab('personal'));
+  await A.page.waitForSelector('#fName');
+  await phone.editSettings(d => { d.theme = d.theme === 'light' ? 'dark' : 'light'; });
+  await A.page.click('#fName'); await A.page.fill('#fName', ''); await A.page.keyboard.type('Grace Hopper');
+  await A.page.click('#fSystem'); await sleep(300);
+  assert.equal(await A.sl(() => window.__sl.S.name), 'Grace Hopper', 'saved here when the field was left');
+  for (let i = 0; i < 3; i++) { await round(A); await sleep(300); }
+  const st = await A.page.evaluate(() => ({ field: document.getElementById('fName').value, name: window.__sl.S.name, asides: (window.__sl.S.asides || []).filter(a => a.path === 'name').map(a => a.value) }));
+  assert.deepEqual(st, { field: 'Grace Hopper', name: 'Grace Hopper', asides: [] });
+  assert.equal((await probe.settingsOnServer(app)).name, 'Grace Hopper', 'and it is on the server');
+  await A.page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+});
