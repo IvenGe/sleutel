@@ -41,6 +41,14 @@ type Book struct {
 	Now           func() time.Time
 	Zone          *time.Location
 	mu            sync.Mutex
+	closed        bool
+}
+
+// Close ends the log's writing: an uninstall removes it, and nothing may bring its folder back.
+func (b *Book) Close() {
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
 }
 
 func (b *Book) now() time.Time {
@@ -67,6 +75,9 @@ func (b *Book) Add(e Entry) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(b.Path), 0o700); err != nil {
 		return err
 	}
@@ -112,6 +123,9 @@ func (b *Book) Read() ([]Entry, error) {
 func (b *Book) Trim() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
 	es, err := b.read()
 	if err != nil || es == nil {
 		return err

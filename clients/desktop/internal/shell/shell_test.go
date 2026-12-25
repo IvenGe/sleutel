@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestMain(m *testing.M) {
@@ -138,8 +136,8 @@ func TestStopEndsSetsidSleep30InTheBackground(t *testing.T) {
 	waitGone(t, pid, "setsid sleep 30")
 }
 
-// Without a systemd user manager, a program that forks twice and leaves its session still ends at Stop: the client
-// is its subreaper, so it stays the client's descendant, and it carries the job's mark.
+// Without a systemd user manager, a program that forks twice and leaves its session still ends at Stop: the command's
+// sentinel is its subreaper, so it stays the sentinel's descendant (and never the client's own child).
 func TestADoubleForkIsEndedByStopWithoutASystemdUserManager(t *testing.T) {
 	r, home := runner(t)
 	pidfile := filepath.Join(home, "pid")
@@ -150,13 +148,16 @@ func TestADoubleForkIsEndedByStopWithoutASystemdUserManager(t *testing.T) {
 	pid := readPid(t, pidfile)
 	var ppid int
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if p, _, _, _ := stat(pid); p == os.Getpid() {
-			ppid = p
-			break
+		if p, _, _, _ := stat(pid); p != 0 {
+			if job, _ := sentinelOf(p); job == "j-eeeeeeeeeeee" {
+				ppid = p
+				break
+			}
 		}
 	}
-	if ppid != os.Getpid() {
-		t.Fatalf("the orphan is the client's own child (the subreaper): its parent is %d", ppid)
+	if ppid == 0 {
+		p, _, _, _ := stat(pid)
+		t.Fatalf("the orphan is the sentinel's child (the subreaper of its command): its parent is %d", p)
 	}
 	r.Stop("j-eeeeeeeeeeee")
 	<-done
@@ -255,40 +256,47 @@ func TestTheStopKeyEndsEveryCommandAndEveryProgramLeftRunning(t *testing.T) {
 }
 
 // Stop and the stop key end what this client's commands started, never another program that happens to carry a job's
-// mark (another client's, another test's); of an earlier run of the client, only the job it adopted.
+// mark (another client's, another test's); of an earlier run of the client, only the job it adopted, and only the
+// programs that carry this home's owner with its mark.
 func TestStopEndsOnlyWhatThisClientsCommandsStarted(t *testing.T) {
 	r, home := runner(t)
-	// Another client's program with the same job's mark: outside this process tree, as another program's would be. The
-	// test is briefly not the subreaper, so that the orphan goes elsewhere.
-	unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+	// Another client's program with the same job's mark: outside this process tree, as another program's would be.
 	pidfile := filepath.Join(home, "other")
 	sh := exec.Command("sh", "-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "+pidfile)
 	sh.Env = append(os.Environ(), "SLEUTEL_JOB=j-oooooooooooo")
-	if err := start(sh); err != nil {
+	if err := sh.Run(); err != nil {
 		t.Fatal(err)
 	}
-	wait(sh)
-	unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
 	other := readPid(t, pidfile)
 	defer syscall.Kill(other, syscall.SIGKILL)
 	if p, _, _, _ := stat(other); p == os.Getpid() {
 		t.Fatal("the other program is outside this process tree")
 	}
-	// A program of this process that carries the mark of a job this client never ran.
+	// A program of this process that carries the mark of a job this client never ran, with this home's owner, and one
+	// with another home's.
 	stranger := exec.Command("sleep", "30")
-	stranger.Env = append(os.Environ(), "SLEUTEL_JOB=j-nnnnnnnnnnnn")
-	if err := start(stranger); err != nil {
+	stranger.Env = append(os.Environ(), "SLEUTEL_JOB=j-nnnnnnnnnnnn", "SLEUTEL_OWNER="+r.owner())
+	if err := stranger.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { stranger.Process.Kill(); wait(stranger) }()
+	defer func() { stranger.Process.Kill(); stranger.Wait() }()
+	elsewhere := exec.Command("sleep", "30")
+	elsewhere.Env = append(os.Environ(), "SLEUTEL_JOB=j-nnnnnnnnnnnn", "SLEUTEL_OWNER=0123456789abcdef")
+	if err := elsewhere.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { elsewhere.Process.Kill(); elsewhere.Wait() }()
 	r.Run(context.Background(), Spec{Job: "j-oooooooooooo", Command: "true", Timeout: 5 * time.Second})
 	r.StopAll()
 	time.Sleep(100 * time.Millisecond)
 	if !alive(other) || !alive(stranger.Process.Pid) {
 		t.Fatalf("a program this client's commands did not start was ended: %v %v", alive(other), alive(stranger.Process.Pid))
 	}
-	// A job of an earlier run, adopted: its programs end, wherever they are.
+	// A job of an earlier run, adopted: its programs of this home end, wherever they are.
 	r.Adopt("j-nnnnnnnnnnnn")
 	r.StopAll()
 	waitGone(t, stranger.Process.Pid, "the adopted job's program")
+	if !alive(elsewhere.Process.Pid) {
+		t.Fatal("a program of another home's job was ended")
+	}
 }

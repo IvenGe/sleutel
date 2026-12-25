@@ -36,19 +36,25 @@ func nameOf(pid int) string {
 	return strings.TrimSpace(string(b))
 }
 
-// markOf gives the job a process carries in its environment (SLEUTEL_JOB), when its environment can be read.
-func markOf(pid int) string {
+// marksOf gives the job and the owner a process carries in its environment (SLEUTEL_JOB, SLEUTEL_OWNER), when its
+// environment can be read. A mark is only a hint: a program can drop it, or make its environment unreadable.
+func marksOf(pid int) (job, owner string) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for _, kv := range bytes.Split(b, []byte{0}) {
 		if v, ok := bytes.CutPrefix(kv, []byte(markVar+"=")); ok {
-			return string(v)
+			job = string(v)
+		} else if v, ok := bytes.CutPrefix(kv, []byte(ownerVar+"=")); ok {
+			owner = string(v)
 		}
 	}
-	return ""
+	return job, owner
 }
+
+// markOf gives the job a process carries in its environment.
+func markOf(pid int) string { j, _ := marksOf(pid); return j }
 
 func pids() []int {
 	ents, _ := os.ReadDir("/proc")
@@ -67,63 +73,60 @@ func alive(pid int) bool {
 	return st != 0 && st != 'Z' && st != 'X'
 }
 
-// members gives the processes of jobs: among the client's own descendants (it is their subreaper, so a program that
-// left its group or forked twice is still one), those in one of the process groups or that carry a job's mark that
-// mine accepts; anywhere on the computer, those whose mark anywhere accepts (the jobs of an earlier run of the
-// client); and every descendant of those. The client itself is never one, nor any program its commands did not start.
-func members(mine func(mark string) bool, groups []int, anywhere func(mark string) bool) []int {
-	self := os.Getpid()
-	parent := map[int]int{}
-	for _, pid := range pids() {
-		if pid == self || pid == 1 {
-			continue
+// uidOf gives the user a process runs as (its real uid, from /proc/<pid>/status: the owner of /proc/<pid> is root for
+// a program that is not dumpable), or -1.
+func uidOf(pid int) int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return -1
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "Uid:"); ok {
+			if f := strings.Fields(v); len(f) > 0 {
+				if n, err := strconv.Atoi(f[0]); err == nil {
+					return n
+				}
+			}
 		}
+	}
+	return -1
+}
+
+// A table is one look at the processes that run: each one's parent, and its children.
+type table struct {
+	parent map[int]int
+	kids   map[int][]int
+}
+
+func scan() table {
+	t := table{parent: map[int]int{}, kids: map[int][]int{}}
+	for _, pid := range pids() {
 		ppid, _, _, st := stat(pid)
 		if st == 0 || st == 'Z' || st == 'X' {
 			continue
 		}
-		parent[pid] = ppid
+		t.parent[pid] = ppid
+		t.kids[ppid] = append(t.kids[ppid], pid)
 	}
-	ours := func(pid int) bool {
-		for p, n := parent[pid], 0; n < 4096; p, n = parent[p], n+1 {
-			if p == self {
-				return true
-			}
-			if p <= 1 {
-				return false
-			}
-		}
-		return false
-	}
-	var seeds []int
-	for pid := range parent {
-		_, pgid, _, _ := stat(pid)
-		mark := markOf(pid)
-		inGroup := false
-		for _, g := range groups {
-			if g > 1 && pgid == g {
-				inGroup = true
-			}
-		}
-		if (ours(pid) && (inGroup || mine(mark))) || (anywhere != nil && mark != "" && anywhere(mark)) {
-			seeds = append(seeds, pid)
-		}
-	}
-	children := map[int][]int{}
-	for pid, pp := range parent {
-		children[pp] = append(children[pp], pid)
-	}
-	seen := map[int]bool{}
+	return t
+}
+
+func (t table) runs(pid int) bool { _, ok := t.parent[pid]; return ok }
+
+// below gives every descendant of root that runs (not root itself), leaving out the subtrees of skip.
+func (t table) below(root int, skip map[int]bool) []int {
 	var out []int
-	for len(seeds) > 0 {
-		p := seeds[0]
-		seeds = seeds[1:]
-		if seen[p] {
+	next := append([]int(nil), t.kids[root]...)
+	seen := map[int]bool{root: true}
+	for len(next) > 0 {
+		p := next[0]
+		next = next[1:]
+		if seen[p] || skip[p] {
 			continue
 		}
 		seen[p] = true
 		out = append(out, p)
-		seeds = append(seeds, children[p]...)
+		next = append(next, t.kids[p]...)
 	}
 	return out
 }

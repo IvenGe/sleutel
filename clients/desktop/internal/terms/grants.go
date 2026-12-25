@@ -21,6 +21,7 @@ func (g *Grants) Add(chat, kind string, now int64, d time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.list = slices.DeleteFunc(g.list, func(c ChatGrant) bool { return c.Until <= now || (c.Chat == chat && c.Kind == kind) })
+	d = min(max(d, 0), time.Hour) // a chat grant lasts 5, 15 or 60 minutes (ValidateSettings): never more
 	g.list = append(g.list, ChatGrant{Chat: chat, Kind: kind, Until: now + d.Milliseconds()})
 }
 

@@ -47,3 +47,11 @@ var reasonWords = map[string]string{
 	"no-input":  "this client cannot use the mouse and keyboard yet",
 	"expired":   "the job came too late",
 }
+
+// EscapedText is said when a program that a command started ended that command's sentinel (§2.8).
+const EscapedText = "A program that a Sleutel command started stopped the client from following that command, so the client paused: what the command started may run where the client cannot see it. Resume it if that was you."
+
+// LeftText is said when a run of the client starts and finds programs that the commands of an earlier run left running.
+func LeftText(n int) string {
+	return fmt.Sprintf("Programs that Sleutel commands started before the client last ended still run (%d), so it started paused. End them in the tray, or resume it once they are done.", n)
+}

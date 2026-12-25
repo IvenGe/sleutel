@@ -74,12 +74,26 @@ What the client does about the rest:
   and Sleutel is paused. Set the terms again if that was you.` A program you allowed can still read the keyring.
 - **A client that ends during a command starts paused** (a crash, a reboot, `pkill`): it leaves a mark while a command
   runs, and the server tells it when its last run ended during a job.
-- **Every program a command starts is one group.** With a systemd user manager each command runs in a scope of its own;
-  either way the client is the *subreaper* of what commands start and marks them, so the time limit, Stop and the stop
-  key end programs that left their group or forked twice. Programs a command leaves running are counted, and can be
-  ended.
-- It refuses to start as root: `Sleutel client does not run as administrator (or root), because every command it runs
-  would then have those rights. Start it as yourself.`
+- **Every program a command starts is followed.** Each command runs in a session of its own (no program of it shares
+  the terminal the client may ask in), under a small *sentinel*: the client's own program, started again for that
+  command, which is the subreaper of everything the command starts. So the time limit, Stop and the stop key end every
+  program a command started, also one that left its group or session, forked twice, cleared its environment or made
+  its memory unreadable; a program that keeps starting others is stopped first, then ended. With a systemd user
+  manager each command also runs in a scope of its own. Programs a command leaves running are counted in the tray and
+  in the result, and can be ended (End them).
+- **A later run knows what an earlier one left running.** A client that ended between two jobs (a crash, or a `pkill`
+  by such a program) finds the sentinels of the commands of its last run when it starts: it counts their programs,
+  starts paused (`Programs that Sleutel commands started before the client last ended still run (…), so it started
+  paused.`), widens nothing while they run, and its stop key ends them. A program that ends its own command's
+  sentinel pauses the client too.
+- **A result that does not reach the server is sent again** (no network, a proxy that answers 502), for 10 minutes,
+  and again when the page stops a job that already ended here.
+- **Keys are hidden before the output is cut**, so a key whose first line falls in the part left out does not leave in
+  the part that is sent.
+- It refuses to start as root, with root's group, or with a capability kept: `Sleutel client does not run as
+  administrator (or root), because every command it runs would then have those rights. Start it as yourself.`
+- A command or the command line cannot set a number out of its range (a question waits 30 to 300 seconds, “Allow this
+  chat” lasts 5, 15 or 60 minutes), and a new pairing, a widening, waits until Sleutel is done here.
 
 ## Install and pair (Linux)
 

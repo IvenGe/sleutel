@@ -86,6 +86,35 @@ func TestRefusesToStartAsRoot(t *testing.T) {
 	}
 }
 
+// Root's group, or a capability kept, gives every command the same rights: the client refuses those too.
+func TestRefusesToStartWithRootsGroupOrACapability(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root to start the client with root's group")
+	}
+	if _, err := exec.LookPath("setpriv"); err != nil {
+		t.Skip("no setpriv")
+	}
+	bin := build(t)
+	home := t.TempDir()
+	os.Chmod(home, 0o777)
+	for _, as := range [][]string{
+		{"--reuid=65534", "--regid=0", "--clear-groups"},
+		{"--reuid=65534", "--regid=65534", "--groups=0"},
+		{"--reuid=65534", "--regid=65534", "--clear-groups", "--inh-caps=+dac_override", "--ambient-caps=+dac_override"},
+	} {
+		var out bytes.Buffer
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "setpriv", append(as, "--", bin, "version")...)
+		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "PATH=/usr/bin:/bin", "SLEUTEL_CLIENT_NO_UPDATE_CHECK=1"}
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || strings.TrimSpace(out.String()) != agent.RootText {
+			t.Errorf("setpriv %v: %v %q", as, err, out.String())
+		}
+	}
+}
+
 func TestASecondStartShowsTheFirstOnesWindowAndEnds(t *testing.T) {
 	bin := build(t)
 	p := newPerson(t)

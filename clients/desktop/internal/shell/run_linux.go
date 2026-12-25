@@ -3,12 +3,15 @@
 package shell
 
 import (
+	"bufio"
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,8 +19,12 @@ import (
 	"time"
 )
 
-// markVar marks every program of a job in its environment, so that Stop finds it also when it left the job's group.
-const markVar = "SLEUTEL_JOB"
+// markVar and ownerVar mark every program of a job in its environment: a hint for what a later run of the client
+// takes on, never the only way a program is found (a program can drop its environment; see sentinel_linux.go).
+const (
+	markVar  = "SLEUTEL_JOB"
+	ownerVar = "SLEUTEL_OWNER"
+)
 
 var jobMark = regexp.MustCompile(`^j-[0-9a-z]{4,32}$`)
 
@@ -30,47 +37,38 @@ type Runner struct {
 	Scope      func() bool
 	SystemdRun string // empty: systemd-run
 	Systemctl  string // empty: systemctl
+	// Self is the program that serves as a command's sentinel (Init does); empty: this program.
+	Self string
+	// OnEscape is told when a command's sentinel was ended by a program the client did not start: what that command
+	// started may then run where the client cannot see it.
+	OnEscape func(job string)
 
 	mu      sync.Mutex
-	jobs    map[string]*job
-	left    map[int]string  // programs left running, by the job that started them
-	ran     map[string]bool // the jobs this client ran
-	adopted map[string]bool // jobs an earlier run of the client was running when it ended
+	running map[string]*job // the jobs whose command runs now
+	watch   map[string]*job // the jobs whose programs the client follows: this run's while their sentinel runs, and those taken on
 }
 
-// Adopt takes on a job that an earlier run of the client was running when it ended: the stop key ends its programs
-// too, wherever they are now.
-func (r *Runner) Adopt(job string) {
-	if !jobMark.MatchString(job) {
-		return
-	}
-	r.mu.Lock()
-	if r.adopted == nil {
-		r.adopted = map[string]bool{}
-	}
-	r.adopted[job] = true
-	r.mu.Unlock()
-}
-
-func (r *Runner) isRan(m string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.ran[m]
-}
-
-func (r *Runner) isAdopted(m string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.adopted[m]
-}
-
+// A job whose programs the client follows. Its fields are read and written under the Runner's mu.
 type job struct {
-	id   string
-	pgid int
-	unit string
-	stop chan struct{}
-	once sync.Once
+	id       string
+	sentinel int  // its sentinel's pid; 0: none (it ended, or a job taken on has none)
+	mine     bool // this run started it: its sentinel is this process's child
+	hint     bool // its programs are also found by their marks: a job taken on, or one whose sentinel another program ended
+	unit     string
+	ending   bool // the client ends it now: its sentinel's end is the client's doing
+	stop     chan struct{}
+	once     sync.Once
 }
+
+// view is a job as one look at the processes reads it.
+type view struct {
+	id       string
+	sentinel int
+	mine     bool
+	hint     bool
+}
+
+func (j *job) view() view { return view{j.id, j.sentinel, j.mine, j.hint} }
 
 func (r *Runner) home() string {
 	if r.Home != "" {
@@ -78,6 +76,13 @@ func (r *Runner) home() string {
 	}
 	h, _ := os.UserHomeDir()
 	return h
+}
+
+// owner names the home this runner works for: the sentinels and the marks of its commands carry it, so that a runner
+// takes on only what a runner of the same home left.
+func (r *Runner) owner() string {
+	sum := sha256.Sum256([]byte(filepath.Clean(r.home())))
+	return hex.EncodeToString(sum[:8])
 }
 
 // ShellPath is the shell commands run in.
@@ -145,57 +150,86 @@ func or(s, alt string) string {
 	return alt
 }
 
-func environment(jobID string) []string {
+// self is the program a command's sentinel runs: this program, or, when an update replaced its file, the program
+// that runs now (not through systemd-run, which would start itself).
+func (r *Runner) self(scoped bool) (string, error) {
+	if r.Self != "" {
+		return r.Self, nil
+	}
+	exe, err := os.Executable()
+	if err == nil && executable(exe) {
+		return exe, nil
+	}
+	if scoped {
+		return "", err
+	}
+	return "/proc/self/exe", nil
+}
+
+func environment(jobID, owner string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if k == markVar || k == "SLEUTEL" || k == "NO_COLOR" || k == "TERM" {
+		if k == markVar || k == ownerVar || k == "SLEUTEL" || k == "NO_COLOR" || k == "TERM" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "SLEUTEL=1", "NO_COLOR=1", "TERM=dumb", markVar+"="+jobID)
+	return append(env, "SLEUTEL=1", "NO_COLOR=1", "TERM=dumb", markVar+"="+jobID, ownerVar+"="+owner)
 }
 
-// Run runs a command and gives its result. It ends at its limit, at Stop, or when ctx ends, with every program it started.
+// Run runs a command and gives its result. It ends at its limit, at Stop, or when ctx ends, with every program it
+// started. The command runs under a sentinel of its own (sentinel_linux.go), in a session of its own: no program of a
+// command shares a terminal with the client, which may ask its questions there.
 func (r *Runner) Run(ctx context.Context, s Spec) Result {
 	t0 := time.Now()
 	dir := r.Dir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Result{Text: "The working folder " + dir + " could not be made: " + err.Error(), Exit: -1}
 	}
-	args := []string{r.ShellPath(), "-lc", s.Command}
-	j := &job{id: s.Job, stop: make(chan struct{})}
-	if r.scope() {
+	scoped := r.scope()
+	self, err := r.self(scoped)
+	if err != nil {
+		return Result{Text: "The command could not start: " + err.Error(), Exit: -1}
+	}
+	args := []string{self, sentinelArg, s.Job, r.owner(), "--", r.ShellPath(), "-lc", s.Command}
+	j := &job{id: s.Job, mine: true, stop: make(chan struct{})}
+	if scoped {
 		j.unit = "sleutel-cmd-" + s.Job
 		args = append([]string{or(r.SystemdRun, "systemd-run"), "--user", "--scope", "--collect", "--quiet", "--unit=" + j.unit, "--"}, args...)
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = dir
-	cmd.Env = environment(s.Job)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = environment(s.Job, r.owner())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return Result{Text: err.Error(), Exit: -1}
 	}
-	cmd.Stdout, cmd.Stderr = pw, pw
-	if err := start(cmd); err != nil {
+	sr, sw, err := os.Pipe()
+	if err != nil {
 		pr.Close()
 		pw.Close()
+		return Result{Text: err.Error(), Exit: -1}
+	}
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = pw, pw, []*os.File{sw}
+	if err := cmd.Start(); err != nil {
+		for _, f := range []*os.File{pr, pw, sr, sw} {
+			f.Close()
+		}
 		return Result{Text: "The command could not start: " + err.Error(), Exit: -1}
 	}
 	pw.Close()
-	j.pgid = cmd.Process.Pid
+	sw.Close()
 	r.mu.Lock()
-	if r.jobs == nil {
-		r.jobs, r.ran = map[string]*job{}, map[string]bool{}
+	j.sentinel = cmd.Process.Pid
+	if r.running == nil {
+		r.running, r.watch = map[string]*job{}, map[string]*job{}
 	}
-	if len(r.ran) > 10000 {
-		r.ran = map[string]bool{}
-	}
-	r.jobs[s.Job], r.ran[s.Job] = j, true
+	r.running[s.Job], r.watch[s.Job] = j, j
 	r.mu.Unlock()
-	defer func() { r.mu.Lock(); delete(r.jobs, s.Job); r.mu.Unlock() }()
+	defer func() { r.mu.Lock(); delete(r.running, s.Job); r.mu.Unlock() }()
+	go func() { cmd.Wait(); r.ended(j, cmd.ProcessState) }()
 
 	col := &collector{}
 	var colMu sync.Mutex
@@ -213,11 +247,29 @@ func (r *Runner) Run(ctx context.Context, s Spec) Result {
 				break
 			}
 		}
-		pr.Close()
 		close(eof)
 	}()
-	exited := make(chan error, 1)
-	go func() { exited <- wait(cmd) }()
+	// How the shell ended, as its sentinel says. When the sentinel ended first (another program ended it), how is not
+	// known: -1, once the shell is gone.
+	exited := make(chan int, 1)
+	go func() {
+		code, shellPid, told := -1, 0, false
+		sc := bufio.NewScanner(sr)
+		for sc.Scan() {
+			if v, ok := strings.CutPrefix(sc.Text(), "pid "); ok {
+				shellPid, _ = strconv.Atoi(v)
+			} else if v, ok := strings.CutPrefix(sc.Text(), "exit "); ok {
+				code, _ = strconv.Atoi(v)
+				told = true
+				break
+			}
+		}
+		sr.Close()
+		for !told && shellPid > 0 && alive(shellPid) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		exited <- code
+	}()
 
 	timeout := s.Timeout
 	if timeout <= 0 {
@@ -226,9 +278,8 @@ func (r *Runner) Run(ctx context.Context, s Spec) Result {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	res := Result{}
-	var werr error
 	select {
-	case werr = <-exited:
+	case res.Exit = <-exited:
 	case <-timer.C:
 		res.TimedOut = true
 	case <-j.stop:
@@ -237,105 +288,212 @@ func (r *Runner) Run(ctx context.Context, s Spec) Result {
 		res.Stopped = true
 	}
 	if res.TimedOut || res.Stopped {
-		r.end([]*job{j}, func(m string) bool { return m == s.Job }, nil)
-		werr = <-exited
+		r.end([]*job{j})
+		select {
+		case res.Exit = <-exited:
+		case <-time.After(2 * time.Second): // the shell could not be ended (a program that does not die)
+			res.Exit = -1
+		}
 	}
 	res.Ms = max(time.Since(t0).Milliseconds(), 1)
-	res.Exit = exitOf(cmd, werr)
 	select {
 	case <-eof:
 	case <-time.After(150 * time.Millisecond): // a program left running holds the output open
 	}
+	// The result is taken: a program left running that writes on gets a closed pipe, as after "| head".
+	pr.Close()
+	<-eof
 	colMu.Lock()
-	res.Text, res.Clipped, res.Binary = col.result()
+	res.Text, res.Clipped, res.Binary, res.Hidden = col.result(s.Hide, s.HideTail)
 	colMu.Unlock()
-	if !res.TimedOut && !res.Stopped {
-		left := members(func(m string) bool { return m == s.Job }, []int{j.pgid}, nil)
-		res.Left = len(left)
-		if len(left) > 0 {
-			r.mu.Lock()
-			if r.left == nil {
-				r.left = map[int]string{}
-			}
-			for _, pid := range left {
-				r.left[pid] = s.Job
-			}
-			r.mu.Unlock()
-		}
-	}
+	r.mu.Lock()
+	v, skip := j.view(), r.skipLocked()
+	r.mu.Unlock()
+	res.Left = len(r.members(scan(), v, skip))
 	return res
 }
 
-func exitOf(cmd *exec.Cmd, err error) int {
-	var ee *exec.ExitError
-	if cmd.ProcessState == nil {
-		return -1
+// ended notes that a sentinel ended. It ends by itself once nothing its command started runs; one that a signal ended
+// while the client did not end it was ended by a program of the command, or of the person: what the command started
+// may run on unseen, so the client is told, and looks for those programs by their marks from now on.
+func (r *Runner) ended(j *job, ps *os.ProcessState) {
+	r.mu.Lock()
+	escaped := !j.ending && ps != nil && !ps.Exited()
+	j.sentinel = 0
+	if escaped {
+		j.hint = true
 	}
-	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return 128 + int(ws.Signal())
+	if !j.hint && r.watch[j.id] == j {
+		delete(r.watch, j.id)
 	}
-	if err != nil && !errors.As(err, &ee) {
-		return -1
+	r.mu.Unlock()
+	if escaped && r.OnEscape != nil {
+		r.OnEscape(j.id)
 	}
-	return cmd.ProcessState.ExitCode()
 }
 
-// end ends jobs with every program in their groups, their scopes and that carry their mark (see members): SIGTERM,
-// then SIGKILL after 2 seconds. It gives how many programs it ended.
-func (r *Runner) end(jobs []*job, mark, anywhere func(string) bool) int {
-	var groups []int
-	for _, j := range jobs {
-		groups = append(groups, j.pgid)
+// skipLocked gives the processes a job of another run never holds: the client itself, and the sentinels of this run's
+// own commands (a client that a command started may run under an earlier run's job). r.mu is held.
+func (r *Runner) skipLocked() map[int]bool {
+	skip := map[int]bool{os.Getpid(): true}
+	for _, j := range r.watch {
+		if j.mine && j.sentinel > 0 {
+			skip[j.sentinel] = true
+		}
+	}
+	return skip
+}
+
+// members gives the programs of a job that run, by one look at the processes: every descendant of its sentinel, and,
+// for a job taken on or whose sentinel is gone, every program of this person that carries its mark and owner, with
+// their descendants. The sentinels themselves are never members.
+func (r *Runner) members(t table, v view, skip map[int]bool) []int {
+	var out []int
+	seen := map[int]bool{}
+	add := func(p int) {
+		if !seen[p] && !skip[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	owner := r.owner()
+	if s := v.sentinel; s > 0 && t.runs(s) {
+		if job, o := sentinelOf(s); v.mine || (job == v.id && o == owner) {
+			own := map[int]bool{}
+			for k := range skip {
+				own[k] = k != s
+			}
+			for _, p := range t.below(s, own) {
+				add(p)
+			}
+		}
+	}
+	if v.hint {
+		uid := os.Getuid()
+		for pid := range t.parent {
+			if seen[pid] || skip[pid] || uidOf(pid) != uid {
+				continue
+			}
+			if job, o := marksOf(pid); job != v.id || o != owner {
+				continue
+			}
+			if j, _ := sentinelOf(pid); j != "" {
+				continue
+			}
+			add(pid)
+			for _, p := range t.below(pid, skip) {
+				add(p)
+			}
+		}
+	}
+	return out
+}
+
+// all gives the programs of jobs that run now, each once.
+func (r *Runner) all(vs []view, skip map[int]bool) []int {
+	t := scan()
+	seen := map[int]bool{}
+	var out []int
+	for _, v := range vs {
+		for _, p := range r.members(t, v, skip) {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// end ends jobs with every program they started: SIGTERM, up to 2 seconds for them to end, then what is left is
+// stopped (SIGSTOP, look again, until a look finds nothing new: a program that keeps starting others cannot between
+// a look and the kill) and killed. A sentinel with nothing left under it is ended too. It gives the programs it ended.
+func (r *Runner) end(js []*job) map[int]bool {
+	r.mu.Lock()
+	var vs []view
+	var units []string
+	for _, j := range js {
+		j.ending = true
+		vs = append(vs, j.view())
 		if j.unit != "" {
-			Output(context.Background(), or(r.Systemctl, "systemctl"), "--user", "kill", "--signal=SIGTERM", j.unit+".scope")
+			units = append(units, j.unit)
 		}
 	}
-	procs := members(mark, groups, anywhere)
-	for _, g := range groups {
-		if g > 1 {
-			syscall.Kill(-g, syscall.SIGTERM)
+	skip := r.skipLocked()
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		for _, j := range js {
+			if j.sentinel > 0 {
+				j.ending = false // it runs on (what is left under it would not die): its end is no longer the client's doing
+			}
+		}
+		r.mu.Unlock()
+	}()
+	systemctl := func(sig string) {
+		for _, u := range units {
+			Output(context.Background(), or(r.Systemctl, "systemctl"), "--user", "kill", "--signal="+sig, u+".scope")
 		}
 	}
-	for _, p := range procs {
+	systemctl("SIGTERM")
+	ended := map[int]bool{}
+	for _, p := range r.all(vs, skip) {
+		ended[p] = true
 		syscall.Kill(p, syscall.SIGTERM)
 	}
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
-		if !anyAlive(procs) {
+	for stop := time.Now().Add(2 * time.Second); time.Now().Before(stop); time.Sleep(25 * time.Millisecond) {
+		if len(r.all(vs, skip)) == 0 {
 			break
 		}
 	}
-	for _, j := range jobs {
-		if j.unit != "" && anyAlive(procs) {
-			Output(context.Background(), or(r.Systemctl, "systemctl"), "--user", "kill", "--signal=SIGKILL", j.unit+".scope")
+	frozen := map[int]bool{}
+	for round := 0; round < 50; round++ {
+		fresh := 0
+		for _, p := range r.all(vs, skip) {
+			if !frozen[p] {
+				frozen[p], ended[p] = true, true
+				syscall.Kill(p, syscall.SIGSTOP)
+				fresh++
+			}
 		}
-	}
-	for _, g := range groups {
-		if g > 1 {
-			syscall.Kill(-g, syscall.SIGKILL)
+		if fresh == 0 {
+			break
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	for _, p := range members(mark, groups, anywhere) {
+	if len(frozen) > 0 {
+		systemctl("SIGKILL")
+	}
+	for p := range frozen {
 		syscall.Kill(p, syscall.SIGKILL)
 	}
-	for _, p := range procs {
-		syscall.Kill(p, syscall.SIGKILL)
+	for round := 0; round < 20; round++ {
+		rest := r.all(vs, skip)
+		if len(rest) == 0 {
+			break
+		}
+		for _, p := range rest {
+			ended[p] = true
+			syscall.Kill(p, syscall.SIGKILL)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	return len(procs)
-}
-
-func anyAlive(procs []int) bool {
-	for _, p := range procs {
-		if alive(p) {
-			return true
+	if len(r.all(vs, skip)) == 0 {
+		for _, v := range vs {
+			if v.sentinel > 0 {
+				if job, o := sentinelOf(v.sentinel); v.mine || (job == v.id && o == r.owner()) {
+					syscall.Kill(v.sentinel, syscall.SIGKILL)
+				}
+			}
 		}
 	}
-	return false
+	return ended
 }
 
 // Stop ends a running job (the page's Stop). It says whether that job was running.
 func (r *Runner) Stop(id string) bool {
 	r.mu.Lock()
-	j := r.jobs[id]
+	j := r.running[id]
 	r.mu.Unlock()
 	if j == nil {
 		return false
@@ -348,55 +506,154 @@ func (r *Runner) Stop(id string) bool {
 func (r *Runner) Running() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.jobs) > 0
+	return len(r.running) > 0
 }
 
-// Left lists the programs that commands left running and that still run.
-func (r *Runner) Left() []Program {
+// leftJobs gives the jobs whose commands ended (or ran in an earlier run) and that the client still follows.
+func (r *Runner) leftJobs() ([]*job, []view, map[int]bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []Program
-	for pid, j := range r.left {
-		if !alive(pid) {
-			delete(r.left, pid)
-			continue
+	var js []*job
+	var vs []view
+	for id, j := range r.watch {
+		if r.running[id] == nil {
+			js, vs = append(js, j), append(vs, j.view())
 		}
-		out = append(out, Program{Pid: pid, Job: j, Name: nameOf(pid)})
 	}
+	return js, vs, r.skipLocked()
+}
+
+// Left lists the programs that commands left running and that still run, those of an earlier run taken on included.
+// A job with nothing left whose sentinel is gone is no longer followed.
+func (r *Runner) Left() []Program {
+	js, vs, skip := r.leftJobs()
+	if len(js) == 0 {
+		return nil
+	}
+	t := scan()
+	var out []Program
+	for i, v := range vs {
+		ms := r.members(t, v, skip)
+		if len(ms) == 0 && (v.sentinel == 0 || !t.runs(v.sentinel)) {
+			r.mu.Lock()
+			if r.watch[v.id] == js[i] && r.running[v.id] == nil {
+				delete(r.watch, v.id)
+			}
+			r.mu.Unlock()
+		}
+		for _, p := range ms {
+			out = append(out, Program{Pid: p, Job: v.id, Name: nameOf(p)})
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Pid < out[b].Pid })
 	return out
 }
 
 // EndLeft ends every program that commands left running (End them, in the tray). It gives how many it ended.
 func (r *Runner) EndLeft() int {
-	left := r.Left()
-	if len(left) == 0 {
+	js, _, _ := r.leftJobs()
+	if len(js) == 0 {
 		return 0
 	}
-	jobs := map[string]bool{}
-	for _, p := range left {
-		jobs[p.Job] = true
-	}
-	n := r.end(nil, func(m string) bool { return jobs[m] }, nil)
-	r.mu.Lock()
-	r.left = nil
-	r.mu.Unlock()
+	n := len(r.end(js))
+	r.Left() // what is gone is no longer followed
 	return n
 }
 
-// StopAll is the stop key's part here: it ends every running command and every program that this client's commands
-// started (each carries its job's mark), and the programs of a job that an earlier run adopted. It gives how many it
-// ended.
+// StopAll is the stop key's part here: it ends every running command and every program that commands started, of this
+// run and those taken on from an earlier one. It gives how many it ended.
 func (r *Runner) StopAll() int {
 	r.mu.Lock()
-	var jobs []*job
-	for _, j := range r.jobs {
-		jobs = append(jobs, j)
+	var js []*job
+	var vs []view
+	for _, j := range r.watch {
+		js, vs = append(js, j), append(vs, j.view())
+	}
+	skip := r.skipLocked()
+	r.mu.Unlock()
+	if len(js) == 0 {
+		return 0
+	}
+	// What runs before the running commands hear Stop (they end their own programs too, at the same time): counted.
+	ended := map[int]bool{}
+	for _, p := range r.all(vs, skip) {
+		ended[p] = true
+	}
+	r.mu.Lock()
+	for _, j := range r.running {
 		j.once.Do(func() { close(j.stop) })
 	}
 	r.mu.Unlock()
-	n := r.end(jobs, r.isRan, r.isAdopted)
+	for p := range r.end(js) {
+		ended[p] = true
+	}
+	r.Left()
+	return len(ended)
+}
+
+// Adopt takes on a job that an earlier run of the client was running when it ended: its programs are counted, and the
+// stop key ends them, wherever they are now.
+func (r *Runner) Adopt(id string) {
+	if !jobMark.MatchString(id) {
+		return
+	}
+	owner, s := r.owner(), 0
+	for _, pid := range pids() {
+		if job, o := sentinelOf(pid); job == id && o == owner && pid != os.Getpid() {
+			s = pid
+		}
+	}
+	r.take(map[string]int{id: s})
+}
+
+func (r *Runner) take(found map[string]int) {
 	r.mu.Lock()
-	r.left = nil
+	defer r.mu.Unlock()
+	if r.watch == nil {
+		r.running, r.watch = map[string]*job{}, map[string]*job{}
+	}
+	for id, s := range found {
+		if _, known := r.watch[id]; known {
+			continue
+		}
+		j := &job{id: id, sentinel: s, hint: true, stop: make(chan struct{})}
+		if r.scope() {
+			j.unit = "sleutel-cmd-" + id
+		}
+		r.watch[id] = j
+	}
+}
+
+// AdoptLeft takes on every job of this home whose programs an earlier run of the client left running (a run that was
+// ended or crashed between two jobs knows nothing of them otherwise): their sentinels, and the programs that carry
+// their marks. It gives how many programs run.
+func (r *Runner) AdoptLeft() int {
+	owner, uid, self := r.owner(), os.Getuid(), os.Getpid()
+	found := map[string]int{}
+	for _, pid := range pids() {
+		if pid == self || uidOf(pid) != uid {
+			continue
+		}
+		if job, o := sentinelOf(pid); job != "" {
+			if o == owner {
+				found[job] = pid
+			}
+			continue
+		}
+		if job, o := marksOf(pid); o == owner && jobMark.MatchString(job) {
+			if _, ok := found[job]; !ok {
+				found[job] = 0
+			}
+		}
+	}
+	r.mu.Lock()
+	for id := range r.watch {
+		delete(found, id)
+	}
 	r.mu.Unlock()
-	return n
+	if len(found) == 0 {
+		return 0
+	}
+	r.take(found)
+	return len(r.Left())
 }

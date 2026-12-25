@@ -4,98 +4,31 @@ package shell
 
 import (
 	"context"
-	"os"
 	"os/exec"
-	"os/signal"
-	"sync"
-	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// The client is the subreaper of what its commands start (prctl PR_SET_CHILD_SUBREAPER): a program that leaves its
-// group or forks twice stays the client's descendant, so Stop finds it. The client then reaps those orphans itself.
-// Every program the client starts goes through start() here, so that the reaper never takes the exit of a program
-// that os/exec still waits for.
-var reaper struct {
-	sync.Mutex
-	active map[int]bool
-	once   sync.Once
-}
-
-// Init makes the client the subreaper of its commands and starts reaping.
+// Init is called first by every program that runs commands (the client, and the tests that run commands): when this
+// process was started as the sentinel of a command (sentinel_linux.go), it serves as one and never returns.
+//
+// The client itself is no subreaper: each command's own sentinel is the subreaper of what that command starts, so
+// that the programs of one command stay apart from those of another, and from the programs the client starts for
+// itself (a dialog, a browser for the Terms page), which are never mistaken for programs a command left running.
 func Init() error {
-	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		return err
-	}
-	reaper.once.Do(func() {
-		reaper.active = map[int]bool{}
-		ch := make(chan os.Signal, 8)
-		signal.Notify(ch, syscall.SIGCHLD)
-		go func() {
-			tick := time.NewTicker(2 * time.Second)
-			for {
-				select {
-				case <-ch:
-				case <-tick.C:
-				}
-				reapOrphans()
-			}
-		}()
-	})
+	serveSentinel()
 	return nil
 }
 
 // HideMemory keeps other programs of the person from reading the client's memory through /proc.
 func HideMemory() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) }
 
-func reapOrphans() {
-	reaper.Lock()
-	defer reaper.Unlock()
-	self := os.Getpid()
-	for _, pid := range pids() {
-		if reaper.active[pid] {
-			continue
-		}
-		if ppid, _, _, st := stat(pid); ppid == self && st == 'Z' {
-			var ws unix.WaitStatus
-			unix.Wait4(pid, &ws, unix.WNOHANG, nil)
-		}
-	}
-}
-
-// start starts a program that os/exec will wait for, so that the reaper leaves it alone.
-func start(cmd *exec.Cmd) error {
-	reaper.Lock()
-	defer reaper.Unlock()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	if reaper.active != nil {
-		reaper.active[cmd.Process.Pid] = true
-	}
-	return nil
-}
-
-func wait(cmd *exec.Cmd) error {
-	err := cmd.Wait()
-	reaper.Lock()
-	delete(reaper.active, cmd.Process.Pid)
-	reaper.Unlock()
-	return err
-}
-
-// Output runs a program of the client's own (systemctl, a dialog) and gives what it printed. Every other part of the
-// client starts programs through this, for the reaper.
+// Output runs a program of the client's own (systemctl, a dialog) and gives what it printed.
 func Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out limited
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := start(cmd); err != nil {
-		return nil, err
-	}
-	err := wait(cmd)
+	err := cmd.Run()
 	return out.b, err
 }
 

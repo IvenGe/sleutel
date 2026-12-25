@@ -96,11 +96,13 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 		c.noTray = true
 	}
 	c.page.Do.Notes = c.notes()
-	if err := listen(ctx, c.p.Socket, func(rctx context.Context, r request, line func(string)) (string, error) {
+	endSocket, err := listen(ctx, c.p.Socket, func(rctx context.Context, r request, line func(string)) (string, error) {
 		return c.handle(rctx, r, line)
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	defer endSocket()
 	if !c.a.Paired() {
 		c.notify.Notify(agent.NotPairedText)
 	}

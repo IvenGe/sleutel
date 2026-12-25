@@ -11,6 +11,8 @@ type Runner struct {
 	Scope                func() bool
 	SystemdRun           string
 	Systemctl            string
+	Self                 string
+	OnEscape             func(job string)
 }
 
 const notYet = "Commands are not built for this system yet."
@@ -20,10 +22,12 @@ func (r *Runner) Stop(string) bool                       { return false }
 func (r *Runner) StopAll() int                           { return 0 }
 func (r *Runner) Left() []Program                        { return nil }
 func (r *Runner) EndLeft() int                           { return 0 }
+func (r *Runner) Adopt(string)                           {}
+func (r *Runner) AdoptLeft() int                         { return 0 }
 func (r *Runner) Running() bool                          { return false }
 func (r *Runner) ShellPath() string                      { return r.Shell }
 func (r *Runner) Dir() string                            { return r.Workdir }
 
-// Init and HideMemory are the Linux client's subreaper and its hidden memory.
+// Init and HideMemory are the Linux client's sentinel of a command and its hidden memory.
 func Init() error       { return nil }
 func HideMemory() error { return nil }

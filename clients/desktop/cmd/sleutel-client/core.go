@@ -37,6 +37,8 @@ type core struct {
 	mu        sync.Mutex
 	client    *proto.Client
 	stopLoop  context.CancelFunc
+	loopDone  chan struct{} // closed when the poll loop of client has ended
+	holding   bool          // an unpair holds the poll loop
 	paired    chan struct{}
 	setUp     bool   // a run of the client: it keeps its .desktop and autostart files as the settings say
 	pairLine  string // what a pairing from the Terms page says now
@@ -52,6 +54,7 @@ func newCore(d *desk) *core {
 	c.st = store.Open(p, store.OpenKeyring(p.Config))
 	c.runner = &shell.Runner{Home: p.Home}
 	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}}
+	c.runner.OnEscape = c.a.Escaped
 	c.a.Apply = func(s terms.Settings) {
 		c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell
 		c.mu.Lock()
@@ -119,7 +122,10 @@ func (c *core) connect() (*proto.Client, error) {
 // loop polls the server while the client is paired, rotates the key every 90 days, and says when a newer client exists.
 func (c *core) loop(ctx context.Context) {
 	for ctx.Err() == nil {
-		if !c.a.Paired() {
+		c.mu.Lock()
+		holding := c.holding
+		c.mu.Unlock()
+		if !c.a.Paired() || holding {
 			select {
 			case <-ctx.Done():
 				return
@@ -138,13 +144,15 @@ func (c *core) loop(ctx context.Context) {
 			continue
 		}
 		lctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
 		c.mu.Lock()
-		c.client, c.stopLoop = cl, stop
+		c.client, c.stopLoop, c.loopDone = cl, stop, done
 		c.mu.Unlock()
 		c.a.Server = cl
 		go c.housekeeping(lctx, cl)
 		(&proto.Loop{C: cl, H: c.a}).Run(lctx)
 		stop()
+		close(done)
 	}
 }
 
@@ -211,9 +219,16 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 		name, _ = os.Hostname()
 	}
 	host := proto.HostOf(origin)
+	// A new pairing widens what can reach this computer: not while Sleutel works here (§2.8), before and after the window.
+	if err := c.a.MayWidenNow(); err != nil {
+		return "", err
+	}
 	title, text := agent.PairQuestion(host)
 	if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: []string{text}, Yes: "Pair", No: "Cancel"}) {
 		return "", errors.New("Pairing was not confirmed on this computer, so nothing was paired.")
+	}
+	if err := c.a.MayWidenNow(); err != nil {
+		return "", err
 	}
 	key, err := proto.NewKey()
 	if err != nil {
@@ -246,8 +261,21 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 
 func (c *core) unpair(ctx context.Context) string {
 	c.mu.Lock()
-	cl, stop := c.client, c.stopLoop
+	c.holding = true
+	cl, stop, done := c.client, c.stopLoop, c.loopDone
 	c.mu.Unlock()
+	defer func() { c.mu.Lock(); c.holding = false; c.mu.Unlock() }()
+	// The poll loop ends first: a poll still open would hear the server's revoked after bye, and write in a log that an
+	// uninstall is about to remove.
+	if stop != nil {
+		stop()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(15 * time.Second):
+			}
+		}
+	}
 	if cl == nil {
 		cl, _ = c.connect()
 	}
@@ -257,9 +285,6 @@ func (c *core) unpair(ctx context.Context) string {
 	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	text := c.a.Unpair(bctx)
-	if stop != nil {
-		stop()
-	}
 	c.a.Server = noServer{}
 	if text == "" {
 		text = "This computer is unpaired. Its key and its terms are deleted."
@@ -275,6 +300,8 @@ func (c *core) uninstall(ctx context.Context) string {
 			lines = append(lines, t)
 		}
 	}
+	// Nothing writes in the log from now on (a command that ends now, a server that answers late): it is removed.
+	c.a.Log.Close()
 	left := c.st.Remove()
 	if exe, err := os.Executable(); err == nil {
 		if home := c.p.Home; home != "" && strings.HasPrefix(exe, home+"/") {

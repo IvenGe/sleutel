@@ -341,20 +341,29 @@ t('Unpair in the page stops a running command and makes the client delete its ke
   assert.match(cli('terms').out, /Not paired\./);
 });
 
-t('uninstall removes the key, the terms, the log and the autostart file, and sends bye', async () => {
+t('uninstall removes the key, the terms, the log and the autostart file, and sends bye, also while a command runs, after which nothing comes back', async () => {
+  // A new pairing widens, so its window waits until 30 seconds after Sleutel's last command here (the test before).
+  await sleep(31000);
   await pair(link => client(['pair', link])); // the running client pairs; this command shows what it says
   for (const f of ['.config/sleutel-client/key.pem', '.config/sleutel-client/terms.json', '.local/state/sleutel-client/log.jsonl', '.config/autostart/sleutel-client.desktop']) {
     assert.ok(fs.existsSync(path.join(W.home, f)), f + ' is there before');
   }
+  await setTerms(termsWith({ scope: 'ask' }));
+  answer('once');
+  const running = await act('sleep 60', 90);
+  await reaches(running, 'running');
   const out = cli('uninstall');
   assert.equal(out.code, 0, out.out);
   assert.match(out.out, /Sleutel client is removed: its key, its terms, its log and its start at sign-in\./);
-  for (const f of ['.config/sleutel-client', '.local/state/sleutel-client', '.config/autostart/sleutel-client.desktop', '.local/share/applications/io.github.ivenge.sleutel.desktop']) {
-    assert.ok(!fs.existsSync(path.join(W.home, f)), f + ' is gone');
-  }
+  const gone = ['.config/sleutel-client', '.local/state/sleutel-client', '.config/autostart/sleutel-client.desktop', '.local/share/applications/io.github.ivenge.sleutel.desktop'];
+  for (const f of gone) assert.ok(!fs.existsSync(path.join(W.home, f)), f + ' is gone');
   const list = (await call(W.app, 'GET', '/api/paired')).json.devices || [];
   assert.ok(!list.some(d => d.id === W.dev && d.state === 'paired'), 'the server heard bye: ' + JSON.stringify(list));
   assert.ok(await Promise.race([W.client2.gone.then(() => true), sleep(10000).then(() => false)]), 'the client ended');
+  await sleep(1500); // what ends late (the command, the server's answer) writes nothing back
+  for (const f of gone) assert.ok(!fs.existsSync(path.join(W.home, f)), f + ' did not come back');
+  assert.ok(!fs.existsSync(path.join(W.runtime, 'sleutel-client.sock')), 'the control socket is gone');
+  assert.deepEqual(marked([running.job]).filter(p => !/__job/.test(p.cmd)), [], 'the command was ended');
 });
 
 t('a release build has no test hook', () => {

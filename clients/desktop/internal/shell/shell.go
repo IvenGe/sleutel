@@ -1,8 +1,9 @@
 // Package shell runs the commands of jobs on this computer as the person (DESIGN device-control §1.5, §6.2): in their
-// own shell, in the working folder, each command with every program it starts tracked as one group (a systemd user
-// scope when there is a user manager, and the client as their subreaper either way, with a mark in their environment),
-// so that the limit and Stop end them all; programs a command leaves running are counted and can be ended; the output
-// is cut like the page's clipText, and output that is not text is named, not sent.
+// own shell, in the working folder, each command in a session of its own under a sentinel that is the subreaper of
+// every program it starts (sentinel_linux.go), and in a systemd user scope when there is a user manager, so that the
+// limit and Stop end them all; programs a command leaves running are counted, also by a later run of the client, and
+// can be ended; what looks like keys is hidden before the output is cut like the page's clipText, and output that is
+// not text is named, not sent.
 package shell
 
 import (
@@ -19,6 +20,9 @@ type Spec struct {
 	Job     string
 	Command string
 	Timeout time.Duration
+	// Hide hides what looks like keys and tokens in the output (redact.Hide), before it is cut; HideTail in the end of
+	// an output whose start was cut off (redact.HideTail). Nil: nothing is hidden.
+	Hide, HideTail func(string) (string, int)
 }
 
 // A Result of a command.
@@ -31,6 +35,7 @@ type Result struct {
 	Clipped  bool
 	Binary   bool
 	Left     int // programs the command started that still ran when it ended
+	Hidden   int // what Hide hid
 }
 
 // A Program that a command left running.
@@ -155,19 +160,35 @@ func (c *collector) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (c *collector) result() (text string, clipped, binary bool) {
+// result gives the text to send. Keys are hidden before it is cut: over all of it when it was kept whole, else over
+// the head and the tail kept (64 KB each, far more than what is sent of them), so that a key or a token cut where the
+// text is cut, or whose start was in the part left out, does not leave in the part that is sent.
+func (c *collector) result(hide, hideTail func(string) (string, int)) (text string, clipped, binary bool, hidden int) {
 	if c.nul || int64(c.invalid)*20 > c.total {
-		return BinaryText(c.total), false, true
+		return BinaryText(c.total), false, true, 0
 	}
 	if !c.over {
 		s := strings.ToValidUTF8(string(c.all), "\ufffd")
+		if hide != nil {
+			s, hidden = hide(s)
+		}
 		t, cl := clip(s, s, len16(s))
-		return t, cl, false
+		return t, cl, false, hidden
 	}
 	tail := c.tail
 	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 		tail = tail[1:]
 	}
-	t, cl := clip(strings.ToValidUTF8(string(c.head), "\ufffd"), strings.ToValidUTF8(string(tail), "\ufffd"), c.units)
-	return t, cl, false
+	head, end, total := strings.ToValidUTF8(string(c.head), "\ufffd"), strings.ToValidUTF8(string(tail), "\ufffd"), c.units
+	if hide != nil {
+		if hideTail == nil {
+			hideTail = hide
+		}
+		h, n := hide(head)
+		e, m := hideTail(end)
+		total += len16(h) - len16(head) + len16(e) - len16(end)
+		head, end, hidden = h, e, n+m
+	}
+	t, cl := clip(head, end, total)
+	return t, cl, false, hidden
 }

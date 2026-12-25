@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -29,21 +30,25 @@ type reply struct {
 	Error string `json:"error,omitempty"`
 }
 
-func listen(ctx context.Context, path string, handle func(ctx context.Context, r request, line func(string)) (string, error)) error {
+// It gives what ends the listening and removes the socket, for the end of the run: done there, before the run
+// returns, as a goroutine would not be once the process ends.
+func listen(ctx context.Context, path string, handle func(ctx context.Context, r request, line func(string)) (string, error)) (func(), error) {
 	os.MkdirAll(filepath.Dir(path), 0o700)
 	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
 		c.Close()
-		return errors.New("another Sleutel client answers at " + path)
+		return nil, errors.New("another Sleutel client answers at " + path)
 	}
 	os.Remove(path)
 	old := unix.Umask(0o177)
 	l, err := net.Listen("unix", path)
 	unix.Umask(old)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	os.Chmod(path, 0o600)
-	go func() { <-ctx.Done(); l.Close(); os.Remove(path) }()
+	var once sync.Once
+	end := func() { once.Do(func() { l.Close(); os.Remove(path) }) }
+	go func() { <-ctx.Done(); end() }()
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -53,7 +58,7 @@ func listen(ctx context.Context, path string, handle func(ctx context.Context, r
 			go serveOne(ctx, c.(*net.UnixConn), handle)
 		}
 	}()
-	return nil
+	return end, nil
 }
 
 // sameUser says whether the other end of the socket is this user.

@@ -35,6 +35,7 @@ type Runner interface {
 	Stop(job string) bool
 	StopAll() int
 	Adopt(job string)
+	AdoptLeft() int
 	Left() []shell.Program
 	EndLeft() int
 	Running() bool
@@ -70,6 +71,13 @@ type Agent struct {
 	active  map[string]context.CancelFunc
 	stopped map[string]bool
 	quit    bool
+	sent    map[string]kept // the results of the last 10 minutes, for a cancel of a job that is no longer here
+}
+
+// A result kept since it was made.
+type kept struct {
+	r  proto.Result
+	at int64
 }
 
 func (a *Agent) now() time.Time {
@@ -169,6 +177,12 @@ func (a *Agent) Load() error {
 		a.pauseLocked()
 		a.Store.Unmark()
 	}
+	// Programs that the commands of an earlier run left running: that run may have been ended between two jobs, by
+	// one of them. They are counted (no widening while they run) and the stop key ends them; the client starts paused.
+	left := a.Runner.AdoptLeft()
+	if left > 0 && !marked {
+		a.pauseLocked()
+	}
 	if a.Log != nil {
 		a.Log.Days, a.Log.LeaveTypedOut = st.Terms.Settings.LogDays, st.Terms.Settings.LeaveTypedOut
 	}
@@ -180,6 +194,9 @@ func (a *Agent) Load() error {
 	if marked {
 		a.note(logbook.Entry{From: "restart", Event: RestartText})
 		a.say(RestartText)
+	} else if left > 0 {
+		a.note(logbook.Entry{From: "restart", Event: LeftText(left)})
+		a.say(LeftText(left))
 	}
 	if a.Apply != nil {
 		a.Apply(st.Terms.Settings)
@@ -239,15 +256,23 @@ func (a *Agent) Jobs(jobs []proto.Job) {
 }
 
 // Cancel stops jobs the page stopped: a question closes, a command ends with every program it started, a job that
-// waits its turn never runs.
+// waits its turn never runs. A job that is not here (it is done, and the server did not get its result; or it never
+// came) gets its result again, or stopped: the page's Stop then ends.
 func (a *Agent) Cancel(ids []string) {
 	a.mu.Lock()
 	var stop []context.CancelFunc
+	var again []proto.Result
 	for _, id := range ids {
-		a.stopped[id] = true
 		if c, ok := a.active[id]; ok {
 			stop = append(stop, c)
+		} else if !a.queuedLocked(id) {
+			if k, ok := a.sent[id]; ok {
+				again = append(again, k.r)
+			} else if !a.stopped[id] {
+				again = append(again, proto.Result{Job: id, Status: "stopped"})
+			}
 		}
+		a.stopped[id] = true
 	}
 	a.mu.Unlock()
 	for _, c := range stop {
@@ -256,6 +281,22 @@ func (a *Agent) Cancel(ids []string) {
 	for _, id := range ids {
 		a.Runner.Stop(id)
 	}
+	for _, r := range again {
+		a.post(context.Background(), r)
+	}
+}
+
+// queuedLocked says whether a job waits its turn or is the one being done; a.mu is held.
+func (a *Agent) queuedLocked(id string) bool {
+	if a.current != nil && a.current.ID == id {
+		return true
+	}
+	for _, j := range a.queue {
+		if j.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Restarted: the server says the client ended while a job ran; it starts paused.
@@ -406,10 +447,51 @@ func (a *Agent) work(ctx context.Context) {
 
 func decision(s string) *string { return &s }
 
+// KeepMs is how long a result is tried and kept: as long as the server waits for a job it gave (its LOST_MS).
+const KeepMs = 10 * 60e3
+
+// post sends a result. One that does not reach the server (no network, a proxy's 502, a challenge, busy) is sent
+// again after 1, 2, 4 … 30 seconds, for 10 minutes at most; one the server refuses for good (unpaired, cloned) is
+// dropped. The result is kept for those 10 minutes, for a cancel of a job that is no longer here.
 func (a *Agent) post(ctx context.Context, r proto.Result) {
-	if cancels, err := a.Server.Post(ctx, r); err == nil && len(cancels) > 0 {
+	a.mu.Lock()
+	if a.sent == nil {
+		a.sent = map[string]kept{}
+	}
+	t := a.ms()
+	for id, k := range a.sent {
+		if t-k.at > KeepMs || len(a.sent) > 200 {
+			delete(a.sent, id)
+		}
+	}
+	a.sent[r.Job] = kept{r, t}
+	a.mu.Unlock()
+	if a.send(ctx, r) {
+		return
+	}
+	go func() {
+		for wait := time.Second; a.ms()-t < KeepMs; wait = min(2*wait, 30*time.Second) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if a.send(ctx, r) {
+				return
+			}
+		}
+	}()
+}
+
+// send posts a result once; it says whether that is done with (taken, or refused for good).
+func (a *Agent) send(ctx context.Context, r proto.Result) bool {
+	cancels, err := a.Server.Post(ctx, r)
+	if err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
+	var se *proto.StatusError
+	again := errors.Is(err, proto.ErrUnreachable) || errors.As(err, &se) || errors.Is(err, proto.ErrNotSleutel) || errors.Is(err, proto.ErrChallenge) || errors.Is(err, proto.ErrBusy)
+	return !again
 }
 
 func (a *Agent) entry(j proto.Job) logbook.Entry {
@@ -508,7 +590,7 @@ func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings) (terms.A
 	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
-	qctx, cancel := context.WithTimeout(ctx, time.Duration(s.QuestionSeconds)*time.Second)
+	qctx, cancel := context.WithTimeout(ctx, time.Duration(min(max(s.QuestionSeconds, 30), 300))*time.Second)
 	defer cancel()
 	a.mu.Lock()
 	a.active[j.ID], a.asking = cancel, true
@@ -579,7 +661,11 @@ func (a *Agent) run(ctx context.Context, j proto.Job, via string, asked bool, s 
 	if timeout <= 0 {
 		timeout = 60
 	}
-	res := a.Runner.Run(rctx, shell.Spec{Job: j.ID, Command: j.Act.Command, Timeout: time.Duration(min(timeout, 90)) * time.Second})
+	spec := shell.Spec{Job: j.ID, Command: j.Act.Command, Timeout: time.Duration(min(timeout, 90)) * time.Second}
+	if s.HideSecrets {
+		spec.Hide, spec.HideTail = redact.Hide, redact.HideTail // over the output before it is cut
+	}
+	res := a.Runner.Run(rctx, spec)
 	a.mu.Lock()
 	quit := a.quit
 	a.mu.Unlock()
@@ -591,10 +677,7 @@ func (a *Agent) run(ctx context.Context, j proto.Job, via string, asked bool, s 
 	delete(a.active, j.ID)
 	a.lastEnd = a.ms()
 	a.mu.Unlock()
-	text, hidden := res.Text, 0
-	if s.HideSecrets && !res.Binary {
-		text, hidden = redact.Hide(text)
-	}
+	text, hidden := res.Text, res.Hidden
 	status := "done"
 	if res.Stopped {
 		status = "stopped"
@@ -639,6 +722,10 @@ func (a *Agent) activity() terms.Activity {
 	return act
 }
 
+// MayWidenNow says whether the client's window may ask for a widening now (a new pairing is one): not while Sleutel
+// works here, within 30 seconds after it did, or while programs that its commands started still run (§2.8).
+func (a *Agent) MayWidenNow() error { return terms.MayWiden(terms.Window, a.activity(), a.ms()) }
+
 // ChangeTerms changes the terms from a source. Narrowing is applied at once; a widening only after the client's own
 // window asked and the person said yes there, never from the command line, and never while Sleutel works here (§2.8).
 func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Source) error {
@@ -647,6 +734,10 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	changes := terms.Changes(cur, next, now)
 	if len(changes) == 0 {
 		return nil
+	}
+	// A number out of its range is no narrowing (a negative time would never end): refused from every source.
+	if err := terms.ValidateSettings(next.Settings); err != nil {
+		return err
 	}
 	if terms.Widens(cur, next, now) {
 		if err := terms.MayWiden(src, a.activity(), now); err != nil {
@@ -774,4 +865,14 @@ func (a *Agent) Status() string {
 		host = proto.HostOf(st.Pairing.Origin)
 	}
 	return "Sleutel client: connected to " + host + ". Nothing is happening."
+}
+
+// Escaped: a program that a command started ended that command's sentinel, so what it started may run unseen (the
+// runner still finds what carries the job's mark). The client pauses and says so.
+func (a *Agent) Escaped(job string) {
+	a.mu.Lock()
+	a.pauseLocked()
+	a.mu.Unlock()
+	a.note(logbook.Entry{From: "terms", Event: EscapedText})
+	a.say(EscapedText)
 }

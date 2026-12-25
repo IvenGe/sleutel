@@ -107,3 +107,20 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// An uninstall closes the log before it removes the state folder: a command that ends later, or the server's answer
+// to bye, writes nothing, and the folder does not come back.
+func TestAClosedLogWritesNothingAndMakesNoFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	b := &Book{Path: filepath.Join(dir, "log.jsonl"), Days: 30}
+	if err := b.Add(Entry{Event: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	os.RemoveAll(dir)
+	b.Add(Entry{From: "server", Event: "This computer was unpaired from Sleutel. Pair it again to use it."})
+	b.Trim()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the state folder came back: %v", err)
+	}
+}
