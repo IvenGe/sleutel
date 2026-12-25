@@ -104,14 +104,14 @@ What the client does about the rest:
   run. A change to the PATH in `~/.profile` reaches Sleutel's commands when you sign in again and the client starts
   anew.
 - **A program another command could have put there is asked about.** A grant of listed commands holds only when the
-  program the command's first word runs, as the shell finds it in the PATH, is a file no command can change: outside
-  your home folder and the working folder, and not yours to write. `ls` found as `~/.local/bin/ls` is asked about
-  under a grant of `ls`, and the question says so: `Sleutel asks although you allowed commands that start with “ls”,
-  because “ls” is ~/.local/bin/ls here, a file that other commands can change.` A folder of the PATH written with a `~`
-  (`export PATH="~/.local/bin:$PATH"` in `~/.profile`, which bash takes as the folder in your home and sh as a folder
-  named `~`) is read both ways. The same holds for programs you
-  installed in your home folder (pipx, cargo, npm): list them by their folder (`~/.local/bin/black` written out as
-  `/home/you/.local/bin/black`) for a grant of 24 hours at most, or answer the question.
+  program the command's first word runs, as the shell finds it in the PATH (the first file of that name you may run),
+  is a file no command can change: outside your home folder and the working folder, and not yours to write. `ls` found
+  as `~/.local/bin/ls` is asked about under a grant of `ls`, and the question says so: `Sleutel asks although you
+  allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change.`
+  The same holds for programs you installed in your home folder (pipx, cargo, npm): list them by their folder
+  (`~/.local/bin/black` written out as `/home/you/.local/bin/black`) for a grant of 24 hours at most, or answer the
+  question. A folder of the PATH written with a `~` (`export PATH="~/.local/bin:$PATH"` in `~/.profile`, which bash
+  takes as the folder in your home and sh as a folder named `~`) is read both ways.
 - **Every program a command starts is followed.** Each command runs in a session of its own (no program of it shares
   the terminal the client may ask in), under a small *sentinel*: the client's own program, started again for that
   command, which is the subreaper of everything the command starts. So the time limit, Stop and the stop key end every

@@ -191,19 +191,20 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
 
    `job.changeable`, which the client works out for each command, says whether the file the command's first word runs,
    as its shell finds it, is one that commands can change: the client looks the word up as the shell does (the word
-   itself when it holds a folder, else the first executable file of that name in the PATH commands run with, an empty or
-   relative folder of the PATH being the working folder). A folder of the PATH that starts with `~` is read both ways the
-   shells read it: as bash does, which writes a leading `~` out before it looks there (`~/.local/bin` is the home
-   folder's, `~name/bin` that user's, `~+` the working folder, `~-` `$OLDPWD`), and as written, as sh and dash do; the
-   file is the first of the two that commands can change, and a `~` the client cannot read as bash does (a user it does
-   not find in the passwd file) makes the file changeable. The file is changeable when it is in the home folder or
-   the working folder, or when the person can write it, the folder it is in or a folder above it (as its owner, by a
-   group of theirs, or because anyone can, but for a folder with the sticky bit, as `/tmp`), also where its links lead.
-   A command whose first word has no folder and whose program is such a file (`ls` found as `~/.local/bin/ls`, which a
-   command allowed without asking could have put there with `install -D x.sh ../.local/bin/ls`) matches no prefix of a
-   standing grant: it is asked about. A prefix that names the file by its folder (`./build.sh`) names that very file,
-   and is never `ok` (Prefixes), so its grant lasts 24 hours at most, as one for `make`, whose Makefile commands can
-   change too. A chat grant allows any command of its chat, so it does not read `job.changeable`.
+   itself when it holds a folder, else the first file of that name in the PATH commands run with that the person may
+   run, as the shells pass over one they may not, an empty or relative folder of the PATH being the working folder). A
+   folder of the PATH that starts with `~` is read both ways the shells read it: as bash does, which writes a leading
+   `~` out before it looks there (`~/.local/bin` is the home folder's, `~name/bin` that user's, `~+` the working folder,
+   `~-` `$OLDPWD`), and as written, as sh and dash do; the file is the first of the two that commands can change, and a
+   `~` the client cannot read as bash does (a user it does not find in the passwd file) makes the file changeable. The
+   file is changeable when it is in the home folder or the working folder, or when the person can write it, the folder
+   it is in or a folder above it (as its owner, by a group of theirs, or because anyone can, but for a folder with the
+   sticky bit, as `/tmp`), also where its links lead. A command whose first word has no folder and whose program is such
+   a file (`ls` found as `~/.local/bin/ls`, which a command allowed without asking could have put there with
+   `install -D x.sh ../.local/bin/ls`) matches no prefix of a standing grant: it is asked about. A prefix that names the
+   file by its folder (`./build.sh`) names that very file, and is never `ok` (Prefixes), so its grant lasts 24 hours at
+   most, as one for `make`, whose Makefile commands can change too. A chat grant allows any command of its chat, so it
+   does not read `job.changeable`.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
 6. Otherwise → `ask`.

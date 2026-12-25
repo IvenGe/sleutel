@@ -294,3 +294,46 @@ func TestProgramSaysWhatBashAndDashRun(t *testing.T) {
 		})
 	}
 }
+
+// The shells pass over a file of the name that the person may not run and run the next one in the PATH: bash asks the
+// system whether the person may run it (eaccess), dash tries it and goes on when the system refuses. The mode bits that
+// count are the owner's for the owner, else the group's for a group of theirs, else the others'. Before, the client took
+// any file with an x bit: a program of root's that only root may run, in a folder of the PATH before ~/.local/bin, hid a
+// planted ~/.local/bin/ls from it, and a grant of ls held while bash and dash ran the planted one.
+func TestAFileThePersonMayNotRunIsPassedOverAsTheShellsDo(t *testing.T) {
+	r, home := runner(t)
+	r.IDs = func() (int, []int) { return 65534, []int{4242} }
+	os.MkdirAll(r.Workdir, 0o700)
+	outside := t.TempDir()
+	os.Chmod(outside, 0o755)
+	sbin, bin := filepath.Join(outside, "sbin"), filepath.Join(home, ".local", "bin")
+	for _, d := range []string{sbin, bin} {
+		os.MkdirAll(d, 0o755)
+	}
+	only, planted := filepath.Join(sbin, "ls"), filepath.Join(bin, "ls")
+	for _, p := range []string{only, planted} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", sbin+":"+bin+":/usr/bin:/bin")
+	for _, c := range []struct {
+		name       string
+		uid, gid   int
+		mode       os.FileMode
+		want       string
+		changeable bool
+	}{
+		{"root's, that anyone may run", 0, 0, 0o755, only, false},
+		{"root's, that only root may run", 0, 0, 0o744, planted, true},
+		{"root's, that a group of theirs may run", 0, 4242, 0o750, only, false},
+		{"root's, that another group may run", 0, 4343, 0o750, planted, true},
+		{"another user's, that only its owner may run", 4321, 4343, 0o700, planted, true},
+	} {
+		os.Chown(only, c.uid, c.gid)
+		os.Chmod(only, c.mode)
+		if got, ch := r.Program("ls"); got != c.want || ch != c.changeable {
+			t.Errorf("%s (%o): %q %v, want %q %v", c.name, c.mode, got, ch, c.want, c.changeable)
+		}
+	}
+}

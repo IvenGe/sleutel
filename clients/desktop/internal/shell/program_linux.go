@@ -10,12 +10,15 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Program is the file a command's first word runs, as the shell finds it, and whether commands can change that file. A
 // word that holds a / is the file it names (from the working folder when it is not absolute); any other is looked up in
 // the PATH commands run with, folder by folder, as the shell does (an empty or relative folder of the PATH is read from
-// the working folder), and is the first executable file of that name. "" when there is none: the shell then runs a
+// the working folder), and is the first file of that name that the person may run (runnable): the shells pass over one
+// they may not run, as a program of root's that only root may run. "" when there is none: the shell then runs a
 // builtin of its own, or nothing. A folder of the PATH that starts with ~ is read in two ways, as the shells differ: bash
 // writes the ~ out before it looks there (bashFolder: ~/.local/bin is the home folder's), sh, dash, zsh and bash in its
 // POSIX mode take it as written, a folder under the working folder. Both readings count, bash's first: the file is the
@@ -43,8 +46,8 @@ func (r *Runner) Program(word string) (path string, changeable bool) {
 	return path, false
 }
 
-// lookPath is the first executable file of a name in the PATH commands run with, its folders read as bash reads them or
-// as they are written. unknown: bash writes a folder out in a way the client cannot follow, and the walk stops there; the
+// lookPath is the first file of a name in the PATH commands run with that the person may run, its folders read as bash
+// reads them or as they are written. unknown: bash writes a folder out in a way the client cannot follow, and the walk stops there; the
 // file is then that folder as written, with the name.
 func (r *Runner) lookPath(word string, bash bool) (path string, unknown bool) {
 	dir := r.Dir()
@@ -63,12 +66,33 @@ func (r *Runner) lookPath(word string, bash bool) (path string, unknown bool) {
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(dir, f)
 		}
-		p := filepath.Join(f, word)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+		if p := filepath.Join(f, word); r.runnable(p) {
 			return p, false
 		}
 	}
 	return "", false
+}
+
+// runnable says whether the person may run a file, as the shells find out before they run one (bash asks the system,
+// eaccess; dash tries it and goes on to the next folder when the system refuses): a file whose mode lets them run it (the
+// owner's bits for its owner, else the group's for a group of theirs, else the others'), and, as this process runs as
+// the person, one the system lets it run, which also reads the file's ACL.
+func (r *Runner) runnable(p string) bool {
+	var st syscall.Stat_t
+	if syscall.Stat(p, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return false
+	}
+	uid, gids := r.ids()
+	bit := uint32(0o001)
+	switch {
+	case uid == 0:
+		bit = 0o111
+	case int(st.Uid) == uid:
+		bit = 0o100
+	case slices.Contains(gids, int(st.Gid)):
+		bit = 0o010
+	}
+	return st.Mode&bit != 0 && (r.IDs != nil || unix.Access(p, unix.X_OK) == nil)
 }
 
 var (

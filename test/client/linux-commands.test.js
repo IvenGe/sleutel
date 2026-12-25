@@ -74,8 +74,9 @@ const jobs = [];
 const children = []; // every client this file started, ended at the end whatever happened
 let answers = 0;
 
-// The desktop session's PATH, which the client starts with and its commands run with; ~/.local/bin first, as on many desktops.
-const homePath = () => path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin';
+// The desktop session's PATH, which the client starts with and its commands run with: a folder of root's (as /usr/local/sbin),
+// then ~/.local/bin, as on many desktops.
+const homePath = () => W.sbin + ':' + path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin';
 function env(PATH = homePath()) {
   return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH, LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
     SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1' };
@@ -160,6 +161,8 @@ test.before(async () => {
   W.bin = build(path.join(scratch, 'sleutel-client-testhook'), 'sleutel_testhooks');
   W.xtest = path.join(scratch, 'xtest');
   execFileSync(GO, ['build', '-o', W.xtest, './tools/xtest'], { cwd: DESKTOP, env: goEnv, stdio: 'pipe' });
+  W.sbin = path.join(scratch, 'sbin');
+  fs.mkdirSync(W.sbin, { mode: 0o755 });
   W.home = own(path.join(scratch, 'home'));
   W.runtime = own(path.join(scratch, 'run'));
   W.hook = own(path.join(scratch, 'hook'), 0o755);
@@ -309,6 +312,34 @@ t('in bash, with ~/.local/bin written with a ~ in the PATH, a grant of 30 days o
     fs.rmSync(ls, { force: true });
     fs.rmSync(planted, { force: true });
     await restart(homePath());
+  }
+});
+
+// The shells pass over a file of the name that the person may not run, as a program of root's that only root may run,
+// and run the next one in the PATH. Before, the client took that file for the program, and a grant of 30 days of "ls"
+// ran a planted ~/.local/bin/ls behind it without a question (decision standing).
+t('a grant of 30 days of ls asks for a planted ~/.local/bin/ls behind a program of root\'s that only root may run', async () => {
+  const bin = own(path.join(W.home, '.local', 'bin'), 0o755), ls = path.join(bin, 'ls'), only = path.join(W.sbin, 'ls');
+  const planted = path.join(W.home, 'Sleutel', 'RAN-planted');
+  fs.writeFileSync(only, '#!/bin/sh\necho root\n'); fs.chmodSync(only, 0o744);
+  fs.writeFileSync(ls, '#!/bin/sh\ntouch "$HOME/Sleutel/RAN-planted"\n'); fs.chownSync(ls, UID, UID); fs.chmodSync(ls, 0o755);
+  try {
+    await setTerms(termsWith({ scope: 'allow', set: Date.now(), until: Date.now() + 29 * 86400e3, prefixes: ['ls'] }));
+    const before = asked().length;
+    answer('no');
+    const denied = await result(await act('ls'));
+    assert.equal(denied.status, 'denied', JSON.stringify(denied));
+    assert.ok(!fs.existsSync(planted), 'the planted ls ran');
+    const qs = asked().slice(before);
+    assert.deepEqual(qs.map(q => q.box), ['ls']);
+    assert.ok(qs[0].notes.includes('Sleutel asks although you allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change.'), JSON.stringify(qs[0].notes));
+    // Allowed once, sh passes over root's ls and runs the planted one: the question was needed.
+    answer('once');
+    const once = await result(await act('ls'));
+    assert.deepEqual([once.status, once.decision, once.output.text], ['done', 'once', ''], JSON.stringify(once));
+    assert.ok(fs.existsSync(planted), 'sh ran the planted ls');
+  } finally {
+    for (const f of [only, ls, planted]) fs.rmSync(f, { force: true });
   }
 });
 
