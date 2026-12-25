@@ -209,11 +209,17 @@ const streamingHere = id => !!app.streaming && app.streaming.chatId === id;   //
 // way into it, a question of it or its plan is being edited, or its title is being made (core/app.js chatBusy). It is
 // still sent, as it is, except while its reply streams (5.7: planPush holds a streaming chat) or while a copy from the
 // server waits for it: that copy is newer than what the notes say the server has, so it would only come back as a
-// conflict, and it goes up once the copy is merged in.
+// conflict, and it goes up once the copy is merged in. So is a chat whose fetch the server refused in this round (refusedNow,
+// below): what is here waits for the merge it was fetched for (an older copy kept by a full storage never goes up over the
+// newer one on the server, p1Start), and goes up in a later round.
 const busy = id => chatBusy(id);
-const holdsBack = id => streamingHere(id) || waiting.has(id);
-// The chats on the fetch list that can be taken now: a busy one stays on it until it is free.
-const fetchable = () => [...wanted].filter(id => !busy(id));
+// refusedNow: the chats whose fetch by ids= the server refused in this round (an error of its own: a record it cannot read
+// fails the request). They stay on the fetch list, and are asked for again in the next round.
+const refusedNow = new Set();
+const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id);
+// The chats on the fetch list that can be taken now: a busy one stays on it until it is free, and one whose fetch the
+// server refused until the next round.
+const fetchable = () => [...wanted].filter(id => !busy(id) && !refusedNow.has(id));
 // What each chat here signs as, kept from round to round (full-download-every-start: every round, and every paint of the
 // status line, signed every chat anew). Per chat object: its signature as the notes keep it, the signature of its
 // shortened copy as it travels and its size as it goes up (p1Push's ctx.memo), each made once. A chat that another copy
@@ -387,6 +393,8 @@ function keepAside(...lists) {
   return canon(S.asides) !== before;
 }
 
+// Whether a revision of this tab's own write is newer than the one the notes know (none known counts as older).
+const newerThan = (known, rev) => !(Number.isFinite(known) && rev <= known);
 // The settings of a pull page or of an ids= answer ({rev, k, hist, data} or {rev, same}), first: this device had not
 // synced yet. The lock is not theirs to change: p1Lock decided on it before anything of the answer was taken (lockGate),
 // and settings under another lock than this device's are never applied (they say 'stop'). moved: the lock is the one
@@ -394,7 +402,9 @@ function keepAside(...lists) {
 // a first sync. Then, by 5.12: not changed here (the signature is meta.set) and the server's copy grew from the one this
 // device last had (descends): applied path by path; otherwise this device's and the server's are merged without a base
 // (merge3 by SETTINGS_SCHEMA, with the items removed since the last sync on either side as _gone), applied, and they
-// stay changed here unless the result is the server's copy, to go up on its revision. same: only the revision. The saved
+// stay changed here unless the result is the server's copy, to go up on its revision. same (this tab's own write): only
+// the revision, unless the notes do not know it (the write's answer was lost): what was sent is then not known either, so
+// the settings count as changed here and go up once more (a change undone here meanwhile would else look synced). The saved
 // passwords are merged item by item where the server's vault opened here, without those this device holds from before
 // encryption was last turned off (passwordsGone: they were deleted then, on every device); the vault is opened before
 // anything here changes, and nothing is taken when the app was locked meanwhile, or when the lock here changed meanwhile
@@ -402,7 +412,7 @@ function keepAside(...lists) {
 // Says 'stop' for another lock or when the app was locked meanwhile, else whether anything here changed.
 async function settingsNews(rec, first) {
   if (!isObj(rec)) return false;
-  if (rec.same) { if (Number.isFinite(rec.rev)) meta.setRev = rec.rev; return false; }
+  if (rec.same) { if (Number.isFinite(rec.rev)) { if (newerThan(meta.setRev, rec.rev)) meta.set = ''; meta.setRev = rec.rev; } return false; }
   if (!isObj(rec.data)) return false;
   const theirs = { ...rec.data };
   if (lockTag(theirs) !== lockTag(S) && !(routeOn && lockTag(theirs) === '' && lockTag(S) === routeOn)) return 'stop';
@@ -496,10 +506,11 @@ function confirmAddresses() {
 // The projects of a pull page or of an ids= answer, by the same rule (PROJECTS_SCHEMA, the projects wrapped as
 // {projects} for merge3): today's rule "changed here: only gain the projects the server has that are unknown here" is
 // gone, since merge3 also keeps a change of a known one and a removal. What a merge kept aside joins the asides of the
-// settings. Says 'stop' when the app was locked meanwhile, else whether the projects here changed.
+// settings. This tab's own write (same) is noted as for the settings. Says 'stop' when the app was locked meanwhile, else
+// whether the projects here changed.
 async function projectsNews(rec) {
   if (!isObj(rec)) return false;
-  if (rec.same) { if (Number.isFinite(rec.rev)) meta.projRev = rec.rev; return false; }
+  if (rec.same) { if (Number.isFinite(rec.rev)) { if (newerThan(meta.projRev, rec.rev)) meta.proj = ''; meta.projRev = rec.rev; } return false; }
   const theirs = await open(rec.data);
   if (paused()) { setState('locked'); return 'stop'; }
   if (!Array.isArray(theirs)) return false;
@@ -581,7 +592,9 @@ function takeTomb(pair) {
   waiting.delete(id); forced.delete(id); wanted.delete(id); sealedElsewhere.delete(id); backHere(id);
   const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
   if (t.action === 'both' || t.action === 'remove') {
-    delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
+    // A tombstone taken is a delete done, here as in the notes (also one whose answer was lost): a later echo of this
+    // tab's own write of the chat (a server put back from a backup) no longer sends the delete again.
+    delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id]; removed.delete(id);
     if (!local) return false;
     app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null;
     return 'gone';
@@ -728,7 +741,7 @@ function lockAgain() {
 function forgetSynced() {
   Object.assign(meta, { since: 0, sig: {}, rev: {}, del: {}, held: {}, conflicts: {}, back: {}, pv: 1, set: '', proj: '', setIds: {}, projIds: {} });
   delete meta.setRev; delete meta.projRev; delete meta.stale;
-  wanted.clear(); forced.clear(); waiting.clear(); removed.clear(); sealedElsewhere.clear();
+  wanted.clear(); forced.clear(); waiting.clear(); removed.clear(); sealedElsewhere.clear(); refusedNow.clear();
   chatsChanged(); saveMeta();
 }
 
@@ -763,6 +776,14 @@ async function startCheck() {
   meta = notesOf(r.meta);
   chatsChanged();                          // p1Start signed every chat: what was kept of them is made again
   for (const id of r.fetchIds) { wanted.add(id); forced.add(id); }
+  // A copy that waited for a busy chat (waiting) is gone from the server when the list has the chat at most the cursor and
+  // nothing fetches it (put back from a backup taken before that copy): neither the pull nor a fetch brings it again, so
+  // the chat stops waiting for it, and what is here goes up once it is free (else it was held back until a reload).
+  if (waiting.size) {
+    const pairs = [b.list.chats, b.list.deleted].flatMap(l => (Array.isArray(l) ? l : []).filter(p => Array.isArray(p) && Number.isFinite(p[1])));
+    const above = new Set(pairs.filter(p => p[1] > (meta.since || 0)).map(p => p[0]));
+    for (const id of [...waiting.keys()]) if (!wanted.has(id) && !above.has(id)) waiting.delete(id);
+  }
   if (!(await earlyDeletes(b.list))) return false;
   saveMeta();
   olderHere.settings = mark.includes('settings') || mark.includes('vault');
@@ -870,9 +891,17 @@ async function fetchAll() {
 async function fetchSome() {
   const news = new Set(), gone = [];
   for (let n = 0; n < 3 && fetchable().length; n++) {
-    let want = fetchable().slice(0, 100);
+    // The chats this browser lost (meta.back: nothing here waits for them) are asked for after the others, in requests of
+    // their own, so that a record the server cannot read among them keeps no chat here from being fetched and merged.
+    const ids = fetchable(), here = ids.filter(id => !own(meta.back, id));
+    let want = (here.length ? here : ids).slice(0, 100);
     for (let i = 0; want.length && i < 1000; i++) {
-      const b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(',')));
+      let b;
+      // A request the server refuses (a status of its own) stops neither the fetch nor the round: its chats wait for the
+      // next round (refusedNow), and the rest of the round goes on, the push included; before, one record the server could
+      // not read kept every change of this device from going up. No answer at all, or the session gone, still stops it.
+      try { b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(','))); }
+      catch (e) { if (!e || e.auth || !Number.isFinite(e.status)) throw e; want.forEach(id => refusedNow.add(id)); break; }
       if (paused()) { setState('locked'); return false; }
       if (!(await lockGate(b))) return false;
       const left = new Set(Array.isArray(b.left) ? b.left : []), seen = new Set();
@@ -1162,6 +1191,9 @@ async function pushChats() {
       // A delete the server took while the copy in this browser still holds the chat: it stays a leftover there (meta.left).
       const took = answer.status === 200 && isObj(answer.body) && isObj(answer.body.revs) ? answer.body.revs : {};
       for (const id of step.del) if (own(took, id) && !own(meta.del, id) && (storedIds !== null ? storedIds.has(id) : !!staleMark())) put(meta.left, id, 1);
+      // A delete the server took is done: an echo of this tab's own write of that chat can then only come from a server put
+      // back from a backup, and it is fetched (takeRecord), not deleted again over what another device wrote into it since.
+      for (const id of step.del) if (own(took, id)) removed.delete(id);
       for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
       saveMeta();
       if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw Object.assign(stopped('offline'), { refused: true }); }
@@ -1185,6 +1217,7 @@ async function pushChats() {
 // round can go on. Nothing is taken and nothing is sent while the app is locked without its key.
 async function pullPart() {
   if (!on) return false;
+  refusedNow.clear();                                          // a new round asks again for what the server refused before
   if (paused()) { setState('locked'); return false; }
   if (halted && halted.why === 'sync2') { setState('sync2'); return false; }
   if (asked && !(await lockLook())) return false;              // the question of the lock waits: nothing is pulled

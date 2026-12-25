@@ -110,6 +110,26 @@ test('p1Start row 2: an unchanged copy of a chat the list shows deleted at most 
   same(start(r, meta, [a], list([], { deleted: [['a', 120]] })).fetchIds, []);
 });
 
+// Run F's closing check (the random history 97466 of test/unit/sync-sim/p1). Seen failing on 615d08a: fetchIds [] and
+// rev.a 180. An edit box was open here while another writer wrote the chat twice (180, then 196); this device passed over
+// both and its cursor went to 195, its copy still the one of revision 149. The server was then put back from a backup taken
+// between the two writes: the list says 180, at most since, and the copy here signs as synced. Noting 180 as its base made
+// the copy of 149 look like the server's for good, and its next change went up over what the other writer had written.
+test('p1Start row 2: an unchanged copy whose revision on the list is newer than the one this device last took, at most since, is fetched and merged', async () => {
+  const r = await rules();
+  const a = chat('a', ['q', 'a']), b = chat('b', ['q', 'b']);
+  const meta = notes(r, 195, [[a, 149], [b, 150]]);
+  const out = start(r, meta, [a, b], list([['a', 180], ['b', 150]]));
+  same(out.fetchIds, ['a'], 'a newer copy this device never took is fetched, also when the pull is past it');
+  is(out.meta.rev.a, 149, 'its base stays the revision this device last took');
+  is(out.meta.sig.a, sig(r, a), 'the signature stays: nothing changed here');
+  is(out.meta.rev.b, 150, 'a copy at the revision this device took keeps it, as before');
+  // Today's notes know no revisions: the list's, at most since, is the base, as before.
+  const today = { since: 195, sig: { a: sig(r, a) }, set: '', proj: '' };
+  const t = start(r, today, [a], list([['a', 180]]));
+  same([t.fetchIds, t.meta.rev.a], [[], 180]);
+});
+
 test('p1Start row 3: a copy whose signature differs or is missing is fetched and merged without a base; nothing is inferred from it', async () => {
   const r = await rules();
   const frozenCopy = chat('old1', ['a', 'b', 'old answer']), newer = chat('old1', ['a', 'b REWRITTEN', 'new answer']);
@@ -133,6 +153,22 @@ test('p1Start row 4: a live chat that is not here, not deleted here and at most 
   same(out.fetchIds, ['lost'], 'it comes back; the one deleted here does not, and the pull brings the one above since');
   is(out.meta.sig.lost, sig(r, lost)); is(out.meta.rev.lost, 20);
   same(out.meta.del, { gone: 30 }, 'nothing is turned into a delete, and no delete is dropped');
+});
+
+// Run F (the note of run E's last repair): the fetch of such a chat lived only in the tab. A tab closed before it, with the
+// notes no longer marked stale (the start check took the mark away) and the cursor past the chat, left the chat away for
+// good, the way seed 29908 did with a delete that met a newer copy. Seen failing on a730b65: out.meta.back held only what
+// the notes given held ({earlier: 7}). The notes now keep it to come back (meta.back, which the engine and the stand-in of the histories clear once the
+// server's answer for it is taken), on top of what they kept before.
+test('p1Start row 4: the chats on the list that are not here, at most since, are kept in the notes to come back (back) as well as fetched', async () => {
+  const r = await rules();
+  const here = chat('h', ['q']), lost = chat('lost', ['q', 'a']), changed = chat('c', ['q', 'changed here']);
+  const meta = notes(r, 100, [[here, 10], [lost, 20], [chat('c', ['q']), 25]], { del: { gone: 30 }, back: { earlier: 7 } });
+  const out = start(r, meta, [here, changed], list([['h', 10], ['lost', 20], ['c', 25], ['gone', 30], ['other', 40], ['newer', 150]]));
+  same(out.fetchIds.sort(), ['c', 'lost', 'other']);
+  same(out.meta.back, { earlier: 7, lost: 20, other: 40 }, 'only those not here: a chat here that is fetched is still here after a reload');
+  same(meta.back, { earlier: 7 }, 'the notes given are not changed');
+  is(start(r, notes(r, 100, [[here, 10]]), [here], list([['h', 10]])).meta.back, undefined, 'nothing to keep: no back is made');
 });
 
 test('p1Start row 5: settings or projects below setRev or projRev count as changed here, on the list\'s revision', async () => {

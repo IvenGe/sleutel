@@ -652,9 +652,13 @@ function overhear(d) {
 // E1 made: the id of a tab is made at each page load and kept in memory only (core/sync.js TAB). In a scratch copy that
 // kept the id in sessionStorage it failed with "waited for both lines on the server": the copy was told the first tab's
 // upload was its own ("same"), took nothing, and its own upload went over that line.
+// Each tab is heard from before it sends anything: an upload is told back as "same" by a later pull (the cursor of the
+// round that made it stays below its revision), so an upload made before the listening would come as "same" with no
+// revision heard for it (the recheck of run F found U12 failing on that about a third of the time).
 test('U12: a duplicated tab (it shares sessionStorage) has an id of its own: both change the same chat, one is reloaded, and the server holds both changes; no upload the other tab made comes as "same"', async () => {
   const app = await sharedStack(), one = await device(app);
   try {
+    const heardOne = overhear(one);
     await addOn(one, chat('dup-chat-1', 'Two tabs', 'Written before the copy'));
     await until('the chat on the server', async () => { await round(one); return !!(await serverChat(app, 'dup-chat-1')); });
     // The copy of the tab: a page of the same browser, which gets the sessionStorage of the first before its scripts run
@@ -665,7 +669,7 @@ test('U12: a duplicated tab (it shares sessionStorage) has an id of its own: bot
     await page2.addInitScript(list => { if (!sessionStorage.getItem('zz-test-copied')) { for (const [k, v] of list) sessionStorage.setItem(k, v); sessionStorage.setItem('zz-test-copied', '1'); } }, entries);
     const two = { ctx: one.ctx, page: page2, url: app.url, errors: [] };
     two.sl = (fn, arg) => two.page.evaluate(fn, arg); watch(two, page2);
-    const heardOne = overhear(one), heardTwo = overhear(two);
+    const heardTwo = overhear(two);
     await page2.goto(app.url); await fresh(page2);
     assert.equal(await page2.evaluate(() => sessionStorage.getItem('zz-test-tab')), 'set in the first tab', 'the copy has the first tab\'s sessionStorage');
     await until('the chat in the copy', async () => { await round(two); return holds(two, 'dup-chat-1'); });
@@ -674,11 +678,14 @@ test('U12: a duplicated tab (it shares sessionStorage) has an id of its own: bot
     await until('the first tab\'s line on the server', async () => { await round(one); return (await serverText(app, 'dup-chat-1')).includes('FROM TAB ONE'); });
     await lineOn(two, 'dup-chat-1', 'FROM TAB TWO');
     await until('both lines on the server', async () => { await round(two); const t = await serverText(app, 'dup-chat-1'); return t.includes('FROM TAB ONE') && t.includes('FROM TAB TWO'); });
-    // One of them is reloaded; the rounds go on. What its tab was answered before is read first: the answer of an upload
-    // whose body is read only after the reload is lost to the test (the lens of upgrade-limits found U12 failing on that).
+    // One of them is reloaded; the rounds go on. What its tab was answered before is read first: the body of an answer
+    // read only after the reload is gone, and the revisions of its uploads with it (the lens of upgrade-limits found U12
+    // failing on that). Both tabs were heard from before their first upload (above), and every answer is read before the
+    // records told "same" are checked.
     await round(one); await heardOne.settled();
     await one.page.reload(); await fresh(one.page);
     for (let i = 0; i < 3; i++) { await round(one); await round(two); await sleep(500); }
+    await heardOne.settled(); await heardTwo.settled();
     const t = await serverText(app, 'dup-chat-1');
     assert.ok(t.includes('FROM TAB ONE') && t.includes('FROM TAB TWO'), 'the server holds both changes');
     for (const d of [one, two]) { const c = (await hereOn(d)).find(x => x.id === 'dup-chat-1'); assert.ok(c.text.includes('FROM TAB ONE') && c.text.includes('FROM TAB TWO'), 'both tabs hold both'); }

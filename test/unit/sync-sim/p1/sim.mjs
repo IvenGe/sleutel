@@ -120,6 +120,14 @@ export function history(seed, { trace } = {}) {
         if (atBackup(id) === undefined || base !== atBackup(id)) continue;
         for (const x of devs) { const y = x !== d && x.chat(id); if (y && (x.meta.rev[id] || 0) > base) { gone(y); stats.restoreDeletes++; } }
       }
+      // So it is for a delete a tab made before its own write's answer came (removedHere, no revision in meta.del yet):
+      // when the backup holds that write, the echo of it after the restore gives the delete the backup's revision, and the
+      // server takes it over a newer copy another device acknowledged before the restore (seed 136915).
+      for (const d of devs) for (const id of d.removedHere) {
+        const h = ((backup.chats || []).find(e => e[0] === id) || [])[1];
+        if (Object.prototype.hasOwnProperty.call(d.meta.del || {}, id) || !h || h.by !== `p1:${d.tab}`) continue;
+        for (const x of devs) { const y = x !== d && x.chat(id); if (y && (x.meta.rev[id] || 0) > h.rev) { gone(y); stats.restoreDeletes++; } }
+      }
       // The copies acknowledged before the restore on a revision it loses (above the backup's): until the device sends
       // its copy again (its revision then changes), a later tombstone of the chat takes it away (the 'delete' op).
       for (const d of devs) for (const c of d.chats) { const r = d.meta.rev[c.id]; if (Number.isFinite(r) && r > (atBackup(c.id) || 0)) atRisk.add(`${d.name} ${c.id} ${r}`); }

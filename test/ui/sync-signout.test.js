@@ -156,13 +156,14 @@ test('B writes offline while A turns on encryption: after the passphrase the cha
 // out asked only its first question and removed it with the browser's copy. It now counts as a change not on the server:
 // the line says so, Sign out asks, and the file goes up after the next round that ends well. Since the second repair it
 // waits before it is tried again (the test below); once sync works again after the server could not be reached, it is
-// tried at the next good round, which is the round this test makes.
+// tried at the next good round, which is the round this test makes. Changed in run F: that holds for a file whose own last
+// try got no answer, so the file's upload here gets none (it was refused with a 500, which now keeps its wait: the last test).
 test('a project file that could not go up: the line counts it, Sign out asks, and it goes up after the next good round', async () => {
   const app = await signOutStack(), c = await open(app);
   try {
     await c.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'proj-ledger', name: 'Ledger', instructions: '', files: [], kb: [] }); sl.saveProjects(); sl.renderAll(); });
     await until('the project on the server', async () => { await round(c); const s = await probe.serverCopy(app); return !!(s.projects && JSON.stringify(s.projects.data).includes('proj-ledger')); });
-    const refuse = r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"disk"}' });
+    const refuse = r => r.abort('connectionrefused');                // the file's upload gets no answer
     await c.page.route(/\/api\/kb\//, refuse);
     await c.sl(async () => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'proj-ledger'); await sl.kbAdd(pr, [new File(['The ledger of 2026: rent 900, food 400.'], 'ledger.txt', { type: 'text/plain' })]); });
     for (let i = 0; i < 3; i++) await round(c);
@@ -208,6 +209,64 @@ test('a project file the server keeps refusing is not sent again at every round 
     assert.ok(waited >= 29, `tried again after ${waited.toFixed(1)} s, not at once`);
     for (let i = 0; i < 8; i++) { await round(c); await sleep(400); }
     assert.equal(puts.length, first + 1, 'and not again at once after that: the wait has grown');
+  } finally { await c.close(); }
+});
+
+// Run F, the first of the three items run E left open (its probe kb-retry-batchfail). Seen failing on a730b65: "6 uploads
+// in 95 s" (the 1 MB file at 21.6, 29.9, 49.9, 59.9, 79.9 and 89.9 s, 6,120,732 bytes; run-F/f1-close-open/). A server
+// whose disk is full refuses the chat batch too, so every round went 'ok' (the pull) and then 'offline' (the push), and
+// the 'ok' after 'offline' started every file's wait again as if the server had come back. Only a file whose own last
+// try got no answer (or ended with the session, or with the question of the lock) starts its wait again then; a file the
+// server refused (413, 507, an error of its own) keeps the wait that grows.
+test('a project file the server refuses while it refuses the chat batch too is not sent at every round', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await c.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'proj-full', name: 'Full', instructions: '', files: [], kb: [] }); sl.saveProjects(); sl.renderAll(); });
+    await until('the project on the server', async () => { await round(c); const s = await probe.serverCopy(app); return !!(s.projects && JSON.stringify(s.projects.data).includes('proj-full')); });
+    const puts = [];
+    let batches = 0;
+    await c.page.route(/\/api\/kb\//, r => { if (r.request().method() === 'PUT') puts.push(Date.now()); return r.fulfill({ status: 507, contentType: 'application/json', body: '{"error":"no room"}' }); });
+    await c.page.route(/\/api\/batch\b/, r => { batches++; return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"disk"}' }); });
+    await addChats(c, [chatOf('chat-waits', 'Waits', 'A chat that waits to go up')]);
+    const text = 'The ledger of 2026: rent 900, food 400, books 120. '.repeat(20000);        // about 1 MB
+    await c.sl(async t => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'proj-full'); await sl.kbAdd(pr, [new File([t], 'ledger.txt', { type: 'text/plain' })]); }, text);
+    const t0 = Date.now(), first = puts.length, b0 = batches;
+    assert.equal(first, 1, 'it was sent once when it was added');
+    await sleep(95000);                                                      // the page idle: its own rounds only
+    const later = puts.slice(first).map(t => ((t - t0) / 1000).toFixed(1));
+    assert.ok(batches - b0 >= 3, `the rounds went on, the chat batch refused ${batches - b0} times`);
+    assert.ok(later.length >= 1 && later.length <= 2, `${later.length} uploads in 95 s, at s ${JSON.stringify(later)}`);
+  } finally { await c.close(); }
+});
+
+// Run F's closing check (its probe kb-noanswer-batchfail). Seen failing on 615d08a: "6 uploads in 95 s, at s [21.6, 29.9,
+// 50.0, 59.9, 79.9, 89.9]" (6,120,732 bytes). The test above, with an upload that gets no answer instead of a refusal (a
+// big upload that dies on a slow or unstable connection while the small requests of sync get through): every round went
+// 'ok' at the pull and 'offline' at the push, and the 'ok' after 'offline' started the file's wait again, as if the server
+// had come back. A file whose try got no answer right after a round that reached the server now keeps its wait as well.
+test('a project file whose upload gets no answer while the server refuses the chat batch is not sent at every round, and goes up once it can', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await c.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'proj-slow', name: 'Slow', instructions: '', files: [], kb: [] }); sl.saveProjects(); sl.renderAll(); });
+    await until('the project on the server', async () => { await round(c); const s = await probe.serverCopy(app); return !!(s.projects && JSON.stringify(s.projects.data).includes('proj-slow')); });
+    const puts = [];
+    let batches = 0;
+    const lost = r => { if (r.request().method() !== 'PUT') return r.continue(); puts.push(Date.now()); return r.abort('connectionreset'); };
+    const full = r => { batches++; return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"disk"}' }); };
+    await c.page.route(/\/api\/kb\//, lost);
+    await c.page.route(/\/api\/batch\b/, full);
+    await addChats(c, [chatOf('chat-waits-too', 'Waits too', 'A chat that waits to go up')]);
+    const text = 'The ledger of 2027: rent 950, food 420, books 130. '.repeat(20000);        // about 1 MB
+    await c.sl(async t => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'proj-slow'); await sl.kbAdd(pr, [new File([t], 'ledger.txt', { type: 'text/plain' })]); }, text);
+    const t0 = Date.now(), first = puts.length, b0 = batches;
+    assert.equal(first, 1, 'it was sent once when it was added');
+    await sleep(95000);                                                      // the page idle: its own rounds only
+    const later = puts.slice(first).map(t => ((t - t0) / 1000).toFixed(1));
+    assert.ok(batches - b0 >= 3, `the rounds went on, the chat batch refused ${batches - b0} times`);
+    assert.ok(later.length >= 1 && later.length <= 2, `${later.length} uploads in 95 s, at s ${JSON.stringify(later)}`);
+    await c.page.unroute(/\/api\/kb\//, lost); await c.page.unroute(/\/api\/batch\b/, full);
+    const id = await c.sl(() => window.__sl.projects.find(p => p.id === 'proj-slow').kb[0].id);
+    await until('the file on the server once it can go up', async () => (await fetch(`http://127.0.0.1:${app.apiPort}/api/kb/${id}`)).status === 200, 150000);
   } finally { await c.close(); }
 });
 

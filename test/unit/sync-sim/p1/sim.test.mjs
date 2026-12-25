@@ -55,3 +55,60 @@ test('P1 on the page\'s rules: the named histories 21885, 23943, 24624 and 29908
   }
   assert.deepEqual(broken, []);
 });
+
+// Run F (the second item run E left open): a history that broke a promise in the recheck's run sim.mjs 12000 68001, kept
+// checked by seed. Seen failing on a730b65 (and the same at cdfa75c): 75406 lost a text. Device C deleted a chat, the
+// server took the delete, and was then put back from a backup that holds the chat as C's still open tab wrote it. C's next
+// pull brought it as that tab's own write ('same'), and as the chat was deleted in that tab, the delete went again and was
+// taken; device A, whose rename of the chat had won over the first delete, then took the new tombstone for a later delete
+// and removed its copy (a fault of the page: a delete the server took is done, and such an echo is now fetched instead).
+test('P1 on the page\'s rules: the named history 75406 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [75406]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
+
+// Run F's closing check: a history that broke a promise in the run sim.mjs 12000 92001, kept checked by seed. Seen failing
+// on 615d08a (and the same on a730b65): 'seed 97466: device B differs from the server in c97466-4'. B had an edit box open
+// in a chat while another writer wrote it twice (revisions 180 and 196); B passed over both, its cursor going to 195. The
+// server was then put back from a backup taken between the two writes, so it held 180 again, and B's start check noted
+// 180 for its unchanged copy, which was still the one of revision 149, and fetched nothing: B kept the older copy for good
+// (a fault of the page's rules: a revision on the list newer than the one this device last took is now fetched and merged).
+test('P1 on the page\'s rules: the named history 97466 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [97466]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
+
+// Found by the run of run F's repair over fresh histories (sim.mjs 24000 104001), kept checked by seed. Seen failing on
+// a730b65 and 615d08a: 'seed 107580: the settings of B differ from the server's'. B changed a setting; the server wrote it
+// and stopped before it answered; B set the setting back before its next round, and that round's pull brought the
+// server's copy as B's own write, whose revision the notes took beside the signature of the copy before that write. B's
+// settings looked synced and stayed different from every other device's (a fault of the page: core/sync.js settingsNews,
+// which the stand-in follows; the settings now count as changed here then, as a chat does since seed 24624).
+test('P1 on the page\'s rules: the named history 107580 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [107580]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
+
+// Found by the same repair's run over fresh histories (sim.mjs 24000 128001), kept checked by seed. Seen failing on
+// a730b65 and on this branch before the history counted it: 'seed 136915: lost: <136915.31>'. Not a fault of the page's
+// rules: the known limit of a server put back from a backup (a tombstone carries no base), reached through a delete that
+// device A made in its tab before its own write's answer came. The backup held that write; after the restore, A's pull
+// brought it as A's own, which gave the delete the backup's revision, and the server took it over B's rename that B had
+// acknowledged before the restore and not sent again yet. The history now counts that form of the limit too (sim.mjs, the
+// restore), as it counts the others (restoreDeletes).
+test('P1 on the page\'s rules: the named history 136915 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [136915]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
