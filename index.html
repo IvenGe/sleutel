@@ -1378,6 +1378,17 @@ p.vm-key{line-height:1.45}
   .trash-list .set-list .pn-row{grid-template-columns:minmax(0,1fr);grid-template-areas:'main' 'acts';row-gap:6px}
   .trash-list .set-list .pn-acts{justify-content:flex-start}
 }
+/* ==== math-tables ==== */
+/* A formula of a reply drawn by KaTeX (ui/markdown.js), in a box of the page's own. KaTeX's sizes are bounded but its
+   moves are not (a negative \kern, \raisebox): what it paints past its box is cut off, so that it neither covers nor
+   catches the clicks of the text around it, and the box is where KaTeX's own absolutely placed parts are placed from.
+   clip, not hidden: the formula stays on the line of its text. One on a line of its own scrolls sideways where it is
+   wider than the reply (a phone); one in a line is cut there, and Copy reply has it whole. A formula KaTeX could not
+   draw, or drawn before KaTeX was there, shows as written in a code span. */
+.prose .math{position:relative;display:inline-block;max-width:100%;overflow:clip;overflow-clip-margin:.2em}
+.prose .math.is-display{display:block;overflow-x:auto;overflow-y:hidden;margin:.6em 0}
+.prose .math .katex-display{margin:0}
+.prose code.math-src.is-display{display:block;white-space:pre-wrap}
 
 </style>
 </head>
@@ -1616,6 +1627,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/files/save.js">
 <link rel="modulepreload" href="/app/files/fences.js">
 <link rel="modulepreload" href="/app/ui/block-names.js">
+<link rel="modulepreload" href="/app/ui/math.js">
 <link rel="modulepreload" href="/app/ui/markdown.js">
 <link rel="modulepreload" href="/app/ui/sidebar.js">
 <link rel="modulepreload" href="/app/ui/chat-menu.js">

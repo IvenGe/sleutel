@@ -1,17 +1,20 @@
-// Libraries that are only fetched when a file is made with them, and the hash of every script Sleutel takes from a CDN.
+// Libraries that are only fetched when a file is made with them, and the hash of every script and stylesheet Sleutel
+// takes from a CDN.
 import { el } from '../core/dom.js';
 import { LIBS } from '../chat/system.js';
 
-// The hash of every script Sleutel takes from a CDN (Subresource Integrity). The browser runs such a file only when
-// its bytes give this hash, so a CDN, or anything in between, that hands out a changed file has it refused instead of
-// run with the rights of the page. Each is the sha384 of the file as the CDN gives it:
+// The hash of every script and stylesheet Sleutel takes from a CDN (Subresource Integrity). The browser uses such a
+// file only when its bytes give this hash, so a CDN, or anything in between, that hands out a changed file has it
+// refused instead of run with the rights of the page (a stylesheet could restyle the page). Each is the sha384 of the
+// file as the CDN gives it:
 //   curl -sSf <address> | openssl dgst -sha384 -binary | openssl base64 -A
 // and for a file of cdnjs also its sha512, compared with the sri that api.cdnjs.com/libraries/<name>/<version>?fields=sri
 // gives. The four tags at the end of index.html carry the same hashes in their integrity attribute.
 // test/unit/sri.test.js holds every CDN address of web/app and index.html to this table, and each hash to the copy of
 // the file the browser tests keep: a new library, or a new version, gets its hash here. Without a hash: Pyodide
-// (features/python.js loads it by importScripts in a worker, which takes none) and the fonts of files/glyphs.js (bytes
-// for a PDF, which run no code).
+// (features/python.js loads it by importScripts in a worker, which takes none), the fonts of files/glyphs.js (bytes
+// for a PDF, which run no code) and the fonts of KaTeX (fonts/KaTeX_*.woff2, which its stylesheet loads from its own
+// folder: bytes too, and a font is no code).
 export const HASHES = Object.freeze({
   'https://cdnjs.cloudflare.com/ajax/libs/marked/4.3.0/marked.min.js': 'sha384-QsSpx6a0USazT7nK7w8qXDgpSAPhFsb2XtpoLFQ5+X2yFN6hvCKnwEzN8M5FWaJb',
   'https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.2/purify.min.js': 'sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL',
@@ -27,6 +30,9 @@ export const HASHES = Object.freeze({
   // features/visuals.js: what a preview loads, a diagram and the pictures (PNG, PowerPoint, PDF) made from it.
   'https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js': 'sha384-WmdflGW9aGfoBdHc4rRyWzYuAjEmDwMdGdiPNacbwfGKxBW/SO6guzuQ76qjnSlr',
   'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js': 'sha384-UbfRVKN3/elS1r7JcK2FhmPP+KlJ4CvYwbyYD7tH+uTkbT9bNJr9eJeQ0FoFbAgz',
+  // ui/markdown.js: KaTeX draws the formulas of a reply, the first time a reply has one.
+  'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js': 'sha384-e3vlPAvhDRdkx+oYeJja1PD+npQ2/+zdMck4nH0/fqHOCK2iDt9S3/RYjeuZwKFJ',
+  'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css': 'sha384-pHXqrv3W6LFGpC4ffQEL90CJmTBI3rdcCWFOTfFiHrD3lMEY5zC3v4hYBhS2YGIi',
 });
 
 // The hash of an address, or '' when it has none (an own key only: a name such as constructor is not one).
@@ -41,6 +47,13 @@ export const loadScript = url => loaded[url] || (loaded[url] = new Promise((ok, 
   if (hashOf(url)) { sc.integrity = hashOf(url); sc.crossOrigin = 'anonymous'; }
   sc.src = url; sc.onload = ok; sc.onerror = () => { delete loaded[url]; sc.remove(); no(new Error('load')); }; document.head.appendChild(sc);
 }));
+// A stylesheet, as loadScript a script: asked for with CORS and used only when its file has the hash of HASHES. One
+// without a hash is refused and not asked for: a stylesheet can restyle the whole page. A failed load is tried again
+// the next time.
+export const loadStyle = url => hashOf(url) ? loaded[url] || (loaded[url] = new Promise((ok, no) => {
+  const l = el('link'); l.rel = 'stylesheet'; l.integrity = hashOf(url); l.crossOrigin = 'anonymous';
+  l.href = url; l.onload = ok; l.onerror = () => { delete loaded[url]; l.remove(); no(new Error('load')); }; document.head.appendChild(l);
+})) : Promise.reject(new Error('no hash for ' + url));
 export const loadLib = async kind => { for (const u of LIBS[kind]) await loadScript(u); };
 // A file fetched as bytes, once (a font for a PDF). A failed fetch is tried again the next time.
 const fetched = {};

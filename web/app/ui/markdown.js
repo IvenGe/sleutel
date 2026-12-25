@@ -1,4 +1,4 @@
-// Turns the text of a reply into what is shown: Markdown to safe HTML, code blocks, files in a reply.
+// Turns the text of a reply into what is shown: Markdown to safe HTML, formulas, code blocks, files in a reply.
 import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
@@ -7,7 +7,9 @@ import { current } from '../core/chats.js';
 import { toast } from './toast.js';
 import { parseCsv } from '../files/xlsx.js';
 import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
+import { loadScript, loadStyle } from '../files/libs.js';
 import { fileOf, parseInfo } from './block-names.js';
+import { mathOut } from './math.js';
 
 // What the features do with the blocks of a reply is handed over by main.js as two lists, one for each thing that can
 // be done with a block. In both, wants(b) says whether an entry has to do with block b, and the entries get their
@@ -81,34 +83,135 @@ if (window.marked) marked.use({ renderer: {
 // written is never kept: it is another text with every piece. The characters, counted with the keys, bound the memory:
 // about 10 MB at most (mostly strings of one byte a character), however many chats are opened. That holds a coding chat
 // of some 400 replies with two blocks of 30 lines each (highlighted HTML is some 4.5 times its code), or a chat of 2,000
-// short messages. A draw is one round of the caches (core/bounded.js): the thread is drawn in order, at once, and a
-// chat larger than what is kept still finds, on each redraw, the part that was kept, and only the rest is made again.
+// short messages. The HTML KaTeX makes of a formula (some 2 to 3 KB) is kept by its TeX as well, so that a text drawn
+// anew while it is written, or one whose HTML went, draws its formulas from there: with it, about 14 MB at most. KaTeX
+// makes a reply of formulas larger, so the HTML kept holds some 80 replies of 20 formulas each; a larger chat finds
+// the part that was kept, as a coding chat larger than what is kept does. A draw is one round of the caches
+// (core/bounded.js): the thread is drawn in order, at once, and a chat larger than what is kept still finds, on each
+// redraw, the part that was kept, and only the rest is made again.
 let draws = 0, drawing = false;
 // A round lasts as long as the code that draws runs (the thread is drawn in one go), and ends before anything else runs.
 const draw = () => { if (!drawing) { drawing = true; draws++; queueMicrotask(() => { drawing = false; }); } return draws; };
-const madeHtml = bounded(4000, 4e6, draw), litCode = bounded(8000, 6e6, draw);
+const madeHtml = bounded(4000, 4e6, draw), litCode = bounded(8000, 6e6, draw), drawnMath = bounded(4000, 4e6, draw);
 // What was kept of a text goes with its chat: a chat deleted (here or on another device) leaves nothing of its words
 // in the page. Locked, every chat is put away, and so is this: the unlock dialog that then shows (ui/lock.js showUnlock:
 // Lock now, the idle lock, a passphrase asked by another device's change of the lock, a page that opens locked) empties the fields of Settings and
-// says so with 'keys-emptied', as features/services.js hears it too.
-export function forgetDrawn() { madeHtml.clear(); litCode.clear(); }
+// says so with 'keys-emptied', as features/services.js hears it too. The replies that wait for KaTeX go as well.
+export function forgetDrawn() { madeHtml.clear(); litCode.clear(); drawnMath.clear(); waitingMath.clear(); }
 on('chats-deleted', forgetDrawn);
 on('keys-emptied', forgetDrawn);
 // A private chat is not saved and is gone once it is left (features/private.js): nothing drawn of it is kept. ctx names
 // the chat of a message; a text drawn without one (the answers of other models under a reply, the canvas) is of the
 // chat that is open.
 const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.private); };
+
+/* ---- formulas ---- */
+// Markdown takes the backslashes of TeX for escapes (\{x\} shows as {x}), so the formulas of a text are taken out
+// before Markdown reads it (ui/math.js), each with a placeholder of letters and digits that Markdown and the sanitizer
+// keep as text, and are put back into the sanitized HTML as elements this page makes: drawn by KaTeX, or as written in
+// a code span. KaTeX's HTML is not sanitized: it is made from the TeX alone, with these options, and nothing of it can
+// link, load or run (trust: false draws \href, \url, \includegraphics and \html... as red text; the sizes it takes
+// are bounded, and a macro that grows without end stops). Each formula is drawn with options of its own and no
+// macros, so that a \gdef of one reaches no other, and what is kept of one does not depend on the order.
+const KATEX_JS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js';
+const KATEX_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css';
+const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml' });
+// A text with more formulas shows the rest as written: drawing them all would hold the page up.
+const MAX_DRAWN = 1000;
+const MAY_HAVE_MATH = /\$|\\[([]/;
+const NOT_DRAWN = 'Sleutel could not draw this formula; this is how it was written.';
+// KaTeX is fetched the first time a text has a formula, one load at a time. A load that fails (no connection, a file
+// that does not have its hash) is not tried again for a minute: until then a formula shows as it was written, and the
+// next draw after that tries again. It is ready only when both files loaded and it gives a function: an element of the
+// page named katex is none.
+const MATH_PAUSE = 60000;
+let mathLoad = null, mathIn = false, mathFailed = -Infinity;
+const mathReady = () => mathIn && !!window.katex && typeof window.katex.renderToString === 'function';
+function loadMath() {
+  if (mathLoad || mathReady() || Date.now() - mathFailed < MATH_PAUSE) return;
+  mathLoad = Promise.all([loadScript(KATEX_JS), loadStyle(KATEX_CSS)]).then(() => !!window.katex && typeof window.katex.renderToString === 'function', () => false)
+    .then(ok => { mathLoad = null; if (!ok) { mathFailed = Date.now(); return; } mathIn = true; redrawWaiting(); });
+}
+// The HTML KaTeX makes of a formula, or null when it cannot draw it. keep: it is kept for the next draw (not for a
+// private chat).
+function katexHtml(tex, display, keep) {
+  const key = (display ? 'D' : 'i') + tex;
+  let html = drawnMath.get(key);
+  if (html !== undefined) return html;
+  try { html = window.katex.renderToString(tex, { ...KATEX_OPTIONS, displayMode: display }); } catch { html = null; }
+  if (keep) drawnMath.set(key, html);
+  return html;
+}
+// Set when a text showed a formula as written because KaTeX was not there yet (renderProse reads it).
+let mathWaited = false;
+// The elements that hold a placeholder are those the sanitized HTML has: each is put back. In an attribute, only what
+// the person reads (title, alt) gets the formula as written; any other attribute that holds one goes: an address of a
+// link or a picture would carry it, and a class of a code (a formula with a space in it) could be one of the page's.
+// In code, and in a template the page never shows, the formula is text as written: Markdown showed it as it is (an
+// indented block, raw code). Anywhere else it becomes an element: drawn (withKatex), or a code span as written. A text
+// node whose element shows what it holds as it is (a script or a style the sanitizer kept) loses the placeholder: the
+// formula could end the element there. Gives [the HTML, whether a formula waits for KaTeX].
+const RAW = new Set(['SCRIPT', 'STYLE', 'XMP', 'IFRAME', 'NOEMBED', 'NOFRAMES', 'NOSCRIPT', 'PLAINTEXT']);
+function putMath(html, nonce, items, withKatex, keepMath) {
+  const t = document.createElement('template'), doc = t.content.ownerDocument; t.innerHTML = html;
+  const mark = 'M' + nonce, TOKEN = new RegExp(`M${nonce}(\\d+)Z`, 'g'), itemOf = n => items[Number(n)];
+  const written = s => s.replace(TOKEN, (_, n) => itemOf(n) ? itemOf(n).source : '');
+  const ready = withKatex && mathReady();
+  let tried = 0, waited = false;
+  const asWritten = (it, title) => { const c = doc.createElement('code'); c.className = 'math-src' + (it.display ? ' is-display' : ''); c.textContent = it.source; if (title) c.title = title; return c; };
+  const formula = it => {
+    if (!it) return '';
+    if (!withKatex || it.partial || it.long || tried >= MAX_DRAWN) return asWritten(it);
+    tried++;
+    if (!ready) { waited = true; loadMath(); return asWritten(it); }
+    const drawn = katexHtml(it.tex, it.display, keepMath);
+    if (drawn === null) return asWritten(it, NOT_DRAWN);
+    const s = doc.createElement('span'); s.className = 'math' + (it.display ? ' is-display' : ''); s.dataset.math = it.source; s.innerHTML = drawn;
+    return s;
+  };
+  const walk = (root, code) => {
+    for (const node of [...root.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!node.data.includes(mark)) continue;
+        if (RAW.has(node.parentNode.nodeName)) node.data = node.data.replace(TOKEN, '');
+        else if (code) node.data = written(node.data);
+        else {
+          const parts = []; let last = 0;
+          for (const m of node.data.matchAll(TOKEN)) { parts.push(node.data.slice(last, m.index), formula(itemOf(m[1]))); last = m.index + m[0].length; }
+          parts.push(node.data.slice(last));
+          node.replaceWith(...parts.filter(x => x !== ''));
+        }
+      } else if (node.nodeType === Node.COMMENT_NODE) { if (node.data.includes(mark)) node.remove(); }
+      else if (node.nodeType === Node.ELEMENT_NODE) {
+        for (const a of [...node.attributes]) if (a.value.includes(mark)) { if (a.name === 'title' || a.name === 'alt') node.setAttribute(a.name, written(a.value)); else node.removeAttribute(a.name); }
+        if (node.nodeName === 'TEMPLATE') walk(node.content, true);
+        walk(node, code || node.nodeName === 'CODE' || node.nodeName === 'PRE');
+      }
+    }
+  };
+  walk(t.content, false);
+  return [t.innerHTML, waited];
+}
+// A nonce for the placeholders of one text: a reply cannot know it, so it cannot write one.
+const nonceOf = () => String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)).map(b => 97 + b % 26));
+
 // pictures: keep the address of a picture from elsewhere, for a file of the person's own (files/save.js mdToPage);
 // on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
-// next time it is drawn.
-export function mdToHtml(text, { pictures = false, keep = false } = {}) {
+// next time it is drawn. keepMath: what KaTeX makes of its formulas is kept (not for a private chat), also while it is
+// written. formulas: drawn by KaTeX; without, each shows as written in a code span (a file that needs nothing from
+// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there.
+export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true } = {}) {
   if (window.marked && purifies()) {
-    const key = (pictures ? 'p' : '-') + text, had = keep ? madeHtml.get(key) : undefined;
+    const math = MAY_HAVE_MATH.test(text) ? (formulas ? 'k' : 'n') : '-';
+    const key = (pictures ? 'p' : '-') + math + text, had = keep ? madeHtml.get(key) : undefined;
     if (had !== undefined) return had;
     keepPictures = pictures;
     try {
-      const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE);
-      if (keep) madeHtml.set(key, html);
+      const nonce = math === '-' ? '' : nonceOf(), out = nonce ? mathOut(text, i => `M${nonce}${i}Z`) : { text, items: [] };
+      let html = DOMPurify.sanitize(marked.parse(out.text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE), waited = false;
+      if (out.items.length) [html, waited] = putMath(html, nonce, out.items, formulas, keepMath);
+      if (waited) mathWaited = true;
+      else if (keep) madeHtml.set(key, html);
       return html;
     } catch {} finally { keepPictures = false; }
   }
@@ -145,7 +248,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx) });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx) });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -184,7 +287,9 @@ function highlighted(lang, raw, keep) {
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
-  target.innerHTML = mdToHtml(text, { keep: final && keeps(ctx) });
+  const keep = keeps(ctx);
+  mathWaited = false;
+  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep });
   wrapTables(target);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
@@ -197,7 +302,49 @@ export function renderProse(target, text, final, ctx = null) {
     if (b.doc) pre.replaceWith(docCard(b, kinds)); else codeFrame(pre, code, b, kinds);
   });
   askForPictures(target);
+  waitForMath(target, text, final && keep && mathWaited, ctx);
+  mathWaited = false;
   return files;
+}
+
+// The texts on the page that show a formula as written because KaTeX was not there yet, drawn again once it is
+// (without a new message, a sync or a switch of chats in between, and also where the thread keeps what it drew):
+// target -> [text, ctx, the draw it was drawn in]. Only a finished text of a chat that is kept: one that is still
+// being written is drawn again with its next piece, and nothing of a private chat is held (its formulas are drawn
+// at its next draw). A target that is no longer on the page is forgotten at the next text drawn, so that a page that
+// cannot get KaTeX holds no more than it shows (one of the draw that runs is not on the page yet), and one that waited
+// for the focus to leave it and was drawn anew elsewhere goes too.
+const waitingMath = new Map();
+function waitForMath(target, text, waits, ctx) {
+  if (!waits && !waitingMath.size) return;
+  const now = draw();
+  for (const [t, w] of waitingMath) if (w[2] !== now && !t.isConnected) waitingMath.delete(t);
+  if (waits) waitingMath.set(target, [text, ctx, now]); else waitingMath.delete(target);
+}
+// KaTeX is in: each text that waits is drawn again. One that holds the focus (a link of the reply, say) is drawn once
+// the focus has left it, as a redraw would take the focus away: at the first focusout after which, a task later, the
+// focus is elsewhere (a window that loses the focus keeps it, and the text waits on).
+const leaving = new WeakSet();
+function redrawWaiting() {
+  for (const [target, [text, ctx]] of [...waitingMath]) {
+    if (!target.isConnected) { waitingMath.delete(target); continue; }
+    if (target.contains(document.activeElement)) { drawOnLeave(target); continue; }
+    waitingMath.delete(target);
+    renderProse(target, text, true, ctx);
+  }
+}
+function drawOnLeave(target) {
+  if (leaving.has(target)) return;
+  leaving.add(target);
+  const left = () => setTimeout(() => {
+    if (target.isConnected && target.contains(document.activeElement)) return;
+    target.removeEventListener('focusout', left); leaving.delete(target);
+    const w = waitingMath.get(target);
+    if (!w || !target.isConnected) { waitingMath.delete(target); return; }
+    waitingMath.delete(target);
+    renderProse(target, w[0], true, w[1]);
+  });
+  target.addEventListener('focusout', left);
 }
 
 // A picture from elsewhere is fetched only when the person asks: its address tells that site when the chat is read,
