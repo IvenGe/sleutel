@@ -1285,3 +1285,4 @@ Thu Dec  3 16:34:14 UTC 2026
 - earlier-D.json built; make-page.js got decision (9) and a harder slim for E (full text in earlier-D.json). E script edited to run lenses 2 at a time (no-function-lost first).
 - Run E launched: wf_c75e51a0-e1d (task wwuj93w9a).
 - Trial merges (merge-tree): solid+pkg-sync-page -> only index.html conflicts (mask-after vs sync style block); pkg-sync-page+pkg-mc-page -> only index.html too.
+- Device-control design (task #365) launched: wf_2f66cffb-25b (task wgayhqnlf): research platforms + fit, design, review, revise -> $S/ux/build/device-control/DESIGN.md. Read-only, no builds yet.
