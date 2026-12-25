@@ -1286,3 +1286,12 @@ Thu Dec  3 16:34:14 UTC 2026
 - Run E launched: wf_c75e51a0-e1d (task wwuj93w9a).
 - Trial merges (merge-tree): solid+pkg-sync-page -> only index.html conflicts (mask-after vs sync style block); pkg-sync-page+pkg-mc-page -> only index.html too.
 - Device-control design (task #365) launched: wf_2f66cffb-25b (task wgayhqnlf): research platforms + fit, design, review, revise -> $S/ux/build/device-control/DESIGN.md. Read-only, no builds yet.
+
+## 2026-12-25 Device-control design done, build run 1 launched
+- Design wf_2f66cffb-25b (5/5 agents): $S/ux/build/device-control/DESIGN.md (v2, ~2700 lines; v1 kept), review.md, research-platforms.md, research-fit.md, probes/. Copied to claude/notes plan/device-control/.
+- Build steps P1 (API relay+pairing+vectors+updater rule), P2 (Settings › Paired devices), P3a-c (device as computer: commands, reach/taint, terminal), P4 (Linux client commands), P5 (screen tools page), P6 (X11 screen/input), P7 Windows, P8 macOS, P9 Wayland, P10 Android, P11 Files, P12 releases/update.
+- Owner's open questions, defaults taken (in make-dc.js common): (1) unsigned for now; (2) Android sideload; (3) app id io.github.ivenge.sleutel (one constant); (4) a server with a paired device updates by hand unless the owner signs commits; (5) no client release here: clients/VERSION stays none (page parts hidden) until the owner makes the release key (sleutel-sign keygen on their machine).
+- Generator $S/pkg-args/make-dc.js <run> [earlier] [base]. Run 1 = steps p1-relay, p4a-client-core, p4b-client-ui-e2e + lenses consent, relay-auth, nothing-changes, process-control (2 at a time), repair, recheck. Worktree $S/pkg/device, branch pkg-device from 1a058cd (pkg-sync-page after D). Report folder $S/ux/build/device-control/pkg-1.
+- Run 1 launched: wf_52d0bded-2dc (task w99ktqowd). Agents may run test/install/update.test.js only (stand-ins); client run as uid 65534 via setpriv.
+- Run E: lenses done (all 4 found musts), repair 1 running.
+- Order to main: SYNC page (after E) -> MC page (+run 2 lenses) -> device run 1 (merge onto them) -> device run 2 = P2+P3a-c page parts on that base.
