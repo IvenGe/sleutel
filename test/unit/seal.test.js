@@ -42,3 +42,17 @@ test('bytes written as text come back as the same bytes', async () => {
   assert.strictEqual(s.b64(bytes.buffer), s.b64(bytes), 'a buffer is taken as its bytes');
   assert.deepStrictEqual([...s.unb64('')], []);
 });
+
+// seal-b64-limit (closed at BASE since 6ab4ed2, a guard): handed to String.fromCharCode all at once, more than about
+// 125,000 bytes overflow the stack, so a vault or a chat over that could not be sealed. With b64 in pieces of 32,768
+// bytes, 3 MB is sealed and opened, and written as text it is what Node writes.
+test('three MB sealed and opened', async () => {
+  const s = await sealing(), key = await s.deriveKey('correct horse', SALT);
+  const bytes = require('crypto').randomBytes(3 * 1024 * 1024);
+  assert.strictEqual(s.b64(bytes), bytes.toString('base64'));
+  assert.ok(Buffer.from(s.unb64(s.b64(bytes))).equals(bytes), 'and back to the same bytes');
+  const thing = { chats: [{ id: 'chat-3mb-01', title: 'Three MB', messages: [{ role: 'user', content: [{ type: 'text', text: 'lorem ipsum '.repeat(262144) }] }] }] };
+  const blob = await s.seal(thing, key);
+  assert.ok(blob.data.length > 4 * 1024 * 1024, 'the sealed text is the size of what it holds');
+  assert.deepStrictEqual(await s.unseal(JSON.parse(JSON.stringify(blob)), key), thing);
+});

@@ -4,7 +4,9 @@
 // deleted chats the server keeps readable are asked about first, nothing is ever half on, and a refused change leaves
 // everything as it was. The unlock dialog cannot be closed while locked, a passphrase is kept as it was typed, the chosen
 // model stays through the lock, and saved passwords deleted by turning encryption off do not come back from a device
-// that was offline. With a Sleutel of its own (see lib.js), of this checkout or of the one SYNC_REPO names:
+// that was offline. Large chats and vaults are sealed and synced; a vault that cannot be written says what really
+// failed, and Lock now does not lock while what the tab holds cannot be stored, nor ask for the lists of models again
+// after the unlock. With a Sleutel of its own (see lib.js), of this checkout or of the one SYNC_REPO names:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sync-lock.test.js
 //
 // Seen failing against OLD (SYNC_REPO=$S/sync-page-old, today's page and server, step L1), and on the branch before
@@ -33,6 +35,24 @@
 //   'passwords removed by turning encryption off ...', its second half (encryption turned on again before B is back)
 //   failed with ['Bank'] for [] on A and on B: B, unlocked with the new passphrase, merged the password it had kept aside
 //   back into the account's (core/sync.js takeKept).
+//
+// Step L2 (sizes, and the words of what failed). Seen failing against OLD and on the branch before the cure (at
+// b42af27) for the same reason:
+//   'a vault write that fails for another reason than a full store says that reason' failed with "Browser storage is
+//   full. Export and delete old chats to keep saving." (OLD) and "Browser storage is full; your latest changes are only
+//   in this tab until they reach the server." (before the cure) for "Encryption could not save: this browser did not
+//   store the encrypted copy (Access to storage is not allowed).": any failed write of the vault was called a full storage.
+//   'Lock now while the last vault write failed refuses and says why' failed with "Sleutel stays unlocked" (true for
+//   false): Lock now locked although what the tab held could not be stored.
+//   'Lock now and the unlock keep the model list without fetching it again' failed with the lists of Anthropic and OpenAI
+//   asked for again after the unlock (['127.0.0.1', 'api.openai.com', 'api.deepseek.com'] for ['api.deepseek.com']: only
+//   DeepSeek, whose key has no list here yet, is to be asked).
+// Guards (seal-b64-limit is closed at BASE: core/seal.js b64 works in pieces of 32,768 bytes since 6ab4ed2). They pass on
+// the branch before the cure, and fail with b64 put back as one String.fromCharCode call, in a scratch copy: 'seal-b64-
+// limit ...' waited for "Encryption is on" (it could not be turned on with a 300 KB chat), 'vault-seal-size-limit ...'
+// waited for the chat in the encrypted copy of this browser, and 'seal-fails-above-125kb ...' for the chat on the
+// server, sealed (each run alone). Against OLD the 200 KB one passes, and the 300 KB and 130 KB ones fail only on k
+// (today's page sends a sealed chat without the lock it is sealed under; step E1 added it).
 //
 // The tests build on each other in this order, each bringing the lock it starts from, on device A (ui) and, in the
 // last one, device B. The old page comes first: once the lock of an account changed, its server shuts older pages out
@@ -403,6 +423,166 @@ test('passwords removed by turning encryption off on A do not come back from B, 
   await unlock(B);
   for (let i = 0; i < 3; i++) { await round(B); await round(ui); }
   assert.deepEqual({ a: await items(ui), b: await items(B), server: await serverLock() === await lockHere(ui) }, { a: [], b: [], server: true });
+});
+
+/* ---- sizes, and the words of what failed (step L2) ---- */
+
+// A chat of about n characters whose text starts with mark, to be found wherever it lands.
+const bigChat = (id, title, mark, n) => chatOf(id, title, mark + ' ' + 'lorem ipsum '.repeat(Math.ceil(n / 12)).slice(0, n));
+// The record of a chat as the data folder of the server keeps it (chats/<id>.json): its head, with its data.
+const recordOf = id => {
+  const f = files(app.dataDir).find(x => path.basename(x) === id + '.json' && path.basename(path.dirname(x)) === 'chats');
+  return f ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
+};
+const sealedOnServer = async ids => { const on = await serverChats(); return ids.every(id => on.some(([x, , enc]) => x === id && enc)); };
+// The vault of this browser cannot be written for another reason than a full storage: its setItem throws what a
+// browser throws when storage is not allowed. mendVault puts setItem back.
+const breakVault = u => u.page.evaluate(() => {
+  if (window.__setItem) return;
+  const set = window.__setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k, v) { if (/\.vault\.v1$/.test(k)) throw new DOMException('Access to storage is not allowed', 'SecurityError'); return set.call(this, k, v); };
+});
+const mendVault = u => u.page.evaluate(() => { if (window.__setItem) { Storage.prototype.setItem = window.__setItem; delete window.__setItem; } });
+// The notes of the last sync as this browser keeps them, and the sync line of Settings › Account.
+const notesHere = u => u.sl(() => { const k = Object.keys(localStorage).find(n => /\.sync\.v1$/.test(n)); return k ? JSON.parse(localStorage.getItem(k)) : null; });
+const syncLine = u => u.sl(() => document.getElementById('syncState').textContent);
+const NOT_STORED = 'this browser did not store the encrypted copy (Access to storage is not allowed)';
+// Lock now pressed as a person does it; gives what follows: the unlock dialog, or the message why it did not lock.
+async function pressLockNow(u) {
+  await clearToast(u); await security(u); await press(u, 'Lock now');
+  await u.page.waitForFunction(() => document.getElementById('unlock').open || document.getElementById('toast').textContent !== '', null, { timeout: 20000 });
+  return { locked: await u.sl(() => document.getElementById('unlock').open), told: await u.page.textContent('#toast') };
+}
+
+test('seal-b64-limit: a 300 KB chat, encryption on, reload, unlock: every chat here and on the server; the server\'s files hold enc and k, no messages', async () => {
+  await toOff(ui);
+  const mark = 'zq-b64-limit-' + Date.now(), list = [chatOf('chat-b64-small-1', 'B64 small one', 'hello'), chatOf('chat-b64-small-2', 'B64 small two', 'hello again'),
+    bigChat('chat-b64-big-001', 'B64 big one', mark, 300000)], ids = list.map(c => c.id), names = list.map(c => c.title).sort();
+  await addChats(ui, list);
+  await until('the three chats on the server', async () => { await round(ui); const on = (await serverChats()).map(([id]) => id); return ids.every(id => on.includes(id)); });
+  await encryptOn(ui);
+  await until('the three chats on the server, sealed', async () => { await round(ui); return sealedOnServer(ids); }, 60000);
+  const before = await titles(ui);
+  await reloadLocked(ui); await unlock(ui); await ui.ready();
+  for (let i = 0; i < 2; i++) await round(ui);
+  const salt = await lockHere(ui), copy = await probe.serverCopy(app), here = await titles(ui), server = await serverTitles();
+  assert.deepEqual(here, before, 'every chat here');
+  assert.deepEqual(names.filter(t => !here.includes(t) || !server.includes(t)), [], 'the three here and on the server');
+  assert.deepEqual(copy.deleted.filter(([id]) => ids.includes(id)), [], 'none of them is deleted on the server');
+  for (const id of ids) {
+    const r = recordOf(id);
+    assert.ok(r && r.data && r.data.enc && r.data.enc.iv && r.data.enc.data, `${id} is sealed in the server's file`);
+    assert.deepEqual({ k: r.k, dataK: r.data.k, messages: 'messages' in r.data, title: 'title' in r.data }, { k: salt, dataK: salt, messages: false, title: false }, id);
+  }
+  assert.deepEqual(where(mark), [], 'the text of the big chat is in no file of the server');
+});
+
+test('vault-seal-size-limit: a vault with 200 KB of content is written and opened', async () => {
+  await toOn(ui);
+  const mark = 'zq-vault-limit-' + Date.now();
+  await round(ui); await sleep(500); await clearToast(ui);
+  await addChats(ui, [bigChat('chat-vault-200k', 'Vault 200 KB', mark, 200000)]);
+  await until('the chat in the encrypted copy of this browser', async () => { const v = await vaultHolds(ui); return v && v.titles.includes('Vault 200 KB'); }, 15000);
+  const seen = { told: await ui.page.textContent('#toast'), size: (await kept(ui)).vault.length };
+  assert.ok(seen.size > 200000, `the encrypted copy holds it: ${seen.size} characters`);
+  assert.doesNotMatch(seen.told, /storage is full|could not/, 'nothing failed');
+  await until('the chat on the server, sealed', async () => { await round(ui); return sealedOnServer(['chat-vault-200k']); });
+  await reloadLocked(ui); await unlock(ui); await ui.ready();
+  assert.ok((await titles(ui)).includes('Vault 200 KB'), 'opened after a reload');
+  assert.deepEqual(where(mark), [], 'readable nowhere on the server');
+});
+
+test('seal-fails-above-125kb: a 130 KB chat pushed with a lock is synced, sealed', async () => {
+  await toOn(ui);
+  const mark = 'zq-sealed-130k-' + Date.now();
+  await addChats(ui, [bigChat('chat-sealed-130k', 'Sealed 130 KB', mark, 130000)]);
+  await until('the chat on the server, sealed', async () => { await round(ui); return sealedOnServer(['chat-sealed-130k']); });
+  const r = recordOf('chat-sealed-130k');
+  assert.deepEqual({ k: r.k, messages: 'messages' in r.data }, { k: await lockHere(ui), messages: false });
+  assert.ok((await serverTitles()).includes('Sealed 130 KB'), 'it opens with the passphrase');
+  assert.deepEqual(where(mark), [], 'readable nowhere on the server');
+  assert.equal(await ui.sl(() => window.__sl.sync.state()), 'ok', 'sync goes on');
+});
+
+test('a vault write that fails for another reason than a full store says that reason', async () => {
+  await toOn(ui); await round(ui); await sleep(500); await clearToast(ui);
+  let seen;
+  await breakVault(ui);
+  try {
+    await addChats(ui, [chatOf('chat-vault-refused', 'Not stored here', 'kept in the tab')]);
+    await toastIs(ui, /could not|storage is full/);
+    seen = { told: await ui.page.textContent('#toast') };
+    await round(ui);
+    seen.stale = ((await notesHere(ui)) || {}).stale;
+    seen.line = await syncLine(ui);
+  } finally { await mendVault(ui); }
+  assert.equal(seen.told, `Encryption could not save: ${NOT_STORED}.`);
+  assert.deepEqual(seen.stale && seen.stale.parts, ['vault'], 'the notes say this browser keeps an older copy');
+  assert.equal(seen.line, `Encryption could not save: ${NOT_STORED}. Download a backup to keep a copy.`);
+  // Once the vault is written again, the mark goes and the line says everything is on the server.
+  await ui.sl(() => window.__sl.saveChats());
+  await until('the vault written again, and the mark gone', async () => { const v = await vaultHolds(ui); return v && v.titles.includes('Not stored here') && !((await notesHere(ui)) || {}).stale; }, 15000);
+  await round(ui);
+  assert.match(await syncLine(ui), /^Everything is on the server, encrypted\. Checked at /);
+});
+
+test('Lock now while the last vault write failed refuses and says why', async () => {
+  await toOn(ui); await round(ui); await sleep(500);
+  let seen;
+  await breakVault(ui);
+  try {
+    await addChats(ui, [chatOf('chat-lock-refused', 'Written before Lock now', 'only in the tab')]);
+    await toastIs(ui, /could not|storage is full/);
+    seen = await pressLockNow(ui);
+    seen.row = await row(ui); seen.titles = await titles(ui);
+  } finally { await mendVault(ui); }
+  assert.equal(seen.locked, false, 'Sleutel stays unlocked');
+  assert.deepEqual({ told: seen.told, row: seen.row, kept: seen.titles.includes('Written before Lock now') },
+    { told: `Sleutel was not locked, so that nothing is lost: ${NOT_STORED}.`, row: 'on', kept: true });
+  await closeSettings(ui);
+  // The storage full: refused too, and said so.
+  await fillUp(ui, 1000);
+  try {
+    await clearToast(ui);
+    await addChats(ui, [bigChat('chat-lock-full', 'Written with the storage full', 'zq-lock-full', 20000)]);
+    await toastIs(ui, /storage is full|could not/);
+    seen = await pressLockNow(ui);
+    seen.titles = await titles(ui);
+  } finally { await unfill(ui); }
+  assert.equal(seen.locked, false, 'Sleutel stays unlocked with the storage full');
+  assert.deepEqual({ told: seen.told, kept: seen.titles.includes('Written with the storage full') },
+    { told: 'Sleutel was not locked, so that nothing is lost: this browser\'s storage is full. Export and delete old chats, then try again.', kept: true });
+  await closeSettings(ui);
+  // Once it can be stored, Lock now locks, and the unlock brings both back.
+  await lockNow(ui); await unlock(ui); await ui.ready();
+  const back = await titles(ui);
+  assert.deepEqual(['Written before Lock now', 'Written with the storage full'].filter(t => !back.includes(t)), [], 'both chats after the unlock');
+});
+
+test('Lock now and the unlock keep the model list without fetching it again', async () => {
+  await toOn(ui);
+  await ui.use('openai', 'gpt-6-luna');
+  await round(ui);
+  const lists = () => ui.sl(() => JSON.stringify(window.__sl.S.models)), choice = () => ui.sl(() => `${window.__sl.S.provider} ${window.__sl.S.model}`);
+  // A key whose service has no list here yet (as when it came from another device): that one list is asked for.
+  await ui.sl(() => { const S = window.__sl.S; S.keys.deepseek = 'sk-test-deepseek'; delete S.models.deepseek; window.__sl.saveSettings(); });
+  const before = await lists(), had = JSON.parse(before);
+  assert.ok((had.openai || []).length > 0 && (had.anthropic || []).length > 0 && !had.deepseek, 'the lists of OpenAI and Anthropic are there, none of DeepSeek');
+  const asked = [], count = r => { const u = new URL(r.url()); if (/\/models\/?$/.test(u.pathname)) asked.push(u.hostname); };
+  ui.page.on('request', count);
+  const seen = {};
+  try {
+    await lockNow(ui);
+    seen.locked = { lists: (await lists()) === before, choice: await choice() };
+    await unlock(ui); await ui.ready();
+    await round(ui); await sleep(2000);
+    const now = JSON.parse(await lists());
+    seen.unlocked = { kept: JSON.stringify({ ...now, deepseek: undefined }) === before, deepseek: (now.deepseek || []).length > 0, choice: await choice() };
+  } finally { ui.page.off('request', count); }
+  await ui.sl(() => { const S = window.__sl.S; delete S.keys.deepseek; delete S.models.deepseek; window.__sl.saveSettings(); });
+  assert.deepEqual({ ...seen, asked }, { locked: { lists: true, choice: 'openai gpt-6-luna' },
+    unlocked: { kept: true, deepseek: true, choice: 'openai gpt-6-luna' }, asked: ['api.deepseek.com'] }, 'only the list that was missing is asked for');
+  await ui.use('anthropic', 'claude-haiku-5-5');
 });
 
 test('the pages logged no errors', () => {

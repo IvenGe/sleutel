@@ -71,13 +71,15 @@ function saveMeta() {
   try { const kept = read(LS_SYNC, null); if (isObj(kept)) { localStorage.setItem(LS_SYNC, JSON.stringify({ ...kept, stale: mark })); staleWritten = true; } } catch {}
 }
 // shortened: the chats whose copy in this browser is the shortened one of the last write ('slim': a picture, a file or a
-// long text left out), what they lost being only in the tab until it reaches the server.
-let shortened = new Set();
-listen('local-store', (part, kept, ids) => {
-  const was = behind.size;
-  if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(ids) ? ids : []);
+// long text left out), what they lost being only in the tab until it reaches the server. vaultWhy: why the last write of
+// the vault failed when that was not a full storage (core/vault.js tells it after 'none'), '' else: the status line
+// says what it is rather than that the storage is full.
+let shortened = new Set(), vaultWhy = '';
+listen('local-store', (part, kept, what) => {
+  const was = behind.size, wasWhy = vaultWhy;
+  if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(what) ? what : []);
   if (part === 'vault' && kept === 'pending') { if (!vaultPending) pendingSince = Date.now(); vaultPending = true; return; }
-  if (part === 'vault') vaultPending = false;
+  if (part === 'vault') { vaultPending = false; vaultWhy = kept === 'none' && typeof what === 'string' ? what : ''; }
   if (kept === 'none') { if (!was) behindSince = Date.now(); behind.add(part); }
   else {
     behind.delete(part);
@@ -85,8 +87,12 @@ listen('local-store', (part, kept, ids) => {
     if (part === 'vault' && kept === 'all') { behind.delete('chats'); behind.delete('projects'); shortened = new Set(); }
   }
   if (behind.size !== was) { saveMeta(); emit('sync-counts-changed'); }
+  else if (vaultWhy !== wasWhy) emit('sync-counts-changed');
   else if (staleWritten && !staleMark()) saveMeta();             // the notes say stale, and are no longer
 });
+// What the status line says of the storage: true while a part of the copy in this browser could not be written as the
+// storage is full, 'not-saved' while only the vault could not be written, for another reason (vaultWhy), else false.
+const quotaNow = () => !behind.size ? false : [...behind].some(p => p !== 'vault' || !vaultWhy) ? true : 'not-saved';
 // The tab warns before it is closed while closing it would lose something (5.12, p1WriteLocal): what this browser keeps
 // is behind and something of what the tab holds is not on the server yet, or a chat that is shortened here is not on the
 // server yet. Without sync nothing of it is anywhere else.
@@ -1069,7 +1075,7 @@ function status() {
     // Browser storage that is full has its rows (4, 5): the storage refused the last write of a part of the copy in this
     // browser (behind: what it keeps is older than the tab's, so what is unsent is only in this tab); and the notes marked
     // stale say the chats here may be newer than what this browser could keep, until the start check has run.
-    quota: behind.size > 0, tabNewer: meta.stale && N ? Math.max(1, unsent.chats) : 0, room: 0, lostOnServer: 0,
+    quota: quotaNow(), saveWhy: vaultWhy, tabNewer: meta.stale && N ? Math.max(1, unsent.chats) : 0, room: 0, lostOnServer: 0,
     unsent, held, undecodable: sealedElsewhere.size, proposals: asking.size + legacy.held,
     lastOk, encrypted: !!S.lock, maxChatMB: maxChatMB(), oldSeen: seen, names };
 }

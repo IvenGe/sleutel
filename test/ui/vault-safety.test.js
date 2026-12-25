@@ -523,7 +523,10 @@ test('Lock now while a pull opens the vault of settings another device changed l
 test('unlocking, while a list of models changed, keeps a setting another device changed while this one was locked', async () => {
   await a.sl(k => { window.__sl.S.keys.gemini = k; window.__sl.saveSettings(); }, 'AIza-test-unlock-models');
   await inStep(a); await inStep(b);
-  await lockNow(b);
+  // B opens locked (a reload): once unlocked it asks for the lists of models. After Lock now in the same page it asks
+  // only for those it has none of (step L2; test/ui/sync-lock.test.js), so a reload is where a list can change while
+  // the unlock's pull is on its way.
+  await b.page.reload(); await b.page.waitForSelector('#unlock[open]', { timeout: 20000 });
   const hint = await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); return sl.S.fileHint; });
   await inStep(a);
   // Gemini now has a model it did not have, and B's pull is held for a while (a slow network).
@@ -558,7 +561,7 @@ test('Lock now keeps the models taken from the list of OpenRouter, and the chat 
   assert.deepEqual([await state(a), await state(b)], [kept, kept], 'A and B have them');
   await lockNow(a);
   await unlock(a.page);
-  await sleep(1500);                                        // once unlocked, the models are asked for again
+  await sleep(1500);                                        // once unlocked, the pull it starts has the time
   await inStep(a); await inStep(b);
   const d = (await serverRecord()).data;
   assert.deepEqual({ a: await state(a), server: { models: ((d.models || {}).openrouter || []).map(m => m.id), chat: `${d.provider} ${d.model}` }, b: await state(b) },

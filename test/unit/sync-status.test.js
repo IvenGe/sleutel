@@ -37,6 +37,11 @@ test('row 4: the browser\'s storage is full: nothing more can be saved, and what
   await row({ quota: true, unsent: three }, 4, 'bad', 'Browser storage is full: nothing more can be saved on this device. 3 changes are only in this tab. Download a backup or free space.');
   await row({ quota: true }, 4, 'bad', 'Browser storage is full: nothing more can be saved on this device. Download a backup or free space.');
   await row({ quota: 'no-store' }, 4, 'bad', 'This browser cannot keep chats; they are fetched at each start.');
+  // The encrypted copy could not be written for another reason than a full storage (core/vault.js says why): that
+  // reason, never that the storage is full.
+  await row({ quota: 'not-saved', saveWhy: 'this browser did not store the encrypted copy (Access denied)', unsent: three }, 4, 'bad',
+    'Encryption could not save: this browser did not store the encrypted copy (Access denied). 3 changes are only in this tab. Download a backup to keep a copy.');
+  await row({ quota: 'not-saved' }, 4, 'bad', 'Encryption could not save. Download a backup to keep a copy.');
 });
 
 test('row 5: chats newer in this tab than in the storage', async () => {

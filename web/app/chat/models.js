@@ -78,9 +78,10 @@ export async function tryKey(p, key, base) {
 }
 // The services that can be used are asked for their models. The lists are this device's own (they do not sync, so a
 // list fetched anew is no change of the settings), and so is a model it falls back to for now: they are kept in this
-// browser only. Only what the person chooses goes to the other devices (chooseModel's save).
-export async function refreshModels() {
+// browser only. Only what the person chooses goes to the other devices (chooseModel's save). which (optional) says which
+// of them to ask, as a test of the service (ui/lock.js: after Lock now only those without a list); without it, all.
+export async function refreshModels(which) {
   await claude.find();                 // whether this site offers Claude decides whether Claude counts as ready
-  await Promise.all(ALL.filter(p => ready(p) && !PROVIDERS[p].catalog).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
+  await Promise.all(ALL.filter(p => ready(p) && !PROVIDERS[p].catalog && (typeof which !== 'function' || which(p))).map(async p => { try { const l = await fetchModels(p, keyOf(p)); if (l.length || p === 'local') S.models[p] = l; } catch {} }));
   ensureModel(); writeSettingsLocal();
 }

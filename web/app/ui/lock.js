@@ -5,8 +5,8 @@ import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, LSK, read } from '../core/storage.js'
 import { forgetFiles } from '../core/account.js';
 import { app } from '../core/app.js';
 import { placeServices, S } from '../core/settings.js';
-import { b64, deriveKey, forgetKey, lockVault, LS_VAULT, removeVault, seal, unseal, vaultOpened } from '../core/vault.js';
-import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
+import { b64, deriveKey, forgetKey, isFull, lockVault, LS_VAULT, removeVault, seal, unseal, vaultOpened } from '../core/vault.js';
+import { addressesIn, emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
 import { writeChatsLocal, writeProjectsLocal } from '../core/local.js';
 import { saveSettings } from '../core/save.js';
@@ -99,7 +99,6 @@ function setPassphrase(change) {
       enableLock(v.p1);
     } });
 }
-const isFull = e => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22);
 // A change of the lock that could not be made says why, and that nothing changed. The reasons the server gives are
 // those of core/sync.js lockRoute.
 const FULL = 'this browser\'s storage is full';
@@ -271,15 +270,28 @@ function offHere(at) {
 // write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, unless another tab
 // of this browser saved since (core/vault.js lockVault), then put away (showUnlock empties the fields of Settings), and
 // reading aloud stops. The lists of models stay: they are no secret (the settings that can be read hold them), and the
-// models taken from the list of OpenRouter are not asked for again once the app is unlocked.
+// models taken from the list of OpenRouter are not asked for again once the app is unlocked; neither are the others,
+// while the keys and addresses the vault gives back are those of the lock (listsWith): then only a service without a
+// list is asked (one whose key came from another device, say).
 // A change of the lock that is on its way to the server ends first (routing): locked in its middle, the app would not
 // know which lock it holds. Once it ended without a lock there is nothing to lock.
+// When what the app holds cannot be stored (the storage is full, or the vault cannot be written for another reason),
+// Sleutel is not locked: locked, what is only in this tab would be lost (SYNC-DESIGN 6.4, 6.6). It says why, and stays
+// as it was; the lock when idle tries again later.
+const notLocked = why => toast(`Sleutel was not locked, so that nothing is lost: ${why || FULL}.${why ? '' : ' Export and delete old chats, then try again.'}`);
+let listsWith = null;
+const askedWith = () => JSON.stringify({ keys: S.keys, localKey: S.localKey, ...addressesIn(S) });
 async function lockNow() {
   while (routing) { try { await routing; } catch {} }
   if (lockState() !== 'on') { paintLock(); return; }
-  stopIdle(); putAway();
+  stopIdle();
+  const stored = await lockVault();
+  // Not stored, and the key back (core/vault.js): Sleutel stays unlocked, and a round that met the key gone goes on. A
+  // lock that changed meanwhile took the key along: then it locks as ever.
+  if (!stored.ok && lockState() === 'on') { notLocked(stored.why); paintLock(); armIdle(true); SYNC.schedule(); return; }
+  putAway();
   if (reading()) speechSynthesis.cancel();
-  await lockVault();
+  listsWith = askedWith();
   app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S));
   app.currentId = null; renderAll(); paintUser(); showUnlock();
 }
@@ -356,9 +368,13 @@ export function showUnlock() {
         // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
         // The services are asked for their models once the pull that unlocking starts has taken the news: a list that
         // changed would count as a change made here, and the settings here, from before another device changed one of
-        // them, would then go up whole over that change (core/sync.js settingsVerdict).
+        // them, would then go up whole over that change (core/sync.js settingsVerdict). After Lock now in this page the
+        // lists stay as they were: while the keys and addresses are those of the lock, only a service without a list is
+        // asked (lockNow).
+        const same = listsWith !== null && listsWith === askedWith();
+        listsWith = null;
         d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); if (back) toBottom();
-        $('input').focus(); armIdle(true); SYNC.resume().finally(refreshModels);
+        $('input').focus(); armIdle(true); SYNC.resume().finally(() => refreshModels(same ? p => !(S.models[p] || []).length : undefined));
       }
     } catch { err.textContent = 'That passphrase does not unlock the vault.'; }
     btn.disabled = false; busy = false;

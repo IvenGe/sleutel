@@ -3,7 +3,8 @@
 
 // s, what the engine knows (core/sync.js status()); every field may be missing:
 //   phase 'local' (not signed in); net 'old-server' | 'sync2' | 'auth' (the session ended) | 'offline', and refused
-//   (413 or 507) when the server answered but did not take the upload; quota true (the storage is full) or 'no-store';
+//   (413 or 507) when the server answered but did not take the upload; quota true (the storage is full), 'no-store' or
+//   'not-saved' (the encrypted copy in this browser could not be written for another reason, which saveWhy says);
 //   tabNewer (chats newer in this tab than in the storage); lock 'ASK-ON' | 'ASK-CHANGED' | 'ASK-OFF' | 'LOCKED';
 //   busy, toFetch, converting (with decrypting when the lock went); held {tooBig, otherKey, conflict} and undecodable;
 //   lostOnServer; unsent {chats, deletes, docs} (N, their sum); room; proposals; lastOk (when a round last ended well);
@@ -49,6 +50,10 @@ export function statusOf(state) {
   if (s.net === 'old-server') return go(2, 'bad', 'The server is older than this page. Nothing is synced; everything stays on this device.');
   if (s.net === 'sync2') return go(3, 'waiting', 'This account now uses the newer sync. Reload the page to go on; nothing here is lost.');
   if (s.quota === 'no-store') return go(4, 'bad', 'This browser cannot keep chats; they are fetched at each start.');
+  if (s.quota === 'not-saved') {
+    const why = typeof s.saveWhy === 'string' && s.saveWhy ? `: ${s.saveWhy}` : '';
+    return go(4, 'bad', `Encryption could not save${why}.${only('in this tab')} Download a backup to keep a copy.`);
+  }
   if (s.quota) return go(4, 'bad', `Browser storage is full: nothing more can be saved on this device.${only('in this tab')} Download a backup or free space.`);
   if (num(s.tabNewer)) return go(5, 'bad', `Browser storage is full: ${many(num(s.tabNewer), 'chat is', 'chats are')} only in this tab${N ? ' and not on the server yet' : ''}.`);
   if (s.lock === 'ASK-ON') return go(6, 'waiting', `Encryption was turned on on another device. Enter the passphrase to go on syncing${wait}.`);

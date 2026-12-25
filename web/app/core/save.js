@@ -22,10 +22,17 @@ export function saveChats(ids) {
 }
 // What the storage refused, whoever wrote (a save, a pull, a reply that is being written, the vault a moment later). With
 // sync on that is said once each time the storage fills up: the status line says it for as long as it lasts
-// (core/sync.js storeBehind). Without sync a vault that cannot be written is said each time, as before.
-let said = false;
-on('local-store', (part, kept) => {
-  if (kept !== 'none') { if (!SYNC.storeBehind()) said = false; return; }
+// (core/sync.js storeBehind). Without sync a vault that cannot be written is said each time, as before. A vault that
+// could not be written for another reason than a full storage (core/vault.js tells why: the sealing failed, or this
+// page may not use the storage) is said as what it is, never as a full storage: with sync on once for each reason
+// until it is written again, without sync each time.
+let said = false, saidWhy = '';
+on('local-store', (part, kept, why) => {
+  if (kept !== 'none') { if (!SYNC.storeBehind()) { said = false; saidWhy = ''; } return; }
+  if (part === 'vault' && typeof why === 'string' && why) {
+    if (SYNC.on() && saidWhy === why) return;
+    saidWhy = why; emit('notice', `Encryption could not save: ${why}.`); return;
+  }
   if (SYNC.on()) { if (!said) { said = true; emit('notice', ONLY_HERE); } return; }
   if (part === 'vault') emit('notice', FULL);
 });
