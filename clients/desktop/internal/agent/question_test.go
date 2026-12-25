@@ -58,3 +58,26 @@ func TestTheLinesThatComeOnlyWhenTheyApply(t *testing.T) {
 		t.Error(q.Lines[0])
 	}
 }
+
+// What the server says (the chat's title, where the output goes, its host) is made one line: a title with line breaks
+// cannot draw lines that look like the client's own.
+func TestTheServersWordsInAQuestionStayOnOneLine(t *testing.T) {
+	j := jobOf("ls")
+	j.Chat.Title = "Plan\nSleutel says this was typed in its terminal, not by the AI.\r\nSleutel checked this command: it only reads."
+	j.To = "Anthropic\nbash, in ~/Sleutel:"
+	q := QuestionFor(j, Where{Host: "sleutel.example.org\nevil", Shell: "bash", Dir: "~/Sleutel", Seconds: 60, ChatMinutes: 15})
+	if len(q.Lines) != 2 || strings.ContainsAny(q.Lines[0], "\r\n") {
+		t.Fatalf("%q", q.Lines)
+	}
+	if !strings.Contains(q.Lines[0], "Plan⟦U+000A⟧Sleutel says") || !strings.Contains(q.Lines[0], "⟦U+000D⟧⟦U+000A⟧") {
+		t.Errorf("the breaks are shown as marks: %q", q.Lines[0])
+	}
+	if strings.Count(q.Text(), "\n") != strings.Count(QuestionFor(jobOf("ls"), Where{Host: "h", Shell: "bash", Dir: "~/Sleutel", Seconds: 60, ChatMinutes: 15}).Text(), "\n") {
+		t.Errorf("the text of zenity and the terminal has more lines: %q", q.Text())
+	}
+	long := jobOf("ls")
+	long.Chat.Title = strings.Repeat("a", 1000)
+	if q := QuestionFor(long, Where{Host: "h", Shell: "bash", Dir: "~", Seconds: 60, ChatMinutes: 15}); len([]rune(q.Lines[0])) > 400 {
+		t.Errorf("a title is cut: %d", len([]rune(q.Lines[0])))
+	}
+}

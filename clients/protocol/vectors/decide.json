@@ -1,5 +1,5 @@
 {
- "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands, apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant whose prefixes name a program under warn of runs-anything.json lasts at most 24 hours, as one for any command), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
  "plain": [
   {
    "shell": "bash",
@@ -348,8 +348,8 @@
    "shell": "powershell",
    "prefix": "Get-ChildItem",
    "command": "Get-ChildItem '$env:x'",
-   "match": true,
-   "why": "single quotes are verbatim in PowerShell"
+   "match": false,
+   "why": "single quotes are verbatim in PowerShell, but a quoted $ is syntax to a program that reads the word itself (as sh -c): no $ in a quoted word"
   },
   {
    "shell": "powershell",
@@ -496,6 +496,41 @@
    "command": "dir !x!",
    "match": false,
    "why": "! (delayed expansion)"
+  },
+  {
+   "shell": "bash",
+   "prefix": "find .",
+   "command": "find . '-exec' 'rm' '-rf' '{}' ';'",
+   "match": false,
+   "why": "a quoted word holds no ; | & < > ( ) { } $ \\ or backtick: they are syntax to the program that reads it"
+  },
+  {
+   "shell": "bash",
+   "prefix": "find .",
+   "command": "find . -maxdepth 0 -exec sh -c 'id>/tmp/x' ';'",
+   "match": false,
+   "why": "a quoted > and a quoted ;"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git commit",
+   "command": "git commit -m 'a|b'",
+   "match": false,
+   "why": "a quoted |"
+  },
+  {
+   "shell": "bash",
+   "prefix": "echo",
+   "command": "echo '$HOME'",
+   "match": false,
+   "why": "a quoted $"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git commit",
+   "command": "git commit -m 'fix:x,y'",
+   "match": true,
+   "why": "other characters stay as they are in a quoted word"
   }
  ],
  "prefixes": [
@@ -938,6 +973,48 @@
    "shell": "cmd",
    "prefix": "dir %x%",
    "verdict": "bad"
+  },
+  {
+   "shell": "bash",
+   "prefix": "xterm",
+   "verdict": "refuse",
+   "text": "“xterm” runs whatever it is given. Name what it runs too, as “xterm -e make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setpriv",
+   "verdict": "refuse",
+   "text": "“setpriv” runs whatever it is given. Name what it runs too, as “setpriv make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "dbus-run-session",
+   "verdict": "refuse",
+   "text": "“dbus-run-session” runs whatever it is given. Name what it runs too, as “dbus-run-session make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tmux",
+   "verdict": "refuse",
+   "text": "“tmux” runs whatever it is given. Name what it runs too, as “tmux make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "screen",
+   "verdict": "refuse",
+   "text": "“screen” runs whatever it is given. Name what it runs too, as “screen make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "unshare",
+   "verdict": "refuse",
+   "text": "“unshare” runs whatever it is given. Name what it runs too, as “unshare make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bwrap",
+   "verdict": "refuse",
+   "text": "“bwrap” runs whatever it is given. Name what it runs too, as “bwrap make test”."
   }
  ],
  "decide": [
@@ -1213,7 +1290,7 @@
      "set": 1766646400000,
      "until": 1769238400000,
      "prefixes": [
-      "git status"
+      "ls"
      ]
     },
     "input": {
@@ -1228,7 +1305,7 @@
    },
    "job": {
     "kind": "commands",
-    "command": "git status --short",
+    "command": "ls -l",
     "shell": "bash",
     "chat": "c1"
    },
@@ -1246,7 +1323,7 @@
      "set": 1766646400000,
      "until": 1769238400001,
      "prefixes": [
-      "git status"
+      "ls"
      ]
     },
     "input": {
@@ -1261,7 +1338,7 @@
    },
    "job": {
     "kind": "commands",
-    "command": "git status",
+    "command": "ls -l",
     "shell": "bash",
     "chat": "c1"
    },
@@ -2676,6 +2753,103 @@
    },
    "step": {
     "app": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 2 days with a prefix that can run other programs (git) asks: such a grant lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766819200000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git status",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "the same grant for 24 hours allows",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git status",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "find with -exec in quoted words does not match the prefix “find .”",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "find ."
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "find . '-exec' 'rm' '-rf' '{}' ';'",
+    "shell": "bash",
+    "chat": "c1"
    },
    "now": 1766650000000,
    "out": {

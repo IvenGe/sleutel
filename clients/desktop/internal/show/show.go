@@ -1,6 +1,6 @@
 // Package show writes a command or typed text as the client's question shows it (DESIGN device-control §1.6): plain
 // text, never markup, with every character that is hard to see as a visible mark, long runs of empty lines counted,
-// the size of the text as it came, and the warnings in amber. The cases are clients/protocol/vectors/show.json.
+// long runs of spaces and tabs in a line counted, the size of the text as it came, and the warnings in amber. The cases are clients/protocol/vectors/show.json.
 package show
 
 import (
@@ -47,6 +47,44 @@ func plural(n int, one, many string) string {
 
 func blank(line string) bool { return strings.Trim(line, " \t") == "" }
 
+// RunMax is the longest run of spaces and tabs in a line that is shown as it is.
+const RunMax = 8
+
+// runs writes every run of more than RunMax spaces or tabs in a line as a mark of its length (⟦3000 spaces⟧, ⟦800
+// tabs⟧, ⟦20 spaces and tabs⟧): such a run pushes what follows it out of sight, off to the right or rows down where
+// the box wraps. It says whether it wrote one.
+func runs(line string) (string, bool) {
+	var b strings.Builder
+	found := false
+	for i := 0; i < len(line); {
+		if line[i] != ' ' && line[i] != '\t' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		j, spaces := i, 0
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			if line[j] == ' ' {
+				spaces++
+			}
+			j++
+		}
+		switch n := j - i; {
+		case n <= RunMax:
+			b.WriteString(line[i:j])
+		case spaces == n:
+			b.WriteString(fmt.Sprintf("⟦%d spaces⟧", n))
+		case spaces == 0:
+			b.WriteString(fmt.Sprintf("⟦%d tabs⟧", n))
+		default:
+			b.WriteString(fmt.Sprintf("⟦%d spaces and tabs⟧", n))
+		}
+		found = found || j-i > RunMax
+		i = j
+	}
+	return b.String(), found
+}
+
 var scripts = []struct {
 	name  string
 	table *unicode.RangeTable
@@ -73,6 +111,12 @@ func Show(text string) Shown {
 	lines := strings.Split(b.String(), "\n")
 	if len(lines) > 1 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1] // a final line break is no empty line
+	}
+	long := false
+	for i, l := range lines {
+		var found bool
+		lines[i], found = runs(l)
+		long = long || found
 	}
 	var out []string
 	blanks := 0
@@ -101,6 +145,9 @@ func Show(text string) Shown {
 	}
 	if blanks > 0 {
 		warnings = append(warnings, "This text has empty lines at its start or end, or many in a row; they are shown as ⟦… empty lines⟧.")
+	}
+	if long {
+		warnings = append(warnings, "This text has long runs of spaces or tabs; they are shown as ⟦… spaces⟧ or ⟦… tabs⟧.")
 	}
 	// A word: letters and their marks, none of them hard to see (those are marked already, and split words).
 	seen := map[string]bool{}

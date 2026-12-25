@@ -265,11 +265,18 @@ func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.
 	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+25*hour) }); err == nil {
 		t.Error("any command for more than 24 hours")
 	}
-	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+30*24*hour, "git status") }); err != nil {
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+30*24*hour, "ls", "du -sh") }); err != nil {
 		t.Errorf("listed prefixes for 30 days: %v", err)
 	}
-	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+31*24*hour, "git status") }); err == nil {
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+31*24*hour, "ls") }); err == nil {
 		t.Error("listed prefixes for more than 30 days")
+	}
+	// A prefix whose program can run other programs (git, make, find) can become any command: 24 hours, as any command.
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+24*hour, "ls", "git status") }); err != nil {
+		t.Errorf("git status for 24 hours: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+25*hour, "ls", "git status") }); err == nil || !strings.Contains(err.Error(), "can become any command. At most 24 hours.") {
+		t.Errorf("git status for more than 24 hours: %v", err)
 	}
 	if err := ok(func(f *File) { f.Terms.Screen = standing(now, now+25*hour) }); err == nil {
 		t.Error("the screen for more than 24 hours")

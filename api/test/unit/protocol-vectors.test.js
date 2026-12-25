@@ -24,7 +24,8 @@ function plain(command, shell) {
   const bare = windows(shell) ? /^[A-Za-z0-9_./:=+,-]+$/ : /^[A-Za-z0-9_./:=@%+,-]+$/;
   for (const w of words) {
     if (bare.test(w)) { if (shell === 'zsh' && w.startsWith('=')) return null; continue; }
-    if (['bash', 'sh', 'zsh', 'powershell'].includes(shell) && /^'[\x21-\x26\x28-\x7e]*'$/.test(w)) continue;
+    // a quoted word is literal text: no ; | & < > ( ) { } $ \ or backtick, which are syntax to the program that reads it
+    if (['bash', 'sh', 'zsh', 'powershell'].includes(shell) && /^'[!"#%*+,\-./0-9:=?@A-Z[\]^_a-z~]*'$/.test(w)) continue;
     return null;
   }
   return words;
@@ -57,7 +58,7 @@ function risksOf(command, shell, risk) {
 }
 const MAX = { screen: 24 * 3600e3, input: 24 * 3600e3, files: 30 * 86400e3, commands: 24 * 3600e3, commandsWithPrefixes: 30 * 86400e3 };
 // decide(terms, grants, job, step, now) of §2.3, for one job or one step of a batch.
-function decide(c, risk) {
+function decide(c, risk, ra) {
   const { terms, grants = [], job, step = {}, now } = c, kind = job.kind, t = terms[kind] || { scope: 'off' };
   if (terms.paused) return { result: 'refuse', reason: 'paused' };
   if (terms.cloned) return { result: 'refuse', reason: 'cloned' };
@@ -68,7 +69,9 @@ function decide(c, risk) {
   if (t.scope === 'allow' && t.apps && step.app !== undefined && !t.apps.includes(step.app)) return { result: 'refuse', reason: 'not-in-apps' };
   if (step.asked !== undefined && step.app !== step.asked) return { result: 'refuse', reason: 'changed' };
   const flagged = (kind === 'commands' || step.terminal) && risksOf(job.command || step.typed || '', job.shell, risk).length > 0;
-  const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && x.prefixes && x.prefixes.length ? MAX.commandsWithPrefixes : MAX[k]);
+  // A grant whose prefixes name a program that can run others (warn) can become any command: 24 hours, as for any command.
+  const okPrefixes = x => x.prefixes && x.prefixes.length && x.prefixes.every(p => verdictOf(p, job.shell, ra) === 'ok');
+  const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && okPrefixes(x) ? MAX.commandsWithPrefixes : MAX[k]);
   const tainted = Array.isArray(job.tainted) && job.tainted.length > 0;
   let standing = standingHolds(t, kind) && !tainted && !flagged;
   if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => matches(p, job.command, job.shell));
@@ -108,6 +111,13 @@ function show(text) {
   let lines = shownChars.split('\n');
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();      // a final line break is no empty line
   const count = lines.length;
+  // A run of more than 8 spaces or tabs in a line pushes what follows out of sight: it is shown as its length.
+  let long = false;
+  lines = lines.map(l => l.replace(/[ \t]{9,}/g, run => {
+    long = true;
+    const spaces = run.split(' ').length - 1, n = run.length;
+    return `⟦${n} ${spaces === n ? 'spaces' : spaces === 0 ? 'tabs' : 'spaces and tabs'}⟧`;
+  }));
   const blank = l => /^[ \t]*$/.test(l), out = [];
   const empty = n => `⟦${n} empty line${n === 1 ? '' : 's'}⟧`;
   let blanks = 0;
@@ -120,6 +130,7 @@ function show(text) {
   const warnings = [];
   if (hard) warnings.push(`This text holds ${hard} character${hard === 1 ? '' : 's'} that ${hard === 1 ? 'is' : 'are'} hard to see; ${hard === 1 ? 'it is' : 'they are'} shown as ⟦U+…⟧.`);
   if (blanks) warnings.push('This text has empty lines at its start or end, or many in a row; they are shown as ⟦… empty lines⟧.');
+  if (long) warnings.push('This text has long runs of spaces or tabs; they are shown as ⟦… spaces⟧ or ⟦… tabs⟧.');
   // A word: letters and their marks, of which none is hard to see (those are marked already, and split words).
   const seen = new Set();
   for (const word of cps.map(ch => (HARD.test(ch) ? ' ' : ch)).join('').match(/[\p{L}\p{M}]+/gu) || []) {
@@ -199,8 +210,8 @@ test('every plain() case and every prefix of decide.json reads as the reference 
 });
 
 test('every row of decide.json gives what decide() of §2.3 gives, and covers each rule', () => {
-  const d = read('vectors/decide.json'), risk = read('risk.json');
-  for (const c of d.decide) assert.deepEqual(decide(c, risk), c.out, c.name);
+  const d = read('vectors/decide.json'), risk = read('risk.json'), ra = read('runs-anything.json');
+  for (const c of d.decide) assert.deepEqual(decide(c, risk, ra), c.out, c.name);
   const seen = new Set(d.decide.map(c => c.out.result + ':' + (c.out.reason || c.out.via || '')));
   for (const want of ['refuse:paused', 'refuse:cloned', 'refuse:off', 'refuse:terminal', 'refuse:locked', 'refuse:secure-desktop', 'refuse:elevated', 'refuse:blanked', 'refuse:own', 'refuse:not-in-apps',
     'refuse:changed', 'allow:standing', 'allow:chat', 'ask:']) assert.ok(seen.has(want), 'a row for ' + want);

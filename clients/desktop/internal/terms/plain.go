@@ -22,16 +22,17 @@ func windows(shell string) bool { return shell == "powershell" || shell == "cmd"
 var (
 	barePosix   = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,-]+$`)
 	bareWindows = regexp.MustCompile(`^[A-Za-z0-9_./:=+,-]+$`)
-	quoted      = regexp.MustCompile(`^'[\x21-\x26\x28-\x7e]*'$`)
-	version     = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*$`)
-	windowsExt  = regexp.MustCompile(`\.(exe|cmd|bat|com|ps1)$`)
-	number      = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
+	// A quoted word is literal text, never syntax for the program that reads it: no ; | & < > ( ) { } $ \ or backtick.
+	quoted     = regexp.MustCompile("^'[!\"#%*+,\\-./0-9:=?@A-Z\\[\\]^_a-z~]*'$")
+	version    = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*$`)
+	windowsExt = regexp.MustCompile(`\.(exe|cmd|bat|com|ps1)$`)
+	number     = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
 )
 
 // Plain gives the words of a command as its shell's strict reader takes them, or nil when the command is anything but
 // plain words (PROTOCOL.md, Prefixes): one line, words apart by spaces or tabs, each word letters, digits and
 // _ . / : = @ % + , - (no @ or % in PowerShell and cmd; in zsh no word that starts with =), or in bash, sh, zsh and
-// PowerShell a single-quoted string without a quote, space or tab inside.
+// PowerShell a single-quoted string without a quote, space, tab, ; | & < > ( ) { } $ \ or backtick inside.
 func Plain(command, shell string) []string {
 	if strings.ContainsAny(command, "\r\n") {
 		return nil

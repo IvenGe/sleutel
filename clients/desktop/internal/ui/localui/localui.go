@@ -28,6 +28,7 @@ import (
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/proto"
+	"sleutel/client/internal/shell"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
 )
@@ -280,7 +281,7 @@ func (s *Server) View() View {
 	}
 	for _, k := range terms.Kinds {
 		g := st.Terms.Terms.Of(k)
-		v.Kinds = append(v.Kinds, KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: k == terms.Commands, Max: terms.MaxOf(k, g)})
+		v.Kinds = append(v.Kinds, KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: k == terms.Commands, Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath()))})
 	}
 	if s.A.Log != nil {
 		es, _ := s.A.Log.Read()

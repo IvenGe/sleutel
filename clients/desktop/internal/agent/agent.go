@@ -708,7 +708,7 @@ func (a *Agent) ranText(j proto.Job, via string) string {
 			}
 		}
 	}
-	return fmt.Sprintf("Sleutel ran “%s” for “%s” (%s).", cmd, j.Chat.Title, how)
+	return fmt.Sprintf("Sleutel ran “%s” for “%s” (%s).", cmd, OneLine(j.Chat.Title), how)
 }
 
 // ---- the terms ----
@@ -850,9 +850,9 @@ func (a *Agent) Status() string {
 	case st.Terms.Terms.Paused || a.cloned:
 		return "Sleutel client: paused. Nothing will happen until you resume."
 	case a.current != nil && a.asking:
-		return "Sleutel client: asking you about the chat “" + a.current.Chat.Title + "”."
+		return "Sleutel client: asking you about the chat “" + OneLine(a.current.Chat.Title) + "”."
 	case a.current != nil:
-		return "Sleutel client: running a command for the chat “" + a.current.Chat.Title + "”."
+		return "Sleutel client: running a command for the chat “" + OneLine(a.current.Chat.Title) + "”."
 	case left == 1:
 		return "Sleutel client: 1 program that Sleutel commands started is still running."
 	case left > 1:

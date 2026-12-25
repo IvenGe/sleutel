@@ -194,7 +194,9 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
 
 `plain(command, shell)` (`vectors/decide.json`, `plain`): the command is one line; its words are separated by spaces
 or tabs; each word is made of letters, digits and `_ . / : = @ % + , -` only, or, in bash, sh, zsh and PowerShell, is a
-single-quoted string with no quote, space or tab inside; in PowerShell and cmd there is no `@` and no `%`; in zsh no
+single-quoted string with no quote, space or tab inside, and none of ``; | & < > ( ) { } $ \ ` `` (a quoted word is
+literal text: those are syntax to a program that reads the word itself, as `find -exec … ';'` or `sh -c`); in
+PowerShell and cmd there is no `@` and no `%`; in zsh no
 word starts with `=`; fish and cmd take no quoted words. Anything else, and every character outside printable ASCII,
 means the command matches no prefix (it is asked about, not refused). A prefix matches when the command's first words
 are exactly the prefix's words.
@@ -205,7 +207,9 @@ PowerShell and cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.p
 count) and no other word names what it runs (a word that does not start with `-`, or `/` in PowerShell and cmd, holds
 no `=` and is no number or duration); `warn` when its program is under `warn` (the text with `{prefix}` filled in);
 else `ok`. An option with an argument (`sudo -u root`) counts as naming something: such programs are on the risk list,
-which asks anyway.
+which asks anyway. A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is
+`ok`; with one that is `warn` (it can run other programs through its options or files, so it can become any command)
+it lasts at most 24 hours, as one for any command.
 
 ### Batches
 
@@ -222,12 +226,15 @@ the batch.
   byte-order mark, the soft hyphen, tags), private use (Co), unassigned (Cn), surrogates, line and paragraph
   separators, every space but the plain space (Zs), variation selectors, U+034F, the Hangul fillers (U+115F, U+1160,
   U+3164, U+FFA0) and U+180B–U+180F;
-- a final line break is no empty line; empty lines (or of spaces and tabs only) at the start or the end, and more
-  than two in a row, are shown as `⟦N empty lines⟧` (`⟦1 empty line⟧`);
+- a final line break is no empty line; every run of more than 8 spaces or tabs in a line (also a line of nothing
+  else) is shown as `⟦N spaces⟧`, `⟦N tabs⟧` or `⟦N spaces and tabs⟧`, as such a run pushes what follows it out of
+  sight; then empty lines (or of spaces and tabs only) at the start or the end, and more than two in a row, are shown
+  as `⟦N empty lines⟧` (`⟦1 empty line⟧`);
 - `lines` and `chars` (code points) are those of the text as it came;
 - the warnings, in this order: `This text holds N characters that are hard to see; they are shown as ⟦U+…⟧.` (`1
   character that is … it is shown`), `This text has empty lines at its start or end, or many in a row; they are shown
-  as ⟦… empty lines⟧.`, and for each word (letters and their marks, none of them hard to see) of more than one script,
+  as ⟦… empty lines⟧.`, `This text has long runs of spaces or tabs; they are shown as ⟦… spaces⟧ or ⟦… tabs⟧.`, and
+  for each word (letters and their marks, none of them hard to see) of more than one script,
   three at most: `The word “сurl” mixes Latin and Cyrillic letters.`
 
 Text is always shown as plain text, never as markup, in a scrolling box, in full.

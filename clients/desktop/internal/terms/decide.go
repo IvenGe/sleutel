@@ -48,16 +48,20 @@ const (
 )
 
 // How long a standing grant may last, from when it was set: 24 hours for the screen, the mouse and keyboard and any
-// command; 30 days for commands with prefixes and for files.
+// command; 30 days for commands with prefixes and for files. A prefix whose program can run other programs (warn in
+// runs-anything.json: git, make, find …) can become any command, so a grant that names one lasts 24 hours too.
 const (
 	day             = int64(86400e3)
 	MaxStanding     = day
 	MaxStandingLong = 30 * day
 )
 
-// MaxOf is the longest a standing grant of this kind may last.
-func MaxOf(kind string, g Grant) int64 {
-	if kind == Files || (kind == Commands && len(g.Prefixes) > 0) {
+// MaxOf is the longest a standing grant of this kind may last, with the prefixes read in this shell's words.
+func MaxOf(kind string, g Grant, shell string) int64 {
+	if kind == Files {
+		return MaxStandingLong
+	}
+	if kind == Commands && len(g.Prefixes) > 0 && !slices.ContainsFunc(g.Prefixes, func(p string) bool { return VerdictOf(p, shell).Verdict != "ok" }) {
 		return MaxStandingLong
 	}
 	return MaxStanding
@@ -65,8 +69,8 @@ func MaxOf(kind string, g Grant) int64 {
 
 func refuse(reason string) Decision { return Decision{Result: Refuse, Reason: reason} }
 
-func standingHolds(g Grant, kind string, now int64) bool {
-	return g.Scope == Allow && g.Until > now && g.Until-g.Set <= MaxOf(kind, g)
+func standingHolds(g Grant, kind, shell string, now int64) bool {
+	return g.Scope == Allow && g.Until > now && g.Until-g.Set <= MaxOf(kind, g, shell)
 }
 
 // Decide decides one job, or one step of a batch, in the order of §2.3 (PROTOCOL.md, Deciding).
@@ -103,12 +107,12 @@ func Decide(t Terms, grants []ChatGrant, job Job, step Step, now int64) Decision
 		text = step.Typed
 	}
 	isFlagged := (job.Kind == Commands || step.Terminal) && len(RisksOf(text, job.Shell)) > 0
-	standing := standingHolds(g, job.Kind, now) && len(job.Tainted) == 0 && !isFlagged
+	standing := standingHolds(g, job.Kind, job.Shell, now) && len(job.Tainted) == 0 && !isFlagged
 	if standing && job.Kind == Commands && len(g.Prefixes) > 0 {
 		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Matches(p, job.Command, job.Shell) })
 	}
 	if standing && step.Terminal {
-		standing = standingHolds(cmd, Commands, now) && len(cmd.Prefixes) == 0
+		standing = standingHolds(cmd, Commands, job.Shell, now) && len(cmd.Prefixes) == 0
 	}
 	if standing {
 		return Decision{Result: Allowed, Via: "standing"}

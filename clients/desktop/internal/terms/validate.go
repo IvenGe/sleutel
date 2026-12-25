@@ -20,8 +20,11 @@ func Validate(f File, now int64) error {
 		if g.Until <= now {
 			return errors.New("The end of “Allow without asking” for " + KindName(k) + " has passed. Choose a later one.")
 		}
-		if g.Until-now > MaxOf(k, g) {
-			if MaxOf(k, g) == MaxStanding {
+		if g.Until-now > MaxOf(k, g, shell) {
+			if MaxOf(k, g, shell) == MaxStanding {
+				if k == Commands && len(g.Prefixes) > 0 {
+					return errors.New("A command that starts with a program that can run other programs (as git, make or find) can become any command. At most 24 hours.")
+				}
 				if k == Commands {
 					return errors.New("Any command means anything: Sleutel could also change these terms. At most 24 hours.")
 				}

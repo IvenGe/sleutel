@@ -223,7 +223,7 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 	if err := c.a.MayWidenNow(); err != nil {
 		return "", err
 	}
-	title, text := agent.PairQuestion(host)
+	title, text := agent.PairQuestion(agent.OneLine(host))
 	if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: []string{text}, Yes: "Pair", No: "Cancel"}) {
 		return "", errors.New("Pairing was not confirmed on this computer, so nothing was paired.")
 	}
