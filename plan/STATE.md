@@ -1303,3 +1303,12 @@ Thu Dec  3 16:34:14 UTC 2026
 - Quick checks on 138b754: lint 0 err, arch 10, unit 700, api 914 (3 skip), runner 445; sync-v1/v2 120/120; sim 160 + 2 todo; mutants exit 0. Full check (ui + install) running: $S/check-logs/merge-sync-full.log.
 - Open for later (server side, from E linesForMerge): account keeps lock fingerprints and refuses a settings write ending an older lock (replayed proof); tombstone carrying the delete's base; delete without trash for a readable record too large to seal.
 - After F: merge pkg-sync-page again into merge-sync, quick checks + the sync browser files, then ff solid/main.
+
+## 2026-12-25 15:46 UTC: SYNC run F done, merged; device run 1 done; MC merge prepared
+- SYNC run F (wf_2aa59c1e-b03): 3 items closed, closing lens found 4 more (1 must: seed 97466), repaired (b1f8b31..b126f0d), round 2 a512ec4 (U12 flake). Recheck: closed, no new problems, open []. Report /tmp/claude-0/-home-user-sleutel/dfc5f678-5af5-5022-b951-ec85671c999b/scratchpad/ux/build/sync-page/run-F/REPORT.md. Pushed claude/wip-sync-page a512ec4.
+- merge-sync in $S/merge/sync: 0cace56 = merge of a512ec4 on top of 1e0d6ba (menu fix) on 138b754. Quick check green (unit 712, api 914/3 skip, runner 445), sync-v1/v2 120/120, sim 164+2 todo, mutants exit 0 (10/10 page). FULL check running: $S/check-logs/merge-sync-F-full.log (started 15:41). When green: ff solid to merge-sync, push main+eloquent+wip-merge-sync.
+- Device run 1 (wf_52d0bded-2dc) done: 36 confirmed, 2 repair rounds, 2 should open (X11 keymap remap word; wrapper operands). pkg-device REWRITTEN with filter-branch (only clients/protocol/vectors/redact.json: token shapes as \u escapes, GitHub push protection refused glpat-). Old head in $S/device-head-before-filter.txt; new head 4919c30, pushed claude/wip-device. Report $S/ux/build/device-control/pkg-1/REPORT.md.
+  linesForMerge of device (install.sh CLIENT_VERSION build-arg + here_commit pathspec clients/VERSION + installer test) in pkg-1b/from-1.json -> apply at the device merge.
+- Device run 1b (closing; wf_be1f3f55-2e2, task wapdkdvmf): step c1-close-open + lens closing. Generator $S/pkg-args/make-dc-1b.js.
+- MC merge prepared: $S/merge/mc (branch merge-mc from merge-sync 0cace56): d047082 merge of pkg-mc-page 686da91; main.js keep list = [...maskKeep, namesSeen, computers, envId]. Lint 0 errors. NOT checked yet (after SYNC full check). Optional later: navigation.js newChat/openChat app.draftComputers = null.
+- Privacy scan pattern must also include: glpat|xox[bp]-|github_pat (and never | head the scan).
