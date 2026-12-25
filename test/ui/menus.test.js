@@ -511,6 +511,180 @@ test('Send with the / list open runs the command the box holds, and spaces after
   } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
 });
 
+// What /shortcuts, chosen in the / list, leaves: the message box emptied and the panel of the shortcuts open. afterRun
+// gives the box and the panel once a panel had a moment to open.
+const RAN = { box: '', panel: 'Keyboard shortcuts' };
+const afterRun = async (p = page) => {
+  await p.waitForSelector('#panel[open]', { timeout: 3000 }).catch(() => {});
+  return p.evaluate(() => ({ box: document.getElementById('input').value, panel: document.getElementById('panel').open ? document.getElementById('pnTitle').textContent : null }));
+};
+
+// Send, clicked or tapped after the focus left the message box, runs the command the box holds, as Enter does once the
+// focus is back: a tap on the page that puts the keyboard of a phone away, then a tap on Send, does not send the command
+// to the model as a message. A list closed for that text with Esc stays closed for Send too, and a click on Send with the
+// keyboard (Enter on it, once the focus went there) is a click on Send alone: both send the text as typed.
+test('Send after the focus left the message box runs the command the box holds, unless Esc closed its list', async () => {
+  const seen = {};
+  // A tap on a phone, in a browser of its own whose calls to the server all fail, so that it changes nothing for the
+  // other tests.
+  const ctx = await page.context().browser().newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const phone = await ctx.newPage(); await phone.goto(app.url);
+    await phone.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    await phone.waitForFunction(() => document.getElementById('side').getBoundingClientRect().right <= 0, null, { timeout: 10000 });
+    await phone.tap('#input'); await phone.fill('#input', '/shortcuts'); await phone.waitForSelector('#slash:not([hidden])');
+    // A tap on the empty page under the message box, as one that puts the keyboard of the phone away.
+    await phone.tap('#main', { position: { x: 195, y: 700 } }); await phone.waitForTimeout(300);
+    const away = await phone.evaluate(() => ({ list: !document.getElementById('slash').hidden, inBox: document.activeElement === document.getElementById('input') }));
+    await phone.tap('#send');
+    seen.tap = { away, ...await afterRun(phone), messages: await phone.evaluate(() => window.__sl.current() ? window.__sl.current().messages.length : 0) };
+  } finally { await ctx.close(); }
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: five'); await ui.reply(/five/);
+    const before = streamed();
+    await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+    await page.click('#thread .msg-assistant'); await page.waitForTimeout(300);
+    const away = (await slashState()).list;
+    await page.click('#send');
+    seen.click = { away, ...await afterRun() }; await closeAll(); await settled();
+    seen.sent = streamed() - before;
+    for (const how of ['Esc', 'keyboard']) {
+      await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      if (how === 'Esc') { await page.press('#input', 'Escape'); await page.click('#thread .msg-assistant'); await page.waitForTimeout(300); await page.click('#send'); }
+      else { await page.focus('#send'); await page.waitForTimeout(300); await page.keyboard.press('Enter'); }
+      await settled();
+      const { panel, messages } = await slashState();
+      seen[how] = { panel, sent: messages.slice(-2, -1) };
+    }
+    const typed = { panel: null, sent: ['/shortcuts'] };
+    assert.deepEqual(seen, { tap: { away: { list: false, inBox: false }, ...RAN, messages: 0 }, click: { away: false, ...RAN }, sent: 0, Esc: typed, keyboard: typed });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
+// Tab runs the chosen line of the / list only when a key was typed in the message box, or an arrow pressed in the list,
+// since the box got the focus. A list that came back with the focus (a command left in the box, the box reached again
+// with Tab) lets Tab go on to the next control: a person who goes through the page with Tab does not run /new or /plan by
+// passing the box. Enter runs the line as before.
+test('Tab through the message box with a / command left in it goes on; after a key or an arrow it runs the line', async () => {
+  const where = () => page.evaluate(() => { const a = document.activeElement; return a === document.getElementById('input') ? 'box' : document.getElementById('slash').contains(a) ? 'list' : 'elsewhere'; });
+  // The command typed, the focus taken out of the box with Shift+Tab, and back with Tab: the list opens again.
+  const backInBox = async () => {
+    await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+    await page.keyboard.press('Shift+Tab'); await page.waitForTimeout(300);
+    await page.keyboard.press('Tab'); await page.waitForSelector('#slash:not([hidden])');
+  };
+  const seen = {};
+  await closeAll(); await page.click('#newChat');
+  try {
+    await backInBox();
+    seen.back = { at: await where(), lines: (await slashState()).lines };
+    await page.keyboard.press('Tab'); await page.waitForTimeout(300);
+    const { list, box, panel } = await slashState(); seen.tab = { at: await where(), list, box, panel };
+    await closeAll();
+    for (const how of ['arrow', 'Enter', 'typed']) {
+      if (how === 'typed') { await page.focus('#input'); await page.fill('#input', ''); await page.keyboard.type('/shortcuts'); await page.waitForSelector('#slash:not([hidden])'); }
+      else await backInBox();
+      if (how === 'arrow') { await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowUp'); }
+      await page.keyboard.press(how === 'Enter' ? 'Enter' : 'Tab');
+      seen[how] = await afterRun(); await closeAll();
+    }
+    assert.deepEqual(seen, { back: { at: 'box', lines: ['/shortcuts'] }, tab: { at: 'elsewhere', list: false, box: '/shortcuts', panel: null }, arrow: RAN, Enter: RAN, typed: RAN });
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
+// Esc on the / list closes it for the text the message box holds then, and the focus that comes back to the box does not
+// open it again (after a click on the conversation and back in the box, or another window and back): Enter sends the text
+// as typed, and while a reply is being written the next Esc stops the reply, as it does without the list. Typing opens
+// the list again.
+test('the / list closed with Esc stays closed when the focus comes back to the message box, until something is typed', async () => {
+  const seen = {};
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: six'); await ui.reply(/six/);
+    for (const away of ['conversation', 'window']) {
+      await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      await page.press('#input', 'Escape');
+      if (away === 'conversation') { await page.click('#thread .msg-assistant'); await page.waitForTimeout(300); await page.click('#input'); }
+      // Chromium, when its window is left and found again: a blur and a focus of the box, which keeps the focus in the page.
+      else await page.evaluate(() => new Promise(r => {
+        const box = document.getElementById('input'); box.dispatchEvent(new FocusEvent('blur')); window.dispatchEvent(new FocusEvent('blur'));
+        setTimeout(() => { window.dispatchEvent(new FocusEvent('focus')); box.dispatchEvent(new FocusEvent('focus')); setTimeout(r, 50); }, 300);
+      }));
+      const back = (await slashState()).list;
+      await page.press('#input', 'Enter'); await settled();
+      const { panel, messages } = await slashState();
+      seen[away] = { back, panel, sent: messages.slice(-2, -1) }; await closeAll();
+    }
+    await ui.say(words(300)); await writing();
+    await page.focus('#input'); await page.fill('#input', '/sh'); await page.waitForSelector('#slash:not([hidden])');
+    await page.press('#input', 'Escape');
+    const esc = { list: (await slashState()).list, writing: await stillWriting() };
+    await page.click('#thread .msg-assistant'); await page.waitForTimeout(300); await page.click('#input');
+    const back = (await slashState()).list;
+    await page.press('#input', 'Escape');
+    await page.waitForFunction(() => document.querySelector('#send').getAttribute('aria-label') === 'Send message', null, { timeout: 3000 }).catch(() => {});
+    seen.reply = { esc, back, writing: await stillWriting() };
+    await page.keyboard.type('o');
+    const { list, lines } = await slashState(); seen.typed = { list, first: lines[0] };
+    const typed = { back: false, panel: null, sent: ['/shortcuts'] };
+    assert.deepEqual(seen, { conversation: typed, window: typed, reply: { esc: { list: false, writing: true }, back: false, writing: false }, typed: { list: true, first: '/shortcuts' } });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
+// The / list stays drawn when the message box changes while it keeps the focus and no key is pressed: Branch from here
+// clicked by a script or by assistive technology puts the question in the box that way. A click or a tap on a line of the
+// list draws the list again from what the box holds first, and runs the line only when the box still names it: the
+// question is not lost to /new, which would empty the box and open a new chat.
+test('a click on a line of a / list that the message box no longer names runs nothing', async () => {
+  const seen = {};
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: seven'); await ui.reply(/seven/); await ui.say('say: eight'); await ui.reply(/eight/);
+    const first = (await slashState()).chat;
+    await page.focus('#input'); await page.fill('#input', '/n'); await page.waitForSelector('#slash:not([hidden])'); await page.waitForTimeout(300);
+    await page.locator('#thread .msg-user').nth(1).locator('button[aria-label="Branch from here"]').evaluate(b => b.click());
+    await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id, first);
+    const branch = await slashState();
+    seen.branched = { list: branch.list, lines: branch.lines, box: branch.box };
+    await page.click('#slash [role=option]'); await page.waitForTimeout(300);
+    const now = await slashState();
+    seen.clicked = { list: now.list, box: now.box, sameChat: now.chat === branch.chat, messages: now.messages };
+    // The box changed from /n to /sh: /new, still drawn, runs nothing, and the list shows the lines of /sh; one of them runs.
+    await page.fill('#input', '/n'); await page.waitForSelector('#slash:not([hidden])');
+    await page.evaluate(() => { document.getElementById('input').value = '/sh'; });
+    await page.click('#slash [role=option]'); await page.waitForTimeout(300);
+    const other = await slashState(); seen.other = { list: other.list, lines: other.lines, box: other.box, panel: other.panel };
+    if (other.list) { await page.click('#slash [role=option]'); seen.named = await afterRun(); }
+    assert.deepEqual(seen, { branched: { list: true, lines: ['/new'], box: 'say: eight' }, clicked: { list: false, box: 'say: eight', sameChat: true, messages: ['say: seven', 'seven'] },
+      other: { list: true, lines: ['/shortcuts', '/share'], box: '/sh', panel: null }, named: RAN });
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
+// The / list finds its lines whatever the case of the word typed, and Enter runs the chosen line. Send does as Enter
+// does: with the box holding the command's word in other letters, it runs the command, with the list open and after the
+// focus left the box.
+test('a / command typed with capitals runs with Send as it does with Enter', async () => {
+  const seen = {};
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: nine'); await ui.reply(/nine/);
+    const before = streamed();
+    for (const how of ['Enter', 'Send', 'Send after the focus left']) {
+      await page.focus('#input'); await page.fill('#input', ''); await page.keyboard.type('/Shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      const { lines } = await slashState();
+      if (how === 'Enter') await page.keyboard.press('Enter');
+      else { if (how !== 'Send') { await page.click('#thread .msg-assistant'); await page.waitForTimeout(300); } await page.click('#send'); }
+      seen[how] = { lines, ...await afterRun() }; await closeAll(); await settled();
+    }
+    seen.sent = streamed() - before;
+    const ran = { lines: ['/shortcuts'], ...RAN };
+    assert.deepEqual(seen, { Enter: ran, Send: ran, 'Send after the focus left': ran, sent: 0 });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
 // A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
 let roses = null;
 async function openRoses() {

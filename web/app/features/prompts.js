@@ -39,6 +39,10 @@ const GONE = 'This prompt was deleted meanwhile.';
 const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
 // slashQ: the word the lines were found for; another word starts on its first line, and the arrows keep the word.
 let slashSel = 0, slashItems = [], slashQ = null;
+// slashKeyed: a key was typed in the box, or an arrow pressed in the list, since the box got the focus; only then does Tab
+// run the chosen line, so that a list that came back with the focus lets Tab go on. slashLeft: the text the list was
+// closed for with Esc. The list stays closed for that text, also when the focus comes back, until something is typed.
+let slashKeyed = false, slashLeft = null;
 // While the list is open, the message box is a combobox that controls it: aria-activedescendant names the chosen line,
 // or the note that nothing was found. A list that opens again starts on its first line; a closed one keeps no lines.
 const COMBO = ['role', 'aria-expanded', 'aria-controls', 'aria-autocomplete', 'aria-activedescendant'];
@@ -73,13 +77,20 @@ const excerpt = (text, n) => { const t = oneLine(text).trim(); return t.length >
 const promptLine = p => ({ name: p.name, note: excerpt(p.text, 80), pick: () => usePrompt(p) });
 const commandLine = c => ({ name: c.name, note: c.note, pick: () => { const inp = $('input'); inp.value = ''; autosize(); c.run(nowOpen()); } });
 const NONE = 'No prompt or command with that name. Add your own under + › Prompts and commands.';
-// The list follows the box: a / at its start and a word, with nothing after it but spaces (the line runs as without them).
+const allLines = () => [...S.prompts.map(promptLine), ...commands.map(commandLine)];
+// The word the list is for, in small letters: the box holds a / at its start and a word, with nothing after it but spaces
+// (the line runs as without them), and the list was not closed for this text with Esc. Otherwise null.
+function slashWord() {
+  const v = $('input').value, m = v !== slashLeft && v.match(/^\/([\p{L}\p{N}_-]*)$|^\/([\p{L}\p{N}_-]+) +$/u);
+  return m ? (m[1] ?? m[2]).toLowerCase() : null;
+}
+// The list follows the box. Its lines are found whatever the case of the word.
 function slashUpdate() {
-  const v = $('input').value, m = v.match(/^\/([\p{L}\p{N}_-]*)$|^\/([\p{L}\p{N}_-]+) +$/u);
-  if (!m) { slashClose(); return; }
-  const q = (m[1] ?? m[2]).toLowerCase(), box = $('slash'), top = q === slashQ ? box.scrollTop : 0;
+  const q = slashWord();
+  if (q === null) { slashClose(); return; }
+  const box = $('slash'), top = q === slashQ ? box.scrollTop : 0;
   if (q !== slashQ) { slashQ = q; slashSel = 0; }
-  slashItems = [...S.prompts.map(promptLine), ...commands.map(commandLine)].filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
+  slashItems = allLines().filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
   box.textContent = '';
   // Nothing found: the note is the one line of the list, which cannot be chosen; the message box names it, so that a
   // screen reader reads it out.
@@ -92,30 +103,38 @@ function slashUpdate() {
     // An option of the box, which names it (aria-activedescendant), and no stop of Tab: Shift+Tab leaves the box.
     const b = el('button'); b.type = 'button'; b.tabIndex = -1; b.id = 'slash-' + k; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(k === slashSel)); if (k === slashSel) b.classList.add('is-sel');
     const nb = el('b'); nb.textContent = '/' + x.name; const ns = el('span'); ns.textContent = x.note; b.append(nb, ns);
-    b.addEventListener('mousedown', e => { e.preventDefault(); slashPick(x); }); box.appendChild(b);
+    // A click or a tap draws the list again from the box first, which may have changed without typing (Branch from here
+    // clicked by a script): the line runs only when the box still names it.
+    b.addEventListener('mousedown', e => { e.preventDefault(); slashUpdate(); const now = slashItems.find(y => y.name === x.name); if (now) slashPick(now); });
+    box.appendChild(b);
   });
   slashShow();
   // The list keeps its scroll, and scrolls only as far as the chosen line needs to be seen: that is the line Enter runs.
   box.scrollTop = top; inSight(box, box.children[slashSel]);
 }
-// Esc closes the list, also the one that found nothing, and goes no further: a reply that is being written goes on.
-// Enter and Tab run the chosen line; Shift+Enter is a new line, Shift+Tab goes back, and the Enter that ends a
-// composition (an input method) only ends it. Before one of its keys acts, the list is drawn again from what the box
-// holds, which may have changed without typing: Enter never runs a line the box no longer shows, and when the box holds
-// no / command any more the list closes and the key does what it does without it (Enter sends).
+// Esc closes the list, also the one that found nothing, and goes no further: a reply that is being written goes on. The
+// list stays closed for the text the box holds then (Enter sends it as typed, and the next Esc stops that reply), until
+// something is typed. Enter runs the chosen line; Tab does so only when a key was typed or an arrow pressed since the box
+// got the focus, and goes on to the next control otherwise. Shift+Enter is a new line, Shift+Tab goes back, and the
+// Enter that ends a composition (an input method) only ends it. Before one of its keys acts, the list is drawn again from
+// what the box holds, which may have changed without typing: Enter never runs a line the box no longer shows, and when
+// the box holds no / command any more the list closes and the key does what it does without it (Enter sends).
 function slashKey(e) {
   if ($('slash').hidden) return;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashClose(); return; }
-  const moves = e.key === 'ArrowDown' || e.key === 'ArrowUp', runs = (e.key === 'Enter' && !e.shiftKey && !e.isComposing) || (e.key === 'Tab' && !e.shiftKey);
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashLeft = $('input').value; slashClose(); return; }
+  const moves = e.key === 'ArrowDown' || e.key === 'ArrowUp', runs = (e.key === 'Enter' && !e.shiftKey && !e.isComposing) || (e.key === 'Tab' && !e.shiftKey && slashKeyed);
   if (!moves && !runs) return;
   slashUpdate();
   if (!slashItems.length) return;
   e.preventDefault(); e.stopPropagation();
-  if (moves) { slashSel = (slashSel + (e.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length; slashUpdate(); }
+  if (moves) { slashKeyed = true; slashSel = (slashSel + (e.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length; slashUpdate(); }
   else slashPick(slashItems[slashSel]);
 }
 // The line Enter would run now: the list drawn again from the box first, as for a key.
 const slashChosen = () => { if (slashOpen()) slashUpdate(); return slashItems[slashSel] || null; };
+// The line whose name the box holds, whatever the case, the list open or not: null when the list was closed for this
+// text with Esc.
+const slashNamed = () => { const q = slashWord(); return q ? allLines().find(x => x.name.toLowerCase() === q) || null : null; };
 function slashPick(x) { slashClose(); x.pick(); }
 // A saved prompt goes into the message box. Words in double braces are asked for first; the box stays as it was when that
 // form is closed without them. What the box held, other than the /word that found the prompt, is kept: it fills the
@@ -143,25 +162,28 @@ function paintStartHint(fine) {
 // gave it the focus is done: opening a chat gives the box the focus before the question is put in it. It takes the
 // arrow keys, Enter, Tab and Esc while it is open, and closes a moment after the box loses the focus, unless the focus
 // went to the list itself or is back in the box by then (a button or a dialog that gave it back, a window that was left
-// and is back): the list is drawn again then, and Enter runs what it shows.
+// and is back): the list is drawn again then, and Enter runs what it shows. What is typed undoes an Esc on the list.
 export function wireSlash() {
-  $('input').addEventListener('input', slashUpdate);
-  $('input').addEventListener('focus', () => queueMicrotask(slashUpdate));
+  $('input').addEventListener('input', () => { slashLeft = null; slashKeyed = true; slashUpdate(); });
+  $('input').addEventListener('focus', () => { slashKeyed = false; queueMicrotask(slashUpdate); });
   $('input').addEventListener('keydown', slashKey, true);
   $('input').addEventListener('blur', () => setTimeout(() => {
     const now = document.activeElement;
     if (now === $('input')) { if (slashOpen()) slashUpdate(); } else if (!$('slash').contains(now)) slashClose();
   }, 150));
-  // Send, clicked or tapped with the list open, runs the chosen line as Enter does when the box holds just its /word;
-  // any other text is sent. A slow click outlasts the moment the list waits once the box lost the focus to Send: the line
-  // chosen when Send was pressed counts then (a click with the keyboard, of detail 0, was not pressed). It runs ahead of
-  // the Send of ui/events.js, which is on the button itself; a reply that is being written makes Send its Stop.
+  // Send, clicked or tapped with the list open, runs the chosen line as Enter does when the box holds just its /word, in
+  // any case; any other text is sent. A slow click outlasts the moment the list waits once the box lost the focus to Send:
+  // the line chosen when Send was pressed counts then. Clicked or tapped with the list closed, after the focus left the
+  // box (a tap on the conversation that put the keyboard of a phone away), it runs the line whose name the box holds,
+  // unless the list was closed for this text with Esc. A click with the keyboard (of detail 0) was not pressed, and leaves
+  // a closed list closed: the text is sent. This runs ahead of the Send of ui/events.js, which is on the button itself; a
+  // reply that is being written makes Send its Stop.
   let pressed = null;
   $('send').addEventListener('pointerdown', () => { pressed = slashChosen(); });
   $('composer').addEventListener('click', e => {
     if (!e.target.closest('#send')) return;
-    const x = slashChosen() || (e.detail ? pressed : null); pressed = null;
-    if (x && !app.streaming && $('input').value.trim() === '/' + x.name) { e.stopPropagation(); slashPick(x); }
+    const x = slashChosen() || (e.detail ? pressed || slashNamed() : null); pressed = null;
+    if (x && !app.streaming && $('input').value.trim().toLowerCase() === '/' + x.name.toLowerCase()) { e.stopPropagation(); slashPick(x); }
   }, true);
   const fine = matchMedia('(hover:hover) and (pointer:fine)');
   paintStartHint(fine); fine.addEventListener('change', () => paintStartHint(fine));
