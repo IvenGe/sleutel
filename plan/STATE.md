@@ -1271,3 +1271,10 @@ Thu Dec  3 16:34:14 UTC 2026
 - earlier-C.json built (20 steps). Run D launched: wf_bc764d1e-0e8 (task wwnciah8o): a1-signout-accounts u2a-asides u2b-notices-words b1-trash-page g1-upgrade g2-canary-status g3-gate (steps 21-27).
 - Next: D, then E (lenses with repair, recheck), then the final merge into solid (P + MASK-AFTER-3 A/B/D/E + install.sh memory line + every linesForMerge), full check, push main.
 - MULTI-COMPUTER page part started beside SYNC D: generator pkg-args/make-mc-page.js (run 1 = B1-B4 build, run 2 = the 4 design lenses after the merge with SYNC page; args: run, earlier.json, base). Worktree $S/pkg/mc-page, branch pkg-mc-page from main f5c4c32. Run 1: wf_6a633c76-08a (task w7p96lxhc). Report goes to $S/ux/build/mc-page/REPORT.md. Decisions in its common text: SANDBOX-AFTER and SEND not built yet (design 6.3 'faster' option taken); never touch the SYNC files; keep hunks in send.js/app.js/index.html and the 4 shared tests apart from pkg-sync-page's. Task #361.
+
+## 2026-12-25 MULTI-COMPUTER page run 1 done
+- wf_6a633c76-08a (task w7p96lxhc): 4/4 agents, no errors. pkg-mc-page at 686da91 (5 commits on f5c4c32), pushed claude/wip-mc-page.
+- REPORT: $S/ux/build/mc-page/REPORT.md. check-all (no install, no ui-all): unit 461, api 711, runner 445; named browser files all 0 fail (computers 39 pass).
+- Merge notes: setBranchFields keep must hold both: ['projectId','private','labels','maskMap','maskWords','namesSeen','computers','envId','maskKeep'];
+  index.html style-block end: take mask-after and sync blocks (SYNC's conflict vs base); optional navigation.js `app.draftComputers = null;` in newChat()/openChat().
+- Next: after SYNC page on main, merge pkg-mc-page onto it, then run 2 (lenses) via make-mc-page.js 2 <earlier> <base>.
