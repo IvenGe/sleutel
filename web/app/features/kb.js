@@ -32,9 +32,11 @@ const marked = new Set();
 // after the server could not be reached or the session had ended, for a file whose own last try got no answer (or ended
 // with the session, or waited for the question of the lock). A file the server refused (413, 507, an error of its own)
 // keeps its wait then: sync also counts a round whose chats the server refused as not reached, and a full disk refuses
-// both, so every round would else start the wait again. A file that is used or kept anew is tried at once.
+// both, so every round would else start the wait again. So does a file whose upload got no answer when it was tried right
+// after a round that reached the server (againUp): that no answer was about the file (a big upload that dies on a slow
+// connection while the small requests of sync get through). A file that is used or kept anew is tried at once.
 const RETRY_FIRST = 30e3, RETRY_MAX = 30 * 60e3;
-const retry = new Map();             // id -> {wait, at, refused}: the last wait, when the file may be tried again, and whether the server refused it
+const retry = new Map();             // id -> {wait, at, refused}: the last wait, when the file may be tried again, and whether its failure was its own (above)
 const failedUp = (id, refused) => { const r = retry.get(id), wait = r ? Math.min(2 * r.wait, RETRY_MAX) : RETRY_FIRST; retry.set(id, { wait, at: Date.now() + wait, refused: !!refused }); };
 const dueUp = id => { const r = retry.get(id); return !r || r.at <= Date.now(); };
 const mark = (id, on) => { const was = marked.size; if (on) marked.add(id); else { marked.delete(id); retry.delete(id); } if (marked.size !== was) emit('kb-unsent', marked.size); };
@@ -119,15 +121,17 @@ const listedIds = () => new Set((app.projects || []).flatMap(p => (p.kb || []).m
 // The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
 export const kbHeld = () => KBDB.ids();
 // A file sent up, as the lock is now (sealed while encryption is on). Gives null once the server has it, else {why,
-// refused}: why it could not be sent, in words that follow "it could not be sent to the server (...)" (seal-fails-above-125kb:
-// a seal or an upload that failed was taken for one that went), and refused when the server answered with an error of its
-// own (a status), which a round of sync that ends well does not undo.
+// refused, unanswered}: why it could not be sent, in words that follow "it could not be sent to the server (...)"
+// (seal-fails-above-125kb: a seal or an upload that failed was taken for one that went), refused when the server answered
+// with an error of its own (a status), which a round of sync that ends well does not undo, and unanswered when no answer
+// came at all (not the session, nor the question of the lock).
 async function kbUpload(doc) {
   if (!SYNC.on()) return { why: 'sync is off' };
   if (SYNC.paused()) return { why: 'Sleutel is locked' };
   let data;
   try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return { why: 'this browser could not encrypt it' }; }
-  try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return null; } catch (e) { return { why: notSent(e), refused: !!e && !e.paused && !e.auth && Number.isFinite(e.status) }; }
+  try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return null; }
+  catch (e) { return { why: notSent(e), refused: !!e && !e.paused && !e.auth && Number.isFinite(e.status), unanswered: !e || (!e.paused && !e.auth && !Number.isFinite(e.status)) }; }
 }
 function notSent(e) {
   if (e && e.paused) return 'a question about encryption waits for an answer';
@@ -137,8 +141,10 @@ function notSent(e) {
   if (e && Number.isFinite(e.status)) return `the server refused it, error ${e.status}`;
   return 'the server cannot be reached';
 }
-// A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now.
-async function goUp(d) { const no = await kbUpload(d); if (!no) { delete d.unsynced; await KBDB.unmark(d.id); } else failedUp(d.id, no.refused); }
+// A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now. reached: it is
+// tried right after a round that reached the server (againUp), so an upload that gets no answer failed for its own sake and
+// keeps its wait, as a refused one does.
+async function goUp(d, reached = false) { const no = await kbUpload(d); if (!no) { delete d.unsynced; await KBDB.unmark(d.id); } else failedUp(d.id, no.refused || (reached && no.unanswered)); }
 // Whether this browser keeps a file that is not on the server yet as it keeps it (the mark unsynced, which stands next to
 // a sealed copy too, so that it can be read without the key).
 const notUp = async id => { const m = KBDB.mem(id); if (m) return !!m.unsynced; const k = await KBDB.kept(id); return !!(k && k.unsynced); };
@@ -262,7 +268,7 @@ async function againUp() {
   try {
     for (const id of [...marked]) {
       if (!dueUp(id)) continue;
-      await inTurn(id, async () => { const d = dueUp(id) && await held(id); if (d && d.unsynced && !SYNC.paused()) await goUp(d); });
+      await inTurn(id, async () => { const d = dueUp(id) && await held(id); if (d && d.unsynced && !SYNC.paused()) await goUp(d, true); });
     }
   } finally { trying = false; }
 }
