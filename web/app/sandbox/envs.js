@@ -41,9 +41,11 @@ export const envOfChat = chat => { const k = mainKey(chat); return k ? computerE
 // The main computer of the chat runs in an environment that is gone, so that a command without a computer cannot run.
 export const envGone = chat => !!chat && computerGone(mainKey(chat) ?? '');
 // Switches one computer of a chat on or off for its next message (on: it becomes the main one), or one of the chat that
-// is about to start. envId follows the main one, for older pages; the chat does not move up in the list for it.
+// is about to start. envId follows the main one, for older pages; the chat does not move up in the list for it. The
+// time of the switch is kept with it (computersAt), so that a sync that meets another device's copy of the chat keeps
+// a computer switched off here off (core/computers.js mergeSwitches).
 export function switchComputer(chat, key, on) {
-  const now = switched(chat || app.draftComputers, String(key), !!on, forNew());
+  const now = switched(chat || app.draftComputers, String(key), !!on, forNew(), Date.now());
   if (chat) { Object.assign(chat, now); saveChats(); } else app.draftComputers = now;
   renderModes();
   return now.computers;

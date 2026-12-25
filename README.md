@@ -258,6 +258,9 @@ Limits of this version:
 - A chat larger than `MAX_CHAT_MB` (32 MB with its attachments) stays on its device; the sync line names it.
 - A tab with the older page sees nothing new from the other devices until it is reloaded, while its own line may
   still say it synced.
+- A tab still on the page from before a chat could have several computers merges chats by its own older rules until
+  it is reloaded (the Reload notice): it can switch back on a computer another device switched off, lose its own pick
+  of an environment, and leave an aside named `computersAt` (when each computer was switched), which **Dismiss** drops.
 
 ### Files on the server
 

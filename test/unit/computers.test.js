@@ -25,7 +25,7 @@ test('the module needs no page: it imports nothing and gives exactly the rules o
   assert.doesNotMatch(src, /\bimport\(/, 'the rules load nothing');
   assert.doesNotMatch(src, /\b(document|window|localStorage|sessionStorage|fetch|setTimeout)\b/, 'the rules touch no page, storage or network');
   const m = await load();
-  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'computersOf', 'envKey', 'mainOf', 'offerOf', 'pinOf', 'reachesMore', 'switched', 'usedIn']);
+  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'computersOf', 'envKey', 'mainOf', 'mergeStamps', 'mergeSwitches', 'offerOf', 'pinOf', 'reachesMore', 'stampsOf', 'switched', 'usedIn']);
   assert.strictEqual(m.MAX_COMPUTERS, 12);
 });
 
@@ -70,9 +70,19 @@ test('an envId outside the list is added as the main computer', async () => {
   assert.strictEqual(mainOf(moved, ''), 'equiet');
   assert.deepStrictEqual(moved, { computers: ['', 'artex'], envId: 'equiet' }, 'reading changes nothing in the chat');
   assert.deepStrictEqual(computersOf({ computers: ['equiet'], envId: '' }), ['equiet', ''], 'Default too');
-  // An envId that is in the list already is on already: the list stays as it is, its main one too.
-  assert.deepStrictEqual(computersOf({ computers: ['', 'equiet'], envId: '' }), ['', 'equiet']);
-  assert.strictEqual(mainOf({ computers: ['', 'equiet'], envId: '' }), 'equiet');
+  // An envId that is in the list but not its last one: this page always writes the main one into envId, so an older page
+  // (or a merge) wrote it, and it is the main one, where that page runs the chat. It moves to the end; nothing goes.
+  assert.deepStrictEqual(computersOf({ computers: ['', 'equiet'], envId: '' }), ['equiet', '']);
+  assert.strictEqual(mainOf({ computers: ['', 'equiet'], envId: '' }), '');
+  assert.deepStrictEqual(computersOf({ computers: ['', 'equiet', 'eopen'], envId: 'equiet' }), ['', 'eopen', 'equiet']);
+  // An older page moved a chat to Open room and then to Default, which was on already: Open room stays, and Default is
+  // the main one, as on the older page.
+  const twice = { computers: ['', 'equiet'], envId: 'eopen' };
+  assert.deepStrictEqual(computersOf(twice), ['', 'equiet', 'eopen']);
+  twice.envId = '';
+  assert.deepStrictEqual(computersOf(twice), ['equiet', '']);
+  // The envId of this page's own writes is the last key: they read as they are.
+  assert.deepStrictEqual(computersOf({ computers: ['', 'equiet'], envId: 'equiet' }), ['', 'equiet']);
   assert.deepStrictEqual(computersOf(copy(NEW), 'artex'), ['', 'equiet']);
   // Without an envId (or one that is not a string) nothing is added.
   assert.deepStrictEqual(computersOf({ computers: ['a', 'b'] }, 'artex'), ['a', 'b']);
@@ -134,6 +144,72 @@ test('switching the last one off leaves envId as it was', async () => {
   assert.deepStrictEqual(switched(copy(OLD), 'equiet', false), { computers: [] });
 });
 
+test('a switch given its time keeps when each computer was switched, the newest 24', async () => {
+  const { switched, stampsOf } = await load();
+  const chat = { id: 'c', computers: [''], envId: '' };
+  assert.deepStrictEqual(switched(chat, 'equiet', true, '', 1000), { computers: ['', 'equiet'], envId: 'equiet', computersAt: { equiet: 1000 } });
+  // Off too, and the times written before stay.
+  const on = { ...chat, ...switched(chat, 'equiet', true, '', 1000) };
+  assert.deepStrictEqual(switched(on, '', false, '', 2000), { computers: ['equiet'], envId: 'equiet', computersAt: { equiet: 1000, '': 2000 } });
+  assert.deepStrictEqual(switched(on, 'equiet', false, '', 3000), { computers: [''], envId: '', computersAt: { equiet: 3000 } });
+  const none = { ...on, ...switched(on, 'equiet', false, '', 3000) };
+  assert.deepStrictEqual(switched(none, '', false, '', 4000), { computers: [], computersAt: { equiet: 3000, '': 4000 } });
+  // Without a time nothing of it is written (what the rules wrote before).
+  assert.deepStrictEqual(switched(chat, 'equiet', true, ''), { computers: ['', 'equiet'], envId: 'equiet' });
+  // The newest 24 are kept.
+  let c = { id: 'm', computers: [], computersAt: {} };
+  for (let i = 0; i < 30; i++) c = { ...c, ...switched(c, 'e' + i, i % 2 === 0, '', 100 + i) };
+  assert.deepStrictEqual(Object.keys(c.computersAt).sort(), Array.from({ length: 24 }, (_, i) => 'e' + (i + 6)).sort());
+  // What is not a time, or not a key, is no time.
+  assert.deepStrictEqual(stampsOf({ computersAt: { a: 5, b: 'x', c: NaN, d: null, ['y'.repeat(65)]: 7, '': 0 } }), { a: 5, '': 0 });
+  for (const bad of [undefined, null, 5, 'x', [1, 2], { computersAt: [3] }, { computersAt: 'x' }]) assert.deepStrictEqual(stampsOf(bad), {}, JSON.stringify(bad));
+});
+
+test('two copies merged without a base: the copy that switched a computer last says whether it is on', async () => {
+  const { switched, mergeSwitches, mergeStamps, computersOf } = await load();
+  const before = { id: 'k', computers: ['', 'equiet'], envId: 'equiet' };
+  const off = { ...before, ...switched(before, 'equiet', false, '', 2000) }, same = copy(before);
+  // Switched off on one device; the other only wrote something: it stays off, both ways round.
+  assert.deepStrictEqual(mergeSwitches(off, same), ['']);
+  assert.deepStrictEqual(mergeSwitches(same, off), ['']);
+  // Every one switched off stays off.
+  const none = { ...off, ...switched(off, '', false, '', 2001) };
+  assert.deepStrictEqual(mergeSwitches(none, same), []);
+  assert.deepStrictEqual(mergeSwitches(same, none), []);
+  // Switched on is kept, and the one switched on last is the main one.
+  const on = { ...before, ...switched(before, 'efront', true, '', 2000) };
+  assert.deepStrictEqual(mergeSwitches(on, same), ['', 'equiet', 'efront']);
+  assert.deepStrictEqual(mergeSwitches(same, on), ['', 'equiet', 'efront']);
+  const three = { id: 'k', computers: ['', 'equiet', 'efront'], envId: 'efront' };
+  const on1 = { ...three, ...switched(three, 'eback', true, '', 2000) }, on2 = { ...three, ...switched(three, 'estill', true, '', 2100) };
+  for (const [m, t] of [[on1, on2], [on2, on1]]) assert.deepStrictEqual(mergeSwitches(m, t), ['', 'equiet', 'efront', 'eback', 'estill']);
+  // Two devices switch different ones off: both stay off.
+  const b = { ...three, ...switched(three, 'efront', false, '', 2000) }, a = { ...three, ...switched(three, 'equiet', false, '', 2100) };
+  for (const [m, t] of [[a, b], [b, a]]) assert.deepStrictEqual(mergeSwitches(m, t), ['']);
+  // The same one switched off and then on again on the other device, later: on, and the main one.
+  const again = { ...off, ...switched(off, 'equiet', true, '', 2500) };
+  for (const [m, t] of [[off, again], [again, off]]) assert.deepStrictEqual(mergeSwitches(m, t), ['', 'equiet']);
+  // Made Default the main one again, on one device: the order follows the times.
+  const main = { ...before, ...switched(before, '', true, '', 3000) };
+  for (const [m, t] of [[main, same], [same, main]]) assert.deepStrictEqual(mergeSwitches(m, t), ['equiet', '']);
+  // Copies of a page that writes no time are a set, as before: theirs, then what only mine has.
+  assert.deepStrictEqual(mergeSwitches({ computers: ['q'], envId: 'q' }, { computers: [''], envId: '' }), ['', 'q']);
+  // A copy without a list adds nothing and takes nothing away; with neither, there is none.
+  assert.deepStrictEqual(mergeSwitches({ envId: 'q' }, on), ['', 'equiet', 'efront']);
+  assert.deepStrictEqual(mergeSwitches(on, { envId: 'q' }), ['', 'equiet', 'efront']);
+  assert.strictEqual(mergeSwitches({ envId: 'q' }, { envId: '' }), undefined);
+  // Junk in a list is dropped, as computersOf drops it.
+  assert.deepStrictEqual(mergeSwitches({ computers: ['a', 5, 'a'] }, { computers: [null, 'b'] }), ['b', 'a']);
+  // What comes out reads back as the computers.
+  assert.deepStrictEqual(computersOf({ computers: mergeSwitches(off, same), envId: '' }), ['']);
+  // The times of both, each computer's latest.
+  assert.deepStrictEqual(mergeStamps(again, on), { equiet: 2500, efront: 2000 });
+  assert.deepStrictEqual(mergeStamps({ computersAt: { a: 5, b: 9 } }, { computersAt: { a: 7, c: 1, d: 'x' } }), { a: 7, b: 9, c: 1 });
+  assert.deepStrictEqual(mergeStamps({}, null), {});
+  const frozenOn = Object.freeze({ ...on, computers: Object.freeze([...on.computers]), computersAt: Object.freeze({ ...on.computersAt }) });
+  mergeSwitches(frozenOn, same); mergeStamps(frozenOn, same);
+});
+
 test('junk is dropped: other types, doubles, more than 12', async () => {
   const { computersOf, mainOf, switched, pinOf } = await load();
   const long = 'x'.repeat(65), edge = 'y'.repeat(64);
@@ -193,14 +269,21 @@ test('the pin writes what was offered and never touches a chat that has a list',
   const { pinOf, computersOf, offerOf } = await load();
   // The first command of a chat that follows the default: the computers that reply was offered.
   const fresh = { id: 'n', messages: [] }, keys = offerOf(computersOf(fresh, 'equiet'), () => true);
+  // One computer is pinned the way an older page pins it, by envId alone, so that an older page's pick still moves the
+  // chat: a person who never touched a switch does not get a second computer from it.
   const pin = pinOf(fresh, keys);
-  assert.deepStrictEqual(pin, { computers: ['equiet'], envId: 'equiet' });
-  keys.push('later');
-  assert.deepStrictEqual(pin.computers, ['equiet'], 'the pin is a copy of the offer');
+  assert.deepStrictEqual(pin, { envId: 'equiet' });
   // The default changed while the reply ran: the chat keeps what the reply was offered.
   Object.assign(fresh, pin);
   assert.deepStrictEqual(computersOf(fresh, 'artex'), ['equiet']);
-  assert.deepStrictEqual(pinOf({ id: 'd' }, ['', 'equiet']), { computers: ['', 'equiet'], envId: 'equiet' });
+  // An older page moves it later to Default (envId only): it runs on Default alone.
+  fresh.envId = '';
+  assert.deepStrictEqual(computersOf(fresh, 'artex'), ['']);
+  // Several offered are pinned as a list, a copy of the offer, the main one last.
+  const two = ['', 'equiet'], pins = pinOf({ id: 'd' }, two);
+  assert.deepStrictEqual(pins, { computers: ['', 'equiet'], envId: 'equiet' });
+  two.push('later');
+  assert.deepStrictEqual(pins.computers, ['', 'equiet'], 'the pin is a copy of the offer');
   // A chat of an older page has an envId and no list: it follows no default, so it is not pinned (also not one an
   // older page pinned to Default, envId '').
   assert.strictEqual(pinOf(copy(OLD), ['equiet']), null);

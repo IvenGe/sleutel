@@ -8,7 +8,7 @@
 // Every function only looks at what it is given and answers. None changes what it is given, and nothing here touches
 // the page, the storage, the network or the clock: core/sync.js asks, and does what the answer says.
 import { addressesIn, secretsFrom, secretsIn } from './secrets.js';
-import { mainOf } from './computers.js';
+import { computersOf, mainOf, mergeStamps, mergeSwitches, stampsOf } from './computers.js';
 
 /* ---- Has it changed here since the last sync? ---- */
 
@@ -116,15 +116,20 @@ const KINDS = new Map([
   //   browser (syncable, core/local.js), so it never meets another copy; were it ever false on one side, a choice.
   ['private', 'choice'],
   // * envId is derived (MULTI-COMPUTER 2.5; 5.1 had it a choice): when the merged chat has computers switched on, it is
-  //   the main one of them (derivedEnvId below), with no aside; with none, a choice as before.
+  //   the main one of them (derivedEnvId below), the last, with no aside; with none, a choice as before. A move of a
+  //   page that knows only envId is kept, as the main one (mergeChat).
   ['envId', 'derived'],
   ['labels', 'set'], ['maskWords', 'set'],
   // * maskKeep (features/mask.js openMaskPanel): the hidden values the person sends as they are. Like maskWords, a set:
   //   a value marked on either device is sent as it is, and a mark one side took away goes.
   ['maskKeep', 'set'],
   // * computers (MULTI-COMPUTER 2.5): the computers switched on, the main one last; [] means none, a missing key is an
-  //   older page's chat. A set, in theirs' order and then what only mine added (mergeSet).
+  //   older page's chat. A set, in theirs' order and then what only mine added (mergeSet); without a base, by the times
+  //   the computers were switched (computersAt, core/computers.js mergeSwitches).
   ['computers', 'set'],
+  // * computersAt (core/computers.js switched): when each computer was last switched on or off. Derived: each one's
+  //   latest time of both copies (mergeStamps).
+  ['computersAt', 'derived'],
   // * namesSeen (features/mask.js): the marks of the texts the local model already read for names. Like maskWords, a
   //   set: a text read on either device was read, and a mark one side took away (forgotten) goes.
   ['namesSeen', 'set'],
@@ -367,18 +372,44 @@ export function mergeChat(base, mine, theirs, ctx) {
     else if (kind === 'max') v = m === undefined ? t : t === undefined ? m : m > t ? m : t;
     else if (kind === 'min') v = m === undefined ? t : t === undefined ? m : m < t ? m : t;
     else if (kind === 'or') v = m || t;
-    else if (kind === 'set') v = mergeSetField(k, f && own(f, k) ? f[k] : undefined, m, t, !!b);
+    // The computers without a base (Release 1, 5.12 row 6): a union would bring back a computer switched off on one
+    // device whenever the other one wrote anything in the chat, and the next message would run commands on it again.
+    else if (kind === 'set') v = k === 'computers' && !b ? mergeSwitches(wm, wt) : mergeSetField(k, f && own(f, k) ? f[k] : undefined, m, t, !!b);
     else if (kind === 'map') v = mergeMap(k, f && own(f, k) ? f[k] : undefined, m, t, !!b, notes);
     else { v = t; setAside(k, m); }                                    // text, choice, unknown
     value.set(k, v);
   }
+  // envId is the main one of the merged computers, the last of them: a value one side changed (settled) is not kept for
+  // itself, as the other side may have switched that computer off. Kept is a move of a page that knows only envId: a
+  // copy whose envId is not the last of its own list, which computersOf reads as the main one. It goes last in the list,
+  // so that envId is the last key here too, unless the base says that side did not change it, or the other copy has
+  // that computer off and switched it later than the moving copy knew (a copy that still holds an old move does not
+  // bring it back; a pick made after the moving copy pulled that switch is newer, and is kept). A copy without a list
+  // (an older page's proposal, p1Legacy) whose envId would be lost has it kept aside, as before: not when that computer
+  // is still on in the merged chat (a chat pinned by envId alone, whose other copy switched one more on), nor when the
+  // other copy switched it off later than that copy knew.
+  const offSince = (y, x, v) => stampsOf(y)[v] > (stampsOf(x)[v] || 0) && !(Array.isArray(y.computers) && y.computers.includes(v));
+  const movedIn = (x, y, v) => {
+    if (!Array.isArray(x.computers) || typeof v !== 'string') return false;
+    const read = computersOf(x), own = computersOf({ computers: x.computers });
+    return own.length > 0 && read[read.length - 1] === v && own[own.length - 1] !== v && !offSince(y, x, v);
+  };
   for (const k of keys) {
     if (fieldKind(k) !== 'derived') continue;
-    const m = wm[k], t = wt[k], done = settled(k, m, t), main = derivedEnvId(value.get('computers'));
+    if (k === 'computersAt') { const s = mergeStamps(wm, wt); value.set(k, Object.keys(s).length ? s : undefined); continue; }
+    const m = wm[k], t = wt[k], done = settled(k, m, t), list = value.get('computers'), main = derivedEnvId(list);
+    const kept = x => done === null || sameValue(done[0], x);
+    const move = main === undefined ? undefined : movedIn(wt, wm, t) && kept(t) ? t : movedIn(wm, wt, m) && kept(m) ? m : undefined;
     let v;
-    if (done) [v] = done;
-    else if (main !== undefined) v = main;                             // the main one of the computers switched on
-    else { v = t; setAside(k, m); }                                    // none switched on: a choice, as before
+    if (main === undefined) { if (done) [v] = done; else { v = t; setAside(k, m); } }   // none switched on: a choice, as before
+    else if (move !== undefined) {
+      v = move; value.set('computers', [...list.filter(x => x !== move), move]);
+      if (move === t && m !== t && movedIn(wm, wt, m) && kept(m)) setAside(k, m);            // both moved it: theirs, mine aside
+    }
+    else {
+      v = main;
+      if (!Array.isArray(wm.computers) && typeof m === 'string' && m !== v && kept(m) && !list.includes(m) && !offSince(wt, wm, m)) setAside(k, m);
+    }
     value.set(k, v);
   }
 

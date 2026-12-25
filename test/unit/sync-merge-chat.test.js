@@ -298,6 +298,8 @@ test('mergeChat: envId follows the merged computers without an aside, and is a c
   // a pick made only here (sandbox/menu.js pickEnv writes envId alone) stays
   const pick = r.mergeChat(b, frozen(chat(['q'], { computers: ['', 'q'], envId: 'z' })), frozen(chat(['q'], { computers: ['', 'q'], envId: 'q', title: 'Rome' })), CTX);
   is(pick.chat.envId, 'z'); is(pick.chat.title, 'Rome');
+  // ... and goes last in the list, so that envId is the last key there too (core/computers.js reads it so anyway)
+  same(pick.chat.computers, ['', 'q', 'z']);
   // no computers: today's choice, theirs, with mine aside
   const old = r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'a' })), frozen(chat(['q'], { envId: 'b' })), CTX);
   is(old.chat.envId, 'b'); same(old.asides.map(a => [a.path, a.value]), [['envId', 'a']]);
@@ -308,6 +310,149 @@ test('mergeChat: computers never change updatedAt', async () => {
   const b = frozen(r.baseOf(chat(['q'], { computers: [''], envId: '', updatedAt: 5 })));
   const out = r.mergeChat(b, frozen(chat(['q'], { computers: ['', 'q'], envId: 'q', updatedAt: 5 })), frozen(chat(['q'], { computers: ['', 'r'], envId: 'r', updatedAt: 5 })), { now: 999, dev: 'd1' });
   same(out.chat.computers, ['', 'r', 'q']); is(out.chat.updatedAt, 5);
+});
+
+// The rules of the computers themselves (core/computers.js), for the copies below: switched with a time, as the page
+// switches (sandbox/envs.js switchComputer), and computersOf, as the page reads the merged chat.
+const computers = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'computers.js')).href);
+const seen = async c => (await computers()).computersOf(c);
+
+test('mergeChat without a base: a computer switched off on one device stays off when the other only wrote something', async () => {
+  // Release 1 merges a chat changed on both devices without a base (p1Incoming row 6): a set would be the union then.
+  const r = await rules(), { switched } = await computers();
+  const before = chat(['q', 'a'], { computers: ['', 'cquiet'], envId: 'cquiet' });
+  const off = { ...before, ...switched(before, 'cquiet', false, '', 2000) }, wrote = { ...copy(before), messages: [...before.messages, msg('user', 'q2'), msg('assistant', 'a2')], updatedAt: 9 };
+  for (const [m, t] of [[off, wrote], [wrote, off]]) {
+    const out = r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat;
+    same([await seen(out), out.computers, out.envId], [[''], [''], ''], 'what the other device switched off stays off');
+    is(out.messages.length, 4, 'the message is kept');
+    same(out.computersAt, { cquiet: 2000 });
+  }
+  // Every one switched off stays off.
+  const none = { ...off, ...switched(off, '', false, '', 2001) };
+  for (const [m, t] of [[none, wrote], [wrote, none]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), []);
+  // One switched on is kept (guard), and so is one switched off and on again later.
+  const on = { ...before, ...switched(before, 'cfront', true, '', 2000) };
+  for (const [m, t] of [[on, wrote], [wrote, on]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), ['', 'cquiet', 'cfront']);
+  const again = { ...off, ...switched(off, 'cquiet', true, '', 3000) };
+  for (const [m, t] of [[off, again], [again, off]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), ['', 'cquiet']);
+  // Two devices switch different ones off at once: both stay off, and envId is the one left.
+  const three = chat(['q', 'a'], { computers: ['', 'cquiet', 'cfront'], envId: 'cfront' });
+  const b = { ...three, ...switched(three, 'cfront', false, '', 2000) }, a = { ...three, ...switched(three, 'cquiet', false, '', 2100) };
+  for (const [m, t] of [[b, a], [a, b]]) { const out = r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat; same([out.computers, out.envId], [[''], '']); }
+  // With a base the set already does it: what one side took out goes (2.5's first example, through the times too).
+  const base = frozen(r.baseOf(chat(['q'], { computers: [''], envId: '' }))), plain = chat(['q'], { computers: [''], envId: '' });
+  const quiet = { ...plain, ...switched(plain, 'q', true, '', 10) }, noDefault = { ...plain, ...switched(plain, '', false, '', 11) };
+  const one = r.mergeChat(base, frozen(copy(quiet)), frozen(copy(noDefault)), CTX);
+  same([one.chat.computers, one.chat.envId, one.chat.computersAt, one.asides], [['q'], 'q', { q: 10, '': 11 }, []]);
+});
+
+test('mergeChat: envId is the last of the merged computers; a value one side changed is not kept for itself', async () => {
+  const r = await rules();
+  const three = frozen(r.baseOf(chat(['q'], { computers: ['', 'cquiet', 'cfront'], envId: 'cfront' })));
+  // One side switches off the main one, the other another one: Default is left, and is the main one.
+  for (const [m, t] of [[{ computers: ['', 'cquiet'], envId: 'cquiet' }, { computers: ['', 'cfront'], envId: 'cfront' }], [{ computers: ['', 'cfront'], envId: 'cfront' }, { computers: ['', 'cquiet'], envId: 'cquiet' }]]) {
+    const out = r.mergeChat(three, frozen(chat(['q'], m)), frozen(chat(['q'], t)), CTX).chat;
+    same([out.computers, out.envId, await seen(out)], [[''], '', ['']]);
+  }
+  // One side makes Default the main one again, the other switches one off: envId is the last key.
+  const out = r.mergeChat(three, frozen(chat(['q'], { computers: ['cquiet', 'cfront', ''], envId: '' })), frozen(chat(['q'], { computers: ['', 'cfront'], envId: 'cfront' })), CTX).chat;
+  is(out.envId, out.computers[out.computers.length - 1], JSON.stringify(out));
+  same(out.asides, undefined);
+});
+
+test('mergeChat: a move of a page that knows only envId is kept as the main computer, last in the list', async () => {
+  const r = await rules(), { switched } = await computers();
+  const two = chat(['q', 'a'], { computers: ['', 'cquiet'], envId: 'cquiet' });
+  // Without a base: the older page moved the chat while this one wrote a message (design 2.4).
+  const moved = { ...copy(two), envId: 'cstill' }, wrote = { ...copy(two), messages: [...two.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
+  for (const [m, t] of [[moved, wrote], [wrote, moved]]) {
+    const out = r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX);
+    same([out.chat.computers, out.chat.envId, await seen(out.chat), out.asides], [['', 'cquiet', 'cstill'], 'cstill', ['', 'cquiet', 'cstill'], []]);
+  }
+  // With a base: the older page moved it while another device switched a computer on, whichever side merges.
+  const b = frozen(r.baseOf(two)), older = { ...copy(two), envId: 'z' }, newer = { ...copy(two), computers: ['', 'cquiet', 's'], envId: 's' };
+  for (const [m, t] of [[older, newer], [newer, older]]) {
+    const out = r.mergeChat(b, frozen(copy(m)), frozen(copy(t)), CTX);
+    same([out.chat.computers, out.chat.envId, out.asides], [['', 'cquiet', 's', 'z'], 'z', []]);
+  }
+  // Both copies moved it, each to another computer: theirs is the main one, and mine is kept aside, as for a choice.
+  const twoMoves = r.mergeChat(r.UNKNOWN, frozen({ ...copy(two), envId: 'cback' }), frozen({ ...copy(wrote), envId: 'cstill' }), CTX);
+  same([twoMoves.chat.computers, twoMoves.chat.envId, twoMoves.asides.map(a => [a.path, a.value])], [['', 'cquiet', 'cstill'], 'cstill', [['envId', 'cback']]]);
+  // A pick of a computer that is on but not the main one (envId in the list, not its last) makes it the main one.
+  const toDefault = { ...copy(two), envId: '' };
+  for (const [m, t] of [[toDefault, wrote], [wrote, toDefault]]) same((r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat).computers.slice(-1), ['']);
+  const bt = frozen(r.baseOf(two)), out = r.mergeChat(bt, frozen(copy(toDefault)), frozen({ ...copy(two), title: 'Rome' }), CTX).chat;
+  same([out.computers, out.envId, out.title], [['cquiet', ''], '', 'Rome']);
+  // A move the base says that side did not make is not one: the other side's switch decides.
+  const keptBase = frozen(r.baseOf(moved)), gone = r.mergeChat(keptBase, frozen(copy(moved)), frozen({ ...copy(moved), computers: [''], envId: '' }), CTX).chat;
+  same([gone.computers, gone.envId], [[''], '']);
+  // An older page's move to a computer this page switched off with a time, without a base: the switch decides, as the
+  // move may be older (a copy that still holds it), and a computer switched off does not come back.
+  const here = chat(['q', 'a'], { computers: ['', 'cquiet', 'cback'], envId: 'cback' });
+  const off = { ...here, ...switched(here, 'cback', false, '', 3000), messages: [...here.messages, msg('user', 'q2'), msg('assistant', 'a2')] }, stale = { ...copy(two), envId: 'cback' };
+  for (const [m, t] of [[off, stale], [stale, off]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), ['', 'cquiet']);
+});
+
+test('mergeChat: an older page\'s proposal that moved envId keeps it aside once this chat has computers switched', async () => {
+  // p1Legacy merges a proposal of a page that knows only envId as mine (mergeChat(UNKNOWN, proposal, here)).
+  const r = await rules();
+  const plain = r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cstill' })), frozen(chat(['q'], { envId: 'cquiet' })), CTX);
+  same([plain.chat.envId, plain.asides.map(a => [a.path, a.value, a.why])], ['cquiet', [['envId', 'cstill', 'no-base']]]);
+  const listed = r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cstill' })), frozen(chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet' })), CTX);
+  same([listed.chat.computers, listed.chat.envId, listed.asides.map(a => [a.path, a.value, a.why])], [['', 'cquiet'], 'cquiet', [['envId', 'cstill', 'no-base']]]);
+  // The same value, or a copy of this page with a list, gives none.
+  same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cquiet', updatedAt: 9 })), frozen(chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet' })), CTX).asides, []);
+  same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { computers: ['', 'cfront'], envId: 'cfront' })), frozen(chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet' })), CTX).asides, []);
+  // A proposal whose computer the other copy switched off since (with a time) is not kept aside: the switch decides.
+  const offThere = chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet', computersAt: { cstill: 2000 } });
+  same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cstill' })), frozen(offThere), CTX).asides, []);
+});
+
+test('mergeChat without a base: a one-computer chat (envId alone) keeps nothing aside when the other device switched a computer on', async () => {
+  // A chat of an older page, or one this page pinned by its first command (core/computers.js pinOf), has envId alone.
+  // Its computer is still on in the merged chat, so nothing was decided twice: no "Kept aside" for the person to press.
+  const r = await rules(), { switched } = await computers();
+  for (const one of [{ envId: 'cquiet' }, { envId: '' }]) {
+    const pinned = chat(['q', 'a'], one), wrote = { ...copy(pinned), messages: [...pinned.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
+    const on = { ...copy(pinned), ...switched(pinned, 'cfront', true, '', 2000) };
+    for (const [m, t] of [[wrote, on], [on, wrote]]) {
+      const out = r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX);
+      same([await seen(out.chat), out.chat.envId, out.asides, out.chat.messages.length], [[one.envId, 'cfront'], 'cfront', [], 4], JSON.stringify(one));
+    }
+    // The other device switched this chat's computer off and another on: that switch decides, and nothing goes aside.
+    const away = { ...on, ...switched(on, one.envId, false, '', 2100) };
+    const out = r.mergeChat(r.UNKNOWN, frozen(copy(wrote)), frozen(copy(away)), CTX);
+    same([await seen(out.chat), out.asides], [['cfront'], []], JSON.stringify(one));
+  }
+});
+
+test('mergeChat: an older page picks again a computer this page switched off before; the pick is kept, with and without a base', async () => {
+  // The older page (it knows only envId) pulled the switch-off with its time and then picked that computer, while this
+  // page wrote a message: the pick is newer than the switch, so the chat runs where the person moved it.
+  const r = await rules(), { switched, mainOf } = await computers();
+  const start = chat(['q', 'a'], { computers: ['', 'cquiet'], envId: 'cquiet' });
+  const off = { ...start, ...switched(start, 'cquiet', false, '', 2000) }, pick = { ...copy(off), envId: 'cquiet' };
+  const wrote = { ...copy(off), messages: [...off.messages, msg('user', 'q2'), msg('assistant', 'a2')], updatedAt: 9 };
+  for (const base of [r.UNKNOWN, frozen(r.baseOf(off))]) for (const [m, t] of [[wrote, pick], [pick, wrote]]) {
+    const out = r.mergeChat(base, frozen(copy(m)), frozen(copy(t)), CTX);
+    same([mainOf(out.chat), out.chat.envId, out.chat.computers, out.chat.messages.length, out.asides], ['cquiet', 'cquiet', ['', 'cquiet'], 4, []]);
+  }
+  // Guard: a move the older page made before this page switched that computer off stays off (the copy only still holds it).
+  const moved = { ...copy(start), envId: 'cback' };
+  const read = { ...moved, ...switched(moved, 'cback', false, '', 3000), messages: [...start.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
+  const stale = { ...copy(moved), messages: [...start.messages, msg('user', 'q3')] };
+  for (const [m, t] of [[read, stale], [stale, read]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), ['', 'cquiet']);
+});
+
+test('mergeChat: computersAt is each computer\'s latest time of both copies, with or without a base', async () => {
+  const r = await rules();
+  const m = chat(['q'], { computers: [''], envId: '', computersAt: { a: 5, b: 9 } }), t = chat(['q'], { computers: [''], envId: '', computersAt: { a: 7, c: 1 }, title: 'R' });
+  same(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat.computersAt, { a: 7, b: 9, c: 1 });
+  same(r.mergeChat(frozen(r.baseOf(chat(['q'], { computers: [''], envId: '' }))), frozen(copy(m)), frozen(copy(t)), CTX).chat.computersAt, { a: 7, b: 9, c: 1 });
+  // Neither has times: none is written.
+  is('computersAt' in r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { computers: ['a'], envId: 'a' })), frozen(chat(['q'], { computers: ['b'], envId: 'b' })), CTX).chat, false);
+  is(r.fieldKind('computersAt'), 'derived');
 });
 
 test('mergeChat: deep-frozen inputs are not changed', async () => {
