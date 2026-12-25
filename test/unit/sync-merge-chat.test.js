@@ -404,6 +404,45 @@ test('mergeChat: an older page\'s proposal that moved envId keeps it aside once 
   // The same value, or a copy of this page with a list, gives none.
   same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cquiet', updatedAt: 9 })), frozen(chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet' })), CTX).asides, []);
   same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { computers: ['', 'cfront'], envId: 'cfront' })), frozen(chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet' })), CTX).asides, []);
+  // A proposal whose computer the other copy switched off since (with a time) is not kept aside: the switch decides.
+  const offThere = chat(['q'], { computers: ['', 'cquiet'], envId: 'cquiet', computersAt: { cstill: 2000 } });
+  same(r.mergeChat(r.UNKNOWN, frozen(chat(['q'], { envId: 'cstill' })), frozen(offThere), CTX).asides, []);
+});
+
+test('mergeChat without a base: a one-computer chat (envId alone) keeps nothing aside when the other device switched a computer on', async () => {
+  // A chat of an older page, or one this page pinned by its first command (core/computers.js pinOf), has envId alone.
+  // Its computer is still on in the merged chat, so nothing was decided twice: no "Kept aside" for the person to press.
+  const r = await rules(), { switched } = await computers();
+  for (const one of [{ envId: 'cquiet' }, { envId: '' }]) {
+    const pinned = chat(['q', 'a'], one), wrote = { ...copy(pinned), messages: [...pinned.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
+    const on = { ...copy(pinned), ...switched(pinned, 'cfront', true, '', 2000) };
+    for (const [m, t] of [[wrote, on], [on, wrote]]) {
+      const out = r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX);
+      same([await seen(out.chat), out.chat.envId, out.asides, out.chat.messages.length], [[one.envId, 'cfront'], 'cfront', [], 4], JSON.stringify(one));
+    }
+    // The other device switched this chat's computer off and another on: that switch decides, and nothing goes aside.
+    const away = { ...on, ...switched(on, one.envId, false, '', 2100) };
+    const out = r.mergeChat(r.UNKNOWN, frozen(copy(wrote)), frozen(copy(away)), CTX);
+    same([await seen(out.chat), out.asides], [['cfront'], []], JSON.stringify(one));
+  }
+});
+
+test('mergeChat: an older page picks again a computer this page switched off before; the pick is kept, with and without a base', async () => {
+  // The older page (it knows only envId) pulled the switch-off with its time and then picked that computer, while this
+  // page wrote a message: the pick is newer than the switch, so the chat runs where the person moved it.
+  const r = await rules(), { switched, mainOf } = await computers();
+  const start = chat(['q', 'a'], { computers: ['', 'cquiet'], envId: 'cquiet' });
+  const off = { ...start, ...switched(start, 'cquiet', false, '', 2000) }, pick = { ...copy(off), envId: 'cquiet' };
+  const wrote = { ...copy(off), messages: [...off.messages, msg('user', 'q2'), msg('assistant', 'a2')], updatedAt: 9 };
+  for (const base of [r.UNKNOWN, frozen(r.baseOf(off))]) for (const [m, t] of [[wrote, pick], [pick, wrote]]) {
+    const out = r.mergeChat(base, frozen(copy(m)), frozen(copy(t)), CTX);
+    same([mainOf(out.chat), out.chat.envId, out.chat.computers, out.chat.messages.length, out.asides], ['cquiet', 'cquiet', ['', 'cquiet'], 4, []]);
+  }
+  // Guard: a move the older page made before this page switched that computer off stays off (the copy only still holds it).
+  const moved = { ...copy(start), envId: 'cback' };
+  const read = { ...moved, ...switched(moved, 'cback', false, '', 3000), messages: [...start.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
+  const stale = { ...copy(moved), messages: [...start.messages, msg('user', 'q3')] };
+  for (const [m, t] of [[read, stale], [stale, read]]) same(await seen(r.mergeChat(r.UNKNOWN, frozen(copy(m)), frozen(copy(t)), CTX).chat), ['', 'cquiet']);
 });
 
 test('mergeChat: computersAt is each computer\'s latest time of both copies, with or without a base', async () => {

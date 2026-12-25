@@ -1062,6 +1062,35 @@ test('a computer switched off on one device stays off when the other device wrot
   } finally { await other.close(); }
 });
 
+test('a chat pinned to one computer keeps nothing aside when the other device switched one more on while this one wrote', { skip }, async () => {
+  // Its first command pins the chat by envId alone (core/computers.js pinOf), as an older page pins it. Nothing was
+  // decided twice, so the person gets no "Kept aside" to look at, and pressing nothing changes the main computer back.
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  const other = await open(app, { context: { locale: 'en-US' } });
+  const round = u => u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+  const until = async (what, fn) => { for (let i = 0; i < 300; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 200)); } assert.fail('waited for ' + what); };
+  const away = /\/api\/(sync|batch)/;
+  try {
+    await until('the environments on the other device', async () => { await round(ui); await round(other); return other.sl(() => (window.__sl.S.sandbox.envs || []).some(e => e.id === 'cquiet') && window.__sl.S.sandbox.on); });
+    await page.click('#newChat');
+    await ask(tell({ tools: [run('echo pinned')] }));
+    const pinned = await chat(), id = pinned.id;
+    assert.deepEqual([pinned.computers, pinned.envId], [undefined, ''], 'pinned by envId alone');
+    await until('the chat on the other device', async () => { await round(ui); await round(other); return other.sl(i => { const c = window.__sl.chats.find(x => x.id === i); return !!c && c.envId === ''; }, id); });
+    await page.route(away, r => r.abort());
+    await other.sl(i => { const sl = window.__sl; sl.switchComputer(sl.chats.find(c => c.id === i), 'cquiet', true); }, id);
+    await round(other);
+    await ask('say: a message here meanwhile');
+    await page.unroute(away);
+    for (let i = 0; i < 3; i++) { await round(ui); await round(other); }
+    const here = await chat(), there = await other.sl(i => JSON.parse(JSON.stringify(window.__sl.chats.find(c => c.id === i))), id);
+    assert.deepEqual([await listed(), here.envId, here.messages.length], [['', 'cquiet'], 'cquiet', 4], 'the switch and the message are both kept');
+    assert.deepEqual([(here.asides || []).filter(x => x && x.path), (there.asides || []).filter(x => x && x.path)], [[], []], 'nothing is kept aside');
+    assert.equal(await page.evaluate(() => { const c = document.getElementById('asideChip'); return !c || c.hidden; }), true, 'no Kept aside chip');
+  } finally { await page.unroute(away); await other.close(); }
+});
+
 test('on a phone, pills with a long name wrap and cut the name, and nothing scrolls sideways', { skip }, async () => {
   const LONG = { ...QUIET, id: 'clong', name: 'The long room at the far end of the corridor on the third floor' };
   await setEnvs([QUIET, FRONT, STILL, LONG]);

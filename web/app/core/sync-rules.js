@@ -383,13 +383,16 @@ export function mergeChat(base, mine, theirs, ctx) {
   // itself, as the other side may have switched that computer off. Kept is a move of a page that knows only envId: a
   // copy whose envId is not the last of its own list, which computersOf reads as the main one. It goes last in the list,
   // so that envId is the last key here too, unless the base says that side did not change it, or the other copy has
-  // that computer off and switched it with a time (a copy that still holds an old move does not bring it back). A copy
-  // without a list (an older page's proposal, p1Legacy) whose envId is not the one kept has it kept aside, as before.
+  // that computer off and switched it later than the moving copy knew (a copy that still holds an old move does not
+  // bring it back; a pick made after the moving copy pulled that switch is newer, and is kept). A copy without a list
+  // (an older page's proposal, p1Legacy) whose envId would be lost has it kept aside, as before: not when that computer
+  // is still on in the merged chat (a chat pinned by envId alone, whose other copy switched one more on), nor when the
+  // other copy switched it off later than that copy knew.
+  const offSince = (y, x, v) => stampsOf(y)[v] > (stampsOf(x)[v] || 0) && !(Array.isArray(y.computers) && y.computers.includes(v));
   const movedIn = (x, y, v) => {
     if (!Array.isArray(x.computers) || typeof v !== 'string') return false;
     const read = computersOf(x), own = computersOf({ computers: x.computers });
-    return own.length > 0 && read[read.length - 1] === v && own[own.length - 1] !== v
-      && !(stampsOf(y)[v] > 0 && !(Array.isArray(y.computers) && y.computers.includes(v)));
+    return own.length > 0 && read[read.length - 1] === v && own[own.length - 1] !== v && !offSince(y, x, v);
   };
   for (const k of keys) {
     if (fieldKind(k) !== 'derived') continue;
@@ -403,7 +406,10 @@ export function mergeChat(base, mine, theirs, ctx) {
       v = move; value.set('computers', [...list.filter(x => x !== move), move]);
       if (move === t && m !== t && movedIn(wm, wt, m) && kept(m)) setAside(k, m);            // both moved it: theirs, mine aside
     }
-    else { v = main; if (!Array.isArray(wm.computers) && typeof m === 'string' && m !== v && kept(m)) setAside(k, m); }
+    else {
+      v = main;
+      if (!Array.isArray(wm.computers) && typeof m === 'string' && m !== v && kept(m) && !list.includes(m) && !offSince(wt, wm, m)) setAside(k, m);
+    }
     value.set(k, v);
   }
 
