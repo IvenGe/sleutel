@@ -393,6 +393,8 @@ function keepAside(...lists) {
   return canon(S.asides) !== before;
 }
 
+// Whether a revision of this tab's own write is newer than the one the notes know (none known counts as older).
+const newerThan = (known, rev) => !(Number.isFinite(known) && rev <= known);
 // The settings of a pull page or of an ids= answer ({rev, k, hist, data} or {rev, same}), first: this device had not
 // synced yet. The lock is not theirs to change: p1Lock decided on it before anything of the answer was taken (lockGate),
 // and settings under another lock than this device's are never applied (they say 'stop'). moved: the lock is the one
@@ -400,7 +402,9 @@ function keepAside(...lists) {
 // a first sync. Then, by 5.12: not changed here (the signature is meta.set) and the server's copy grew from the one this
 // device last had (descends): applied path by path; otherwise this device's and the server's are merged without a base
 // (merge3 by SETTINGS_SCHEMA, with the items removed since the last sync on either side as _gone), applied, and they
-// stay changed here unless the result is the server's copy, to go up on its revision. same: only the revision. The saved
+// stay changed here unless the result is the server's copy, to go up on its revision. same (this tab's own write): only
+// the revision, unless the notes do not know it (the write's answer was lost): what was sent is then not known either, so
+// the settings count as changed here and go up once more (a change undone here meanwhile would else look synced). The saved
 // passwords are merged item by item where the server's vault opened here, without those this device holds from before
 // encryption was last turned off (passwordsGone: they were deleted then, on every device); the vault is opened before
 // anything here changes, and nothing is taken when the app was locked meanwhile, or when the lock here changed meanwhile
@@ -408,7 +412,7 @@ function keepAside(...lists) {
 // Says 'stop' for another lock or when the app was locked meanwhile, else whether anything here changed.
 async function settingsNews(rec, first) {
   if (!isObj(rec)) return false;
-  if (rec.same) { if (Number.isFinite(rec.rev)) meta.setRev = rec.rev; return false; }
+  if (rec.same) { if (Number.isFinite(rec.rev)) { if (newerThan(meta.setRev, rec.rev)) meta.set = ''; meta.setRev = rec.rev; } return false; }
   if (!isObj(rec.data)) return false;
   const theirs = { ...rec.data };
   if (lockTag(theirs) !== lockTag(S) && !(routeOn && lockTag(theirs) === '' && lockTag(S) === routeOn)) return 'stop';
@@ -502,10 +506,11 @@ function confirmAddresses() {
 // The projects of a pull page or of an ids= answer, by the same rule (PROJECTS_SCHEMA, the projects wrapped as
 // {projects} for merge3): today's rule "changed here: only gain the projects the server has that are unknown here" is
 // gone, since merge3 also keeps a change of a known one and a removal. What a merge kept aside joins the asides of the
-// settings. Says 'stop' when the app was locked meanwhile, else whether the projects here changed.
+// settings. This tab's own write (same) is noted as for the settings. Says 'stop' when the app was locked meanwhile, else
+// whether the projects here changed.
 async function projectsNews(rec) {
   if (!isObj(rec)) return false;
-  if (rec.same) { if (Number.isFinite(rec.rev)) meta.projRev = rec.rev; return false; }
+  if (rec.same) { if (Number.isFinite(rec.rev)) { if (newerThan(meta.projRev, rec.rev)) meta.proj = ''; meta.projRev = rec.rev; } return false; }
   const theirs = await open(rec.data);
   if (paused()) { setState('locked'); return 'stop'; }
   if (!Array.isArray(theirs)) return false;

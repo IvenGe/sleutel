@@ -158,7 +158,7 @@ export class P1Device {
   // merged without a base (merge3), and then they stay changed here and go up on the record's revision.
   takeSettings(rec) {
     const meta = this.mem.meta;
-    if (rec.same) { meta.setRev = rec.rev; return; }
+    if (rec.same) { if (!(Number.isFinite(meta.setRev) && rec.rev <= meta.setRev)) meta.set = ''; meta.setRev = rec.rev; return; }   // as core/sync.js: a lost answer goes up once more
     const theirs = rec.data;
     if (!isObj(theirs)) return;
     const take = this.sigOf(this.mem.S) === meta.set && R.descends(meta.setRev || 0, rec);

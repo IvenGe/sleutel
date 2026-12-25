@@ -83,3 +83,17 @@ test('P1 on the page\'s rules: the named history 97466 keeps every promise', () 
   }
   assert.deepEqual(broken, []);
 });
+
+// Found by the run of run F's repair over fresh histories (sim.mjs 24000 104001), kept checked by seed. Seen failing on
+// a730b65 and 615d08a: 'seed 107580: the settings of B differ from the server's'. B changed a setting; the server wrote it
+// and stopped before it answered; B set the setting back before its next round, and that round's pull brought the
+// server's copy as B's own write, whose revision the notes took beside the signature of the copy before that write. B's
+// settings looked synced and stayed different from every other device's (a fault of the page: core/sync.js settingsNews,
+// which the stand-in follows; the settings now count as changed here then, as a chat does since seed 24624).
+test('P1 on the page\'s rules: the named history 107580 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [107580]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});

@@ -786,3 +786,42 @@ test('a chat whose fetch to merge first the server refuses waits for that merge:
   assert.deepEqual([out.kept, out.unsent], [true, 1], 'the server keeps its copy, and the chat waits here as not on the server yet');
   assert.deepEqual([out.after, out.here], [true, true], 'once it can be read, the two are merged, here and on the server');
 });
+
+// Found by the run of this repair over fresh histories (test/unit/sync-sim/p1, seed 107580), the settings' form of the
+// lost answer above (seed 24624, a chat). Seen failing on 615d08a and on a730b65: the server kept 'high' and this browser
+// 'low' for good ({server: 'high', here: 'low'}). A change of the settings reached the server but its answer never came
+// (the connection dropped, or the server stopped right after it wrote); the person set it back before the next round. The
+// next pull brought the server's copy as this tab's own write, and the notes took its revision beside the signature of
+// the copy before that write, so the settings here looked synced and went up no more, while every other device took the
+// server's. They now count as changed here, as a chat does, and go up once more. The projects follow the same rule.
+const losing = path => `let lose = false; const f0 = globalThis.fetch;
+    globalThis.fetch = async (to, o = {}) => { const r = await f0(to, o); if (lose && o.method === 'PUT' && String(to) === '/api${path}') { lose = false; throw new TypeError('Failed to fetch'); } return r; };`;
+test('a change of the settings whose answer was lost, set back here before the next round: the settings here reach the server', LIMIT, () => {
+  const out = page(`
+    ${losing('/settings')}
+    S.effort = 'low'; saveSettings();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    S.effort = 'high'; saveSettings(); lose = true;              // the server takes it; its answer never comes
+    await SYNC.push(); await settled();
+    out.took = server.settings.data.effort;
+    S.effort = 'low'; saveSettings();                            // the person sets it back
+    await SYNC.push(); await SYNC.pull(); await SYNC.push(); await settled();
+    out.server = server.settings.data.effort; out.here = S.effort;
+  `, { preload: ACCOUNT });
+  assert.equal(out.took, 'high', 'the change reached the server');
+  assert.deepEqual([out.server, out.here], ['low', 'low'], 'the server has the settings as they are here');
+});
+test('a change of the projects whose answer was lost, undone here before the next round: the projects here reach the server', LIMIT, () => {
+  const out = page(`
+    ${losing('/projects')}
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    app.projects = [{ id: 'proj-trip', name: 'Trip', instructions: '', files: [], kb: [] }]; saveProjects(); lose = true;
+    await SYNC.push(); await settled();
+    out.took = JSON.stringify(server.projects.data).includes('proj-trip');
+    app.projects = []; saveProjects();                           // the person removes it again
+    await SYNC.push(); await SYNC.pull(); await SYNC.push(); await settled();
+    out.server = JSON.stringify(server.projects.data).includes('proj-trip'); out.here = app.projects.length;
+  `, { preload: ACCOUNT });
+  assert.equal(out.took, true, 'the change reached the server');
+  assert.deepEqual([out.server, out.here], [false, 0], 'the server has the projects as they are here');
+});
